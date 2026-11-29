@@ -17,7 +17,14 @@ function parseFixes(raw: string): FixCode[] {
     return Array.isArray(arr)
       ? arr
           .filter((f) => f && typeof f.code === 'string' && f.code.trim())
-          .map((f) => ({ code: String(f.code).trim(), status: String(f.status || BUILD_STATUS[0]), ...(f.build ? { build: String(f.build) } : {}) }))
+          .map((f) => ({
+            code: String(f.code).trim(),
+            status: String(f.status || BUILD_STATUS[0]),
+            ...(f.build ? { build: String(f.build) } : {}),
+            ...(f.ref && Number.isInteger(f.ref.task) && typeof f.ref.code === 'string' && f.ref.code.trim()
+              ? { ref: { task: f.ref.task, code: f.ref.code.trim() } }
+              : {}),
+          }))
       : []
   } catch {
     return []

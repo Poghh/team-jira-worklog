@@ -6,11 +6,13 @@
 import {
   type TaskLike,
   fixProgress,
+  linkedFixes,
   linkedTasks,
   publishCandidates,
   publishedCodes,
   renderWhatToTest,
   republished,
+  suggestedFixLinks,
   suggestedLinks,
 } from '@/lib/modules/releases/model'
 
@@ -71,6 +73,25 @@ eq(linkedTasks(tasks[5], tasks).map((x) => x.id), [5], 'and from the referencing
 eq(suggestedLinks(tasks[0], tasks).map((x) => x.id), [4], 'same code in another product is suggested (case/space-insensitive)')
 eq(suggestedLinks(tasks[5], tasks).map((x) => x.id), [], 'already-linked pair is not suggested again')
 eq(fixProgress(tasks[0].fixes), '1/3 fix đã public', 'fix progress')
+
+{
+  // VT-6296 fixed in the SDK card and rebuilt in the Lite card that builds on it.
+  const sdk = t({ id: 205, product: 'MatrixRustSDK', fixes: [{ code: 'VT-6296', status: 'đã public' }] })
+  const lite = t({ id: 206, product: 'Lite', refId: 205, fixes: [{ code: 'vt-6296 ', status: 'đã merge' }, { code: 'VT-5990', status: 'đã public' }] })
+  const other = t({ id: 207, product: 'Lite', fixes: [{ code: 'VT-6296', status: 'đang PR' }] })
+  const all = [sdk, lite, other]
+  const ids = (xs: Array<{ task: TaskLike; fix: { code: string } }>) => xs.map((x) => `${x.task.id}:${x.fix.code}`)
+  eq(ids(suggestedFixLinks(lite, lite.fixes[0], all)), ['205:VT-6296'], 'same fix code on another product is suggested')
+  eq(ids(suggestedFixLinks(lite, lite.fixes[1], all)), [], 'no suggestion without a matching code')
+  eq(ids(suggestedFixLinks(sdk, sdk.fixes[0], all)), ['206:vt-6296 ', '207:VT-6296'], 'suggested from the SDK side too')
+  const linkedLite = { ...lite, fixes: [{ ...lite.fixes[0], ref: { task: 205, code: 'VT-6296' } }, lite.fixes[1]] }
+  const all2 = [sdk, linkedLite, other]
+  eq(ids(linkedFixes(linkedLite, linkedLite.fixes[0], all2)), ['205:VT-6296'], 'fix link seen from the side holding it')
+  eq(ids(linkedFixes(sdk, sdk.fixes[0], all2)), ['206:vt-6296 '], 'and from the referenced side')
+  eq(ids(suggestedFixLinks(linkedLite, linkedLite.fixes[0], all2)), [], 'linked pair is not suggested again')
+  eq(ids(suggestedFixLinks(sdk, sdk.fixes[0], all2)), ['207:VT-6296'], 'other unlinked cards still suggested')
+  eq(ids(linkedFixes(linkedLite, linkedLite.fixes[1], all2)), [], 'link belongs to that fix only')
+}
 
 console.log(bad ? `${bad}/${n} failed` : `releases fixes: ${n} ok`)
 process.exit(bad ? 1 : 0)

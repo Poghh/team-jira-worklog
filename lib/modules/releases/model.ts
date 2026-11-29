@@ -42,6 +42,17 @@ export interface FixCode {
   status: string
   /** Build it went public in, e.g. "VipTalk Lite 2.3.0 (515)". */
   build?: string
+  /**
+   * The same fix on a card in another product (a Lite fix and the
+   * MatrixRustSDK fix it builds on): that card's row id and the fix code
+   * there. Like `refId`, one side of the pair is enough.
+   */
+  ref?: FixRef
+}
+
+export interface FixRef {
+  task: number
+  code: string
 }
 
 export interface ReleaseTaskShape {
@@ -257,6 +268,40 @@ export function suggestedLinks<T extends TaskLike>(task: T, tasks: T[]): T[] {
   return tasks.filter(
     (t) => t.id !== task.id && t.product !== task.product && !linked.has(t.id) && sameCode(t.taskId, task.taskId),
   )
+}
+
+/** One fix on one card — how fix links are listed. */
+export interface FixOnTask<T> {
+  task: T
+  fix: FixCode
+}
+
+const pointsAt = (ref: FixRef | undefined, task: { id: number }, fix: FixCode) =>
+  Boolean(ref) && ref!.task === task.id && sameCode(ref!.code, fix.code)
+
+/** Fixes on other cards linked to `fix` of `task`, either way (its ref, or theirs pointing here). */
+export function linkedFixes<T extends TaskLike>(task: T, fix: FixCode, tasks: T[]): Array<FixOnTask<T>> {
+  const out: Array<FixOnTask<T>> = []
+  for (const t of tasks) {
+    if (t.id === task.id) continue
+    for (const f of t.fixes) {
+      if (pointsAt(fix.ref, t, f) || pointsAt(f.ref, task, fix)) out.push({ task: t, fix: f })
+    }
+  }
+  return out
+}
+
+/** Fixes with the same code on cards in another product, not linked yet — likely the same fix. */
+export function suggestedFixLinks<T extends TaskLike>(task: T, fix: FixCode, tasks: T[]): Array<FixOnTask<T>> {
+  const linked = linkedFixes(task, fix, tasks)
+  const out: Array<FixOnTask<T>> = []
+  for (const t of tasks) {
+    if (t.id === task.id || t.product === task.product) continue
+    for (const f of t.fixes) {
+      if (sameCode(f.code, fix.code) && !linked.some((l) => l.task.id === t.id && l.fix.code === f.code)) out.push({ task: t, fix: f })
+    }
+  }
+  return out
 }
 
 /**

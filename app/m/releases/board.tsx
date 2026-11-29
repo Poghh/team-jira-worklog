@@ -6,14 +6,17 @@ import { createPortal } from 'react-dom'
 import {
   BUILD_STATUS,
   type FixCode,
+  type FixOnTask,
   type ProductConfig,
   REPORTED_STATUS,
   type ReportExclude,
   type ReportProduct,
   fixProgress,
+  linkedFixes,
   linkedTasks,
   renderReleaseReport,
   sameCode,
+  suggestedFixLinks,
   suggestedLinks,
 } from '@/lib/modules/releases/model'
 
@@ -279,6 +282,18 @@ function Board({
     void patchReleaseTaskAction(id, { refId })
   }
 
+  /** Links `fix` of `task` to the same fix on another product's card (held on this side). */
+  function linkFix(task: Task, fix: FixCode, other: FixOnTask<Task>) {
+    setFixes(task.id, task.fixes.map((x) => (x.code === fix.code ? { ...x, ref: { task: other.task.id, code: other.fix.code } } : x)))
+  }
+
+  /** Removes a fix link from whichever side holds it. */
+  function unlinkFix(task: Task, fix: FixCode, other: FixOnTask<Task>) {
+    const held = fix.ref && fix.ref.task === other.task.id && sameCode(fix.ref.code, other.fix.code)
+    const [owner, code] = held ? [task, fix.code] : [other.task, other.fix.code]
+    setFixes(owner.id, owner.fixes.map((x) => (x.code === code ? { ...x, ref: undefined } : x)))
+  }
+
   /** Jumps to the product tab of a linked card. */
   function show(t: Task) {
     setProductName(t.product)
@@ -381,6 +396,11 @@ function Board({
                           onSuggestLink={(other) => link(t.id, other.id)}
                           onShow={show}
                           onFixes={(f) => setFixes(t.id, f)}
+                          fixLinks={Object.fromEntries(
+                            t.fixes.map((f) => [f.code, { linked: linkedFixes(t, f, tasks), suggested: suggestedFixLinks(t, f, tasks) }]),
+                          )}
+                          onFixLink={(f, o) => linkFix(t, f, o)}
+                          onFixUnlink={(f, o) => unlinkFix(t, f, o)}
                           onMove={(e) => move(t.id, e)}
                           onToggleBuild={(s) => toggleBuild(t.id, s)}
                           onEdit={() => setEditing(t)}
@@ -435,6 +455,9 @@ function TaskCard({
   onSuggestLink,
   onShow,
   onFixes,
+  fixLinks,
+  onFixLink,
+  onFixUnlink,
   onMove,
   onToggleBuild,
   onEdit,
@@ -452,6 +475,10 @@ function TaskCard({
   onSuggestLink: (other: Task) => void
   onShow: (other: Task) => void
   onFixes: (fixes: FixCode[]) => void
+  /** Per fix code: the same fix on other products' cards, linked or suggested. */
+  fixLinks: Record<string, FixLinks>
+  onFixLink: (fix: FixCode, other: FixOnTask<Task>) => void
+  onFixUnlink: (fix: FixCode, other: FixOnTask<Task>) => void
   onMove: (env: string) => void
   onToggleBuild: (buildStatus: string) => void
   onEdit: () => void
@@ -558,7 +585,7 @@ function TaskCard({
         </select>
       </div>
 
-      <FixList fixes={task.fixes} onChange={onFixes} />
+      <FixList fixes={task.fixes} onChange={onFixes} links={fixLinks} onLink={onFixLink} onUnlink={onFixUnlink} onShow={onShow} />
 
       {linked.map((o) => (
         <div key={o.id} className="flex items-center gap-1 rounded bg-epic-soft/60 px-1.5 py-0.5 text-[10.5px]">
@@ -607,11 +634,30 @@ const buildShort = (b: string) => /\(([^)]+)\)\s*$/.exec(b)?.[1] ?? b
  * it to the next stage; type a code and Enter to add one. Codes that went
  * public show the build they went out in.
  */
-function FixList({ fixes, onChange }: { fixes: FixCode[]; onChange: (f: FixCode[]) => void }) {
+interface FixLinks {
+  linked: Array<FixOnTask<Task>>
+  suggested: Array<FixOnTask<Task>>
+}
+
+function FixList({
+  fixes,
+  onChange,
+  links,
+  onLink,
+  onUnlink,
+  onShow,
+}: {
+  fixes: FixCode[]
+  onChange: (f: FixCode[]) => void
+  links: Record<string, FixLinks>
+  onLink: (fix: FixCode, other: FixOnTask<Task>) => void
+  onUnlink: (fix: FixCode, other: FixOnTask<Task>) => void
+  onShow: (other: Task) => void
+}) {
   const [adding, setAdding] = useState('')
   const [open, setOpen] = useState(false)
-  const pending = fixes.filter((f) => f.status !== REPORTED_STATUS)
-  const shown = open ? fixes : pending.length ? pending : []
+  // Pending fixes, plus a public one still waiting to be linked, stay in sight.
+  const shown = open ? fixes : fixes.filter((f) => f.status !== REPORTED_STATUS || (links[f.code]?.suggested.length ?? 0) > 0)
   const next = (s: string) => BUILD_STATUS[(Math.max(0, (BUILD_STATUS as readonly string[]).indexOf(s)) + 1) % BUILD_STATUS.length]
   const icon = (s: string) => (s === REPORTED_STATUS ? '✓' : s === BUILD_STATUS[2] ? '●' : s === BUILD_STATUS[1] ? '◐' : '○')
 
@@ -623,25 +669,57 @@ function FixList({ fixes, onChange }: { fixes: FixCode[]; onChange: (f: FixCode[
         </button>
       )}
       {shown.map((f) => (
-        <div key={f.code} className="group/fix flex items-center gap-1 pl-1 font-mono text-[10.5px]">
-          <button
-            type="button"
-            onClick={() => onChange(fixes.map((x) => (x.code === f.code ? { ...x, status: next(x.status) } : x)))}
-            title={`${f.status} — bấm để chuyển sang "${next(f.status)}"`}
-            className={'shrink-0 rounded px-1 ' + statusChip(f.status)}
-          >
-            {icon(f.status)}
-          </button>
-          <span className="truncate">{f.code}</span>
-          <span className="shrink-0 text-ink-3">{f.status === REPORTED_STATUS && f.build ? `@${buildShort(f.build)}` : f.status}</span>
-          <button
-            type="button"
-            onClick={() => onChange(fixes.filter((x) => x.code !== f.code))}
-            title="Xoá mã fix"
-            className="ml-auto shrink-0 text-ink-3 opacity-0 hover:text-crit group-hover/fix:opacity-100"
-          >
-            ✕
-          </button>
+        <div key={f.code} className="flex flex-col gap-px">
+          <div className="group/fix flex items-center gap-1 pl-1 font-mono text-[10.5px]">
+            <button
+              type="button"
+              onClick={() => onChange(fixes.map((x) => (x.code === f.code ? { ...x, status: next(x.status) } : x)))}
+              title={`${f.status} — bấm để chuyển sang "${next(f.status)}"`}
+              className={'shrink-0 rounded px-1 ' + statusChip(f.status)}
+            >
+              {icon(f.status)}
+            </button>
+            <span className="truncate">{f.code}</span>
+            <span className="shrink-0 text-ink-3">{f.status === REPORTED_STATUS && f.build ? `@${buildShort(f.build)}` : f.status}</span>
+            <button
+              type="button"
+              onClick={() => onChange(fixes.filter((x) => x.code !== f.code))}
+              title="Xoá mã fix"
+              className="ml-auto shrink-0 text-ink-3 opacity-0 hover:text-crit group-hover/fix:opacity-100"
+            >
+              ✕
+            </button>
+          </div>
+          {links[f.code]?.linked.map((o) => (
+            <div key={'l' + o.task.id + o.fix.code} className="group/fl ml-5 flex items-center gap-1 rounded bg-epic-soft/60 px-1 text-[10px]">
+              <span className="shrink-0">🔗</span>
+              <button type="button" onClick={() => onShow(o.task)} title="Mở thẻ bên kia" className="min-w-0 truncate text-left text-epic-ink hover:underline">
+                {o.task.product} · {o.fix.code}
+              </button>
+              <span className={'shrink-0 rounded px-1 font-mono text-[9.5px] ' + statusChip(o.fix.status)}>
+                {o.fix.status === REPORTED_STATUS && o.fix.build ? `@${buildShort(o.fix.build)}` : o.fix.status}
+              </span>
+              <button
+                type="button"
+                onClick={() => onUnlink(f, o)}
+                title="Bỏ liên kết"
+                className="ml-auto shrink-0 text-ink-3 opacity-0 hover:text-crit group-hover/fl:opacity-100"
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+          {links[f.code]?.suggested.map((o) => (
+            <div key={'s' + o.task.id + o.fix.code} className="ml-5 flex items-center gap-1 rounded border border-dashed border-line px-1 text-[10px] text-ink-3">
+              <span className="shrink-0">🔗?</span>
+              <span className="min-w-0 truncate" title={`Cùng mã fix trên thẻ ${o.task.taskId || o.task.description} ở ${o.task.product}`}>
+                {o.task.product} · {o.fix.code} · {o.fix.status}
+              </span>
+              <button type="button" onClick={() => onLink(f, o)} className="ml-auto shrink-0 font-medium text-accent-ink hover:underline">
+                Nối
+              </button>
+            </div>
+          ))}
         </div>
       ))}
       <input
