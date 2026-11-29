@@ -8,6 +8,7 @@ import { reapChats } from './chat'
 import { confluenceHost, pageCommentReplies, fetchPages } from './confluence'
 import { parsePageUrl } from './confluence-md'
 import { fetchTickets } from './jira'
+import { withAccount } from './accounts'
 import { checkClaude } from './claude'
 import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
 import {
@@ -379,7 +380,9 @@ async function prepareAndSpawn(roundId: number) {
   }
 
   // No token, no SSH agent, git transport off — see guard.ts.
-  const env = reviewEnv(process.env)
+  // …run as the chosen cca account; the round remembers it, since the
+  // follow-up chat must resume the session where it was written.
+  const env = withAccount(reviewEnv(process.env), cfg.claudeAccount)
 
   try {
     const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -398,6 +401,7 @@ async function prepareAndSpawn(roundId: number) {
       headRef: headSha ? item.headRef : '',
       prevHeadSha: prev?.headSha ?? '',
       bootAt: await bootTime(),
+      claudeAccount: cfg.claudeAccount,
       startedAt: Math.floor(Date.now() / 1000),
     })
     if (!ok && child.pid) {

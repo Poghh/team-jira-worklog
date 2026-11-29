@@ -375,6 +375,8 @@ export const reviewRounds = sqliteTable(
     costUsd: real("cost_usd").notNull().default(0),
     /** Claude Code session id — `--resume` target for the follow-up chat. */
     sessionId: text("session_id").notNull().default(""),
+    /** `cca` account the round ran as ('' = the server's own environment) — its session lives there. */
+    claudeAccount: text("claude_account").notNull().default(""),
     /** JSON: the linked PRs as this round saw them — shas, worktree, diff file. */
     links: text("links").notNull().default("[]"),
     /** JSON TestSuggestion[]: tests for the reviewer to run by hand. The app runs nothing. */

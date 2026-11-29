@@ -4,7 +4,8 @@ import { revalidatePath } from 'next/cache'
 
 import { type ChatMessage, applyChanges, cancelChat, listChat, sendChat } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
-import { getRepo, getTemplate, rememberPerson, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
+import { findAccount } from '@/lib/modules/code-review/accounts'
+import { getRepo, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
 import { changedPaths, commitExists, diffRanges, diffText, isRepo, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
 import {
   type Discussion,
@@ -95,6 +96,19 @@ async function ready(): Promise<Result | null> {
 
 export async function claudeStatusAction(force = false): Promise<ClaudeCheck> {
   return checkClaude(force)
+}
+
+/**
+ * Which `cca` account new reviews and chats run as. A round already running
+ * keeps its account; a round's chat keeps resuming in the account it ran as.
+ */
+export async function setClaudeAccountAction(name: string): Promise<Result & { claude?: ClaudeCheck }> {
+  if (!enabled()) return OFF
+  if (!findAccount(name)) return { ok: false, message: `Không thấy tài khoản "${name}" trong cca.` }
+  setClaudeAccount(name)
+  const claude = await checkClaude(true)
+  revalidatePath('/m/code-review')
+  return { ok: true, message: claude.ok ? `Review bằng tài khoản ${name}.` : claude.problem, claude }
 }
 
 /* ── starting reviews ───────────────────────────────────────────────────── */

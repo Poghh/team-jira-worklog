@@ -369,6 +369,7 @@ function open() {
   ensureColumn(sqlite, "review_items", "self_review", "self_review INTEGER NOT NULL DEFAULT 0");
   // A finding someone else already raised on the PR: who, and where.
   ensureColumn(sqlite, "review_findings", "raised_by", "raised_by TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "review_rounds", "claude_account", "claude_account TEXT NOT NULL DEFAULT ''");
   return drizzle(sqlite, { schema });
 }
 

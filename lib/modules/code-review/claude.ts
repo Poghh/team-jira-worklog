@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { listClaudeAccounts, withAccount } from './accounts'
 import { getReviewConfig } from './config'
 
 const run = promisify(execFile)
@@ -35,6 +36,10 @@ export interface ClaudeCheck {
   /** Account the CLI is signed in as — shown so the reviewer knows whose quota this is. */
   account: string
   authMethod: string
+  /** `cca` account the CLI runs as ('' = the server's own environment). */
+  profile: string
+  /** Accounts to pick from, with the email each is signed in as. */
+  profiles: Array<{ name: string; email: string }>
   /** What is wrong and what to do, when `ok` is false. */
   problem: string
   checkedAt: number
@@ -81,10 +86,20 @@ async function probe(): Promise<ClaudeCheck> {
     version: '',
     account: '',
     authMethod: '',
+    profile: '',
+    profiles: [],
     problem: '',
     checkedAt: Date.now(),
   }
-  const { claudeBin } = getReviewConfig()
+  const { claudeBin, claudeAccount } = getReviewConfig()
+  const accounts = listClaudeAccounts()
+  base.profile = claudeAccount
+  base.profiles = accounts.map((a) => ({ name: a.name, email: a.email }))
+  if (claudeAccount && !accounts.some((a) => a.name === claudeAccount)) {
+    return { ...base, problem: `Tài khoản Claude "${claudeAccount}" không còn trong danh sách cca — chọn tài khoản khác.` }
+  }
+  const env = withAccount(process.env, claudeAccount)
+  const signIn = claudeAccount && claudeAccount !== 'default' ? `\`cca ${claudeAccount}\` rồi gõ /login` : '`claude auth login`'
   const bin = resolveClaudeBin(claudeBin)
   if (!bin) {
     return {
@@ -108,7 +123,7 @@ async function probe(): Promise<ClaudeCheck> {
   }
 
   try {
-    const { stdout } = await run(bin, ['auth', 'status'], { timeout: 20_000 })
+    const { stdout } = await run(bin, ['auth', 'status'], { timeout: 20_000, env })
     const status = JSON.parse(stdout) as {
       loggedIn?: boolean
       email?: string
@@ -120,7 +135,7 @@ async function probe(): Promise<ClaudeCheck> {
         ...base,
         bin,
         version,
-        problem: 'Claude Code CLI chưa đăng nhập. Chạy `claude auth login` trong Terminal rồi bấm Kiểm tra lại.',
+        problem: `Claude Code CLI chưa đăng nhập. Chạy ${signIn} trong Terminal rồi bấm Kiểm tra lại.`,
       }
     }
     return {
@@ -140,7 +155,7 @@ async function probe(): Promise<ClaudeCheck> {
         ...base,
         bin,
         version,
-        problem: 'Claude Code CLI chưa đăng nhập. Chạy `claude auth login` trong Terminal rồi bấm Kiểm tra lại.',
+        problem: `Claude Code CLI chưa đăng nhập. Chạy ${signIn} trong Terminal rồi bấm Kiểm tra lại.`,
       }
     }
     return {

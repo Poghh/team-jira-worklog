@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { findAccount, withAccount } from './accounts'
 import { checkClaude } from './claude'
 import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
 import { type RawFinding, buildFreshRows, cleanSeverity } from './findings'
@@ -193,7 +194,13 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
     comments = commentsBlock(list, { viewer, posted })
   }
 
-  const resume = round.sessionId
+  // The session lives in the config dir of the account the round ran as, so
+  // a resumed turn runs there too; an account removed since starts afresh.
+  const cfg = getReviewConfig()
+  const roundAccountGone = Boolean(round.claudeAccount) && !findAccount(round.claudeAccount)
+  const resume = roundAccountGone ? '' : round.sessionId
+  const account = resume ? round.claudeAccount : cfg.claudeAccount
+  if (!resume) updateRound(roundId, { claudeAccount: account, sessionId: '' })
   const prompt = chatPrompt({
     kind: item.kind,
     message: body,
@@ -210,7 +217,6 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
   await fs.writeFile(logPath, '')
   await fs.rm(`${logPath}.status`, { force: true })
 
-  const cfg = getReviewConfig()
   const args = [
     '-p',
     prompt,
@@ -233,7 +239,7 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
       cwd: ws.workdir,
       detached: true,
       stdio: 'ignore',
-      env: reviewEnv(process.env),
+      env: withAccount(reviewEnv(process.env), account),
     })
     child.unref()
     updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir: ws.workdir })
