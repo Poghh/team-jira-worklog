@@ -19,7 +19,7 @@ export interface ClaudeCheck extends BaseCheck {
   /** `cca` account the CLI runs as ('' = the server's own environment). */
   profile: string
   /** Accounts to pick from, with the email each is signed in as. */
-  profiles: Array<{ name: string; email: string }>
+  profiles: Array<{ name: string; label: string; email: string }>
 }
 export { resolveClaudeBin }
 
@@ -38,7 +38,7 @@ export async function checkClaude(force = false): Promise<ClaudeCheck> {
 async function probe(): Promise<ClaudeCheck> {
   const { claudeBin, claudeAccount } = getReviewConfig()
   const accounts = listClaudeAccounts()
-  const extra = { profile: claudeAccount, profiles: accounts.map((a) => ({ name: a.name, email: a.email })) }
+  const extra = { profile: claudeAccount, profiles: accounts.map((a) => ({ name: a.name, label: a.label, email: a.email })) }
   if (claudeAccount && !accounts.some((a) => a.name === claudeAccount)) {
     return {
       ok: false,

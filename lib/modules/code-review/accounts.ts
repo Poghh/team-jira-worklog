@@ -17,6 +17,8 @@ import path from 'node:path'
 
 export interface ClaudeAccount {
   name: string
+  /** Display name: the one the Claude Multi-Account VS Code extension gives this config dir, else `name`. */
+  label: string
   /** CLAUDE_CONFIG_DIR for this account; '' for default. */
   configDir: string
   /** Signed-in email, read from its `.claude.json`; '' when signed out. */
@@ -39,9 +41,43 @@ function emailIn(file: string): string {
   }
 }
 
+/**
+ * Names the Claude Multi-Account VS Code extension gives config dirs, from its
+ * `accounts` file (`name<TAB>dir` per line), keyed by absolute dir. Lets the
+ * picker here show the same names as VS Code; empty when it is not set up.
+ */
+function extensionLabels(): Map<string, string> {
+  const home = os.homedir()
+  const base = process.env.CLAUDE_MULTI_ACCOUNT_HOME || path.join(home, '.claude-multi-account')
+  const out = new Map<string, string>()
+  let lines: string[] = []
+  try {
+    lines = readFileSync(path.join(base, 'accounts'), 'utf8').split('\n')
+  } catch {
+    return out
+  }
+  for (const line of lines) {
+    if (/^\s*#/.test(line)) continue
+    const [name, dir] = line.split('\t').map((s) => s?.trim())
+    if (!name || !dir) continue
+    const abs = dir === '~' ? home : dir.startsWith('~/') ? path.join(home, dir.slice(2)) : dir
+    out.set(path.resolve(abs), name)
+  }
+  return out
+}
+
 export function listClaudeAccounts(): ClaudeAccount[] {
   const home = accountsHome()
-  const out: ClaudeAccount[] = [{ name: DEFAULT_ACCOUNT, configDir: '', email: emailIn(path.join(os.homedir(), '.claude.json')) }]
+  const labels = extensionLabels()
+  const labelOf = (name: string, dir: string) => labels.get(path.resolve(dir)) || name
+  const out: ClaudeAccount[] = [
+    {
+      name: DEFAULT_ACCOUNT,
+      label: labelOf(DEFAULT_ACCOUNT, path.join(os.homedir(), '.claude')),
+      configDir: '',
+      email: emailIn(path.join(os.homedir(), '.claude.json')),
+    },
+  ]
   let names: string[] = []
   try {
     names = readFileSync(path.join(home, 'accounts.txt'), 'utf8').split('\n').map((s) => s.trim())
@@ -51,7 +87,7 @@ export function listClaudeAccounts(): ClaudeAccount[] {
   for (const name of names) {
     if (!NAME.test(name) || out.some((a) => a.name === name)) continue
     const configDir = path.join(home, name, 'cli')
-    out.push({ name, configDir, email: emailIn(path.join(configDir, '.claude.json')) })
+    out.push({ name, label: labelOf(name, configDir), configDir, email: emailIn(path.join(configDir, '.claude.json')) })
   }
   return out
 }
