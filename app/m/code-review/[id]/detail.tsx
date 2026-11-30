@@ -51,15 +51,18 @@ import {
   setAddresseeAction,
   setDocReposAction,
   setJiraAction,
+  reviewTogetherAction,
   setLinksAction,
   setSourcesAction,
   setTemplateAction,
 } from '../actions'
 import { ContextPicker, type DocRepo, LinkPicker, type PrContext, RepoRows, type SourceRow, SourceRows, contextReady, sourcePayload, useAttachments, useDocUpload } from '../review'
+import { MovePrBar, SelfReviewBar } from './move'
 import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from './confluence'
-import { type ChatHandle, ChatPanel, ChatShortcut } from './chat'
+import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut } from './chat'
+import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
-import { AccessNote, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh } from './github'
+import { AccessNote, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
   BTN,
   BTN_PRI,
@@ -76,7 +79,7 @@ import {
   Elapsed,
 } from '../ui'
 
-type Tab = 'review' | 'code' | 'discussion'
+type Tab = 'review' | 'code' | 'commits' | 'discussion'
 
 export function ReviewDetail({
   item,
@@ -109,20 +112,36 @@ export function ReviewDetail({
   const [claude, setClaude] = useState(initialClaude)
   const onGithub = item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo)
   // Tab "Thay đổi code" hỏi `isCode`, không phải `kind === 'pr'`: tự review là
-  // code và cũng có baseSha/headSha, nên nó xem được diff. Tab "Thảo luận" thì
-  // đúng là chỉ PR mới có — nó đã có cổng riêng là `onGithub`.
+  // code và cũng có baseSha/headSha, nên nó xem được diff. Tab "Commit" và
+  // "Thảo luận" thì đúng là chỉ PR mới có.
   const tabs: Tab[] = isCode(item.kind)
-    ? ['review', 'code', ...(onGithub && access.read ? (['discussion'] as const) : [])]
+    ? [
+        'review',
+        'code',
+        ...(item.kind === 'pr' && githubRepo ? (['commits'] as const) : []),
+        ...(onGithub && access.read ? (['discussion'] as const) : []),
+      ]
     : ['review']
   const [tab, setTab] = useState<Tab>(tabs.includes(initialTab) ? initialTab : 'review')
   const [detail, setDetail] = useState<ItemDetail>({ rounds: [], findings: {}, log: [], logRoundId: null })
   const [selected, setSelected] = useState<number | null>(null)
   const [loaded, setLoaded] = useState(false)
+  /** A question asked from the Discussion tab, waiting for the review tab's chat. */
+  const [pendingAsk, setPendingAsk] = useState<{ roundId: number; text: string } | null>(null)
 
   const rounds = detail.rounds
   const current = rounds.find((r) => r.id === selected) ?? rounds.at(-1) ?? null
   const latest = rounds.at(-1) ?? null
   const live = latest ? LIVE_STATES.includes(latest.state) : false
+  // The Discussion tab has no chat of its own: a question goes to the last finished round's.
+  const chatRound = [...rounds].reverse().find((r) => r.state === 'done') ?? null
+  const askFromDiscussion = chatRound
+    ? (text: string) => {
+        setPendingAsk({ roundId: chatRound.id, text })
+        setSelected(chatRound.id)
+        setTab('review')
+      }
+    : null
 
   const refresh = useCallback(
     async (roundId?: number) => {
@@ -148,7 +167,7 @@ export function ReviewDetail({
   useEffect(() => setSelected(null), [roundCount])
 
   return (
-    <GhProvider itemId={item.id} onGithub={onGithub} initialAccess={access}>
+    <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} initialAccess={access}>
     <CfProvider itemId={item.id} enabled={item.kind === 'doc' && item.sources.length > 0} initialAccess={cfAccess}>
       <header className="mb-4">
         <Link href="/m/code-review" className={CTITLE + ' hover:text-ink'}>
@@ -186,13 +205,15 @@ export function ReviewDetail({
         </div>
       </header>
 
-      {item.kind === 'pr' && <AddresseeBar item={item} addressee={addressee} />}
+      {item.kind === 'pr' && <SelfReviewBar item={item} />}
+      {item.kind === 'pr' && !item.selfReview && <AddresseeBar item={item} addressee={addressee} />}
       {item.kind === 'doc' && <TemplateBar item={item} templates={templates} />}
       {item.kind === 'doc' && <DocSourcesBar item={item} repos={repos} templates={templates} />}
       {/* `isCode`: tự review cũng nối được repo khác và cũng đọc ticket Jira.
           Chỉ hồ sơ tài liệu là không có hai khái niệm này. */}
       {isCode(item.kind) && <LinksBar item={item} repos={repos} linkedItems={linkedItems} />}
       {isCode(item.kind) && <PrContextBar item={item} />}
+      {item.kind === 'pr' && <MovePrBar item={item} live={live} />}
 
       <ClaudeBanner check={claude} onChange={setClaude} />
 
@@ -204,6 +225,11 @@ export function ReviewDetail({
           <TabBtn on={tab === 'code'} onClick={() => setTab('code')}>
             Thay đổi code
           </TabBtn>
+          {tabs.includes('commits') && (
+            <TabBtn on={tab === 'commits'} onClick={() => setTab('commits')}>
+              Commit
+            </TabBtn>
+          )}
           {tabs.includes('discussion') && (
             <TabBtn on={tab === 'discussion'} onClick={() => setTab('discussion')}>
               <DiscussionLabel />
@@ -213,7 +239,11 @@ export function ReviewDetail({
       )}
 
       {tab === 'discussion' ? (
-        <DiscussionPanel />
+        <AskClaude.Provider value={askFromDiscussion}>
+          <DiscussionPanel />
+        </AskClaude.Provider>
+      ) : tab === 'commits' ? (
+        <CommitsTab itemId={item.id} rounds={rounds} roundsLoaded={loaded} onReview={() => setTab('review')} />
       ) : (
         <>
       {rounds.length > 0 && (
@@ -275,6 +305,8 @@ export function ReviewDetail({
           canRun={claude.ok}
           addressee={addressee}
           templates={templates}
+          pendingAsk={pendingAsk?.roundId === current.id ? pendingAsk.text : null}
+          onPendingAsked={() => setPendingAsk(null)}
           onChanged={() => refresh(current.id)}
         />
       )}
@@ -599,6 +631,23 @@ function LinksBar({ item, repos, linkedItems }: { item: ItemView; repos: RepoPre
         <button type="button" className="text-ink-3 underline-offset-2 hover:text-ink hover:underline" onClick={() => setEditing((v) => !v)}>
           {editing ? 'Đóng' : item.links.length ? 'Sửa' : '+ Liên kết PR'}
         </button>
+        {item.links.length > 0 && !editing && (
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            title="Xếp hàng vòng mới cho PR này và mọi PR liên kết cùng lúc — mỗi bên đọc diff của bên kia"
+            onClick={() =>
+              start(async () => {
+                const r = await reviewTogetherAction(item.id)
+                setMsg(r.message)
+                router.refresh()
+              })
+            }
+          >
+            🔗 Review cả cặp
+          </button>
+        )}
         {msg && <span className="text-ink-2">{msg}</span>}
       </div>
       {editing && (
@@ -719,6 +768,8 @@ function RoundPanel({
   canRun,
   addressee,
   templates,
+  pendingAsk,
+  onPendingAsked,
   onChanged,
 }: {
   item: ItemView
@@ -731,6 +782,9 @@ function RoundPanel({
   canRun: boolean
   addressee: Addressee | null
   templates: DocTemplate[]
+  /** A question from the Discussion tab for this round's chat. */
+  pendingAsk: string | null
+  onPendingAsked: () => void
   onChanged: () => void
 }) {
   const live = LIVE_STATES.includes(round.state)
@@ -825,7 +879,7 @@ function RoundPanel({
       {item.kind === 'doc' && (item.repoId || round.links.length > 0) && <CodeChecked item={item} round={round} repos={repos} />}
 
       {round.state === 'done' && (
-        <DoneRound item={item} round={round} findings={findings} githubRepo={githubRepo} isLatest={isLatest} canRun={canRun} addressee={addressee} onChanged={onChanged} />
+        <DoneRound item={item} round={round} findings={findings} githubRepo={githubRepo} isLatest={isLatest} canRun={canRun} addressee={addressee} pendingAsk={pendingAsk} onPendingAsked={onPendingAsked} onChanged={onChanged} />
       )}
     </div>
   )
@@ -956,6 +1010,25 @@ type Filter = 'live' | 'all' | 'fixed' | 'dismissed'
 /** Group of PR findings not tied to a line — questions and doubts for the member. */
 const LOOSE = '💬 Comment rời (không gắn với dòng code)'
 
+/** The standard "which of these did someone else already say?" question for the chat. */
+const DUP_CHECK = `Đối chiếu các finding còn mở của vòng này với "Comment đã có trên PR" (comment của người khác, đọc mới nhất). Với finding nào người khác ĐÃ nêu cùng vấn đề (cùng chỗ, cùng ý — kể cả khác câu chữ), đề xuất \`update\` với \`raised_by\` (người nêu, link đúng comment đó, note: "trùng" hoặc finding này bổ sung gì) và \`reason\`. Nếu người khác đã nêu VÀ tác giả đã sửa / giải thích hợp lý trong thread, đề xuất \`dismiss\`. Bỏ qua finding đã gửi lên PR và finding chỉ liên quan một phần. Không sửa nội dung comment, không cần đọc lại code trừ khi phải kiểm tra tác giả đã sửa chưa. Trong \`reply\`: liệt kê ngắn finding nào trùng với comment của ai; không có gì trùng thì nói vậy.`
+
+/**
+ * One click to have Claude mark findings someone else already raised on the
+ * PR — for rounds that ran before the review looked for that itself. It is a
+ * chat turn: the marks arrive as a proposal, applied only on "Áp dụng".
+ */
+function DupCheck({ onRun }: { onRun: () => void }) {
+  return (
+    <div className="-mt-1 flex flex-wrap items-center gap-2 text-[12px]">
+      <button type="button" className={BTN} onClick={onRun} title="Hỏi Claude qua chat — đề xuất đánh dấu, bấm Áp dụng mới đổi">
+        👥 Kiểm tra trùng với comment trên PR
+      </button>
+      <span className="text-ink-3">Claude đánh dấu finding mà người khác đã nêu — finding đó không được chọn sẵn khi gửi cả review.</span>
+    </div>
+  )
+}
+
 function DoneRound({
   item,
   round,
@@ -964,6 +1037,8 @@ function DoneRound({
   isLatest,
   canRun,
   addressee,
+  pendingAsk,
+  onPendingAsked,
   onChanged,
 }: {
   item: ItemView
@@ -973,12 +1048,23 @@ function DoneRound({
   isLatest: boolean
   canRun: boolean
   addressee: Addressee | null
+  pendingAsk: string | null
+  onPendingAsked: () => void
   onChanged: () => void
 }) {
   const [findings, setFindings] = useState(initial)
   const [summary, setSummary] = useState(round.summary)
   const [filter, setFilter] = useState<Filter>('live')
   const chat = useRef<ChatHandle>(null)
+  const askText = useCallback((text: string) => chat.current?.prefill(text), [])
+
+  // Asked from the Discussion tab before this panel existed.
+  useEffect(() => {
+    if (!pendingAsk) return
+    // Not cleared on cleanup: clearing pendingAsk re-runs this effect before the chat has mounted.
+    setTimeout(() => chat.current?.prefill(pendingAsk), 150)
+    onPendingAsked()
+  }, [pendingAsk, onPendingAsked])
 
   useEffect(() => setFindings(initial), [initial])
   // Claude's accepted proposal may have rewritten the summary.
@@ -1033,7 +1119,7 @@ function DoneRound({
     ).length
 
   return (
-    <>
+    <AskClaude.Provider value={canRun ? askText : null}>
       <div className="flex flex-wrap items-center gap-2">
         {round.round > 1 && isCode(item.kind) && (
           <span className="text-[12px] text-ink-2">
@@ -1070,6 +1156,14 @@ function DoneRound({
       )}
 
       {isLatest && <SubmitReview round={round} findings={findings} onDone={onChanged} />}
+      {isLatest && canRun && item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo) && (
+        <DupCheck
+          onRun={() => {
+            chat.current?.send(DUP_CHECK)
+            document.getElementById('chat')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+          }}
+        />
+      )}
       {isLatest && item.kind === 'doc' && <CfAccessNote />}
       {isLatest && item.kind === 'doc' && <SendAllConfluence roundId={round.id} findings={findings} docs={round.docs} onDone={onChanged} />}
       {isLatest && <AccessNote onGithub={item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo)} />}
@@ -1124,7 +1218,7 @@ function DoneRound({
       )}
 
       <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} />
-    </>
+    </AskClaude.Provider>
   )
 }
 
@@ -1151,6 +1245,8 @@ function FindingCard({
   const [body, setBody] = useState(f.body)
   useEffect(() => setBody(f.body), [f.body])
   const [editing, setEditing] = useState(false)
+  // On the PR the review follows now — a comment left on a PR it moved off can be sent again.
+  const here = usePostedHere(f)
   const dim = f.status === 'dismissed' || f.status === 'fixed'
   const loc = kind === 'doc' ? f.location : where(f)
 
@@ -1177,6 +1273,16 @@ function FindingCard({
             <span className="text-[11px] text-ink-3">· {f.category}</span>
           ))}
       </div>
+      {f.raisedBy && (
+        <div className="mt-1 text-[12px] text-ink-2">
+          👥 Đã có{' '}
+          <a href={f.raisedBy.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink hover:underline">
+            @{f.raisedBy.author} nêu trên PR ↗
+          </a>
+          {f.raisedBy.note && <span className="text-ink-3"> — {f.raisedBy.note}</span>}
+          {!here && <span className="text-ink-3"> · không chọn sẵn khi gửi cả review</span>}
+        </div>
+      )}
       {kind === 'doc' && f.quote && (
         <div className="mt-1 truncate text-[11.5px] text-ink-3" title={f.quote}>
           ❝ {f.quote}
@@ -1244,7 +1350,7 @@ function FindingCard({
       )}
       <div className="mt-2 flex flex-wrap items-center gap-1.5">
         <CopyButton text={findingClipboard({ ...f, body }, kind)} />
-        {!f.ghUrl && f.status !== 'dismissed' && f.status !== 'fixed' && <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
+        {!here && f.status !== 'dismissed' && f.status !== 'fixed' && <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         <ReplyWithBody f={f} body={body} onSent={onPosted} />
         {kind === 'doc' && !f.ghUrl && <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} />}
         <button type="button" className={BTN} onClick={() => setEditing(true)}>
@@ -1265,7 +1371,7 @@ function FindingCard({
           )
         )}
       </div>
-      {f.ghUrl && (
+      {here && (
         <div className="mt-2">
           {kind === 'doc' ? <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} /> : <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         </div>

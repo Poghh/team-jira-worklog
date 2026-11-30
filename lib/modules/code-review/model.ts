@@ -374,6 +374,8 @@ export interface RoundLink extends PrLink {
   diffPath: string
   /** Why it could not be prepared, when it could not. */
   error: string
+  /** The linked PR had its own review queued or running at the same time (reviewed as a pair). */
+  together?: boolean
 }
 
 export function linkLabel(l: Pick<PrLink, 'prNumber' | 'headRef' | 'title'>, repoName: string): string {
@@ -469,6 +471,27 @@ export interface FindingView {
   quote: string
   /** Once posted to Confluence: 'inline' | 'footer' — replies go to the same kind. */
   commentKind: '' | 'inline' | 'footer'
+  /** Someone else already said this on the PR — not sent by default. */
+  raisedBy: RaisedBy | null
+}
+
+/** Who already raised a finding on the PR, and where. */
+export interface RaisedBy {
+  author: string
+  /** That comment on GitHub. */
+  url: string
+  /** What this finding adds, or "trùng" — Claude's words. */
+  note: string
+}
+
+/** A `raised_by` from Claude, kept only if it points at a comment on this repo's PRs. */
+export function cleanRaisedBy(v: unknown, githubRepo: string): RaisedBy | null {
+  if (!v || typeof v !== 'object' || !githubRepo) return null
+  const r = v as Record<string, unknown>
+  const url = String(r.url ?? '').trim()
+  const author = String(r.author ?? '').trim().replace(/^@/, '')
+  if (!author || !url.startsWith(`https://github.com/${githubRepo}/pull/`)) return null
+  return { author: author.slice(0, 80), url: url.slice(0, 300), note: String(r.note ?? '').trim().slice(0, 500) }
 }
 
 export interface RoundView {
@@ -534,7 +557,39 @@ export interface ItemView {
   sources: ConfluenceRef[]
   /** PR reviews: Jira tickets to read as requirements. */
   jira: JiraContext
+  /** PRs this review followed before, oldest first — the member closed one and reopened the work as another. */
+  movedFrom: MovedPr[]
+  /**
+   * The reviewer's own PR: they read the findings and fix the code themselves,
+   * then run the next round. Findings are written as fix-it notes and nothing
+   * is offered for posting to GitHub.
+   */
+  selfReview: boolean
   updatedAt: number
+}
+
+export interface MovedPr {
+  prNumber: number
+  url: string
+  /** Epoch seconds the review moved off it. */
+  at: number
+}
+
+/** The PR a GitHub comment / review link sits on, from its URL. */
+export function ghPrNumber(url: string): number | null {
+  const m = /\/pull\/(\d+)/.exec(url)
+  return m ? Number(m[1]) : null
+}
+
+/**
+ * Whether a finding is on the PR the review follows now. One posted on a PR
+ * the review moved off still shows its old link, but counts as not posted:
+ * its thread cannot be replied to from here and it can go to the new PR.
+ */
+export function postedHere(f: Pick<FindingView, 'ghUrl'>, prNumber: number | null): boolean {
+  if (!f.ghUrl) return false
+  const on = ghPrNumber(f.ghUrl)
+  return on === null || prNumber === null || on === prNumber
 }
 
 /** A row on the dashboard: the item plus where its latest round stands. */

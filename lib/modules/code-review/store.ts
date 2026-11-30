@@ -16,6 +16,8 @@ import {
   type Addressee,
   type ConfluenceRef,
   type JiraContext,
+  type MovedPr,
+  type RaisedBy,
   NO_JIRA,
   type PrLink,
   type RoundLink,
@@ -94,6 +96,8 @@ const toItem = (r: typeof reviewItems.$inferSelect): ItemView => ({
   templateId: r.templateId,
   sources: parseJsonArray<ConfluenceRef>(r.sources),
   jira: parseJira(r.jira),
+  movedFrom: parseJsonArray<MovedPr>(r.movedFrom),
+  selfReview: r.selfReview,
   updatedAt: r.updatedAt,
 })
 
@@ -143,7 +147,18 @@ const toFinding = (r: typeof reviewFindings.$inferSelect): FindingView => ({
   docRef: r.docRef,
   quote: r.quote,
   commentKind: r.commentKind === 'inline' || r.commentKind === 'footer' ? r.commentKind : '',
+  raisedBy: parseRaisedBy(r.raisedBy),
 })
+
+function parseRaisedBy(raw: string): RaisedBy | null {
+  if (!raw) return null
+  try {
+    const v = JSON.parse(raw) as RaisedBy
+    return v && typeof v.url === 'string' && v.url ? v : null
+  } catch {
+    return null
+  }
+}
 
 /* ── items ──────────────────────────────────────────────────────────────── */
 
@@ -168,11 +183,35 @@ export function findPrItem(repoId: string, prNumber: number): ItemView | null {
   return r ? toItem(r) : null
 }
 
+/** An open item reviewing this branch pair by hand (no PR number). */
+export function findBranchItem(repoId: string, headRef: string): ItemView | null {
+  const r = db
+    .select()
+    .from(reviewItems)
+    .where(
+      and(
+        eq(reviewItems.kind, 'pr'),
+        eq(reviewItems.repoId, repoId),
+        sql`${reviewItems.prNumber} IS NULL`,
+        eq(reviewItems.headRef, headRef),
+        eq(reviewItems.status, 'open'),
+      ),
+    )
+    .get()
+  return r ? toItem(r) : null
+}
+
+/** The open item tracking what a link points at, if any. */
+export function findLinkedItem(l: Pick<PrLink, 'repoId' | 'prNumber' | 'headRef'>): ItemView | null {
+  return l.prNumber ? findPrItem(l.repoId, l.prNumber) : findBranchItem(l.repoId, l.headRef)
+}
+
 export function createItem(
   input: Omit<
     ItemView,
-    'id' | 'status' | 'updatedAt' | 'seenAt' | 'links' | 'addressee' | 'templateId' | 'workPath' | 'headBranch' | 'sources' | 'jira'
+    'id' | 'status' | 'updatedAt' | 'seenAt' | 'links' | 'addressee' | 'templateId' | 'workPath' | 'headBranch' | 'sources' | 'jira' | 'movedFrom' | 'selfReview'
   > & {
+    selfReview?: boolean
     links?: PrLink[]
     templateId?: string
     /** Chỉ hồ sơ tự review điền — xem {@link ItemView.workPath}. */
@@ -203,8 +242,26 @@ export function setItemJira(id: number, jira: JiraContext) {
   db.update(reviewItems).set({ jira: JSON.stringify(jira) }).where(eq(reviewItems.id, id)).run()
 }
 
-export function patchItem(id: number, patch: Partial<Omit<ItemView, 'id' | 'links' | 'addressee' | 'templateId' | 'sources' | 'jira'>>) {
+export function patchItem(id: number, patch: Partial<Omit<ItemView, 'id' | 'links' | 'addressee' | 'templateId' | 'sources' | 'jira' | 'movedFrom'>>) {
   db.update(reviewItems).set({ ...patch, updatedAt: nowSql }).where(eq(reviewItems.id, id)).run()
+}
+
+/**
+ * Points the review at another PR of the same repo — the member closed the
+ * old one (conflict, wrong base…) and reopened the work as a new PR. Rounds
+ * and findings stay; the old PR is remembered in `movedFrom`.
+ */
+export function moveItemToPr(
+  id: number,
+  from: MovedPr,
+  to: { prNumber: number; title: string; baseRef: string; headRef: string; author: string; url: string },
+) {
+  const item = getItem(id)
+  if (!item) return
+  db.update(reviewItems)
+    .set({ ...to, movedFrom: JSON.stringify([...item.movedFrom, from]), seenAt: null, updatedAt: nowSql })
+    .where(eq(reviewItems.id, id))
+    .run()
 }
 
 /** Marks the discussion read without bumping the item up the dashboard. */

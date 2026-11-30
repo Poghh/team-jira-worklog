@@ -1,9 +1,9 @@
 'use client'
 
-import { createContext, useCallback, useContext, useEffect, useState, useTransition } from 'react'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { Discussion, GhComment, GhThread, GithubAccess } from '@/lib/modules/code-review/github'
-import { type FindingView, type RoundView, where } from '@/lib/modules/code-review/model'
+import { type FindingView, type RoundView, ghPrNumber, postedHere, where } from '@/lib/modules/code-review/model'
 
 import {
   commentAction,
@@ -16,6 +16,7 @@ import {
   submitReviewAction,
 } from '../actions'
 import { BTN, BTN_PRI, CARD, CTITLE, INPUT, SeverityPill, Ago } from '../ui'
+import { AskClaude } from './chat'
 
 /**
  * Talking to the PR from inside the module: post findings, submit a review,
@@ -32,9 +33,15 @@ interface GhState {
   enabled: boolean
   /** The token can comment: send / reply / resolve are shown. Otherwise Copy only. */
   canWrite: boolean
+  /** The reviewer's own PR: findings are fix-it notes, nothing is offered for posting. */
+  self: boolean
+  /** Findings may be sent to the PR: can comment, and it is not a self-review. */
+  canPost: boolean
   access: GithubAccess
   recheck: () => Promise<void>
   itemId: number
+  /** The PR the review follows now — a comment on an earlier PR is not "sent" here. */
+  prNumber: number | null
   discussion: Discussion | null
   error: string
   loading: boolean
@@ -46,9 +53,12 @@ const NO_ACCESS: GithubAccess = { read: false, write: false, reason: '' }
 const GhContext = createContext<GhState>({
   enabled: false,
   canWrite: false,
+  self: false,
+  canPost: false,
   access: NO_ACCESS,
   recheck: async () => {},
   itemId: 0,
+  prNumber: null,
   discussion: null,
   error: '',
   loading: false,
@@ -57,13 +67,20 @@ const GhContext = createContext<GhState>({
 
 export const useGh = () => useContext(GhContext)
 
+/** Sent to the PR the review follows now (not just to one it moved off). */
+export const usePostedHere = (f: Pick<FindingView, 'ghUrl'>) => postedHere(f, useGh().prNumber)
+
 export function GhProvider({
   itemId,
+  prNumber,
+  self = false,
   onGithub,
   initialAccess,
   children,
 }: {
   itemId: number
+  prNumber: number | null
+  self?: boolean
   /** The item is tied to a PR on github.com at all. */
   onGithub: boolean
   initialAccess: GithubAccess
@@ -84,7 +101,8 @@ export function GhProvider({
       setDiscussion(r.discussion)
       setError('')
     } else setError(r.message)
-  }, [enabled, itemId])
+    // prNumber: the review moved to another PR — its discussion is the one to show.
+  }, [enabled, itemId, prNumber])
 
   useEffect(() => {
     void reload()
@@ -95,7 +113,7 @@ export function GhProvider({
   }, [itemId, onGithub])
 
   return (
-    <GhContext.Provider value={{ enabled, canWrite: enabled && access.write, access, recheck, itemId, discussion, error, loading, reload }}>
+    <GhContext.Provider value={{ enabled, canWrite: enabled && access.write, self, canPost: enabled && access.write && !self, access, recheck, itemId, prNumber, discussion, error, loading, reload }}>
       {children}
     </GhContext.Provider>
   )
@@ -109,7 +127,7 @@ export function GhProvider({
 export function AccessNote({ onGithub }: { onGithub: boolean }) {
   const gh = useGh()
   const [busy, start] = useTransition()
-  if (!onGithub || gh.canWrite) return null
+  if (!onGithub || gh.canWrite || gh.self) return null
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong bg-surface px-3 py-2 text-[12px] text-ink-2">
       <span>🔒 {gh.access.reason || 'Token GitHub chưa có quyền ghi.'} Dùng nút Copy rồi tự dán comment trên GitHub.</span>
@@ -168,12 +186,19 @@ export function FindingGithub({ f, onPosted }: { f: FindingView; onPosted: () =>
   const [msg, setMsg] = useState('')
   if (!gh.enabled) return null
 
-  if (!f.ghUrl) {
-    if (!gh.canWrite) return null
+  if (!postedHere(f, gh.prNumber)) {
+    // Sent to a PR the review has since moved off: keep the link, offer this PR.
+    const old = f.ghUrl ? (
+      <a href={f.ghUrl} target="_blank" rel="noreferrer" className="text-[12px] text-ink-3 hover:underline" title="PR cũ đã bỏ — comment ở đó không theo sang PR mới">
+        đã gửi ở PR cũ #{ghPrNumber(f.ghUrl)} ↗
+      </a>
+    ) : null
+    if (!gh.canPost) return old
     return (
       <span className="inline-flex items-center gap-2">
+        {old}
         <ConfirmButton
-          label="Gửi lên PR"
+          label={f.ghUrl ? `Gửi lại lên PR #${gh.prNumber}` : 'Gửi lên PR'}
           confirm={f.inDiff ? `Gửi comment vào ${where(f)}?` : 'Gửi thành comment chung?'}
           disabled={busy}
           onConfirm={() =>
@@ -201,10 +226,96 @@ export function FindingGithub({ f, onPosted }: { f: FindingView; onPosted: () =>
       <a href={f.ghUrl} target="_blank" rel="noreferrer" className="text-[12px] font-medium text-good hover:underline">
         ✓ Đã gửi lên PR{f.ghCommentId ? '' : ' (comment chung)'} ↗
       </a>
-      {thread && <ThreadView thread={thread} skipFirst compact hideReply />}
+      {thread ? <ThreadView thread={thread} skipFirst compact hideReply /> : !f.ghCommentId && <ConversationReplies f={f} />}
       {gh.canWrite && <FollowUp f={f} onSent={onPosted} />}
     </div>
   )
+}
+
+const quote = (author: string, body: string, viewer: string) =>
+  `> **${author}${author === viewer ? ' (tôi)' : ''}:** ${(body.length > 1500 ? `${body.slice(0, 1500)}…` : body).replace(/\n/g, '\n> ')}`
+
+/**
+ * A finding already on the PR as a question for Claude: what was said after
+ * it (its thread, or for a conversation comment, the PR comments since) and
+ * the reply being drafted — is it right, and how should it read.
+ */
+/** CI bots post status reports, not answers. */
+const isBot = (c: GhComment) => /\[bot\]$|^github-actions$/i.test(c.author)
+
+/**
+ * What was said after a finding went up: its thread for an inline comment;
+ * for a conversation comment, GitHub has no thread, so the comments posted
+ * after it — minus bots, the reviewer's other findings and follow-ups, and
+ * anything quoting a different comment.
+ */
+function repliesAfter(f: FindingView, d: Discussion | null): GhComment[] {
+  if (!d) return []
+  if (f.ghCommentId) return d.threads.find((t) => t.comments.some((c) => c.id === f.ghCommentId))?.comments.filter((c) => c.id !== f.ghCommentId) ?? []
+  const mine = d.comments.find((c) => c.url === f.ghUrl)
+  if (!mine) return []
+  const links = (c: GhComment) => [...c.body.matchAll(/#issuecomment-(\d+)/g)].map((m) => Number(m[1]))
+  return d.comments.filter((c) => {
+    if (c.createdAt <= mine.createdAt || isBot(c)) return false
+    const linked = links(c)
+    // Quoting another comment ("[comment trước](…)") = talking about something else.
+    if (linked.length && !linked.includes(mine.id)) return false
+    // The reviewer's own comments here are other findings or follow-ups; only this finding's follow-ups belong.
+    if (c.author === d.viewer) return linked.includes(mine.id)
+    return true
+  })
+}
+
+/**
+ * The talk after a conversation comment, under the finding — collapsible,
+ * open while the last word is someone else's (it is waiting on the reviewer).
+ */
+function ConversationReplies({ f }: { f: FindingView }) {
+  const gh = useGh()
+  const ask = useContext(AskClaude)
+  const viewer = gh.discussion?.viewer ?? ''
+  const after = repliesAfter(f, gh.discussion)
+  const pending = after.length > 0 && after.at(-1)!.author !== viewer
+  const [open, setOpen] = useState<boolean | null>(null)
+  const shown = open ?? pending
+  if (!gh.discussion) return null
+  return (
+    <div className="mt-2 border-l-2 border-line pl-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
+        <span className="text-ink-3" title="Comment chung không có thread trên GitHub — đây là các comment trên PR sau comment này">
+          {after.length ? `${after.length} comment trên PR sau comment này` : 'Chưa có ai trả lời'}
+        </span>
+        {pending && <span className="rounded bg-blue-soft px-1.5 text-blue-ink">Chờ bạn trả lời</span>}
+        {after.length > 0 && ask && (
+          <button type="button" className="ml-auto text-accent-ink hover:underline" onClick={() => ask(followUpQuestion(f, '', gh.discussion))}>
+            🤖 Hỏi Claude
+          </button>
+        )}
+        {after.length > 0 && (
+          <button type="button" className={(ask ? '' : 'ml-auto ') + 'text-ink-3 hover:text-ink'} onClick={() => setOpen(!shown)}>
+            {shown ? 'Thu gọn' : 'Mở'}
+          </button>
+        )}
+      </div>
+      {shown && after.length > 0 && (
+        <div className="mt-1.5 flex flex-col gap-1.5">
+          {after.map((c) => (
+            <CommentView key={c.id} c={c} viewer={viewer} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function followUpQuestion(f: FindingView, draft: string, d: Discussion | null): string {
+  const viewer = d?.viewer ?? ''
+  const after = repliesAfter(f, d)
+  const talk = after.length ? `\nTrao đổi sau comment đó:\n${after.map((c) => quote(c.author, c.body, viewer)).join('\n>\n')}\n` : '\nChưa có ai trả lời comment đó.\n'
+  const reply = draft.trim() ? `\nCâu trả lời tiếp tôi đang định gửi:\n${quote(viewer || 'tôi', draft.trim(), viewer)}\n` : ''
+  return `Về finding #${f.id} "${f.title}" (${where(f) || 'comment chung'}) đã gửi lên PR.${talk}${reply}\n${
+    reply ? 'Câu trả lời này đã đúng và đủ chưa, so với code hiện tại và những gì member đã nói? Sửa giúp nếu cần.' : 'Nên trả lời tiếp thế nào? Soạn giúp câu trả lời.'
+  }`
 }
 
 /**
@@ -214,6 +325,7 @@ export function FindingGithub({ f, onPosted }: { f: FindingView; onPosted: () =>
  */
 function FollowUp({ f, onSent }: { f: FindingView; onSent: () => void }) {
   const gh = useGh()
+  const ask = useContext(AskClaude)
   // Where the reply text can come from: what Claude drafted for the thread in
   // this round, the comment as it reads now (edited or not), or this round's note.
   const sources = [
@@ -231,6 +343,11 @@ function FollowUp({ f, onSent }: { f: FindingView; onSent: () => void }) {
     setText(sources[0].text)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [f.followReply, f.body])
+  // A draft applied from the chat: show it, even if a follow-up was sent before.
+  const firstDraft = useRef(f.followReply)
+  useEffect(() => {
+    if (f.followReply && f.followReply !== firstDraft.current) setOpen(true)
+  }, [f.followReply])
 
   return (
     <div className="mt-2">
@@ -289,6 +406,16 @@ function FollowUp({ f, onSent }: { f: FindingView; onSent: () => void }) {
                 })
               }
             />
+            {ask && (
+              <button
+                type="button"
+                className={BTN}
+                title="Đưa finding, các trả lời của member và câu trả lời đang soạn vào khung chat với Claude"
+                onClick={() => ask(followUpQuestion(f, text, gh.discussion))}
+              >
+                🤖 Hỏi Claude
+              </button>
+            )}
             <button type="button" className={BTN} onClick={() => setOpen(false)}>
               Đóng
             </button>
@@ -348,6 +475,22 @@ function ReplyBox({ onSend, placeholder }: { onSend: (body: string) => Promise<{
   )
 }
 
+/**
+ * A thread as a question for Claude: where it is, everything said in it, and
+ * what to do — judge the last reply against the code, draft the next one.
+ * Prefilled, not sent: the reviewer adds what they actually want to know.
+ */
+function threadQuestion(t: GhThread, viewer: string): string {
+  const where = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'PR'
+  const said = t.comments.map((c) => quote(c.author, c.body, viewer)).join('\n>\n')
+  const last = t.comments.at(-1)
+  const ask =
+    last && last.author !== viewer
+      ? `${last.author} trả lời như trên có đúng không? Đối chiếu với code hiện tại của PR, rồi soạn giúp câu trả lời tiếp trong thread này (nếu cần).`
+      : 'Đánh giá giúp trao đổi này dựa trên code hiện tại của PR.'
+  return `Về thread trên PR ở ${where}${t.isOutdated ? ' (code đã đổi sau comment)' : ''}${t.isResolved ? ' (đã đánh dấu xong)' : ''}:\n${said}\n\n${ask}`
+}
+
 export function ThreadView({
   thread,
   skipFirst,
@@ -361,6 +504,7 @@ export function ThreadView({
   hideReply?: boolean
 }) {
   const gh = useGh()
+  const ask = useContext(AskClaude)
   const [busy, start] = useTransition()
   const [open, setOpen] = useState(!thread.isResolved)
   const viewer = gh.discussion?.viewer ?? ''
@@ -388,7 +532,17 @@ export function ThreadView({
         {thread.isResolved && <span className="rounded bg-good-soft px-1.5 text-good">Đã xong</span>}
         {thread.isOutdated && <span className="rounded bg-surface-2 px-1.5 text-ink-3">Code đã đổi</span>}
         {pending && !thread.isResolved && <span className="rounded bg-blue-soft px-1.5 text-blue-ink">Chờ bạn trả lời</span>}
-        <button type="button" className="ml-auto text-ink-3 hover:text-ink" onClick={() => setOpen((v) => !v)}>
+        {ask && (!compact || shown.length > 0) && (
+          <button
+            type="button"
+            className="ml-auto text-accent-ink hover:underline"
+            title="Đưa cả trao đổi trong thread này vào khung chat với Claude — sửa câu hỏi rồi gửi"
+            onClick={() => ask(threadQuestion(thread, viewer))}
+          >
+            🤖 Hỏi Claude
+          </button>
+        )}
+        <button type="button" className={(ask && (!compact || shown.length > 0) ? '' : 'ml-auto ') + 'text-ink-3 hover:text-ink'} onClick={() => setOpen((v) => !v)}>
           {open ? 'Thu gọn' : 'Mở'}
         </button>
         {gh.canWrite && (
@@ -523,8 +677,9 @@ export function SubmitReview({
   onDone: () => void
 }) {
   const gh = useGh()
-  const candidates = findings.filter((f) => !f.ghUrl && f.status !== 'fixed' && f.status !== 'dismissed')
-  const [picked, setPicked] = useState<Set<number>>(() => new Set(candidates.map((f) => f.id)))
+  const candidates = findings.filter((f) => !postedHere(f, gh.prNumber) && f.status !== 'fixed' && f.status !== 'dismissed')
+  // Someone else already said it: there to pick, not picked.
+  const [picked, setPicked] = useState<Set<number>>(() => new Set(candidates.filter((f) => !f.raisedBy).map((f) => f.id)))
   const [event, setEvent] = useState<'COMMENT' | 'REQUEST_CHANGES'>(round.verdict === 'request_changes' ? 'REQUEST_CHANGES' : 'COMMENT')
   const [open, setOpen] = useState(false)
   // Empty by default: the reviewer rarely writes a summary. Loose comments
@@ -532,7 +687,7 @@ export function SubmitReview({
   const [body, setBody] = useState('')
   const [msg, setMsg] = useState<{ ok: boolean; text: string; url?: string } | null>(null)
   const [busy, start] = useTransition()
-  if (!gh.canWrite) return null
+  if (!gh.canPost) return null
 
   const chosen = candidates.filter((f) => picked.has(f.id))
   const inline = chosen.filter((f) => f.inDiff && f.line).length
@@ -581,6 +736,11 @@ export function SubmitReview({
                   />
                   <SeverityPill s={f.severity} />
                   <span className="truncate">{f.title}</span>
+                  {f.raisedBy && (
+                    <span className="shrink-0 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3" title={f.raisedBy.note || 'Người khác đã nêu trên PR'}>
+                      👥 @{f.raisedBy.author} đã nêu
+                    </span>
+                  )}
                   <span className="ml-auto shrink-0 font-mono text-[11px] text-ink-3">
                     {where(f) || 'comment rời'} {f.inDiff ? '· trên dòng code' : '· trong nội dung'}
                   </span>
@@ -637,7 +797,7 @@ export function ReplyWithBody({ f, body, onSent }: { f: FindingView; body: strin
   const gh = useGh()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
-  if (!gh.canWrite || !f.ghUrl) return null
+  if (!gh.canPost || !postedHere(f, gh.prNumber)) return null
   return (
     <span className="inline-flex items-center gap-1.5">
       <ConfirmButton

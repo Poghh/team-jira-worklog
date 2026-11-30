@@ -59,7 +59,15 @@ export function resolveClaudeBin(configured: string): string {
   return candidates.find(executable) ?? ''
 }
 
-export async function probeClaude(configured: string): Promise<ClaudeCheck> {
+export interface ProbeOptions {
+  /** Environment to run the CLI in, e.g. one pointed at a `cca` account. */
+  env?: NodeJS.ProcessEnv
+  /** What to tell the user to run when the CLI is signed out. */
+  signIn?: string
+}
+
+export async function probeClaude(configured: string, opts: ProbeOptions = {}): Promise<ClaudeCheck> {
+  const signIn = opts.signIn ?? '`claude auth login`'
   const base: ClaudeCheck = {
     ok: false,
     bin: '',
@@ -92,7 +100,7 @@ export async function probeClaude(configured: string): Promise<ClaudeCheck> {
   }
 
   try {
-    const { stdout } = await run(bin, ['auth', 'status'], { timeout: 20_000 })
+    const { stdout } = await run(bin, ['auth', 'status'], { timeout: 20_000, env: opts.env })
     const status = JSON.parse(stdout) as {
       loggedIn?: boolean
       email?: string
@@ -104,7 +112,7 @@ export async function probeClaude(configured: string): Promise<ClaudeCheck> {
         ...base,
         bin,
         version,
-        problem: 'Claude Code CLI chưa đăng nhập. Chạy `claude auth login` trong Terminal rồi kiểm tra lại.',
+        problem: `Claude Code CLI chưa đăng nhập. Chạy ${signIn} trong Terminal rồi kiểm tra lại.`,
       }
     }
     return {
@@ -124,7 +132,7 @@ export async function probeClaude(configured: string): Promise<ClaudeCheck> {
         ...base,
         bin,
         version,
-        problem: 'Claude Code CLI chưa đăng nhập. Chạy `claude auth login` trong Terminal rồi kiểm tra lại.',
+        problem: `Claude Code CLI chưa đăng nhập. Chạy ${signIn} trong Terminal rồi kiểm tra lại.`,
       }
     }
     return {

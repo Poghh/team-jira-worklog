@@ -6,12 +6,14 @@ import { listIosLog } from '@/lib/modules/ios-publish/store'
 import { getReleasesConfig } from '@/lib/modules/releases/config'
 import {
   REPORTED_STATUS,
+  linkedFixes,
   linkedTasks,
   publishCandidates,
   publishedCodes,
   renderBuiltForApp,
   renderBuiltTasksByTeam,
   renderWhatToTest,
+  sameCode,
 } from '@/lib/modules/releases/model'
 import { listReleaseTasks } from '@/lib/modules/releases/store'
 
@@ -58,15 +60,25 @@ export default async function IosPublishPage() {
       : publishCandidates(tasks, '', '', [])
     candidates[app.id] = list.map((c) => {
       const task = tasks.find((t) => t.id === c.taskRowId)!
-      const others = linkedTasks(task, tasks)
+      // A fix linked to the same fix on the other product reports that fix;
+      // otherwise the code falls back to its card's linked task.
+      const fix = c.kind === 'fix' ? task.fixes.find((f) => sameCode(f.code, c.code)) : undefined
+      const fixLinks = fix ? linkedFixes(task, fix, tasks) : []
       return {
         ...c,
-        links: others.map((o) => ({
-          label: `${o.product} · ${o.taskId || o.description}`,
-          environment: o.environment,
-          status: o.buildStatus,
-          ready: o.buildStatus === REPORTED_STATUS,
-        })),
+        links: fixLinks.length
+          ? fixLinks.map((o) => ({
+              label: `${o.task.product} · ${o.fix.code}`,
+              environment: o.task.environment,
+              status: o.fix.status,
+              ready: o.fix.status === REPORTED_STATUS,
+            }))
+          : linkedTasks(task, tasks).map((o) => ({
+              label: `${o.product} · ${o.taskId || o.description}`,
+              environment: o.environment,
+              status: o.buildStatus,
+              ready: o.buildStatus === REPORTED_STATUS,
+            })),
       }
     })
     suggestions[app.id] = list.length

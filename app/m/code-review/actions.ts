@@ -5,7 +5,8 @@ import { revalidatePath } from 'next/cache'
 import { type ChatMessage, applyChanges, cancelChat, listChat, sendChat } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import type { WorkBranch } from '@/lib/modules/code-review/model'
-import { getRepo, getTemplate, pickDocRepos, rememberPerson, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
+import { findAccount } from '@/lib/modules/code-review/accounts'
+import { getRepo, getTemplate, pickDocRepos, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
 import {
   changedPaths,
   commitExists,
@@ -14,6 +15,7 @@ import {
   diffRanges,
   diffText,
   fetchAll,
+  fetchPull,
   gitSays,
   isRepo,
   listRemoteBranches,
@@ -27,6 +29,10 @@ import {
   type GithubAccess,
   GithubError,
   checkAccess,
+  type CommitRow,
+  compareCommits,
+  getPull,
+  listPullCommits,
   type PullSummary,
   type ReviewEvent,
   getDiscussion,
@@ -53,11 +59,12 @@ import { type DiffFile, parseDiff } from '@/lib/modules/code-review/diff'
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
-import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, cleanHandle, validHandle, type FindingView, type ItemSummary, type RepoPreset, type RoundView, where } from '@/lib/modules/code-review/model'
+import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where } from '@/lib/modules/code-review/model'
 import { type LogLine, cancelRound, ensureTicker, tick, updateRoundSummary, viewLog } from '@/lib/modules/code-review/runner'
 import {
   createItem,
   deleteItem,
+  findLinkedItem,
   findPrItem,
   getFinding,
   getItem,
@@ -69,6 +76,7 @@ import {
   listItems,
   listRounds,
   markSeen,
+  moveItemToPr,
   patchFinding,
   patchItem,
   queueRound,
@@ -106,6 +114,19 @@ async function ready(): Promise<Result | null> {
 
 export async function claudeStatusAction(force = false): Promise<ClaudeCheck> {
   return checkClaude(force)
+}
+
+/**
+ * Which `cca` account new reviews and chats run as. A round already running
+ * keeps its account; a round's chat keeps resuming in the account it ran as.
+ */
+export async function setClaudeAccountAction(name: string): Promise<Result & { claude?: ClaudeCheck }> {
+  if (!enabled()) return OFF
+  if (!findAccount(name)) return { ok: false, message: `Không thấy tài khoản "${name}" trong cca.` }
+  setClaudeAccount(name)
+  const claude = await checkClaude(true)
+  revalidatePath('/m/code-review')
+  return { ok: true, message: claude.ok ? `Review bằng tài khoản ${name}.` : claude.problem, claude }
 }
 
 /* ── starting reviews ───────────────────────────────────────────────────── */
@@ -150,7 +171,8 @@ export async function listPullsAction(
 
 export async function queuePullsAction(input: {
   repoId: string
-  pulls: Array<Pick<PullSummary, 'number' | 'title' | 'author' | 'headRef' | 'baseRef' | 'url'>>
+  /** Each PR may carry its own pair (the SDK PR for this iOS PR…), on top of `links`. */
+  pulls: Array<Pick<PullSummary, 'number' | 'title' | 'author' | 'headRef' | 'baseRef' | 'url'> & { links?: PrLink[] }>
   note: string
   /** Spec / TDD PDFs to compare the implementation against, applied to every PR picked. */
   docs?: DocFile[]
@@ -160,6 +182,8 @@ export async function queuePullsAction(input: {
   sources?: unknown
   /** Jira tickets the PRs implement. */
   jira?: JiraContext
+  /** Also review the linked PRs, now, each with the others as context. */
+  together?: boolean
 }): Promise<Result> {
   const blocked = await ready()
   if (blocked) return blocked
@@ -171,6 +195,7 @@ export async function queuePullsAction(input: {
   const jira = cleanJira(input.jira)
   let queued = 0
   let skipped = 0
+  const pair = pairTally()
   for (const p of input.pulls) {
     const existing = findPrItem(input.repoId, p.number)
     const itemId =
@@ -185,29 +210,28 @@ export async function queuePullsAction(input: {
         author: p.author,
         url: p.url,
         note: input.note.trim(),
+        selfReview: await isMine(p.author),
         sources,
         jira,
       })
     if (existing && input.note.trim()) patchItem(itemId, { note: input.note.trim() })
     if (existing && sources.length) setItemSources(itemId, mergeSources(existing.sources, sources))
     if (existing) setItemJira(itemId, { keys: [...new Set([...existing.jira.keys, ...jira.keys])], auto: jira.auto })
-    if (input.links?.length) {
-      const merged = [...(existing?.links ?? []), ...input.links]
-      await setLinksAction(itemId, merged)
+    const added = [...(p.links ?? []), ...(input.links ?? [])]
+    if (added.length) await setLinksAction(itemId, [...(existing?.links ?? []), ...added])
+    if (hasLiveRound(itemId)) skipped++
+    else {
+      queueRound(itemId, docs.length ? docs : carriedDocs(itemId))
+      queued++
     }
-    if (hasLiveRound(itemId)) {
-      skipped++
-      continue
-    }
-    queueRound(itemId, docs.length ? docs : carriedDocs(itemId))
-    queued++
+    if (input.together) pair.add(await queueLinked(getItem(itemId)!, { docs, sources, jira, note: input.note }))
   }
   ensureTicker()
   void tick()
   revalidatePath('/m/code-review')
   return {
     ok: true,
-    message: `Đã xếp hàng ${queued} PR${skipped ? ` · ${skipped} PR đang review dở nên bỏ qua` : ''}.`,
+    message: `Đã xếp hàng ${queued} PR${pair.text()}${skipped ? ` · ${skipped} PR đang review dở nên bỏ qua` : ''}.`,
   }
 }
 
@@ -260,6 +284,8 @@ export async function queueBranchesAction(input: {
   links?: PrLink[]
   sources?: unknown
   jira?: JiraContext
+  /** Also review the linked PRs, now, each with the others as context. */
+  together?: boolean
 }): Promise<Result & { itemId?: number }> {
   const blocked = await ready()
   if (blocked) return blocked
@@ -284,10 +310,212 @@ export async function queueBranchesAction(input: {
   })
   if (input.links?.length) await setLinksAction(itemId, input.links)
   queueRound(itemId, docs)
+  const pair = pairTally()
+  if (input.together) pair.add(await queueLinked(getItem(itemId)!, { docs, sources, jira: cleanJira(input.jira), note: input.note }))
   ensureTicker()
   void tick()
   revalidatePath('/m/code-review')
-  return { ok: true, message: 'Đã xếp hàng.', itemId }
+  return { ok: true, message: `Đã xếp hàng${pair.text()}.`, itemId }
+}
+
+/* ── reviewing linked PRs as a pair ────────────────────────────────────── */
+
+interface PairResult {
+  queued: number
+  busy: number
+  failed: string[]
+}
+
+function pairTally() {
+  const t: PairResult = { queued: 0, busy: 0, failed: [] }
+  return {
+    add(r: PairResult) {
+      t.queued += r.queued
+      t.busy += r.busy
+      t.failed.push(...r.failed)
+    },
+    text() {
+      const parts = [
+        t.queued ? ` + ${t.queued} PR liên kết` : '',
+        t.busy ? ` · ${t.busy} PR liên kết đang review dở` : '',
+        t.failed.length ? ` · không xếp được: ${t.failed.join('; ')}` : '',
+      ]
+      return parts.join('')
+    },
+  }
+}
+
+/**
+ * Puts every PR `item` is linked to in the queue as well — SDK and iOS
+ * reviewed in one go. Each side gets its own round (findings stay anchored to
+ * the PR they belong to, so posting works as usual) and reads the others'
+ * diff and code. Linked PRs not tracked yet get an item here; every member
+ * ends up linked to the whole group. Context given with the click (tickets,
+ * pages, PDFs) applies to the new rounds too.
+ */
+async function queueLinked(
+  item: ItemView,
+  ctx: { docs: DocFile[]; sources: ConfluenceRef[]; jira: JiraContext; note: string },
+): Promise<PairResult> {
+  const out: PairResult = { queued: 0, busy: 0, failed: [] }
+  const self: PrLink = { repoId: item.repoId, prNumber: item.prNumber, headRef: item.headRef, baseRef: item.baseRef, title: item.title, url: item.url }
+  for (const l of item.links) {
+    const repo = getRepo(l.repoId)
+    if (!repo) {
+      out.failed.push(`${l.headRef} — repo không còn trong Cấu hình`)
+      continue
+    }
+    let other = findLinkedItem(l)
+    if (!other) {
+      let meta = { title: l.title, author: '', url: l.url, headRef: l.headRef, baseRef: l.baseRef }
+      if (l.prNumber && repo.githubRepo) {
+        try {
+          const p = await getPull(repo.githubRepo, l.prNumber)
+          meta = { title: p.title, author: p.author, url: p.url, headRef: p.headRef, baseRef: p.baseRef }
+        } catch (err) {
+          out.failed.push(`${linkLabel(l, repo.name)} — ${(err as Error).message}`)
+          continue
+        }
+      }
+      const id = createItem({
+        kind: 'pr',
+        repoId: l.repoId,
+        prNumber: l.prNumber,
+        ...meta,
+        title: meta.title || `${meta.headRef} → ${meta.baseRef}`,
+        note: ctx.note.trim(),
+        sources: ctx.sources,
+        jira: ctx.jira,
+        selfReview: await isMine(meta.author),
+      })
+      other = getItem(id)!
+    } else {
+      if (ctx.sources.length) setItemSources(other.id, mergeSources(other.sources, ctx.sources))
+      if (ctx.jira.keys.length) setItemJira(other.id, { keys: [...new Set([...other.jira.keys, ...ctx.jira.keys])], auto: other.jira.auto })
+    }
+    // The rest of the group, minus itself; links it already had stay.
+    const group = [self, ...item.links.filter((x) => x !== l)]
+    const merged = cleanLinks([...other.links, ...group], other)
+    if (typeof merged !== 'string') setItemLinks(other.id, merged)
+    if (hasLiveRound(other.id)) {
+      out.busy++
+      continue
+    }
+    queueRound(other.id, ctx.docs.length ? ctx.docs : carriedDocs(other.id))
+    out.queued++
+  }
+  return out
+}
+
+/**
+ * "Review cả cặp" on an item's page: a new round for it and for every PR it
+ * is linked to, all at once.
+ */
+export async function reviewTogetherAction(itemId: number): Promise<Result> {
+  const blocked = await ready()
+  if (blocked) return blocked
+  const item = getItem(itemId)
+  if (!item || item.kind !== 'pr') return { ok: false, message: 'Không thấy hồ sơ PR.' }
+  if (!item.links.length) return { ok: false, message: 'PR này chưa liên kết PR nào.' }
+  const selfBusy = hasLiveRound(itemId)
+  if (!selfBusy) queueRound(itemId, carriedDocs(itemId))
+  const pair = pairTally()
+  pair.add(await queueLinked(item, { docs: [], sources: [], jira: { ...NO_JIRA, auto: true }, note: '' }))
+  ensureTicker()
+  void tick()
+  revalidatePath('/m/code-review')
+  return { ok: true, message: `${selfBusy ? 'PR này đang review dở' : 'Đã xếp hàng PR này'}${pair.text()}.` }
+}
+
+/**
+ * The member closed the PR under review (conflict, wrong base…) and reopened
+ * the work as another PR of the same repo: the review follows the new one.
+ * Rounds, findings and the chat stay; the next round reads the new PR and
+ * re-checks every open finding against it. Comments already on the old PR
+ * keep their link, and can be sent again to the new PR. Nothing is posted.
+ */
+export async function movePrAction(itemId: number, prNumber: number, review: boolean): Promise<Result> {
+  if (!enabled()) return OFF
+  const item = getItem(itemId)
+  if (!item || item.kind !== 'pr' || !item.prNumber) return { ok: false, message: 'Chỉ chuyển được hồ sơ đang theo một PR trên GitHub.' }
+  if (!Number.isInteger(prNumber) || prNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
+  if (prNumber === item.prNumber) return { ok: false, message: 'Hồ sơ đang theo đúng PR này rồi.' }
+  const repo = getRepo(item.repoId)
+  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  if (hasLiveRound(itemId)) return { ok: false, message: 'Đang có vòng review chạy — đợi xong hoặc huỷ rồi chuyển.' }
+  const taken = findPrItem(item.repoId, prNumber)
+  if (taken) return { ok: false, message: `PR #${prNumber} đã có hồ sơ review riêng (mở ở /m/code-review/${taken.id}) — lưu trữ hoặc xoá hồ sơ đó trước rồi chuyển.` }
+  if (review) {
+    const blocked = await ready()
+    if (blocked) return blocked
+  }
+  let pull: Awaited<ReturnType<typeof getPull>>
+  try {
+    pull = await getPull(repo.githubRepo, prNumber)
+  } catch (err) {
+    return failure(err)
+  }
+  const old = { repoId: item.repoId, prNumber: item.prNumber }
+  moveItemToPr(
+    itemId,
+    { prNumber: item.prNumber, url: item.url, at: Math.floor(Date.now() / 1000) },
+    { prNumber, title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author, url: pull.url },
+  )
+  // A pair stays a pair: the other side's link follows the move.
+  let relinked = 0
+  for (const other of listItems('open')) {
+    if (!other.links.some((l) => l.repoId === old.repoId && l.prNumber === old.prNumber)) continue
+    setItemLinks(
+      other.id,
+      other.links.map((l) =>
+        l.repoId === old.repoId && l.prNumber === old.prNumber
+          ? { ...l, prNumber, headRef: pull.headRef, baseRef: pull.baseRef, title: pull.title, url: pull.url }
+          : l,
+      ),
+    )
+    relinked++
+  }
+  if (review) {
+    queueRound(itemId, carriedDocs(itemId))
+    ensureTicker()
+    void tick()
+  }
+  revalidatePath('/m/code-review')
+  revalidatePath(`/m/code-review/${itemId}`)
+  return {
+    ok: true,
+    message: `Đã chuyển sang PR #${prNumber}${relinked ? ` (cập nhật liên kết ở ${relinked} hồ sơ)` : ''}${review ? ' · đã xếp hàng vòng review mới' : ' — bấm "Review tiếp" khi sẵn sàng'}.`,
+  }
+}
+
+/**
+ * A PR opened by the GitHub account the module reads with — the reviewer's
+ * own work. Best-effort: no token, or GitHub down, reads as "not mine".
+ */
+async function isMine(author: string): Promise<boolean> {
+  if (!author) return false
+  try {
+    return (await viewerLogin()).toLowerCase() === author.toLowerCase()
+  } catch {
+    return false
+  }
+}
+
+/**
+ * "PR của tôi — tự review": findings become fix-it notes for the reviewer,
+ * written without addressing anyone, and nothing is offered for posting.
+ * Applies from the next round (and to the chat right away).
+ */
+export async function setSelfReviewAction(itemId: number, on: boolean): Promise<Result> {
+  if (!enabled()) return OFF
+  const item = getItem(itemId)
+  if (!item || item.kind !== 'pr') return { ok: false, message: 'Không thấy hồ sơ PR.' }
+  patchItem(itemId, { selfReview: on })
+  revalidatePath(`/m/code-review/${itemId}`)
+  return {
+    ok: true,
+    message: on ? 'Đã chuyển sang tự review — vòng sau Claude viết ghi chú để bạn tự sửa, không gửi gì lên PR.' : 'Đã chuyển về review PR của member.',
+  }
 }
 
 /**
@@ -663,10 +891,11 @@ export async function postFindingAction(findingId: number): Promise<Result & { u
   if (!enabled()) return OFF
   const f = getFinding(findingId)
   if (!f) return { ok: false, message: 'Không thấy finding.' }
-  if (f.ghUrl) return { ok: false, message: 'Finding này đã được gửi.' }
   const round = getRound(f.roundId)
   const ctx = round ? prContext(round.itemId) : 'Không thấy vòng review.'
   if (typeof ctx === 'string') return { ok: false, message: ctx }
+  // Sent to a PR the review has since moved off: it may go to this one.
+  if (postedHere(f, ctx.number)) return { ok: false, message: 'Finding này đã được gửi.' }
   const denied = await denyWrite(ctx)
   if (denied) return denied
   const asConversation = () => postIssueComment(ctx.repo, ctx.number, `${f.file ? `${locationLine(f)}\n\n` : ''}${f.body}`)
@@ -724,7 +953,7 @@ export async function submitReviewAction(input: {
   if (typeof ctx === 'string') return { ok: false, message: ctx }
   const denied = await denyWrite(ctx)
   if (denied) return denied
-  const chosen = listFindings(round.id).filter((f) => input.findingIds.includes(f.id) && !f.ghUrl)
+  const chosen = listFindings(round.id).filter((f) => input.findingIds.includes(f.id) && !postedHere(f, ctx.number))
   const ranges = await roundRanges(round.itemId, round.baseSha, round.headSha)
   const anchors = new Map(chosen.map((f) => [f.id, f.file ? anchorInDiff(ranges?.get(f.file), f.line, f.endLine) : null]))
   const inline = chosen.filter((f) => anchors.get(f.id))
@@ -864,6 +1093,64 @@ export interface RoundDiff extends Result {
  * đoạn dưới không phải đổi một dòng nào. Hỏi sai câu thì tab "Thay đổi code"
  * của tự review mở ra chỉ có một dòng đỏ "Không thấy vòng review".
  */
+/** What changed in code between the last reviewed head and the PR's head now. */
+export interface CommitDrift {
+  /** Round whose head is no longer among the PR's commits. */
+  round: number
+  from: string
+  to: string
+  /** Files that differ; empty = same code (history rewritten, nothing new). */
+  files: string[]
+  /** Why it could not be compared, when it could not. */
+  error: string
+}
+
+/**
+ * The PR's commits as GitHub has them now, for the "Commit" tab — read only.
+ * Which round covered which commit is worked out on the page from the rounds'
+ * head shas, so commits pushed after the last round stand out.
+ *
+ * When the last finished round's head is gone from the list (squash /
+ * rebase / force-push), the PR head is fetched into the module's own ref and
+ * diffed against it locally, to tell "same code, new history" from real
+ * changes nobody has reviewed.
+ */
+export async function commitsAction(itemId: number): Promise<Result & { commits: CommitRow[]; drift: CommitDrift | null }> {
+  const none = (message: string) => ({ ok: false, message, commits: [], drift: null })
+  if (!enabled()) return none(OFF.message)
+  const item = getItem(itemId)
+  if (!item || item.kind !== 'pr') return none('Không thấy hồ sơ PR.')
+  const repo = getRepo(item.repoId)
+  if (!repo?.githubRepo) return none('Repo này chưa gắn GitHub nên không lấy được danh sách commit.')
+  let commits: CommitRow[]
+  try {
+    commits = item.prNumber
+      ? await listPullCommits(repo.githubRepo, item.prNumber)
+      : await compareCommits(repo.githubRepo, item.baseRef, item.headRef)
+  } catch (err) {
+    return none((err as Error).message)
+  }
+
+  let drift: CommitDrift | null = null
+  const last = listRounds(itemId).filter((r) => r.state === 'done' && r.headSha).at(-1)
+  const head = commits.at(-1)?.sha
+  if (last && head && !commits.some((c) => c.sha === last.headSha)) {
+    drift = { round: last.round, from: last.headSha, to: head, files: [], error: '' }
+    try {
+      await withRepoLock(repo.localPath, async () => {
+        if (item.prNumber) await fetchPull(repo.localPath, item.prNumber, item.baseRef)
+        else await fetchAll(repo.localPath)
+      })
+      if (!(await commitExists(repo.localPath, last.headSha))) drift.error = 'Clone không còn commit của vòng trước.'
+      else if (!(await commitExists(repo.localPath, head))) drift.error = 'Chưa lấy được head mới của PR về clone.'
+      else drift.files = await changedPaths(repo.localPath, last.headSha, head)
+    } catch (err) {
+      drift.error = gitSays(err)
+    }
+  }
+  return { ok: true, message: '', commits, drift }
+}
+
 export async function roundDiffAction(roundId: number, scope: 'all' | 'since'): Promise<RoundDiff> {
   const none = (message: string): RoundDiff => ({ ok: false, message, files: [], from: '', to: '', truncated: false, since: [] })
   if (!enabled()) return none(OFF.message)
@@ -1185,6 +1472,7 @@ export async function followUpAction(findingId: number, body: string): Promise<R
   const round = getRound(f.roundId)
   const ctx = round ? prContext(round.itemId) : 'Không thấy vòng review.'
   if (typeof ctx === 'string') return { ok: false, message: ctx }
+  if (!postedHere(f, ctx.number)) return { ok: false, message: `Comment này nằm ở PR cũ #${ghPrNumber(f.ghUrl)} — dùng "Gửi lên PR" để gửi lại lên PR #${ctx.number}.` }
   const denied = await denyWrite(ctx)
   if (denied) return denied
   try {

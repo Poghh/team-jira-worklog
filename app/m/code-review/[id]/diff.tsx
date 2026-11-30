@@ -8,7 +8,7 @@ import { type Addressee, type FindingView, type ItemView, type RoundView, SEVERI
 
 import { type RoundDiff, addOwnFindingAction, postFindingAction, roundDiffAction } from '../actions'
 import { BTN, BTN_PRI, CARD, INPUT } from '../ui'
-import { type ChatHandle, ChatPanel } from './chat'
+import { AskClaude, type ChatHandle, ChatPanel } from './chat'
 import { ConfirmButton, useGh } from './github'
 
 /**
@@ -236,6 +236,10 @@ export function CodeTab({
     setChatOpen(true)
     setTimeout(() => chat.current?.ask(f), 50)
   }, [])
+  const askText = useCallback((text: string) => {
+    setChatOpen(true)
+    setTimeout(() => chat.current?.prefill(text), 50)
+  }, [])
   const showFinding = useCallback((f: FindingView) => latest.current.renderFinding(f, () => askFinding(f)), [askFinding])
   const cancel = useCallback(() => setSel(null), [])
   const saved = useCallback((message?: string) => {
@@ -250,7 +254,7 @@ export function CodeTab({
   }, [])
 
   return (
-    <>
+    <AskClaude.Provider value={done ? askText : null}>
       {/* Lets the app's main column use the full screen width, like GitHub's diff (globals.css). */}
       <span className="wide-page" hidden />
       <div className="mb-3 flex flex-wrap items-center gap-2 text-[12.5px]">
@@ -387,7 +391,7 @@ export function CodeTab({
           💬 Chat với Claude
         </button>
       )}
-    </>
+    </AskClaude.Provider>
   )
 }
 
@@ -949,11 +953,11 @@ function Composer({
                 </option>
               ))}
             </select>
-            {gh.canWrite && (
+            {gh.canPost && (
               <ConfirmButton primary label="Gửi lên PR" confirm="Bấm lần nữa để gửi lên GitHub" disabled={busy || !canComment || !text.trim()} onConfirm={post} />
             )}
-            <button type="button" className={gh.canWrite ? BTN : BTN_PRI} disabled={busy || !canComment || !text.trim()} title="Lưu lại, chưa gửi — gửi sau bằng nút Gửi lên PR trên comment" onClick={() => save(false)}>
-              Lưu, chưa gửi
+            <button type="button" className={gh.canPost ? BTN : BTN_PRI} disabled={busy || !canComment || !text.trim()} title="Lưu lại, chưa gửi — gửi sau bằng nút Gửi lên PR trên comment" onClick={() => save(false)}>
+              {gh.self ? 'Lưu' : 'Lưu, chưa gửi'}
             </button>
             <button
               type="button"

@@ -20,6 +20,8 @@ const K = {
   repos: `${PREFIX}repos`,
   /** How many reviews may run at once. Each one is a full Claude session. */
   concurrency: `${PREFIX}concurrency`,
+  /** `cca` account to run the CLI as; empty = the server's own environment. */
+  claudeAccount: `${PREFIX}claude_account`,
   /** `--model` for the CLI; empty = whatever the CLI defaults to. */
   model: `${PREFIX}model`,
   /** Rules applied to every review, before the per-repo ones. */
@@ -49,6 +51,7 @@ export interface ReviewConfig {
   repos: RepoPreset[]
   concurrency: number
   claudeBin: string
+  claudeAccount: string
   model: string
   globalRules: string
 }
@@ -97,6 +100,7 @@ export function getReviewConfig(): ReviewConfig {
     concurrency:
       Number.isInteger(n) && n >= 1 ? Math.min(n, MAX_CONCURRENCY) : DEFAULT_CONCURRENCY,
     claudeBin: (getSetting(SETTING_KEYS.claudeBin) ?? '').trim(),
+    claudeAccount: (getRaw(K.claudeAccount) ?? '').trim(),
     model: (getRaw(K.model) ?? '').trim(),
     globalRules: getRaw(K.globalRules) ?? '',
   }
@@ -121,6 +125,10 @@ export function setRunnerConfig(input: {
   setSetting(SETTING_KEYS.claudeBin, input.claudeBin.trim())
   setRaw(K.model, input.model.trim())
   setRaw(K.globalRules, input.globalRules)
+}
+
+export function setClaudeAccount(name: string) {
+  setRaw(K.claudeAccount, name.trim())
 }
 
 /* ── how to address each author ────────────────────────────────────────── */

@@ -504,6 +504,10 @@ export const reviewItems = sqliteTable(
      * Rỗng với hồ sơ PR / tài liệu — chúng đã có `head_ref` là tên nhánh.
      */
     headBranch: text("head_branch").notNull().default(""),
+    /** JSON [{prNumber, url, at}]: PRs this review followed before (member closed one, reopened as another). */
+    movedFrom: text("moved_from").notNull().default("[]"),
+    /** The reviewer's own PR: findings are notes to fix, nothing goes to GitHub. */
+    selfReview: integer("self_review", { mode: "boolean" }).notNull().default(false),
     createdAt: integer("created_at").notNull().default(now),
     updatedAt: integer("updated_at").notNull().default(now),
   },
@@ -538,6 +542,8 @@ export const reviewRounds = sqliteTable(
     costUsd: real("cost_usd").notNull().default(0),
     /** Claude Code session id — `--resume` target for the follow-up chat. */
     sessionId: text("session_id").notNull().default(""),
+    /** `cca` account the round ran as ('' = the server's own environment) — its session lives there. */
+    claudeAccount: text("claude_account").notNull().default(""),
     /** JSON: the linked PRs as this round saw them — shas, worktree, diff file. */
     links: text("links").notNull().default("[]"),
     /** JSON TestSuggestion[]: tests for the reviewer to run by hand. The app runs nothing. */
@@ -596,6 +602,8 @@ export const reviewFindings = sqliteTable(
     quote: text("quote").notNull().default(""),
     /** Posted to Confluence as: '' | inline | footer (gh_comment_id / gh_url hold the comment). */
     commentKind: text("comment_kind").notNull().default(""),
+    /** JSON {author, url, note}: someone else already raised this on the PR; '' = no one. */
+    raisedBy: text("raised_by").notNull().default(""),
     position: integer("position").notNull().default(0),
   },
   (t) => [
