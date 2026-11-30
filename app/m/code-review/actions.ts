@@ -1036,10 +1036,10 @@ export async function chatAction(roundId: number): Promise<ChatMessage[]> {
   return listChat(roundId)
 }
 
-export async function sendChatAction(roundId: number, text: string): Promise<Result> {
+export async function sendChatAction(roundId: number, text: string, findingId = 0): Promise<Result> {
   if (!enabled()) return OFF
   ensureTicker()
-  return sendChat(roundId, text)
+  return sendChat(roundId, text, findingId)
 }
 
 export async function cancelChatAction(messageId: number): Promise<Result> {

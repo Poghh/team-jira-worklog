@@ -236,7 +236,7 @@ function previousBlock(prev: FindingView[], kind: 'code' | 'doc', talk?: ThreadT
     .join('\n')
   return `\n## Các vấn đề đã nêu ở vòng trước (còn mở)\n${list}\n${
     self
-      ? 'Người review đã tự sửa code sau vòng trước: với mỗi vấn đề, kiểm tra đã sửa đúng chưa, sửa có gây lỗi mới không. Không điền `reply`.'
+      ? 'Người review đã tự sửa code sau vòng trước: với mỗi vấn đề, kiểm tra đã sửa đúng chưa, sửa có gây lỗi mới không. Không điền `reply`. Vấn đề có "trao đổi sau đó" là phản biện giữa Claude sửa code và bạn: tôn trọng kết luận đã thống nhất (bạn đã đồng ý điểm nào thì đừng nêu lại điểm đó), còn điểm bạn giữ ý kiến thì kiểm tra Claude sửa code đã xử lý đúng như bạn yêu cầu chưa.'
       : `Với vấn đề "đã gửi lên ${target}", điền \`reply\` trong \`previous\`: câu trả lời tiếp trong thread cũ, theo đúng xưng hô và giọng văn ở trên.`
   }\n`
 }
@@ -573,6 +573,11 @@ export const CHAT_SCHEMA = {
   type: 'object',
   properties: {
     reply: { type: 'string', description: 'Câu trả lời cho người review, tiếng Việt.' },
+    stance: {
+      type: 'string',
+      enum: ['agree', 'partly', 'hold'],
+      description: 'Chỉ khi trả lời một phản biện finding: agree = phản biện đúng, partly = đúng một phần, hold = giữ ý kiến.',
+    },
     changes: {
       type: 'object',
       description: 'Chỉ khi cần sửa bản review. Bỏ trống nếu không.',
@@ -620,6 +625,34 @@ export const CHAT_SCHEMA = {
   },
   required: ['reply'],
 } as const
+
+/**
+ * One rebuttal on one finding of the reviewer's own PR: the Claude session
+ * fixing the code disagrees, the reviewer pastes its words here, and the
+ * review session answers — concede (proposing the change) or hold, with the
+ * code to back it. `history` is only needed when the session cannot resume.
+ */
+export function debateMessage(f: FindingView, rebuttal: string, history: Array<{ role: string; body: string }>): string {
+  const loc = `${f.file}${f.line ? `:${f.line}` : ''}` || 'comment rời'
+  const past = history.length
+    ? `\nCác lượt trao đổi trước về finding này:\n${history
+        .map((m) => `${m.role === 'user' ? '- Claude fix' : '- Bạn (review)'}: ${m.body.replace(/\s+/g, ' ').slice(0, 800)}`)
+        .join('\n')}\n`
+    : ''
+  return `[Phản biện finding id ${f.id}] [${f.severity}] ${loc} — ${f.title}
+${past}
+Claude đang sửa code (phía tác giả PR) phản biện finding này:
+"""
+${rebuttal.trim()}
+"""
+
+Đọc lại code liên quan rồi trả lời phản biện như một reviewer trao đổi với người sửa — đúng thì nhận, sai thì giữ, không xuôi theo cho êm:
+- Phản biện đúng → \`stance\` "agree", và đề xuất trong \`changes.update\` cho id ${f.id}: \`dismiss: true\` kèm \`reason\` (một câu, sẽ là lý do bỏ finding).
+- Đúng một phần → \`stance\` "partly", đề xuất sửa \`comment\` / \`severity\` cho đúng phần còn lại.
+- Vẫn đúng → \`stance\` "hold", không đề xuất gì; giải thích bằng code cụ thể (file:dòng, kịch bản lỗi) và nói rõ cần sửa thế nào hoặc điều kiện để bạn chấp nhận.
+Nếu Claude fix nói đã / sẽ sửa theo cách khác: code mới chưa có trong vòng này, hãy đánh giá cách sửa đó qua mô tả (vòng sau sẽ kiểm tra thật).
+\`reply\` sẽ được copy nguyên văn cho Claude fix đọc: ngắn gọn, đi thẳng vào điểm tranh luận, không xưng hô, không nhắc tới các finding khác.`
+}
 
 export function chatPrompt(input: {
   kind: 'pr' | 'doc'

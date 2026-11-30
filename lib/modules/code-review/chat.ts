@@ -10,13 +10,14 @@ import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './
 import { type RawFinding, buildFreshRows, cleanSeverity } from './findings'
 import { addWorktree, diffRanges, gitSays, removeWorktree, withRepoLock } from './git'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
-import { type DocFile, type FindingView, cleanRaisedBy } from './model'
+import { type DocFile, type FindingView, type Stance, cleanRaisedBy, findingChain, isStance } from './model'
 import { listPullComments, viewerLogin } from './github'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
 import { cleanupLinks, linkDirs, restoreLinks } from './links'
-import { CHAT_SCHEMA, chatPrompt, commentsBlock } from './prompts'
+import { CHAT_SCHEMA, chatPrompt, commentsBlock, debateMessage } from './prompts'
 import {
   type MessageRow,
+  debateMessages,
   finishMessage,
   getItem,
   getMessage,
@@ -68,6 +69,10 @@ export interface ChatMessage {
   message: string
   costUsd: number
   createdAt: number
+  /** The finding whose rebuttal thread this turn belongs to; 0 = the round chat. */
+  findingId: number
+  /** The reviewer's answer to a rebuttal; '' otherwise. */
+  stance: Stance | ''
   /** What Claude is doing right now, while the turn runs. */
   activity: LogLine[]
 }
@@ -105,6 +110,8 @@ export async function listChat(roundId: number): Promise<ChatMessage[]> {
       message: m.message,
       costUsd: m.costUsd,
       createdAt: m.createdAt,
+      findingId: m.findingId,
+      stance: isStance(m.stance) ? m.stance : '',
       activity: m.state === 'running' && m.logPath ? parseLog(await readLog(m.logPath), m.workdir, 4) : [],
     })),
   )
@@ -162,7 +169,12 @@ function clip(text: string): string {
   return `${head}\n\n…[cắt bớt ${text.length - MAX_MESSAGE} ký tự ở giữa]…\n\n${tail}`
 }
 
-export async function sendChat(roundId: number, text: string): Promise<{ ok: boolean; message: string }> {
+/**
+ * `findingId`: a rebuttal on that finding of the round, pasted from the Claude
+ * session fixing the code — stored in the finding's thread, and the turn is
+ * asked to concede or hold rather than answer a free question.
+ */
+export async function sendChat(roundId: number, text: string, findingId = 0): Promise<{ ok: boolean; message: string }> {
   const body = clip(text.trim())
   if (!body) return { ok: false, message: 'Tin nhắn trống.' }
   const round = getRound(roundId)
@@ -175,8 +187,12 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
   if (!claude.ok) return { ok: false, message: claude.problem }
 
   const item = getItem(round.itemId)!
-  insertMessage({ roundId, role: 'user', body, state: 'done' })
-  const replyId = insertMessage({ roundId, role: 'assistant', state: 'running', bootAt: await bootTime() })
+  const finding = findingId ? listFindings(roundId).find((f) => f.id === findingId) : undefined
+  if (findingId && !finding) return { ok: false, message: 'Finding này không thuộc vòng review này.' }
+  // Earlier turns on this finding (and its versions in earlier rounds), for a session that cannot resume.
+  const history = finding ? debateMessages(findingChain(finding, listItemFindings(item.id))) : []
+  insertMessage({ roundId, role: 'user', body, state: 'done', findingId })
+  const replyId = insertMessage({ roundId, role: 'assistant', state: 'running', bootAt: await bootTime(), findingId })
   const fail = (message: string) => {
     finishMessage(replyId, 'failed', { message })
     return { ok: false, message }
@@ -203,7 +219,7 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
   if (!resume) updateRound(roundId, { claudeAccount: account, sessionId: '' })
   const prompt = chatPrompt({
     kind: item.kind,
-    message: body,
+    message: finding ? debateMessage(finding, body, resume ? [] : history) : body,
     summary: round.summary,
     findings: listFindings(roundId),
     fresh: resume ? null : { title: item.title, baseSha: round.baseSha, headSha: round.headSha, docs: parseDocs(round.docs) },
@@ -285,7 +301,7 @@ export async function reapChats() {
 async function finalize(m: MessageRow) {
   const log = await readLog(m.logPath)
   const result = lastResult(log)
-  const out = result?.structured_output as { reply?: string; changes?: ChatChanges } | undefined
+  const out = result?.structured_output as { reply?: string; stance?: string; changes?: ChatChanges } | undefined
   if (!result || result.is_error || !out?.reply) {
     const why = result?.errors?.join(' ') || result?.result || strayLines(log) || 'claude dừng mà không trả lời.'
     // A session that cannot be resumed will never resume: forget it, so the
@@ -296,6 +312,7 @@ async function finalize(m: MessageRow) {
     finishMessage(m.id, 'done', {
       body: out.reply.trim(),
       changes: out.changes ? JSON.stringify(out.changes) : '',
+      stance: m.findingId && isStance(out.stance) ? out.stance : '',
       costUsd: result.total_cost_usd ?? 0,
     })
     if (result.session_id) updateRound(m.roundId, { sessionId: result.session_id })

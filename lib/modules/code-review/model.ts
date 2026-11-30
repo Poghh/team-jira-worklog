@@ -559,3 +559,23 @@ export function anchorInDiff(
   const [s, e] = best
   return e > s ? { line: e, startLine: s } : { line: s }
 }
+
+/* ── rebuttals (self review) ───────────────────────────────────────────── */
+
+/** How the review session answered a rebuttal from the Claude fixing the code. */
+export const STANCE_LABEL = { agree: 'Đồng ý', partly: 'Đồng ý một phần', hold: 'Giữ ý kiến' } as const
+export type Stance = keyof typeof STANCE_LABEL
+
+export const isStance = (v: unknown): v is Stance => typeof v === 'string' && v in STANCE_LABEL
+
+/** A finding and the earlier rounds' versions of it (via prevId), newest first. */
+export function findingChain(f: { id: number; prevId: number | null }, all: Array<{ id: number; prevId: number | null }>): number[] {
+  const byId = new Map(all.map((x) => [x.id, x]))
+  const out: number[] = []
+  let cur: { id: number; prevId: number | null } | undefined = f
+  while (cur && !out.includes(cur.id)) {
+    out.push(cur.id)
+    cur = cur.prevId ? byId.get(cur.prevId) : undefined
+  }
+  return out
+}

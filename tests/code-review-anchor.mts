@@ -6,7 +6,7 @@
  * GitHub refuses ("could not be resolved") a comment whose lines are not all
  * inside one hunk — the bug a finding at 121–135 hit against a 120–133 hunk.
  */
-import { anchorInDiff, ghPrNumber, postedHere } from '@/lib/modules/code-review/model'
+import { anchorInDiff, findingChain, ghPrNumber, isStance, postedHere } from '@/lib/modules/code-review/model'
 
 let n = 0
 let bad = 0
@@ -37,6 +37,15 @@ eq(postedHere({ ghUrl: U }, 1925), true, 'posted on the PR it follows')
 eq(postedHere({ ghUrl: U }, 1931), false, 'posted on a PR the review moved off')
 eq(postedHere({ ghUrl: '' }, 1931), false, 'not posted')
 eq(postedHere({ ghUrl: 'https://x.atlassian.net/wiki/pages/1' }, null), true, 'Confluence comment counts as posted')
+
+// A finding carried across rounds: its rebuttal thread is read from every version.
+{
+  const all = [{ id: 10, prevId: null }, { id: 20, prevId: 10 }, { id: 30, prevId: 20 }, { id: 31, prevId: null }]
+  eq(findingChain({ id: 30, prevId: 20 }, all), [30, 20, 10], 'chain walks back through earlier rounds')
+  eq(findingChain({ id: 31, prevId: null }, all), [31], 'a fresh finding is its own chain')
+  eq(findingChain({ id: 5, prevId: 5 }, [{ id: 5, prevId: 5 }]), [5], 'a self-loop does not hang')
+  eq([isStance('hold'), isStance('nope'), isStance('')], [true, false, false], 'stance values')
+}
 
 console.log(bad ? `${bad}/${n} failed` : `code-review anchor: ${n} ok`)
 process.exit(bad ? 1 : 0)

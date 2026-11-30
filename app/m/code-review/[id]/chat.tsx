@@ -24,6 +24,30 @@ export interface ChatHandle {
   send: (text: string) => void
 }
 
+/** The round's chat turns, loaded once and polled while a turn runs — shared by the chat and the rebuttal threads. */
+export interface RoundChat {
+  messages: ChatMessage[]
+  load: () => Promise<void>
+  running: boolean
+}
+
+export function useRoundChat(roundId: number, on = true): RoundChat {
+  const [messages, setMessages] = useState<ChatMessage[]>([])
+  const load = useCallback(async () => {
+    if (on) setMessages(await chatAction(roundId))
+  }, [roundId, on])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const running = messages.some((m) => m.state === 'running')
+  useEffect(() => {
+    if (!running) return
+    const t = setTimeout(() => void load(), 2500)
+    return () => clearTimeout(t)
+  }, [running, messages, load])
+  return { messages, load, running }
+}
+
 /**
  * The reviewer ↔ Claude conversation about one round. Claude resumes the
  * session that did the review; anything it wants to change in the review
@@ -31,28 +55,27 @@ export interface ChatHandle {
  */
 export const ChatPanel = forwardRef<
   ChatHandle,
-  { roundId: number; findings: FindingView[]; canRun: boolean; addressee: Addressee | null; onApplied: () => void }
+  {
+    roundId: number
+    findings: FindingView[]
+    canRun: boolean
+    addressee: Addressee | null
+    onApplied: () => void
+    /** Turns loaded by the parent (shared with rebuttal threads); loads its own otherwise. */
+    chat?: RoundChat
+  }
 >(
-  function ChatPanel({ roundId, findings, canRun, addressee, onApplied }, ref) {
-    const [messages, setMessages] = useState<ChatMessage[]>([])
+  function ChatPanel({ roundId, findings, canRun, addressee, onApplied, chat }, ref) {
+    const own = useRoundChat(roundId, !chat)
+    const { messages: all, load, running } = chat ?? own
+    // Rebuttal turns live under their finding.
+    const messages = all.filter((m) => !m.findingId)
+    const debating = running && !messages.some((m) => m.state === 'running')
     const [text, setText] = useState('')
     const [msg, setMsg] = useState('')
     const [busy, start] = useTransition()
     const box = useRef<HTMLDivElement>(null)
     const input = useRef<HTMLTextAreaElement>(null)
-    const running = messages.some((m) => m.state === 'running')
-
-    const load = useCallback(async () => setMessages(await chatAction(roundId)), [roundId])
-
-    useEffect(() => {
-      void load()
-    }, [load])
-
-    useEffect(() => {
-      if (!running) return
-      const t = setTimeout(() => void load(), 2500)
-      return () => clearTimeout(t)
-    }, [running, messages, load])
 
     // A turn just finished: its proposal may be applied, so the list above is
     // worth a refresh only after the reviewer acts — but the end of the turn
@@ -175,7 +198,7 @@ export const ChatPanel = forwardRef<
         />
         <div className="mt-1.5 flex items-center gap-2">
           <button type="button" className={BTN_PRI} disabled={busy || running || !canRun || !text.trim()} onClick={() => send()}>
-            {running ? 'Claude đang trả lời…' : 'Gửi'}
+            {debating ? 'Claude đang trả lời một phản biện…' : running ? 'Claude đang trả lời…' : 'Gửi'}
           </button>
           {addressee && (
             <button
@@ -195,7 +218,7 @@ export const ChatPanel = forwardRef<
   },
 )
 
-function Proposal({
+export function Proposal({
   changes,
   applied,
   byId,

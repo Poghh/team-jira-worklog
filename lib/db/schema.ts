@@ -456,6 +456,10 @@ export const reviewMessages = sqliteTable(
     body: text("body").notNull().default(""),
     /** JSON: review changes Claude proposes; applied only on the reviewer's click. */
     changes: text("changes").notNull().default(""),
+    /** Rebuttal thread of one finding of this round (self review); 0 = the round chat. */
+    findingId: integer("finding_id").notNull().default(0),
+    /** Reviewer's answer to a rebuttal: 'agree' | 'partly' | 'hold' | ''. */
+    stance: text("stance").notNull().default(""),
     /** running | done | failed | cancelled | lost (assistant turns) */
     state: text("state").notNull().default("done"),
     applied: integer("applied", { mode: "boolean" }).notNull().default(false),

@@ -59,7 +59,8 @@ import {
 import { ContextPicker, type DocRepo, LinkPicker, type PrContext, RepoRows, type SourceRow, SourceRows, contextReady, sourcePayload, useAttachments, useDocUpload } from '../review'
 import { MovePrBar, SelfReviewBar } from './move'
 import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from './confluence'
-import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut } from './chat'
+import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } from './chat'
+import { Debate } from './debate'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
 import { AccessNote, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
@@ -1040,6 +1041,7 @@ function DoneRound({
   const [summary, setSummary] = useState(round.summary)
   const [filter, setFilter] = useState<Filter>('live')
   const chat = useRef<ChatHandle>(null)
+  const roundChat = useRoundChat(round.id)
   const askText = useCallback((text: string) => chat.current?.prefill(text), [])
 
   // Asked from the Discussion tab before this panel existed.
@@ -1195,13 +1197,20 @@ function DoneRound({
                 onPatch={(p) => patch(f.id, p)}
                 onPosted={onChanged}
                 onAsk={() => chat.current?.ask(f)}
+                debate={
+                  item.selfReview &&
+                  item.kind === 'pr' &&
+                  (f.status !== 'fixed' && f.status !== 'dismissed' ? true : roundChat.messages.some((m) => m.findingId === f.id)) ? (
+                    <Debate f={f} roundId={round.id} chat={roundChat} canRun={canRun} onApplied={onChanged} />
+                  ) : null
+                }
               />
             ))}
           </section>
         ))
       )}
 
-      <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} />
+      <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} chat={roundChat} />
     </AskClaude.Provider>
   )
 }
@@ -1215,6 +1224,7 @@ function FindingCard({
   onPosted,
   onAsk,
   compact,
+  debate,
 }: {
   f: FindingView
   kind: ItemView['kind']
@@ -1225,6 +1235,8 @@ function FindingCard({
   onPatch: (p: Partial<FindingView>) => void
   onPosted: () => void
   onAsk: () => void
+  /** Self review: the rebuttal thread between the Claude fixing the code and the review. */
+  debate?: React.ReactNode
 }) {
   const [body, setBody] = useState(f.body)
   useEffect(() => setBody(f.body), [f.body])
@@ -1358,6 +1370,7 @@ function FindingCard({
           {kind === 'doc' ? <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} /> : <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         </div>
       )}
+      {debate && <div className="mt-2 flex">{debate}</div>}
     </div>
   )
 }
