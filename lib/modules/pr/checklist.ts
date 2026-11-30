@@ -27,6 +27,14 @@ export type PrRoute =
   | "parent"
   /** Hotfix → `staging`, đi thẳng. */
   | "hotfix"
+  /**
+   * Nhánh làm việc → môi trường sau `ctalk/develop` (develop, staging). Tài
+   * liệu ghi staging chỉ nhận từ develop, nhưng team PR thẳng nhánh làm việc
+   * vào staging thường xuyên (#1988 bugfix, #1908 feature, #1972 resolve…) —
+   * người dùng chốt 28/11/2026: soát như PR làm việc, label và cách merge như
+   * vào `ctalk/develop`.
+   */
+  | "promote"
   /** PR môi trường của Tech Lead: `ctalk/develop → develop → staging`. */
   | "env";
 
@@ -102,7 +110,7 @@ export interface ResolvePlan {
  * trường thì Tech Lead xử lý: không có nhánh resolve.
  */
 export function resolvePlan(ctx: Pick<ChecklistContext, "route" | "head" | "base" | "issueKeys">): ResolvePlan | null {
-  if (ctx.route !== "integration" && ctx.route !== "hotfix") return null;
+  if (ctx.route !== "integration" && ctx.route !== "hotfix" && ctx.route !== "promote") return null;
   if (kindOfBranch(ctx.head) === "resolve") return null;
   const team = ctx.head.split("/")[0] || "ctalk";
   const key = ctx.issueKeys[0] || keyInBranch(ctx.head) || "VT-?";
@@ -153,7 +161,8 @@ export const INTEGRATION = "ctalk/develop";
 export function routeOf(head: string, base: string, envBranches: readonly string[]): PrRoute {
   if (base === INTEGRATION) return "integration";
   if (kindOfBranch(head) === "hotfix" && envBranches.includes(base)) return "hotfix";
-  if (envBranches.includes(base) || base === "master") return "env";
+  if (envBranches.includes(base) || base === "master")
+    return envBranches.includes(head) || head === "master" ? "env" : "promote";
   return "parent";
 }
 
@@ -258,6 +267,11 @@ export function titlePattern(ctx: Pick<ChecklistContext, "route" | "base" | "par
       const esc = p.replace(/[[\]]/g, "\\$&");
       return { re: new RegExp(`^${esc} \\S.*?( ${KEYS})?$`), sample: `${p} <Tiêu đề> (VT-101 nếu có)` };
     }
+    case "promote": {
+      const p = envTitlePrefix(ctx.base);
+      const esc = p.replace(/[[\]]/g, "\\$&");
+      return { re: new RegExp(`^${esc} \\S.* ${KEYS}$`), sample: `${p} <Tiêu đề> (VT-123)` };
+    }
     case "env": {
       const p = envTitlePrefix(ctx.base);
       const esc = p.replace(/[[\]]/g, "\\$&");
@@ -268,7 +282,7 @@ export function titlePattern(ctx: Pick<ChecklistContext, "route" | "base" | "par
 
 /** Label đúng cho nhánh nguồn (mục 6) — `null` khi PR này không gắn label. */
 export function expectedLabel(route: PrRoute, head: string): string | null {
-  if (route !== "integration" && route !== "hotfix") return null;
+  if (route !== "integration" && route !== "hotfix" && route !== "promote") return null;
   const k = kindOfBranch(head);
   return k === "feature"
     ? "type:feature"
@@ -394,7 +408,7 @@ export function originOfResolve(head: string, branches: readonly string[]): stri
 }
 
 export function usesSquash(route: PrRoute, head: string): boolean {
-  return !(route === "env" || (route === "integration" && kindOfBranch(head) === "feature"));
+  return !(route === "env" || ((route === "integration" || route === "promote") && kindOfBranch(head) === "feature"));
 }
 
 /**
@@ -629,7 +643,7 @@ export function buildChecklist(ctx: ChecklistContext, facts: PrFacts | null): Ch
   // Merge commit (feature → ctalk/develop) giữ nguyên từng commit, nên từng
   // commit phải đúng format. Squash thì chỉ commit cuối — kiểm ở hộp thoại.
   const squash = usesSquash(route, like);
-  if (route === "integration" && !squash) {
+  if ((route === "integration" || route === "promote") && !squash) {
     const bad = (facts?.commits ?? [])
       .map((m) => [m.split("\n")[0]!, commitProblem(m)] as const)
       .filter(([, p]) => p);

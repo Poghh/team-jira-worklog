@@ -144,6 +144,8 @@ export function suggestPrTitle(input: {
       return `[CTalk] ${text}${tail || " (VT-…)"}`;
     case "hotfix":
       return `[Staging][Hotfix] ${text}${tail || " (VT-…)"}`;
+    case "promote":
+      return `${envTitlePrefix(base)} ${text}${tail || " (VT-…)"}`;
     case "parent":
       // Task con không có mã riêng thì tiêu đề không cần mã (mục 4).
       return `${parentTitlePrefix(input.parentBranch ?? base)} ${text}${tail}`;

@@ -37,6 +37,7 @@ import {
   sdkVersionFromProjectYml,
   sdkVersionMatches,
   titlePattern,
+  usesSquash,
 } from '@/lib/modules/pr/checklist'
 import { changesFromCommits, cleanSummary, commitHeadline, suggestPrBody, suggestPrTitle, suggestSquashMessage } from '@/lib/modules/pr/suggest'
 import {
@@ -1716,7 +1717,9 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   const ENVS = ['ctalk/develop', 'develop', 'staging']
   eq(routeOf('ctalk/bugfix/VT-1', 'ctalk/develop', ENVS), 'integration', 'nhánh làm việc vào ctalk/develop')
   eq(routeOf('ctalk/hotfix/VT-1', 'staging', ENVS), 'hotfix', 'hotfix đi thẳng staging')
-  eq(routeOf('ctalk/feature/VT-1_x', 'develop', ENVS), 'env', 'bậc develop là PR môi trường')
+  eq(routeOf('ctalk/feature/VT-1_x', 'develop', ENVS), 'promote', 'nhánh làm việc vào develop là PR lên môi trường')
+  eq(routeOf('ctalk/feature/VT-2323_x', 'staging', ENVS), 'promote', 'nhánh làm việc thẳng vào staging (#2037)')
+  eq(routeOf('ctalk/develop', 'develop', ENVS), 'env', 'môi trường → môi trường là PR của Tech Lead')
   eq(routeOf('ctalk/task/VT-2', 'ctalk/feature/VT-1_x', ENVS), 'parent', 'task con vào nhánh cha')
   eq(envHead('develop', ENVS), 'ctalk/develop', 'PR môi trường vào develop đi từ ctalk/develop')
   eq(envHead('staging', ENVS), 'develop', 'PR môi trường vào staging đi từ develop')
@@ -1997,6 +2000,22 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   const cb = { 'VT-6469': [{ branch: 'ctalk/develop', build: '20261126101010', at: 1 }], 'VT-1': [] }
   eq(parseChildBuilds(serializeChildBuilds(cb)), { 'VT-6469': cb['VT-6469'] }, 'bản build task con: lưu rồi đọc lại, bỏ mã rỗng')
   eq(parseChildBuilds('hỏng'), {}, 'cột hỏng thì rỗng')
+}
+
+/* ── nhánh làm việc thẳng vào staging là đường hợp lệ ─────────────── */
+{
+  // Thật, 28/11: PR #2037 ctalk/feature/VT-2323_defect-fixing-ios27-bug → staging
+  // bị ✗ "Đúng nhánh PR vào staging" dù team vẫn làm vậy (#1988, #1908, #1972…).
+  const head = 'ctalk/feature/VT-2323_defect-fixing-ios27-bug'
+  const ctx = { repo: 'o/ios', head, base: 'staging', route: 'promote' as const, behind: 0, sdkVersion: null, issueKeys: ['VT-2323'] }
+  const items = buildChecklist(ctx, null)
+  eq(items.find((i) => i.id === 'env-source'), undefined, 'không còn báo sai đích')
+  eq(expectedLabel('promote', head), 'type:feature', 'label như vào ctalk/develop')
+  eq(usesSquash('promote', head), false, 'feature lên môi trường dùng Merge commit')
+  eq(usesSquash('promote', 'ctalk/bugfix/VT-1854'), true, 'bugfix lên môi trường squash')
+  eq(resolvePlan(ctx)?.branch, 'ctalk/resolve/VT-2323_staging', 'conflict thì nhánh resolve theo mục 5')
+  eq(suggestPrTitle({ route: 'promote', head, base: 'staging', issues: [], feature: { key: 'VT-2323', summary: '[CTALK][iOS Lite] Defect Detection & Fixing – iPhone Duo / iOS 27' } }),
+     '[Staging] Defect Detection & Fixing – iPhone Duo / iOS 27 (VT-2323)', 'tiêu đề như #2037')
 }
 
 console.log(bad ? `\n${bad}/${n} FAILED` : `\nall ${n} ok`)
