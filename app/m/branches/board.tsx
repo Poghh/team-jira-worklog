@@ -1347,9 +1347,12 @@ function Board({
           gridTemplateColumns: stages.length
             ? stages
                 .map((s) =>
+                  // Như một kanban thường: cột có card rộng vừa một card, cột
+                  // rỗng chia đều phần còn lại. Một card trên bảng 16 cột thì
+                  // chỗ trống trải đều ra các cột, không dồn vào một khung.
                   visible.some((c) => c.stage === s.name)
-                    ? "minmax(340px, 1fr)"
-                    : "44px",
+                    ? "minmax(364px, 400px)"
+                    : "minmax(44px, 1fr)",
                 )
                 .join(" ")
             : "minmax(340px, 1fr)",
@@ -1374,16 +1377,17 @@ function Board({
                 key={stage.name}
                 {...drop}
                 title={`${stage.name} · chưa có card nào\n${stageRule(stage)}`}
-                className="flex min-w-0 flex-col items-center gap-2 rounded-[10px] border border-line bg-surface-2/60 px-1 py-2.5"
+                className="@container min-w-0 rounded-[10px] border border-line bg-surface-2/60 px-1 py-2.5 @min-[110px]:p-2.5"
               >
-                <span className="rounded-full border border-line bg-surface px-[6px] font-mono text-[10px] text-ink-3">
-                  0
-                </span>
-                <span
-                  className="whitespace-nowrap text-[11.5px] font-medium text-ink-3"
-                  style={{ writingMode: "vertical-rl" }}
-                >
-                  {stage.name}
+                {/* Hẹp thì dải dọc; đủ rộng (màn hình to, ít cột có card) thì
+                    đầu cột nằm ngang như cột có card. */}
+                <span className="flex flex-col items-center gap-2 @min-[110px]:flex-row-reverse @min-[110px]:justify-between">
+                  <span className="rounded-full border border-line bg-surface px-[6px] font-mono text-[10px] text-ink-3">
+                    0
+                  </span>
+                  <span className="whitespace-nowrap text-[11.5px] font-medium text-ink-3 [writing-mode:vertical-rl] @min-[110px]:truncate @min-[110px]:text-[12px] @min-[110px]:[writing-mode:horizontal-tb]">
+                    {stage.name}
+                  </span>
                 </span>
               </div>
             );
