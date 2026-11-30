@@ -134,7 +134,7 @@ export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onCha
         {!c.profiles.some((p) => p.name === (c.profile || 'default')) && <option value={c.profile}>{c.profile} (đã xoá)</option>}
         {c.profiles.map((p) => (
           <option key={p.name} value={p.name}>
-            {p.name}
+            {p.label || p.name}
             {p.email ? ` — ${p.email}` : ' — chưa đăng nhập'}
           </option>
         ))}
