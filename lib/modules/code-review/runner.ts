@@ -8,6 +8,7 @@ import { reapChats } from './chat'
 import { confluenceHost, pageCommentReplies, fetchPages } from './confluence'
 import { parsePageUrl } from './confluence-md'
 import { fetchTickets } from './jira'
+import { withAccount } from './accounts'
 import { checkClaude } from './claude'
 import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
 import {
@@ -27,9 +28,9 @@ import {
   withRepoLock,
 } from './git'
 import { type RawFinding, buildFreshRows } from './findings'
-import { getDiscussion, getPull, listPullComments } from './github'
+import { getDiscussion, getPull, listPullComments, viewerLogin } from './github'
 import { cleanupLinks, linkDirs, prepareLinks } from './links'
-import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, isCode, isFetched, referenceLinks, ticketPlan } from './model'
+import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, ghPrNumber, isCode, isFetched, postedHere, referenceLinks, ticketPlan } from './model'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
 import { CODE_SCHEMA, DOC_SCHEMA, type ThreadTalk, codePrompt, docPrompt } from './prompts'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
@@ -37,11 +38,14 @@ import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayL
 export type { LogLine }
 import {
   type RoundRow,
+  findLinkedItem,
   finishRound,
   getItem,
   getRound,
+  hasLiveRound,
   insertFindings,
   lastDoneRound,
+  listItemFindings,
   openFindings,
   patchItem,
   roundsIn,
@@ -318,6 +322,7 @@ async function prepareAndSpawn(roundId: number) {
       let prBody = ''
       let talk: ThreadTalk | undefined
       let comments: Awaited<ReturnType<typeof listPullComments>> = []
+      let viewer = ''
       if (item.prNumber && r.githubRepo) {
         const pull = await getPull(r.githubRepo, item.prNumber)
         prBody = pull.body
@@ -325,6 +330,7 @@ async function prepareAndSpawn(roundId: number) {
         patchItem(item.id, { title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author, url: pull.url })
         Object.assign(item, { title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author })
         comments = await listPullComments(r.githubRepo, item.prNumber)
+        viewer = await viewerLogin().catch(() => '')
         talk = await threadTalk(r.githubRepo, item.prNumber, previous)
       }
 
@@ -340,8 +346,12 @@ async function prepareAndSpawn(roundId: number) {
       })
 
       // The other side of a cross-repo change (SDK ↔ iOS), read-only context,
-      // plus the repos this one is always checked against.
-      links = await prepareLinks(roundId, [...item.links, ...referenceLinks(repo!, cfg.repos, item.links)])
+      // plus the repos this one is always checked against. A side with its own
+      // round live right now is being reviewed as a pair.
+      links = (await prepareLinks(roundId, [...item.links, ...referenceLinks(repo!, cfg.repos, item.links)])).map((l) => {
+        const other = findLinkedItem(l)
+        return other && hasLiveRound(other.id) ? { ...l, together: true } : l
+      })
       updateRound(roundId, { links: JSON.stringify(links) })
       addDirs.push(...linkDirs(links))
 
@@ -382,6 +392,8 @@ async function prepareAndSpawn(roundId: number) {
         talk,
         title: item.title,
         prNumber: item.prNumber,
+        movedFrom: item.movedFrom.map((m) => m.prNumber),
+        self: item.selfReview,
         author: item.author,
         baseRef: item.baseRef,
         headRef: item.headRef,
@@ -394,6 +406,8 @@ async function prepareAndSpawn(roundId: number) {
         incremental,
         previous,
         comments,
+        // What this review posted itself is in the previous-findings list already.
+        commentsContext: { viewer, posted: new Set(listItemFindings(item.id).flatMap((f) => [f.ghUrl, f.followSentUrl]).filter(Boolean)) },
         diffStat: await diffStat(r.localPath, baseSha, headSha),
         globalRules: cfg.globalRules,
         repoRules: r.rules,
@@ -499,7 +513,9 @@ async function prepareAndSpawn(roundId: number) {
   }
 
   // No token, no SSH agent, git transport off — see guard.ts.
-  const env = reviewEnv(process.env)
+  // …run as the chosen cca account; the round remembers it, since the
+  // follow-up chat must resume the session where it was written.
+  const env = withAccount(reviewEnv(process.env), cfg.claudeAccount)
 
   try {
     const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -518,6 +534,7 @@ async function prepareAndSpawn(roundId: number) {
       headRef: headSha ? item.headRef : '',
       prevHeadSha: prev?.headSha ?? '',
       bootAt: await bootTime(),
+      claudeAccount: cfg.claudeAccount,
       startedAt: Math.floor(Date.now() / 1000),
     })
     if (!ok && child.pid) {
@@ -538,18 +555,21 @@ async function prepareAndSpawn(roundId: number) {
 async function threadTalk(repo: string, number: number, previous: FindingView[]): Promise<ThreadTalk | undefined> {
   const posted = previous.filter((f) => f.ghCommentId)
   if (!posted.length) return undefined
-  try {
-    const d = await getDiscussion(repo, number)
-    const talk: ThreadTalk = new Map()
-    for (const f of posted) {
-      const thread = d.threads.find((t) => t.comments.some((c) => c.id === f.ghCommentId))
-      const after = thread?.comments.filter((c) => c.id !== f.ghCommentId) ?? []
-      if (after.length) talk.set(f.id, after.map((c) => ({ author: c.author, body: c.body })))
-    }
-    return talk
-  } catch {
-    return undefined
+  // A review that moved PRs has threads on the old PR too — what the member
+  // said there is still the answer to the finding.
+  const prs = [...new Set(posted.map((f) => ghPrNumber(f.ghUrl) ?? number))]
+  const talk: ThreadTalk = new Map()
+  for (const pr of prs) {
+    try {
+      const d = await getDiscussion(repo, pr)
+      for (const f of posted.filter((x) => (ghPrNumber(x.ghUrl) ?? number) === pr)) {
+        const thread = d.threads.find((t) => t.comments.some((c) => c.id === f.ghCommentId))
+        const after = thread?.comments.filter((c) => c.id !== f.ghCommentId) ?? []
+        if (after.length) talk.set(f.id, after.map((c) => ({ author: c.author, body: c.body })))
+      }
+    } catch {}
   }
+  return talk.size ? talk : undefined
 }
 
 /** Replies under the previous findings already posted on Confluence — best-effort, read-only. */
@@ -725,10 +745,12 @@ async function storeOutput(r: RoundRow, out: Output) {
         status,
         followNote: v?.note?.trim() || (v ? '' : 'Claude không đánh giá lại điểm này — tự kiểm tra.'),
         // Only meaningful for a finding already on GitHub: what to say next in its thread.
-        followReply: old.ghUrl ? (v?.reply ?? '').trim() : '',
+        // A thread on a PR the review moved off takes no more replies.
+        followReply: old.ghUrl && !item.selfReview && postedHere(old, item.prNumber) ? (v?.reply ?? '').trim() : '',
         docRef: pages.has(old.docRef) ? old.docRef : '',
         quote: old.quote,
         commentKind: old.commentKind,
+        raisedBy: old.raisedBy ? JSON.stringify(old.raisedBy) : '',
         position: position++,
       })
     }

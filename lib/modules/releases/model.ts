@@ -42,6 +42,17 @@ export interface FixCode {
   status: string
   /** Build it went public in, e.g. "VipTalk Lite 2.3.0 (515)". */
   build?: string
+  /**
+   * The same fix on a card in another product (a Lite fix and the
+   * MatrixRustSDK fix it builds on): that card's row id and the fix code
+   * there. Like `refId`, one side of the pair is enough.
+   */
+  ref?: FixRef
+}
+
+export interface FixRef {
+  task: number
+  code: string
 }
 
 export interface ReleaseTaskShape {
@@ -259,6 +270,40 @@ export function suggestedLinks<T extends TaskLike>(task: T, tasks: T[]): T[] {
   )
 }
 
+/** One fix on one card — how fix links are listed. */
+export interface FixOnTask<T> {
+  task: T
+  fix: FixCode
+}
+
+const pointsAt = (ref: FixRef | undefined, task: { id: number }, fix: FixCode) =>
+  Boolean(ref) && ref!.task === task.id && sameCode(ref!.code, fix.code)
+
+/** Fixes on other cards linked to `fix` of `task`, either way (its ref, or theirs pointing here). */
+export function linkedFixes<T extends TaskLike>(task: T, fix: FixCode, tasks: T[]): Array<FixOnTask<T>> {
+  const out: Array<FixOnTask<T>> = []
+  for (const t of tasks) {
+    if (t.id === task.id) continue
+    for (const f of t.fixes) {
+      if (pointsAt(fix.ref, t, f) || pointsAt(f.ref, task, fix)) out.push({ task: t, fix: f })
+    }
+  }
+  return out
+}
+
+/** Fixes with the same code on cards in another product, not linked yet — likely the same fix. */
+export function suggestedFixLinks<T extends TaskLike>(task: T, fix: FixCode, tasks: T[]): Array<FixOnTask<T>> {
+  const linked = linkedFixes(task, fix, tasks)
+  const out: Array<FixOnTask<T>> = []
+  for (const t of tasks) {
+    if (t.id === task.id || t.product === task.product) continue
+    for (const f of t.fixes) {
+      if (sameCode(f.code, fix.code) && !linked.some((l) => l.task.id === t.id && l.fix.code === f.code)) out.push({ task: t, fix: f })
+    }
+  }
+  return out
+}
+
 /**
  * Codes ready to go into the next build of an app mapped to `productName` at
  * `environment`: features still at "đã build" and fixes at "đã build", on tasks
@@ -317,18 +362,25 @@ export function republished(text: string, published: Map<string, string>): Array
 }
 
 /**
- * "What to Test" from the chosen codes, grouped by team in first-seen order:
+ * "What to Test" from the chosen codes, grouped by team in first-seen order.
+ * Fixes of the same feature share one entry, joined by " | ", placed where
+ * the first of them stood:
  *
- *   - CTalk: VT-2511, VT-2633 (fix VT-2511)
+ *   - CTalk: VT-2633 | VT-2640 (fix VT-2511), VT-2700
  *   - Hir: VT-2256
  */
 export function renderWhatToTest(chosen: PublishCandidate[]): string {
   const teams = [...new Set(chosen.map((c) => c.team))]
   return teams
     .map((team) => {
-      const codes = chosen
-        .filter((c) => c.team === team)
-        .map((c) => (c.kind === 'fix' && c.feature && !sameCode(c.feature, c.code) ? `${c.code} (fix ${c.feature})` : c.code))
+      const entries: Array<{ feature: string; codes: string[] }> = []
+      for (const c of chosen.filter((x) => x.team === team)) {
+        const feature = c.kind === 'fix' && c.feature && !sameCode(c.feature, c.code) ? c.feature : ''
+        const same = feature ? entries.find((e) => e.feature && sameCode(e.feature, feature)) : undefined
+        if (same) same.codes.push(c.code)
+        else entries.push({ feature, codes: [c.code] })
+      }
+      const codes = entries.map((e) => (e.feature ? `${e.codes.join(' | ')} (fix ${e.feature})` : e.codes[0]))
       return `- ${team || 'Khác'}: ${codes.join(', ')}`
     })
     .join('\n')

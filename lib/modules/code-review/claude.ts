@@ -1,7 +1,8 @@
 import 'server-only'
 
-import { type ClaudeCheck, probeClaude, resolveClaudeBin } from '@/lib/ai/cli'
+import { type ClaudeCheck as BaseCheck, probeClaude, resolveClaudeBin } from '@/lib/ai/cli'
 
+import { listClaudeAccounts, withAccount } from './accounts'
 import { getReviewConfig } from './config'
 
 /**
@@ -14,7 +15,12 @@ import { getReviewConfig } from './config'
  * the module's own cache around it.
  */
 
-export type { ClaudeCheck }
+export interface ClaudeCheck extends BaseCheck {
+  /** `cca` account the CLI runs as ('' = the server's own environment). */
+  profile: string
+  /** Accounts to pick from, with the email each is signed in as. */
+  profiles: Array<{ name: string; email: string }>
+}
 export { resolveClaudeBin }
 
 const CACHE_MS = 60_000
@@ -24,7 +30,27 @@ export async function checkClaude(force = false): Promise<ClaudeCheck> {
   const cached = g.__codeReviewClaudeCheck
   if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return cached
 
-  const result = await probeClaude(getReviewConfig().claudeBin)
+  const result = await probe()
   g.__codeReviewClaudeCheck = result
   return result
+}
+
+async function probe(): Promise<ClaudeCheck> {
+  const { claudeBin, claudeAccount } = getReviewConfig()
+  const accounts = listClaudeAccounts()
+  const extra = { profile: claudeAccount, profiles: accounts.map((a) => ({ name: a.name, email: a.email })) }
+  if (claudeAccount && !accounts.some((a) => a.name === claudeAccount)) {
+    return {
+      ok: false,
+      bin: '',
+      version: '',
+      account: '',
+      authMethod: '',
+      problem: `Tài khoản Claude "${claudeAccount}" không còn trong danh sách cca — chọn tài khoản khác.`,
+      checkedAt: Date.now(),
+      ...extra,
+    }
+  }
+  const signIn = claudeAccount && claudeAccount !== 'default' ? `\`cca ${claudeAccount}\` rồi gõ /login` : '`claude auth login`'
+  return { ...(await probeClaude(claudeBin, { env: withAccount(process.env, claudeAccount), signIn })), ...extra }
 }

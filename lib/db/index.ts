@@ -447,6 +447,13 @@ function migrate(sqlite: Database.Database) {
   ensureColumn(sqlite, "review_items", "jira", "jira TEXT NOT NULL DEFAULT ''");
   // Tự review: tên nhánh lúc xếp hàng, vì `head_ref` của nó là một sha.
   ensureColumn(sqlite, "review_items", "head_branch", "head_branch TEXT NOT NULL DEFAULT ''");
+  // PRs a review followed before the member moved the work to a new one.
+  ensureColumn(sqlite, "review_items", "moved_from", "moved_from TEXT NOT NULL DEFAULT '[]'");
+  // The reviewer reviewing their own PR: fix-it notes, no posting.
+  ensureColumn(sqlite, "review_items", "self_review", "self_review INTEGER NOT NULL DEFAULT 0");
+  // A finding someone else already raised on the PR: who, and where.
+  ensureColumn(sqlite, "review_findings", "raised_by", "raised_by TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "review_rounds", "claude_account", "claude_account TEXT NOT NULL DEFAULT ''");
 }
 
 function open() {

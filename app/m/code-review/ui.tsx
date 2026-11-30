@@ -14,7 +14,7 @@ import {
 
 import { useNow } from '@/lib/use-now'
 
-import { claudeStatusAction } from './actions'
+import { claudeStatusAction, setClaudeAccountAction } from './actions'
 
 export const CARD = 'rounded-[9px] border border-line bg-surface p-[17px]'
 export const CTITLE = 'font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3'
@@ -113,7 +113,35 @@ export function RoundPill({ s }: { s: RoundState }) {
  */
 export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onChange: (c: ClaudeCheck) => void }) {
   const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
   const recheck = () => start(async () => onChange(await claudeStatusAction(true)))
+  const pick = (name: string) =>
+    start(async () => {
+      const r = await setClaudeAccountAction(name)
+      setMsg(r.ok ? '' : r.message)
+      if (r.claude) onChange(r.claude)
+    })
+  // Shown once cca has accounts besides default, or one was picked already.
+  const picker = (c.profiles.length > 1 || c.profile) && (
+    <label className="flex items-center gap-1.5 text-ink-2" title="Tài khoản Claude (cca) dùng cho các review và chat mới">
+      Tài khoản
+      <select
+        value={c.profile || 'default'}
+        disabled={busy}
+        onChange={(e) => pick(e.target.value)}
+        className="rounded border border-line bg-ground px-1.5 py-0.5 font-mono text-[11.5px] text-ink"
+      >
+        {!c.profiles.some((p) => p.name === (c.profile || 'default')) && <option value={c.profile}>{c.profile} (đã xoá)</option>}
+        {c.profiles.map((p) => (
+          <option key={p.name} value={p.name}>
+            {p.name}
+            {p.email ? ` — ${p.email}` : ' — chưa đăng nhập'}
+          </option>
+        ))}
+      </select>
+      {msg && <span className="text-crit">{msg}</span>}
+    </label>
+  )
 
   if (c.ok) {
     return (
@@ -121,6 +149,7 @@ export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onCha
         <span className="font-medium text-good">● Claude Code CLI sẵn sàng</span>
         <span className="font-mono text-ink-3">{c.version}</span>
         {c.account && <span>· {c.account}</span>}
+        {picker}
         <button type="button" onClick={recheck} disabled={busy} className="ml-auto text-ink-3 hover:text-ink">
           {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
         </button>
@@ -136,6 +165,7 @@ export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onCha
         </button>
       </div>
       <p className="mt-1 text-ink-2">{c.problem}</p>
+      {picker && <div className="mt-1.5 text-[12px]">{picker}</div>}
       {c.bin && <p className="mt-0.5 font-mono text-[11px] text-ink-3">{c.bin}</p>}
     </div>
   )

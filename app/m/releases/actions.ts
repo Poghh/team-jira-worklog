@@ -66,7 +66,8 @@ function cleanFixes(fixes: FixCode[] | undefined): FixCode[] {
     if (!code || seen.has(code.toUpperCase())) continue
     seen.add(code.toUpperCase())
     const status = (BUILD_STATUS as readonly string[]).includes(f.status) ? f.status : BUILD_STATUS[0]
-    out.push({ code, status, ...(f.build ? { build: String(f.build) } : {}) })
+    const ref = f.ref && Number.isInteger(f.ref.task) && String(f.ref.code ?? '').trim() ? { task: f.ref.task, code: String(f.ref.code).trim() } : null
+    out.push({ code, status, ...(f.build ? { build: String(f.build) } : {}), ...(ref ? { ref } : {}) })
   }
   return out
 }
