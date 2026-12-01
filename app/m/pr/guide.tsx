@@ -14,6 +14,7 @@ import {
 import {
   type CheckItem,
   type CheckState,
+  INTEGRATION,
   SECTION_TITLES,
   checklistProgress,
 } from "@/lib/modules/pr/checklist";
@@ -665,7 +666,7 @@ function ResolveHint({ view, plan }: { view: PrGuideView; plan: NonNullable<PrGu
       <ResolveSteps plan={plan} />
       <p className="text-[11px] text-ink-3">
         Theo mục 5: tách từ nhánh gốc, merge {view.base} vào nhánh resolve rồi PR nhánh resolve — không merge {view.base} vào
-        nhánh gốc. PR resolve giữ tiêu đề, label và cách merge của nhánh gốc.
+        nhánh gốc. PR resolve giữ tiêu đề và cách merge của nhánh gốc{view.base === INTEGRATION ? ", cả label" : ""}.
       </p>
     </div>
   );
