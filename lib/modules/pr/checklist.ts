@@ -31,8 +31,9 @@ export type PrRoute =
    * Nhánh làm việc → môi trường sau `ctalk/develop` (develop, staging). Tài
    * liệu ghi staging chỉ nhận từ develop, nhưng team PR thẳng nhánh làm việc
    * vào staging thường xuyên (#1988 bugfix, #1908 feature, #1972 resolve…) —
-   * người dùng chốt 28/11/2026: soát như PR làm việc, label và cách merge như
-   * vào `ctalk/develop`.
+   * người dùng chốt 28/11/2026: soát như PR làm việc, cách merge như vào
+   * `ctalk/develop`. Không gắn label `type: …` — chỉ PR vào `ctalk/develop`
+   * mới gắn (chốt 30/11/2026).
    */
   | "promote"
   /** PR môi trường của Tech Lead: `ctalk/develop → develop → staging`. */
@@ -280,9 +281,15 @@ export function titlePattern(ctx: Pick<ChecklistContext, "route" | "base" | "par
   }
 }
 
-/** Label đúng cho nhánh nguồn (mục 6) — `null` khi PR này không gắn label. */
+/**
+ * Label đúng cho nhánh nguồn (mục 6) — `null` khi PR này không gắn label.
+ *
+ * Chỉ PR vào `ctalk/develop` mới gắn label `type: …` (user chốt 30/11/2026):
+ * PR thẳng lên môi trường, hotfix, PR môi trường và task con → nhánh cha thì
+ * không gắn.
+ */
 export function expectedLabel(route: PrRoute, head: string): string | null {
-  if (route !== "integration" && route !== "hotfix" && route !== "promote") return null;
+  if (route !== "integration") return null;
   const k = kindOfBranch(head);
   return k === "feature"
     ? "type:feature"
@@ -307,6 +314,7 @@ export function labelAdvice(
 ): { label: string | null; note: string } {
   if (route === "parent") return { label: null, note: "PR task con → nhánh cha không gắn label." };
   if (route === "env") return { label: null, note: "PR môi trường không gắn label." };
+  if (route !== "integration") return { label: null, note: `Chỉ PR vào ${INTEGRATION} mới gắn label \`type: …\`.` };
   if (isResolveBranch(head)) {
     const kept = origin ? expectedLabel(route, origin) : null;
     return kept
@@ -547,7 +555,7 @@ export function buildChecklist(ctx: ChecklistContext, facts: PrFacts | null): Ch
   );
 
   const want = expectedLabel(route, like);
-  if (want || isResolveBranch(head)) {
+  if (route === "integration" && (want || isResolveBranch(head))) {
     const typed = facts?.labels.filter((l) => /^type:/i.test(l)) ?? [];
     // Resolve mà không tìm ra nhánh gốc: chỉ kiểm được "đúng một label type:".
     const resolve = isResolveBranch(head) && !want;

@@ -2010,7 +2010,10 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   const ctx = { repo: 'o/ios', head, base: 'staging', route: 'promote' as const, behind: 0, sdkVersion: null, issueKeys: ['VT-2323'] }
   const items = buildChecklist(ctx, null)
   eq(items.find((i) => i.id === 'env-source'), undefined, 'không còn báo sai đích')
-  eq(expectedLabel('promote', head), 'type:feature', 'label như vào ctalk/develop')
+  eq(expectedLabel('promote', head), null, 'label type chỉ gắn ở ctalk/develop')
+  eq(buildChecklist(ctx, null).some((i) => i.id === 'label'), false, 'PR lên staging: không có mục label')
+  eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), null, 'hotfix lên staging cũng không gắn label')
+  eq(expectedLabel('integration', head), 'type:feature', 'vào ctalk/develop vẫn type:feature')
   eq(usesSquash('promote', head), false, 'feature lên môi trường dùng Merge commit')
   eq(usesSquash('promote', 'ctalk/bugfix/VT-1854'), true, 'bugfix lên môi trường squash')
   eq(resolvePlan(ctx)?.branch, 'ctalk/resolve/VT-2323_staging', 'conflict thì nhánh resolve theo mục 5')
