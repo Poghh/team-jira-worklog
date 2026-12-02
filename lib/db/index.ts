@@ -372,6 +372,7 @@ function open() {
   ensureColumn(sqlite, "review_rounds", "claude_account", "claude_account TEXT NOT NULL DEFAULT ''");
   ensureColumn(sqlite, "review_messages", "finding_id", "finding_id INTEGER NOT NULL DEFAULT 0");
   ensureColumn(sqlite, "review_messages", "stance", "stance TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "review_messages", "copilot", "copilot TEXT NOT NULL DEFAULT ''");
   return drizzle(sqlite, { schema });
 }
 

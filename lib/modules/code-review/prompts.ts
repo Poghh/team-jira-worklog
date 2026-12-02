@@ -1,6 +1,6 @@
 import 'server-only'
 
-import type { PullComment } from './github'
+import type { GhThread, PullComment } from './github'
 import type { TemplateUse } from './config'
 import { type Addressee, type DocFile, type FindingView, OWN_CATEGORY, type RoundLink, addressOf, ghPrNumber, postedHere } from './model'
 
@@ -259,7 +259,10 @@ const REVIEW_STATE: Record<string, string> = { APPROVED: 'approve', CHANGES_REQU
 export function commentsBlock(comments: PullComment[], ctx: CommentsContext = { viewer: '', posted: new Set() }): string {
   const shown = comments.filter((c) => !ctx.posted.has(c.url) && c.body.trim())
   if (!shown.length) return ''
-  const who = (c: PullComment) => `${c.author}${ctx.viewer && c.author.toLowerCase() === ctx.viewer.toLowerCase() ? ' (chính người review)' : ''}`
+  const who = (c: PullComment) =>
+    c.author === 'Copilot'
+      ? 'Copilot (bot review tự động)'
+      : `${c.author}${ctx.viewer && c.author.toLowerCase() === ctx.viewer.toLowerCase() ? ' (chính người review)' : ''}`
   const text = (c: PullComment, max: number) => {
     const t = c.body.replace(/\s+/g, ' ').trim()
     return t.length > max ? `${t.slice(0, max)}…` : t
@@ -291,7 +294,7 @@ Trước khi thêm một finding, đối chiếu danh sách này:
 - Người khác đã nêu đúng vấn đề đó (cùng chỗ, cùng ý — kể cả khác câu chữ) → vẫn đưa vào \`findings\` nhưng điền \`raised_by\` (người nêu, link comment, note). App sẽ không gửi nó mặc định. Trong \`comment\` chỉ viết phần bổ sung (bằng chứng, hậu quả, cách sửa cụ thể hơn) nếu có; nếu không có gì thêm thì \`note\` = "trùng".
 - Vấn đề đã được nêu và code hiện tại đã sửa, hoặc tác giả đã giải thích hợp lý trong thread → không đưa vào.
 - Vấn đề chỉ liên quan một phần → finding bình thường, không điền \`raised_by\`.
-`
+${shown.some((c) => c.author === 'Copilot') ? '- Comment của Copilot: tự kiểm chứng với code. Đúng thì xử lý như trên (`raised_by` = Copilot). Sai hoặc không áp dụng thì bỏ qua, không cần nhắc tới.\n' : ''}`
 }
 
 function linksBlock(links: RoundLink[]): string {
@@ -578,6 +581,20 @@ export const CHAT_SCHEMA = {
       enum: ['agree', 'partly', 'hold'],
       description: 'Chỉ khi trả lời một phản biện finding: agree = phản biện đúng, partly = đúng một phần, hold = giữ ý kiến.',
     },
+    copilot: {
+      type: 'array',
+      description: 'Chỉ khi được nhờ kiểm tra comment của Copilot: một mục cho mỗi comment được hỏi.',
+      items: {
+        type: 'object',
+        properties: {
+          comment_id: { type: 'integer', description: 'id của comment Copilot, đúng như trong danh sách.' },
+          verdict: { type: 'string', enum: ['fix', 'partly', 'wrong', 'done'], description: 'fix = đúng, cần sửa · partly = đúng một phần · wrong = sai / không áp dụng · done = đúng nhưng code hiện tại đã sửa.' },
+          reason: { type: 'string', description: 'Vì sao — 1-3 câu, có file:dòng.' },
+          reply: { type: 'string', description: 'Câu trả lời để đăng trong thread của comment đó trên PR; hoàn chỉnh, paste thẳng được. Trống nếu không cần trả lời.' },
+        },
+        required: ['comment_id', 'verdict', 'reason'],
+      },
+    },
     changes: {
       type: 'object',
       description: 'Chỉ khi cần sửa bản review. Bỏ trống nếu không.',
@@ -707,4 +724,31 @@ ${input.comments ? '- `update[].raised_by`: khi một finding hiện có trùng 
 ${input.self ? 'Comment đề xuất viết như ghi chú để người review tự sửa PR của chính họ (không xưng hô, không gửi lên GitHub).' : 'Comment đề xuất giữ đúng giọng văn đã quy định (tiếng Việt, paste thẳng lên GitHub được).'} Không có gì cần đổi thì bỏ \`changes\`. Người review sẽ tự bấm áp dụng.
 ${input.self ? '' : addressBlock(input.addressee)}
 ${UNTRUSTED}`
+}
+
+/**
+ * Copilot reviewed the PR too: check each of its open comments against the
+ * code, as a reviewer would a colleague's — right (and worth a finding),
+ * partly, wrong, or already fixed — with a reply ready for its thread.
+ */
+export function copilotCheckMessage(threads: GhThread[], self: boolean): string {
+  const list = threads
+    .map((t) => {
+      const [first, ...rest] = t.comments
+      const after = rest.map((c) => `    ↳ ${c.author}: ${c.body.replace(/\s+/g, ' ').slice(0, 600)}`).join('\n')
+      return `- comment_id ${first.id} · ${t.path}${t.line ? `:${t.line}` : ''}${t.isOutdated ? ' (code đã đổi sau comment)' : ''} — ${first.url}\n  ${first.body.replace(/\s+/g, ' ').slice(0, 2000)}${after ? `\n${after}` : ''}`
+    })
+    .join('\n')
+  const who = self
+    ? 'Đây là PR của chính người review: `reply` viết từ phía tác giả PR trả lời Copilot (đã sửa thế nào, hoặc vì sao không sửa).'
+    : '`reply` viết từ phía người review, nói với tác giả PR là nên theo Copilot hay không, theo đúng xưng hô ở trên.'
+  return `[Kiểm tra review của Copilot] Copilot (bot review tự động) để lại ${threads.length} comment đang mở trên PR:
+${list}
+
+Kiểm tra TỪNG comment với code hiện tại của PR (đọc file, lần theo luồng gọi) — đừng tin Copilot, cũng đừng bác cho nhanh. Điền \`copilot\`, mỗi comment một mục:
+- \`fix\`: đúng, cần sửa thật. \`partly\`: có phần đúng (nói rõ phần nào). \`wrong\`: sai hoặc không áp dụng với code này. \`done\`: đúng nhưng code hiện tại đã sửa.
+- \`reason\`: dẫn chứng file:dòng, kịch bản cụ thể.
+- \`reply\`: câu trả lời đăng trong thread đó, ngắn gọn, tiếng Việt; trống nếu không cần. Với \`fix\` / \`partly\`: viết sẵn để đăng sau khi đã sửa, nêu cách sửa. ${who}
+Với mỗi comment \`fix\` / \`partly\` chưa có trong danh sách finding: đề xuất trong \`changes.add\` một finding (comment viết theo cách của bản review, \`raised_by\` = Copilot với link comment nếu có). Nếu đã có finding cùng ý thì không thêm.
+\`reply\` (câu trả lời chung): tóm tắt mấy điểm cần fix thật, mấy điểm Copilot sai.`
 }

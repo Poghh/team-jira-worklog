@@ -2,10 +2,26 @@
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useTransition } from 'react'
 
+import type { ChatMessage } from '@/lib/modules/code-review/chat'
 import type { Discussion, GhComment, GhThread, GithubAccess } from '@/lib/modules/code-review/github'
-import { type FindingView, type RoundView, ghPrNumber, postedHere, where } from '@/lib/modules/code-review/model'
+import {
+  COPILOT_VERDICT_LABEL,
+  type CopilotVerdict,
+  type CopilotVerdictKind,
+  type FindingView,
+  type RoundView,
+  ghPrNumber,
+  isCopilot,
+  latestCopilotVerdicts,
+  plainBotBody,
+  postedHere,
+  where,
+} from '@/lib/modules/code-review/model'
 
 import {
+  applyChatAction,
+  cancelChatAction,
+  checkCopilotAction,
   commentAction,
   discussionAction,
   followUpAction,
@@ -15,8 +31,8 @@ import {
   resolveThreadAction,
   submitReviewAction,
 } from '../actions'
-import { BTN, BTN_PRI, CARD, CTITLE, INPUT, SeverityPill, Ago } from '../ui'
-import { AskClaude } from './chat'
+import { BTN, BTN_PRI, CARD, CTITLE, CopyButton, INPUT, SeverityPill, Ago } from '../ui'
+import { AskClaude, Proposal, type RoundChat } from './chat'
 
 /**
  * Talking to the PR from inside the module: post findings, submit a review,
@@ -241,7 +257,7 @@ const quote = (author: string, body: string, viewer: string) =>
  * the reply being drafted — is it right, and how should it read.
  */
 /** CI bots post status reports, not answers. */
-const isBot = (c: GhComment) => /\[bot\]$|^github-actions$/i.test(c.author)
+const isBot = (c: GhComment) => c.bot || /\[bot\]$|^github-actions$/i.test(c.author)
 
 /**
  * What was said after a finding went up: its thread for an inline comment;
@@ -437,14 +453,39 @@ function CommentView({ c, viewer }: { c: GhComment; viewer: string }) {
       <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px]">
         {c.avatar && <img src={c.avatar} alt="" className="size-4 rounded-full" />}
         <span className="font-semibold">{c.author}</span>
+        {isCopilot(c.author) && <CopilotPill />}
         {mine && <span className="text-ink-3">(bạn)</span>}
         <a href={c.url} target="_blank" rel="noreferrer" className="text-ink-3 hover:underline">
           <Ago epoch={Math.floor(Date.parse(c.createdAt) / 1000)} />
         </a>
       </div>
-      <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed">{c.body}</div>
+      <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed">{isCopilot(c.author) ? plainBotBody(c.body) : c.body}</div>
     </div>
   )
+}
+
+const CopilotPill = () => <span className="rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">🤖 Copilot</span>
+
+/** Threads Copilot opened — its review comments, with whatever was said after. */
+const byCopilot = (t: GhThread) => isCopilot(t.comments[0]?.author ?? '')
+
+/** Copilot's open points as one list, for Claude review (chat) or the Claude fixing the code (copy). */
+function copilotDigest(threads: GhThread[], viewer: string): string {
+  return threads
+    .map((t, i) => {
+      const at = `${t.path}${t.line ? `:${t.line}` : ''}${t.isOutdated ? ' (code đã đổi sau comment)' : ''}`
+      const said = t.comments.map((c) => quote(isCopilot(c.author) ? 'Copilot' : c.author, plainBotBody(c.body), viewer)).join('\n>\n')
+      return `${i + 1}. ${at}\n${said}`
+    })
+    .join('\n\n')
+}
+
+function copilotQuestion(threads: GhThread[], viewer: string): string {
+  return `Copilot đã review PR này, còn ${threads.length} thread đang mở:\n\n${copilotDigest(threads, viewer)}\n\nKiểm tra từng điểm với code hiện tại của PR: Copilot nói đúng, đúng một phần hay sai (dẫn chứng file:dòng), mức độ thật sự, và nên sửa thế nào. Điểm nào sai hoặc không cần sửa thì soạn giúp một câu trả lời ngắn để reply trong thread đó.`
+}
+
+function copilotForFixer(threads: GhThread[], viewer: string): string {
+  return `Copilot review PR, còn ${threads.length} điểm đang mở:\n\n${copilotDigest(threads, viewer)}\n\nKiểm tra từng điểm với code. Điểm nào đúng thì sửa. Điểm nào sai hoặc không cần sửa thì giải thích ngắn, có dẫn chứng file:dòng, để mình trả lời trong thread.`
 }
 
 function ReplyBox({ onSend, placeholder }: { onSend: (body: string) => Promise<{ ok: boolean; message: string }>; placeholder: string }) {
@@ -484,8 +525,9 @@ function threadQuestion(t: GhThread, viewer: string): string {
   const where = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'PR'
   const said = t.comments.map((c) => quote(c.author, c.body, viewer)).join('\n>\n')
   const last = t.comments.at(-1)
-  const ask =
-    last && last.author !== viewer
+  const ask = isCopilot(t.comments[0]?.author ?? '') && t.comments.length === 1
+    ? 'Copilot nói vậy có đúng với code hiện tại của PR không (dẫn chứng file:dòng)? Nếu đúng thì nên sửa thế nào; nếu sai thì soạn giúp câu trả lời ngắn trong thread này.'
+    : last && last.author !== viewer
       ? `${last.author} trả lời như trên có đúng không? Đối chiếu với code hiện tại của PR, rồi soạn giúp câu trả lời tiếp trong thread này (nếu cần).`
       : 'Đánh giá giúp trao đổi này dựa trên code hiện tại của PR.'
   return `Về thread trên PR ở ${where}${t.isOutdated ? ' (code đã đổi sau comment)' : ''}${t.isResolved ? ' (đã đánh dấu xong)' : ''}:\n${said}\n\n${ask}`
@@ -505,6 +547,7 @@ export function ThreadView({
 }) {
   const gh = useGh()
   const ask = useContext(AskClaude)
+  const verdict = useCopilotVerdicts().get(thread.comments[0]?.id ?? 0)
   const [busy, start] = useTransition()
   const [open, setOpen] = useState(!thread.isResolved)
   const viewer = gh.discussion?.viewer ?? ''
@@ -529,6 +572,7 @@ export function ThreadView({
             {thread.line ? `:${thread.line}` : ''}
           </span>
         )}
+        {!compact && byCopilot(thread) && <CopilotPill />}
         {thread.isResolved && <span className="rounded bg-good-soft px-1.5 text-good">Đã xong</span>}
         {thread.isOutdated && <span className="rounded bg-surface-2 px-1.5 text-ink-3">Code đã đổi</span>}
         {pending && !thread.isResolved && <span className="rounded bg-blue-soft px-1.5 text-blue-ink">Chờ bạn trả lời</span>}
@@ -556,6 +600,7 @@ export function ThreadView({
           {shown.map((c) => (
             <CommentView key={c.id} c={c} viewer={viewer} />
           ))}
+          {verdict && <CopilotVerdictCard key={verdict.reply} v={verdict} thread={thread} />}
           {gh.canWrite && !hideReply && (
             <ReplyBox
               placeholder="Trả lời trong thread này…"
@@ -572,6 +617,210 @@ export function ThreadView({
   )
 }
 
+/* ── Claude checks Copilot's review ─────────────────────────────────────── */
+
+/** The round chat the Discussion tab talks through (the last finished round), if any. */
+export interface CopilotCheck {
+  roundId: number
+  chat: RoundChat
+  /** A review applied a proposal: findings changed. */
+  onApplied: () => void
+}
+
+export const CopilotCheckContext = createContext<CopilotCheck | null>(null)
+
+const CHECK_PREFIX = '🤖 Kiểm tra'
+
+/** The latest Copilot check: Claude's turn right after the question. */
+function lastCheck(messages: ChatMessage[]): ChatMessage | null {
+  const i = messages.findLastIndex((m) => m.role === 'user' && !m.findingId && m.body.startsWith(CHECK_PREFIX))
+  const turn = i >= 0 ? messages[i + 1] : undefined
+  return turn?.role === 'assistant' ? turn : null
+}
+
+const VERDICT_TONE: Record<CopilotVerdictKind, string> = {
+  fix: 'bg-crit-soft text-crit',
+  partly: 'bg-warn-soft text-warn',
+  wrong: 'bg-surface-2 text-ink-2',
+  done: 'bg-good-soft text-good',
+}
+
+function VerdictPill({ v }: { v: CopilotVerdictKind }) {
+  return <span className={'rounded px-1.5 py-px text-[11px] font-medium ' + VERDICT_TONE[v]}>{COPILOT_VERDICT_LABEL[v]}</span>
+}
+
+function useCopilotVerdicts(): Map<number, CopilotVerdict> {
+  const ctx = useContext(CopilotCheckContext)
+  return latestCopilotVerdicts(ctx?.chat.messages ?? [])
+}
+
+/** The button, its progress, Claude's summary and the findings it proposes. */
+function CopilotCheckBar({ open }: { open: number }) {
+  const ctx = useContext(CopilotCheckContext)
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  if (!ctx) {
+    return <span className="text-[12px] text-ink-3">Cần một vòng review xong để Claude kiểm tra Copilot.</span>
+  }
+  const { chat, roundId, onApplied } = ctx
+  const turn = lastCheck(chat.messages)
+  const run = () =>
+    start(async () => {
+      const r = await checkCopilotAction(roundId)
+      setMsg(r.ok ? '' : r.message)
+      await chat.load()
+    })
+  const counts = turn?.state === 'done' ? turn.copilot.reduce<Partial<Record<CopilotVerdictKind, number>>>((a, v) => ({ ...a, [v.verdict]: (a[v.verdict] ?? 0) + 1 }), {}) : {}
+
+  return (
+    <div className="w-full">
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || chat.running || open === 0}
+          title="Claude review đọc lại code, đánh giá từng comment Copilot đang mở: cần fix thật, đúng một phần, sai, hay đã sửa — kèm câu trả lời cho từng thread"
+          onClick={run}
+        >
+          {turn?.state === 'running' ? 'Claude đang kiểm tra…' : chat.running ? 'Đợi lượt chat đang chạy…' : turn ? '🔎 Kiểm tra lại Copilot' : '🔎 Claude kiểm tra Copilot'}
+        </button>
+        {(Object.keys(counts) as CopilotVerdictKind[]).map((k) => (
+          <span key={k} className="flex items-center gap-1 text-[12px]">
+            <VerdictPill v={k} /> {counts[k]}
+          </span>
+        ))}
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+      {turn?.state === 'running' && (
+        <div className="mt-1.5 text-[12px] text-ink-2">
+          <span className="animate-pulse">Claude review đang đọc lại code để đối chiếu…</span>
+          {turn.activity.map((a, i) => (
+            <div key={i} className="truncate font-mono text-[11px] text-ink-3">
+              {a.text}
+            </div>
+          ))}
+          <button type="button" className="mt-1 text-[11.5px] text-ink-3 hover:text-crit" onClick={() => void cancelChatAction(turn.id).then(chat.load)}>
+            Huỷ
+          </button>
+        </div>
+      )}
+      {turn?.state === 'done' && (
+        <div className="mt-2">
+          <div className="whitespace-pre-wrap text-[12.5px] leading-relaxed">{turn.body}</div>
+          {turn.changes && (
+            <Proposal
+              changes={turn.changes}
+              applied={turn.applied}
+              byId={new Map()}
+              onApply={async () => {
+                const r = await applyChatAction(turn.id)
+                setMsg(r.ok ? '' : r.message)
+                await chat.load()
+                if (r.ok) onApplied()
+              }}
+            />
+          )}
+        </div>
+      )}
+      {turn && (turn.state === 'failed' || turn.state === 'lost' || turn.state === 'cancelled') && (
+        <div className="mt-1.5 text-[12px] text-crit">{turn.message || 'Claude không trả lời được.'}</div>
+      )}
+    </div>
+  )
+}
+
+/** Under a Copilot thread: what Claude made of it, and a reply ready to send. */
+function CopilotVerdictCard({ v, thread }: { v: CopilotVerdict; thread: GhThread }) {
+  return (
+    <div className="mt-1.5 rounded-md border border-line bg-surface px-2.5 py-2 text-[12.5px]">
+      <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px] text-ink-2">
+        🔎 Claude review: <VerdictPill v={v.verdict} />
+      </div>
+      <div className="whitespace-pre-wrap leading-relaxed">{v.reason}</div>
+      {v.reply && <ReplyDraft thread={thread} draft={v.reply} later={v.verdict === 'fix' || v.verdict === 'partly'} />}
+    </div>
+  )
+}
+
+/** A reply drafted by Claude, editable, sent to the thread on a confirmed click. */
+function ReplyDraft({ thread, draft, later }: { thread: GhThread; draft: string; later?: boolean }) {
+  const gh = useGh()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [reply, setReply] = useState(draft)
+  useEffect(() => setReply(draft), [draft])
+  const mine = thread.comments.slice(1).filter((c) => c.author === gh.discussion?.viewer).at(-1)
+  return (
+    <div className="mt-1.5">
+      <div className="mb-0.5 text-[11px] text-ink-3">
+        Trả lời gợi ý trong thread
+        {later ? ' — gửi sau khi đã sửa xong' : ''}
+        {mine && (
+          <>
+            {' '}
+            (bạn đã trả lời{' '}
+            <a href={mine.url} target="_blank" rel="noreferrer" className="hover:underline">
+              <Ago epoch={Math.floor(Date.parse(mine.createdAt) / 1000)} /> ↗
+            </a>
+            )
+          </>
+        )}
+        :
+      </div>
+      <textarea value={reply} onChange={(e) => setReply(e.target.value)} rows={3} className={INPUT} />
+      <div className="mt-1 flex flex-wrap items-center gap-2">
+        {gh.canWrite && (
+          <ConfirmButton
+            label="Gửi trả lời lên PR"
+            confirm="Bấm lần nữa để gửi"
+            disabled={busy || !reply.trim()}
+            onConfirm={() =>
+              start(async () => {
+                const r = await replyAction(gh.itemId, thread.comments[0].id, reply)
+                setMsg({ ok: r.ok, text: r.ok ? 'Đã gửi.' : r.message })
+                if (r.ok) await gh.reload()
+              })
+            }
+          />
+        )}
+        <CopyButton text={reply} label="Copy" />
+        {msg && <span className={'text-[12px] ' + (msg.ok ? 'text-good' : 'text-crit')}>{msg.text}</span>}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Answering Copilot from outside the Discussion tab — under a finding it
+ * raised, or under the chat turn that drafted the answer. Collapsed until
+ * opened; shows nothing until the PR discussion has loaded the thread.
+ */
+export function CopilotReply({ commentId, draft, verdict }: { commentId: number; draft: string; verdict?: CopilotVerdictKind }) {
+  const gh = useGh()
+  const thread = gh.discussion?.threads.find((t) => t.comments[0]?.id === commentId)
+  const [open, setOpen] = useState(false)
+  if (!thread) return null
+  const replied = thread.comments.slice(1).some((c) => c.author === gh.discussion?.viewer)
+  return (
+    <div className="mt-1.5 rounded-md border border-line bg-blue-soft/30 px-2.5 py-1.5 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+        <CopilotPill />
+        <a href={thread.comments[0].url} target="_blank" rel="noreferrer" className="font-mono text-[11.5px] text-ink-2 hover:underline" title="Mở thread của Copilot trên GitHub">
+          {thread.path.split('/').pop()}
+          {thread.line ? `:${thread.line}` : ''} ↗
+        </a>
+        {verdict && <VerdictPill v={verdict} />}
+        {thread.isResolved && <span className="rounded bg-good-soft px-1.5 text-good">Đã xong</span>}
+        {replied && <span className="text-ink-3">· bạn đã trả lời</span>}
+        <button type="button" className={BTN + ' ml-auto'} onClick={() => setOpen((v) => !v)}>
+          {open ? 'Thu gọn' : '↩ Trả lời Copilot'}
+        </button>
+      </div>
+      {open && <ReplyDraft thread={thread} draft={draft} />}
+    </div>
+  )
+}
+
 /* ── the whole discussion ───────────────────────────────────────────────── */
 
 const REVIEW_STATE: Record<string, string> = {
@@ -583,7 +832,9 @@ const REVIEW_STATE: Record<string, string> = {
 
 export function DiscussionPanel() {
   const gh = useGh()
+  const ask = useContext(AskClaude)
   const [showResolved, setShowResolved] = useState(false)
+  const [onlyCopilot, setOnlyCopilot] = useState(false)
   const d = gh.discussion
 
   if (!d) {
@@ -594,8 +845,10 @@ export function DiscussionPanel() {
     )
   }
 
-  const threads = d.threads.filter((t) => showResolved || !t.isResolved)
+  const threads = d.threads.filter((t) => (showResolved || !t.isResolved) && (!onlyCopilot || byCopilot(t)))
   const resolved = d.threads.filter((t) => t.isResolved).length
+  const copilotOpen = d.threads.filter((t) => byCopilot(t) && !t.isResolved)
+  const copilotAll = d.threads.filter(byCopilot).length
   const timeline = [
     ...d.comments.map((c) => ({ at: c.createdAt, c, r: null })),
     ...d.reviews.map((r) => ({ at: r.submittedAt, c: null, r })),
@@ -609,6 +862,12 @@ export function DiscussionPanel() {
           <div className={CTITLE}>
             Thread trên code · {d.threads.length - resolved} đang mở{resolved ? ` · ${resolved} đã xong` : ''}
           </div>
+          {copilotAll > 0 && (
+            <label className="flex items-center gap-1.5 text-[12px] text-ink-2">
+              <input type="checkbox" checked={onlyCopilot} onChange={(e) => setOnlyCopilot(e.target.checked)} />
+              Chỉ Copilot
+            </label>
+          )}
           <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
             <input type="checkbox" checked={showResolved} onChange={(e) => setShowResolved(e.target.checked)} />
             Hiện thread đã xong
@@ -617,6 +876,28 @@ export function DiscussionPanel() {
             {gh.loading ? 'Đang tải…' : 'Tải lại'}
           </button>
         </div>
+        {copilotOpen.length > 0 && (
+          <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-blue-soft/40 px-2.5 py-2 text-[12.5px]">
+            <CopilotPill />
+            <span>{copilotOpen.length} comment của Copilot đang mở</span>
+            {ask && (
+              <button
+                type="button"
+                className={BTN + ' ml-auto'}
+                title="Đưa mọi comment Copilot đang mở vào khung chat — Claude review kiểm tra từng điểm, soạn câu trả lời cho điểm sai"
+                onClick={() => ask(copilotQuestion(copilotOpen, d.viewer))}
+              >
+                🤖 Hỏi Claude về comment Copilot
+              </button>
+            )}
+            <CopyButton
+              text={copilotForFixer(copilotOpen, d.viewer)}
+              label="📋 Copy cho Claude fix"
+              className={BTN + (ask ? '' : ' ml-auto')}
+            />
+            <CopilotCheckBar open={copilotOpen.length} />
+          </div>
+        )}
         {threads.length === 0 ? (
           <p className="text-[12.5px] text-ink-3">Không có thread nào{resolved && !showResolved ? ' đang mở' : ''}.</p>
         ) : (
@@ -640,12 +921,14 @@ export function DiscussionPanel() {
             ) : (
               <div key={`r${i}`} className="rounded-md border border-line px-2.5 py-2">
                 <div className="text-[11.5px]">
-                  <span className="font-semibold">{e.r!.author}</span> · {REVIEW_STATE[e.r!.state] ?? e.r!.state} ·{' '}
+                  <span className="font-semibold">{e.r!.author}</span> {isCopilot(e.r!.author) && <CopilotPill />} · {REVIEW_STATE[e.r!.state] ?? e.r!.state} ·{' '}
                   <a href={e.r!.url} target="_blank" rel="noreferrer" className="text-ink-3 hover:underline">
                     <Ago epoch={Math.floor(Date.parse(e.r!.submittedAt) / 1000)} />
                   </a>
                 </div>
-                {e.r!.body && <div className="mt-0.5 whitespace-pre-wrap text-[12.5px] leading-relaxed">{e.r!.body}</div>}
+                {e.r!.body && (
+                  <div className="mt-0.5 whitespace-pre-wrap text-[12.5px] leading-relaxed">{isCopilot(e.r!.author) ? plainBotBody(e.r!.body) : e.r!.body}</div>
+                )}
               </div>
             ),
           )}

@@ -6,7 +6,7 @@
  * GitHub refuses ("could not be resolved") a comment whose lines are not all
  * inside one hunk — the bug a finding at 121–135 hit against a 120–133 hunk.
  */
-import { anchorInDiff, findingChain, ghPrNumber, isStance, postedHere } from '@/lib/modules/code-review/model'
+import { anchorInDiff, findingChain, ghPrNumber, copilotCommentId, isCopilot, isStance, latestCopilotVerdicts, parseCopilotVerdicts, plainBotBody, postedHere } from '@/lib/modules/code-review/model'
 
 let n = 0
 let bad = 0
@@ -45,6 +45,40 @@ eq(postedHere({ ghUrl: 'https://x.atlassian.net/wiki/pages/1' }, null), true, 'C
   eq(findingChain({ id: 31, prevId: null }, all), [31], 'a fresh finding is its own chain')
   eq(findingChain({ id: 5, prevId: 5 }, [{ id: 5, prevId: 5 }]), [5], 'a self-loop does not hang')
   eq([isStance('hold'), isStance('nope'), isStance('')], [true, false, false], 'stance values')
+}
+
+// Copilot's review on the PR: its names, and its HTML summary read as text.
+{
+  eq(
+    ['copilot-pull-request-reviewer', 'copilot-pull-request-reviewer[bot]', 'Copilot', 'github-actions', 'copilot-fan'].map(isCopilot),
+    [true, true, true, false, false],
+    'Copilot logins',
+  )
+  const html =
+    '<!-- ccr-overview-v2 -->\n\n### 🟡 Changes recommended\n\n<details open>\n<summary><strong>1 open issue</strong></summary>\n\n- <picture><source srcset="a.svg"><img src="a.png" alt="Medium severity" width="62"></picture> [Dark flash](https://x/1) · New\n</details>'
+  eq(plainBotBody(html), '### 🟡 Changes recommended\n\n1 open issue\n\n- [Medium severity] [Dark flash](https://x/1) · New', 'summary HTML → text, severity kept')
+}
+
+eq(
+  parseCopilotVerdicts([
+    { comment_id: 7, verdict: 'fix', reason: ' r ', reply: 'x' },
+    { comment_id: 0, verdict: 'fix', reason: '' },
+    { comment_id: 8, verdict: 'maybe', reason: '' },
+  ]),
+  [{ commentId: 7, verdict: 'fix', reason: 'r', reply: 'x' }],
+  'Copilot verdicts: bad ids and verdicts dropped',
+)
+eq(parseCopilotVerdicts('not json'), [], 'Copilot verdicts: broken JSON')
+
+eq([copilotCommentId('https://github.com/o/r/pull/2056#discussion_r4752188866'), copilotCommentId('https://github.com/o/r/pull/1#issuecomment-5')], [4752188866, 0], 'Copilot comment id from link')
+{
+  const v = (verdict: 'fix' | 'wrong', reply: string) => ({ commentId: 1, verdict, reason: '', reply })
+  const m = latestCopilotVerdicts([
+    { state: 'done', copilot: [v('fix', 'a')] },
+    { state: 'done', copilot: [v('wrong', 'b')] },
+    { state: 'failed', copilot: [v('fix', 'c')] },
+  ])
+  eq(m.get(1)?.reply, 'b', 'latest finished verdict wins')
 }
 
 console.log(bad ? `${bad}/${n} failed` : `code-review anchor: ${n} ok`)

@@ -7,6 +7,7 @@ import { type Addressee, type FindingView, SEVERITY_LABEL, type Severity, addres
 
 import { applyChatAction, cancelChatAction, chatAction, sendChatAction } from '../actions'
 import { BTN, BTN_PRI, CARD, CTITLE, INPUT } from '../ui'
+import { CopilotReply } from './github'
 
 /**
  * Puts a question in the round chat closest to where it is asked (the
@@ -160,6 +161,7 @@ export const ChatPanel = forwardRef<
                 ) : m.state === 'done' ? (
                   <>
                     <div className="whitespace-pre-wrap leading-relaxed">{m.body}</div>
+                    {m.copilot.map((v) => v.reply && <CopilotReply key={v.commentId} commentId={v.commentId} draft={v.reply} verdict={v.verdict} />)}
                     {m.changes && (
                       <Proposal
                         changes={m.changes}

@@ -2,7 +2,7 @@
 
 import { revalidatePath } from 'next/cache'
 
-import { type ChatMessage, applyChanges, cancelChat, listChat, sendChat } from '@/lib/modules/code-review/chat'
+import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sendChat } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import { findAccount } from '@/lib/modules/code-review/accounts'
 import { getRepo, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
@@ -1040,6 +1040,12 @@ export async function sendChatAction(roundId: number, text: string, findingId = 
   if (!enabled()) return OFF
   ensureTicker()
   return sendChat(roundId, text, findingId)
+}
+
+export async function checkCopilotAction(roundId: number): Promise<Result> {
+  if (!enabled()) return OFF
+  ensureTicker()
+  return checkCopilot(roundId)
 }
 
 export async function cancelChatAction(messageId: number): Promise<Result> {

@@ -579,3 +579,80 @@ export function findingChain(f: { id: number; prevId: number | null }, all: Arra
   }
   return out
 }
+
+/* ── Copilot on the PR ──────────────────────────────────────────────────── */
+
+/**
+ * GitHub's Copilot code review: "copilot-pull-request-reviewer" (GraphQL, and
+ * REST reviews with "[bot]"), "Copilot" on its REST inline comments.
+ */
+export const isCopilot = (login: string) => /^copilot(-pull-request-reviewer)?(\[bot\])?$/i.test(login.trim())
+
+/**
+ * Copilot's review summary is HTML for github.com (pictures, <details>,
+ * marker comments). Keep the words: drop comments and images, unwrap tags.
+ */
+export function plainBotBody(body: string): string {
+  return body
+    .replace(/<!--[\s\S]*?-->/g, '')
+    // Severity is drawn as an image: keep its alt text ("Medium severity").
+    .replace(/<picture>[\s\S]*?<\/picture>/gi, (p) => {
+      const alt = /alt="([^"]*)"/i.exec(p)?.[1]
+      return alt ? `[${alt}]` : ''
+    })
+    .replace(/<img\b[^>]*>/gi, '')
+    .replace(/<br\s*\/?>/gi, '\n')
+    .replace(/<\/?(details|summary|strong|b|em|i|p|div|span|sub|sup|code)\b[^>]*>/gi, '')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim()
+}
+
+/** Claude's take on one Copilot comment. */
+export type CopilotVerdictKind = 'fix' | 'partly' | 'wrong' | 'done'
+
+export interface CopilotVerdict {
+  /** The thread's first comment (Copilot's) — GitHub databaseId. */
+  commentId: number
+  verdict: CopilotVerdictKind
+  reason: string
+  /** A reply for the thread on the PR; may be ''. */
+  reply: string
+}
+
+export const COPILOT_VERDICT_LABEL: Record<CopilotVerdictKind, string> = {
+  fix: 'Đúng — cần fix',
+  partly: 'Đúng một phần',
+  wrong: 'Copilot sai',
+  done: 'Đã sửa rồi',
+}
+
+export function parseCopilotVerdicts(raw: unknown): CopilotVerdict[] {
+  let v = raw
+  if (typeof v === 'string') {
+    try {
+      v = v ? JSON.parse(v) : []
+    } catch {
+      return []
+    }
+  }
+  if (!Array.isArray(v)) return []
+  return v.flatMap((x) => {
+    const id = Number(x?.comment_id ?? x?.commentId)
+    const verdict = String(x?.verdict ?? '')
+    if (!Number.isInteger(id) || id <= 0 || !(verdict in COPILOT_VERDICT_LABEL)) return []
+    return [{ commentId: id, verdict: verdict as CopilotVerdictKind, reason: String(x?.reason ?? '').trim(), reply: String(x?.reply ?? '').trim() }]
+  })
+}
+
+/** A Copilot comment's id from its link (`…/pull/2056#discussion_r4752188866`); 0 if not one. */
+export function copilotCommentId(url: string): number {
+  const m = /#discussion_r(\d+)$/.exec(url.trim())
+  return m ? Number(m[1]) : 0
+}
+
+/** Claude's latest verdict per Copilot comment, across every finished chat turn. */
+export function latestCopilotVerdicts(turns: Array<{ state: string; copilot: CopilotVerdict[] }>): Map<number, CopilotVerdict> {
+  const out = new Map<number, CopilotVerdict>()
+  for (const t of turns) if (t.state === 'done') for (const v of t.copilot) out.set(v.commentId, v)
+  return out
+}

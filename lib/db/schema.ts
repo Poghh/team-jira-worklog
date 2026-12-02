@@ -460,6 +460,8 @@ export const reviewMessages = sqliteTable(
     findingId: integer("finding_id").notNull().default(0),
     /** Reviewer's answer to a rebuttal: 'agree' | 'partly' | 'hold' | ''. */
     stance: text("stance").notNull().default(""),
+    /** JSON: Claude's verdict on each Copilot comment it was asked to check; '' otherwise. */
+    copilot: text("copilot").notNull().default(""),
     /** running | done | failed | cancelled | lost (assistant turns) */
     state: text("state").notNull().default("done"),
     applied: integer("applied", { mode: "boolean" }).notNull().default(false),
