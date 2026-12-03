@@ -628,6 +628,8 @@ export interface CopilotVerdict {
   reason: string
   /** A reply for the thread on the PR; may be ''. */
   reply: string
+  /** When the review missed a real issue: the general rule to remember for later PRs; may be ''. */
+  lesson: string
 }
 
 export const COPILOT_ACTION_LABEL: Record<CopilotAction, string> = {
@@ -664,7 +666,7 @@ export function parseCopilotVerdicts(raw: unknown): CopilotVerdict[] {
     const kind = verdict as CopilotVerdictKind
     // Older turns had no triage: right → fix, wrong / already fixed → reply.
     const action: CopilotAction = isCopilotAction(x?.action) ? x.action : kind === 'fix' || kind === 'partly' ? 'fix' : 'reply'
-    return [{ commentId: id, title, verdict: kind, action, tooStrict: x?.too_strict === true || x?.tooStrict === true, reason: String(x?.reason ?? '').trim(), reply: String(x?.reply ?? '').trim() }]
+    return [{ commentId: id, title, verdict: kind, action, tooStrict: x?.too_strict === true || x?.tooStrict === true, reason: String(x?.reason ?? '').trim(), reply: String(x?.reply ?? '').trim(), lesson: String(x?.lesson ?? '').trim() }]
   })
 }
 

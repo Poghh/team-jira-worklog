@@ -1,5 +1,7 @@
 'use client'
 
+import { LessonSaver } from './lesson'
+
 import { createContext, useCallback, useContext, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { ChatMessage } from '@/lib/modules/code-review/chat'
@@ -823,7 +825,18 @@ function ReplyDraft({ thread, draft, later }: { thread: GhThread; draft: string;
  * raised, or under the chat turn that drafted the answer. Collapsed until
  * opened; shows nothing until the PR discussion has loaded the thread.
  */
-export function CopilotReply({ commentId, draft, verdict }: { commentId: number; draft: string; verdict?: CopilotVerdict | null }) {
+export function CopilotReply({
+  commentId,
+  draft,
+  verdict,
+  withLesson = false,
+}: {
+  commentId: number
+  draft: string
+  verdict?: CopilotVerdict | null
+  /** In the chat: offer Claude's suggested lesson here (a finding card has its own). */
+  withLesson?: boolean
+}) {
   const gh = useGh()
   const thread = gh.discussion?.threads.find((t) => t.comments[0]?.id === commentId)
   const [open, setOpen] = useState(false)
@@ -850,6 +863,7 @@ export function CopilotReply({ commentId, draft, verdict }: { commentId: number;
           <ReplyDraft thread={thread} draft={draft} later={verdict?.action === 'fix'} />
         </>
       )}
+      {withLesson && verdict?.lesson && <LessonSaver sourceUrl={thread.comments[0].url} sourceTitle={verdict.title || thread.path} suggested={verdict.lesson} />}
     </div>
   )
 }

@@ -65,14 +65,14 @@ eq(
     { comment_id: 0, verdict: 'fix', reason: '' },
     { comment_id: 8, verdict: 'maybe', reason: '' },
   ]),
-  [{ commentId: 7, title: '', verdict: 'fix', action: 'fix', tooStrict: false, reason: 'r', reply: 'x' }],
+  [{ commentId: 7, title: '', verdict: 'fix', action: 'fix', tooStrict: false, reason: 'r', reply: 'x', lesson: '' }],
   'Copilot verdicts: bad ids and verdicts dropped; old turns get an action',
 )
 eq(parseCopilotVerdicts('not json'), [], 'Copilot verdicts: broken JSON')
 
 eq([copilotCommentId('https://github.com/o/r/pull/2056#discussion_r4752188866'), copilotCommentId('https://github.com/o/r/pull/1#issuecomment-5')], [4752188866, 0], 'Copilot comment id from link')
 {
-  const v = (verdict: 'fix' | 'wrong', reply: string) => ({ commentId: 1, title: '', verdict, action: 'fix' as const, tooStrict: false, reason: '', reply })
+  const v = (verdict: 'fix' | 'wrong', reply: string) => ({ commentId: 1, title: '', verdict, action: 'fix' as const, tooStrict: false, reason: '', reply, lesson: '' })
   const m = latestCopilotVerdicts([
     { state: 'done', copilot: [v('fix', 'a')] },
     { state: 'done', copilot: [v('wrong', 'b')] },
@@ -143,7 +143,7 @@ eq([copilotCommentId('https://github.com/o/r/pull/2056#discussion_r4752188866'),
     'sync rows',
   )
   // Answered threads are settled; triaged points without a finding say so; a missed issue matches its finding by title.
-  const verdict = { commentId: 5, title: '', verdict: 'fix' as const, action: 'reply' as const, tooStrict: true, reason: '', reply: '' }
+  const verdict = { commentId: 5, title: '', verdict: 'fix' as const, action: 'reply' as const, tooStrict: true, reason: '', reply: '', lesson: '' }
   const missedF = { id: 13, status: 'open', raisedBy: { author: 'Copilot', url: 'https://github.com/o/r/pull/1#pullrequestreview-9', note: 'Repeat measurements' } } as unknown as Parameters<typeof copilotSync>[1][number]
   const rows2 = copilotSync(ov, [f(12, 'dismissed', 4), missedF], { replied: new Set([4]), verdicts: new Map([['c5', verdict]]) })
   eq(

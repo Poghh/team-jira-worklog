@@ -1,5 +1,7 @@
 'use client'
 
+import { LessonsManager } from './lessons-manager'
+
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
@@ -104,6 +106,9 @@ export function CodeReview({
       {tab === 'config' && (
         <>
           <Config repos={repos} runner={runner} onClaude={setClaude} />
+          <div className="mt-4">
+            <LessonsManager repos={repos} />
+          </div>
           <div className="mt-4">
             <TemplatesManager templates={templates} repos={repos} />
           </div>
@@ -412,6 +417,9 @@ function NewPr({
             </>
           )}
           {msg && <span className="text-[12px] text-crit">{msg}</span>}
+          <a href="#branch-review" className="ml-auto text-[12px] text-accent-ink hover:underline" title="Review nhánh của bạn trước khi mở PR, để Copilot không bắt lại">
+            🙋 Chưa mở PR? Tự review nhánh trước ↓
+          </a>
         </div>
 
         {repo?.githubRepo ? (
@@ -507,6 +515,8 @@ function NewPr({
 function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: RepoPreset[]; canRun: boolean; onDone: () => void }) {
   const [links, setLinks] = useState<PrLink[]>([])
   const [together, setTogether] = useState(true)
+  // On by default: reviewing a branch is mostly checking my own work before the PR exists.
+  const [mine, setMine] = useState(true)
   const [branches, setBranches] = useState<string[]>([])
   const [base, setBase] = useState('')
   const [head, setHead] = useState('')
@@ -530,9 +540,9 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
   }, [repo.id])
 
   return (
-    <div className={CARD}>
+    <div id="branch-review" className={CARD + ' scroll-mt-4'}>
       <div className="mb-2 flex items-center gap-2">
-        <div className={CTITLE}>Hoặc review theo nhánh</div>
+        <div className={CTITLE}>🙋 Tự review nhánh trước khi mở PR — hoặc review nhánh không có PR</div>
         <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => load(true)}>
           {busy ? 'Đang fetch…' : 'git fetch'}
         </button>
@@ -552,6 +562,13 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
           <input list={`br-${repo.id}`} value={base} onChange={(e) => setBase(e.target.value)} className={INPUT} placeholder="develop" />
         </label>
       </div>
+      <label className="mt-2 flex items-start gap-2 text-[12.5px]">
+        <input type="checkbox" className="mt-0.5" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+        <span>
+          <b>Nhánh của tôi</b> — tự review trước khi mở PR, để Copilot / người review chỉ còn thấy code đã sửa. Claude viết finding thành ghi chú tự sửa; sửa xong push và bấm “Review tiếp”. Mở PR rồi thì
+          trong hồ sơ bấm <b>🔗 Gắn vào PR</b>.
+        </span>
+      </label>
       <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT + ' mt-2'} placeholder="Tên hồ sơ (không bắt buộc)" />
       <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} className={INPUT + ' mt-2'} placeholder="Ghi chú cho Claude (không bắt buộc)" />
       <ContextPicker value={context} onChange={setContext} detected={head ? detectJiraKeys({ branch: head, title }) : []} />
@@ -574,7 +591,7 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
             start(async () => {
               const docs = await attach.upload()
               if (!docs) return
-              const r = await queueBranchesAction({ repoId: repo.id, baseRef: base, headRef: head, title, note, docs, links, together: together && links.length > 0, ...contextPayload(context) })
+              const r = await queueBranchesAction({ repoId: repo.id, baseRef: base, headRef: head, title, note, docs, links, together: together && links.length > 0, selfReview: mine, ...contextPayload(context) })
               setMsg(r.message)
               if (r.ok) {
                 attach.clear()

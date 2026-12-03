@@ -14,7 +14,7 @@ import { BTN, BTN_PRI, CARD, INPUT } from '../ui'
  * a new one: point the review at the new PR and keep going. Rounds, findings
  * and the chat stay; the old PR is remembered and shown here.
  */
-export function MovePrBar({ item, live }: { item: ItemView; live: boolean }) {
+export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; live: boolean; hasGithub?: boolean }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [pulls, setPulls] = useState<PullRow[] | null>(null)
@@ -25,12 +25,14 @@ export function MovePrBar({ item, live }: { item: ItemView; live: boolean }) {
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, start] = useTransition()
 
-  if (item.kind !== 'pr' || !item.prNumber) return null
+  if (item.kind !== 'pr' || !hasGithub) return null
+  /** A branch reviewed before its PR existed: the PR is attached, not moved to. */
+  const branch = !item.prNumber
 
   const keys = detectJiraKeys({ branch: item.headRef, title: item.title })
   /** Likely the reopened PR: same author, then sharing a Jira key, newest first (GitHub's order). */
   const score = (p: PullRow) =>
-    (p.author === item.author ? 2 : 0) + (detectJiraKeys({ branch: p.headRef, title: p.title }).some((k) => keys.includes(k)) ? 1 : 0)
+    (branch && p.headRef === item.headRef ? 4 : 0) + (p.author === item.author ? 2 : 0) + (detectJiraKeys({ branch: p.headRef, title: p.title }).some((k) => keys.includes(k)) ? 1 : 0)
   const candidates = (pulls ?? [])
     .filter((p) => p.number !== item.prNumber && !p.itemId)
     .map((p, i) => ({ p, s: score(p), i }))
@@ -69,20 +71,33 @@ export function MovePrBar({ item, live }: { item: ItemView; live: boolean }) {
         <button
           type="button"
           className="text-ink-3 underline-offset-2 hover:text-ink hover:underline"
-          title="Member đóng PR này (conflict…) và mở PR mới: review tiếp trên PR mới, giữ nguyên lịch sử review"
+          title={
+            branch
+              ? 'Đã mở PR cho nhánh này: gắn hồ sơ vào PR, giữ nguyên các vòng tự review'
+              : 'Member đóng PR này (conflict…) và mở PR mới: review tiếp trên PR mới, giữ nguyên lịch sử review'
+          }
           onClick={() => {
             setOpen((v) => !v)
             if (!pulls) load()
           }}
         >
-          {open ? 'Đóng' : '↪ Member chuyển sang PR mới?'}
+          {open ? 'Đóng' : branch ? '🔗 Đã mở PR cho nhánh này? Gắn vào PR' : '↪ Member chuyển sang PR mới?'}
         </button>
       </div>
       {open && (
         <div className={CARD + ' mt-2 !p-3'}>
           <p className="mb-2 text-[11.5px] text-ink-3">
-            Hồ sơ này sẽ theo PR mới thay cho #{item.prNumber}: giữ các vòng, finding và chat. Vòng tiếp đọc code PR mới và kiểm tra lại từng finding còn mở.
-            Comment đã gửi ở PR cũ vẫn giữ link, và có nút gửi lại lên PR mới. Không gửi gì lên GitHub.
+            {branch ? (
+              <>
+                Hồ sơ nhánh <code className="font-mono">{item.headRef}</code> sẽ theo PR này: giữ các vòng, finding và chat; từ đó đọc được comment Copilot / đồng nghiệp trên PR. Không gửi gì
+                lên GitHub.
+              </>
+            ) : (
+              <>
+                Hồ sơ này sẽ theo PR mới thay cho #{item.prNumber}: giữ các vòng, finding và chat. Vòng tiếp đọc code PR mới và kiểm tra lại từng finding còn mở.
+                Comment đã gửi ở PR cũ vẫn giữ link, và có nút gửi lại lên PR mới. Không gửi gì lên GitHub.
+              </>
+            )}
           </p>
           {busy && !pulls && <p className="text-ink-3">Đang tải PR đang mở…</p>}
           {candidates.length > 0 && (
@@ -103,7 +118,8 @@ export function MovePrBar({ item, live }: { item: ItemView; live: boolean }) {
                     <span className="font-mono text-ink-3">#{p.number}</span>
                     <span className="min-w-0 flex-1 truncate">{p.title}</span>
                     <span className="shrink-0 text-ink-3">{p.author}</span>
-                    {s >= 2 && <span className="shrink-0 rounded-full bg-good-soft px-1.5 text-[10.5px] text-good">cùng tác giả</span>}
+                    {s >= 4 && <span className="shrink-0 rounded-full bg-good-soft px-1.5 text-[10.5px] text-good">cùng nhánh</span>}
+                    {s % 4 >= 2 && <span className="shrink-0 rounded-full bg-good-soft px-1.5 text-[10.5px] text-good">cùng tác giả</span>}
                     {s % 2 === 1 && <span className="shrink-0 rounded-full bg-blue-soft px-1.5 text-[10.5px] text-blue-ink">cùng ticket</span>}
                   </label>
                 </li>
@@ -156,11 +172,11 @@ export function MovePrBar({ item, live }: { item: ItemView; live: boolean }) {
                   })
                 }
               >
-                Chuyển #{item.prNumber} → #{target}?
+                {branch ? `Gắn vào #${target}?` : `Chuyển #${item.prNumber} → #${target}?`}
               </button>
             ) : (
               <button type="button" className={BTN_PRI} disabled={!target || busy || live} onClick={() => setArmed(true)}>
-                Chuyển sang PR {target ? `#${target}` : 'mới'}
+                {branch ? `Gắn vào PR ${target ? `#${target}` : ''}` : `Chuyển sang PR ${target ? `#${target}` : 'mới'}`}
               </button>
             )}
             {live && <span className="text-ink-3">Đang có vòng review chạy — đợi xong.</span>}

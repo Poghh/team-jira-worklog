@@ -496,3 +496,20 @@ export const reviewMessages = sqliteTable(
 export type ReviewItem = typeof reviewItems.$inferSelect;
 export type ReviewRound = typeof reviewRounds.$inferSelect;
 export type ReviewFinding = typeof reviewFindings.$inferSelect;
+
+/**
+ * What another reviewer (Copilot, a colleague) caught on an earlier PR of a
+ * repo and this module missed, as one general rule. Every later code review of
+ * that repo reads them, so the same kind of miss is caught the next time.
+ */
+export const reviewLessons = sqliteTable("review_lessons", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  repoId: text("repo_id").notNull(),
+  text: text("text").notNull(),
+  /** The comment it was learned from; one lesson per source. */
+  sourceUrl: text("source_url").notNull().default(""),
+  sourceTitle: text("source_title").notNull().default(""),
+  itemId: integer("item_id"),
+  createdAt: integer("created_at").notNull().default(now),
+  updatedAt: integer("updated_at").notNull().default(now),
+});

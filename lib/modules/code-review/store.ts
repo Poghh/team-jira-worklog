@@ -244,13 +244,14 @@ export function patchItem(id: number, patch: Partial<Omit<ItemView, 'id' | 'link
  */
 export function moveItemToPr(
   id: number,
-  from: MovedPr,
+  /** null: a branch review getting its PR — there is no earlier PR to remember. */
+  from: MovedPr | null,
   to: { prNumber: number; title: string; baseRef: string; headRef: string; author: string; url: string },
 ) {
   const item = getItem(id)
   if (!item) return
   db.update(reviewItems)
-    .set({ ...to, movedFrom: JSON.stringify([...item.movedFrom, from]), seenAt: null, updatedAt: nowSql })
+    .set({ ...to, movedFrom: JSON.stringify(from ? [...item.movedFrom, from] : item.movedFrom), seenAt: null, updatedAt: nowSql })
     .where(eq(reviewItems.id, id))
     .run()
 }
