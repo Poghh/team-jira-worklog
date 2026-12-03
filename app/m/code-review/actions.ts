@@ -6,7 +6,7 @@ import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sen
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import { findAccount } from '@/lib/modules/code-review/accounts'
 import { deleteLesson, listLessons, saveLesson, updateLesson } from '@/lib/modules/code-review/lessons'
-import { getRepo, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
+import { getRepo, getReviewConfig, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
 import { changedPaths, commitExists, diffRanges, diffText, isRepo, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
 import {
   type Discussion,
@@ -226,6 +226,39 @@ export async function listBranchesAction(repoId: string, refresh = false): Promi
   }
 }
 
+/**
+ * Both branches must exist on the repo's remote, or the round fails at
+ * `git rev-parse` with git's bare "Needed a single revision". The usual cause
+ * is the wrong repo picked (the form starts on the first one), so the message
+ * names the repo that does have the branch.
+ */
+async function missingBranches(repoId: string, refs: string[]): Promise<string> {
+  const repo = getRepo(repoId)
+  if (!repo) return 'Không thấy repo.'
+  const have = async (path: string) => new Set(await listRemoteBranches(path).catch(() => [] as string[]))
+  try {
+    let set = await have(repo.localPath)
+    if (refs.some((r) => !set.has(r))) {
+      // Pushed a moment ago: fetch once before calling it missing.
+      await withRepoLock(repo.localPath, () => fetchAll(repo.localPath))
+      set = await have(repo.localPath)
+    }
+    const gone = refs.filter((r) => !set.has(r))
+    if (!gone.length) return ''
+    const elsewhere: string[] = []
+    for (const other of getReviewConfig().repos) {
+      if (other.id === repo.id) continue
+      const o = await have(other.localPath)
+      if (gone.every((r) => o.has(r))) elsewhere.push(other.name)
+    }
+    return `Repo ${repo.name} không có nhánh ${gone.map((g) => `"${g}"`).join(', ')} trên remote${
+      elsewhere.length ? ` — nhánh này nằm ở repo ${elsewhere.join(' / ')}, chọn lại repo ở đầu form.` : ' — đã push lên chưa?'
+    }`
+  } catch (err) {
+    return gitSays(err)
+  }
+}
+
 export async function queueBranchesAction(input: {
   repoId: string
   baseRef: string
@@ -249,6 +282,8 @@ export async function queueBranchesAction(input: {
   const sources = input.sources ? await resolveSources(input.sources) : []
   if (typeof sources === 'string') return { ok: false, message: sources }
   if (!input.baseRef.trim() || !input.headRef.trim()) return { ok: false, message: 'Chọn nhánh nguồn và nhánh đích.' }
+  const missing = await missingBranches(input.repoId, [input.headRef.trim(), input.baseRef.trim()])
+  if (missing) return { ok: false, message: missing }
   const itemId = createItem({
     kind: 'pr',
     repoId: input.repoId,
