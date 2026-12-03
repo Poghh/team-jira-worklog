@@ -47,6 +47,16 @@ CREATE TABLE IF NOT EXISTS drafts (
   updated_at    INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 
+CREATE TABLE IF NOT EXISTS task_batches (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  name       TEXT NOT NULL DEFAULT '',
+  source     TEXT NOT NULL DEFAULT '',
+  items      TEXT NOT NULL DEFAULT '[]',
+  settings   TEXT NOT NULL DEFAULT '{}',
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
 CREATE TABLE IF NOT EXISTS task_templates (
   id            INTEGER PRIMARY KEY AUTOINCREMENT,
   name          TEXT NOT NULL,
@@ -454,6 +464,9 @@ function migrate(sqlite: Database.Database) {
   // A finding someone else already raised on the PR: who, and where.
   ensureColumn(sqlite, "review_findings", "raised_by", "raised_by TEXT NOT NULL DEFAULT ''");
   ensureColumn(sqlite, "review_rounds", "claude_account", "claude_account TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "review_messages", "finding_id", "finding_id INTEGER NOT NULL DEFAULT 0");
+  ensureColumn(sqlite, "review_messages", "stance", "stance TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "review_messages", "copilot", "copilot TEXT NOT NULL DEFAULT ''");
 }
 
 function open() {

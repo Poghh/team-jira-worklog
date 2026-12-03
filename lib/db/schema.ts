@@ -59,6 +59,22 @@ export const drafts = sqliteTable("drafts", {
 });
 
 /**
+ * A batch of issues read from a markdown file, kept while it is reviewed and
+ * after it is created: each item records the Jira key it became, so a retry
+ * only creates what is still missing. `items` / `settings` are JSON — see
+ * lib/batch/model.ts.
+ */
+export const taskBatches = sqliteTable("task_batches", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  name: text("name").notNull().default(""),
+  source: text("source").notNull().default(""),
+  items: text("items").notNull().default("[]"),
+  settings: text("settings").notNull().default("{}"),
+  createdAt: integer("created_at").notNull().default(now),
+  updatedAt: integer("updated_at").notNull().default(now),
+});
+
+/**
  * Reusable task templates for work that repeats every sprint.
  *
  * Separate from `drafts` because the lifecycles differ: a draft is one specific
@@ -623,6 +639,12 @@ export const reviewMessages = sqliteTable(
     body: text("body").notNull().default(""),
     /** JSON: review changes Claude proposes; applied only on the reviewer's click. */
     changes: text("changes").notNull().default(""),
+    /** Rebuttal thread of one finding of this round (self review); 0 = the round chat. */
+    findingId: integer("finding_id").notNull().default(0),
+    /** Reviewer's answer to a rebuttal: 'agree' | 'partly' | 'hold' | ''. */
+    stance: text("stance").notNull().default(""),
+    /** JSON: Claude's verdict on each Copilot comment it was asked to check; '' otherwise. */
+    copilot: text("copilot").notNull().default(""),
     /** running | done | failed | cancelled | lost (assistant turns) */
     state: text("state").notNull().default("done"),
     applied: integer("applied", { mode: "boolean" }).notNull().default(false),

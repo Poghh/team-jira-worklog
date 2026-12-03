@@ -121,7 +121,7 @@ interface CliResult {
  */
 const RETRYABLE = /overload|quá tải|rate.?limit|429|5[02]\d|temporar|timed? ?out/i
 
-function runClaude(bin: string, args: string[]): Promise<CliResult> {
+function runClaude(bin: string, args: string[], timeoutMs = TIMEOUT_MS): Promise<CliResult> {
   return new Promise((resolve, reject) => {
     const child = spawn(bin, args, {
       // A neutral directory: run from the project and the CLI would pick up
@@ -135,7 +135,7 @@ function runClaude(bin: string, args: string[]): Promise<CliResult> {
 
     let out = ''
     let err = ''
-    const timer = setTimeout(() => child.kill('SIGKILL'), TIMEOUT_MS)
+    const timer = setTimeout(() => child.kill('SIGKILL'), timeoutMs)
 
     child.stdout.on('data', (d) => (out += d))
     child.stderr.on('data', (d) => (err += d))
@@ -146,7 +146,7 @@ function runClaude(bin: string, args: string[]): Promise<CliResult> {
     child.on('close', (code, signal) => {
       clearTimeout(timer)
       if (signal === 'SIGKILL') {
-        return reject(new RetryableError(`Claude CLI chạy quá ${TIMEOUT_MS / 1000}s, đã dừng`))
+        return reject(new RetryableError(`Claude CLI chạy quá ${timeoutMs / 1000}s, đã dừng`))
       }
       try {
         resolve(JSON.parse(out) as CliResult)
@@ -173,6 +173,7 @@ async function callStructured(
   system: string,
   user: string,
   schemaJson: string,
+  timeoutMs?: number,
 ): Promise<unknown> {
   const res = await runClaude(bin, [
     '-p',
@@ -197,7 +198,7 @@ async function callStructured(
     '--permission-mode',
     'dontAsk',
     ...(model ? ['--model', model] : []),
-  ])
+  ], timeoutMs)
 
   if (res.is_error) {
     const message = (res.result ?? '').trim() || 'Claude CLI báo lỗi'
@@ -303,6 +304,28 @@ async function withModels<T extends object>(
   }
 
   throw last ?? new Error('Claude lỗi')
+}
+
+/**
+ * Một prompt bất kỳ trả JSON theo `schema`, cùng cơ chế thử lại và model dự
+ * phòng như {@link generateTask}. `read` đổi object nhận về thành kiểu của
+ * người gọi và ném RetryableError khi câu trả lời không dùng được.
+ *
+ * Bản upstream chạy trên Gemini (`lib/ai/gemini.ts`); fork đã bỏ Gemini nên
+ * "Tạo hàng loạt" đi qua đây.
+ */
+export async function runPrompt<T>(
+  prompt: string,
+  read: (parsed: unknown) => T,
+  opts: { schema: object; timeoutMs?: number },
+): Promise<{ value: T; attempts: number; model: string }> {
+  const system =
+    'Bạn là trợ lý lập task Jira cho một team phát triển phần mềm người Việt. Trả lời đúng theo JSON schema được giao, không thêm gì khác.'
+  const schemaJson = JSON.stringify(opts.schema)
+  const { value, attempts, model } = await withModels(async (bin, m) => ({
+    value: read(await callStructured(bin, m, system, prompt, schemaJson, opts.timeoutMs)),
+  }))
+  return { value, attempts, model }
 }
 
 export function pointRulesText(): string {

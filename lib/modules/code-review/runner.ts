@@ -30,7 +30,7 @@ import {
 import { type RawFinding, buildFreshRows } from './findings'
 import { getDiscussion, getPull, listPullComments, viewerLogin } from './github'
 import { cleanupLinks, linkDirs, prepareLinks } from './links'
-import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, ghPrNumber, isCode, isFetched, postedHere, referenceLinks, ticketPlan } from './model'
+import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, findingChain, ghPrNumber, isCode, isFetched, postedHere, referenceLinks, ticketPlan } from './model'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
 import { CODE_SCHEMA, DOC_SCHEMA, type ThreadTalk, codePrompt, docPrompt } from './prompts'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
@@ -45,6 +45,7 @@ import {
   hasLiveRound,
   insertFindings,
   lastDoneRound,
+  debateMessages,
   listItemFindings,
   openFindings,
   patchItem,
@@ -333,6 +334,9 @@ async function prepareAndSpawn(roundId: number) {
         viewer = await viewerLogin().catch(() => '')
         talk = await threadTalk(r.githubRepo, item.prNumber, previous)
       }
+      // Self review: nothing is on GitHub; the conversation is the rebuttals
+      // between the Claude fixing the code and the review session.
+      if (item.selfReview) talk = debateTalk(item.id, previous)
 
       await withRepoLock(r.localPath, async () => {
         if (item.prNumber && r.githubRepo) {
@@ -568,6 +572,25 @@ async function threadTalk(repo: string, number: number, previous: FindingView[])
         if (after.length) talk.set(f.id, after.map((c) => ({ author: c.author, body: c.body })))
       }
     } catch {}
+  }
+  return talk.size ? talk : undefined
+}
+
+/** Rebuttals on the previous findings (and their earlier versions), in the shape thread replies take. */
+function debateTalk(itemId: number, previous: FindingView[]): ThreadTalk | undefined {
+  const all = listItemFindings(itemId)
+  const talk: ThreadTalk = new Map()
+  for (const f of previous) {
+    const turns = debateMessages(findingChain(f, all)).filter((m) => m.body.trim())
+    if (turns.length) {
+      talk.set(
+        f.id,
+        turns.map((m) => ({
+          author: m.role === 'user' ? 'Claude fix (phía sửa code)' : `Bạn (review)${m.stance ? ` [${m.stance}]` : ''}`,
+          body: m.body,
+        })),
+      )
+    }
   }
   return talk.size ? talk : undefined
 }

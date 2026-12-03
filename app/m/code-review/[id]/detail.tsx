@@ -40,6 +40,9 @@ import {
   shortSha,
   where,
   isCode,
+  copilotCommentId,
+  isCopilot,
+  latestCopilotVerdicts,
 } from '@/lib/modules/code-review/model'
 
 import {
@@ -59,10 +62,11 @@ import {
 import { ContextPicker, type DocRepo, LinkPicker, type PrContext, RepoRows, type SourceRow, SourceRows, contextReady, sourcePayload, useAttachments, useDocUpload } from '../review'
 import { MovePrBar, SelfReviewBar } from './move'
 import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from './confluence'
-import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut } from './chat'
+import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } from './chat'
+import { Debate } from './debate'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
-import { AccessNote, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
+import { AccessNote, CopilotCheckContext, CopilotReply, CopilotSyncPanel, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
   BTN,
   BTN_PRI,
@@ -135,6 +139,8 @@ export function ReviewDetail({
   const live = latest ? LIVE_STATES.includes(latest.state) : false
   // The Discussion tab has no chat of its own: a question goes to the last finished round's.
   const chatRound = [...rounds].reverse().find((r) => r.state === 'done') ?? null
+  // Copilot checks run in that round's chat; polled only while the tab is open.
+  const discussionChat = useRoundChat(chatRound?.id ?? 0, Boolean(chatRound) && tab === 'discussion')
   const askFromDiscussion = chatRound
     ? (text: string) => {
         setPendingAsk({ roundId: chatRound.id, text })
@@ -240,7 +246,9 @@ export function ReviewDetail({
 
       {tab === 'discussion' ? (
         <AskClaude.Provider value={askFromDiscussion}>
-          <DiscussionPanel />
+          <CopilotCheckContext.Provider value={chatRound ? { roundId: chatRound.id, chat: discussionChat, onApplied: () => void refresh(selected ?? undefined) } : null}>
+            <DiscussionPanel />
+          </CopilotCheckContext.Provider>
         </AskClaude.Provider>
       ) : tab === 'commits' ? (
         <CommitsTab itemId={item.id} rounds={rounds} roundsLoaded={loaded} onReview={() => setTab('review')} />
@@ -1056,6 +1064,8 @@ function DoneRound({
   const [summary, setSummary] = useState(round.summary)
   const [filter, setFilter] = useState<Filter>('live')
   const chat = useRef<ChatHandle>(null)
+  const roundChat = useRoundChat(round.id)
+  const copilotVerdicts = latestCopilotVerdicts(roundChat.messages)
   const askText = useCallback((text: string) => chat.current?.prefill(text), [])
 
   // Asked from the Discussion tab before this panel existed.
@@ -1155,6 +1165,9 @@ function DoneRound({
         />
       )}
 
+      {isLatest && item.kind === 'pr' && (
+        <CopilotSyncPanel roundId={round.id} headSha={round.headSha} findings={findings} chat={roundChat} canRun={canRun} onChanged={onChanged} />
+      )}
       {isLatest && <SubmitReview round={round} findings={findings} onDone={onChanged} />}
       {isLatest && canRun && item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo) && (
         <DupCheck
@@ -1211,13 +1224,26 @@ function DoneRound({
                 onPatch={(p) => patch(f.id, p)}
                 onPosted={onChanged}
                 onAsk={() => chat.current?.ask(f)}
+                copilot={(() => {
+                  const id = item.kind === 'pr' && f.raisedBy && isCopilot(f.raisedBy.author) ? copilotCommentId(f.raisedBy.url) : 0
+                  if (!id) return null
+                  const v = copilotVerdicts.get(`c${id}`)
+                  return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v} />
+                })()}
+                debate={
+                  item.selfReview &&
+                  item.kind === 'pr' &&
+                  (f.status !== 'fixed' && f.status !== 'dismissed' ? true : roundChat.messages.some((m) => m.findingId === f.id)) ? (
+                    <Debate f={f} roundId={round.id} chat={roundChat} canRun={canRun} onApplied={onChanged} />
+                  ) : null
+                }
               />
             ))}
           </section>
         ))
       )}
 
-      <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} />
+      <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} chat={roundChat} />
     </AskClaude.Provider>
   )
 }
@@ -1231,6 +1257,8 @@ function FindingCard({
   onPosted,
   onAsk,
   compact,
+  debate,
+  copilot,
 }: {
   f: FindingView
   kind: ItemView['kind']
@@ -1241,6 +1269,10 @@ function FindingCard({
   onPatch: (p: Partial<FindingView>) => void
   onPosted: () => void
   onAsk: () => void
+  /** Self review: the rebuttal thread between the Claude fixing the code and the review. */
+  debate?: React.ReactNode
+  /** Raised by Copilot: answering its thread. */
+  copilot?: React.ReactNode
 }) {
   const [body, setBody] = useState(f.body)
   useEffect(() => setBody(f.body), [f.body])
@@ -1283,6 +1315,7 @@ function FindingCard({
           {!here && <span className="text-ink-3"> · không chọn sẵn khi gửi cả review</span>}
         </div>
       )}
+      {copilot}
       {kind === 'doc' && f.quote && (
         <div className="mt-1 truncate text-[11.5px] text-ink-3" title={f.quote}>
           ❝ {f.quote}
@@ -1376,6 +1409,7 @@ function FindingCard({
           {kind === 'doc' ? <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} /> : <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         </div>
       )}
+      {debate && <div className="mt-2 flex">{debate}</div>}
     </div>
   )
 }

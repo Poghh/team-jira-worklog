@@ -8,15 +8,17 @@ import { findAccount, withAccount } from './accounts'
 import { checkClaude } from './claude'
 import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
 import { type RawFinding, buildFreshRows, cleanSeverity } from './findings'
+import type { CopilotIssue } from './model'
 import { addWorktree, diffRanges, gitSays, removeWorktree, withRepoLock } from './git'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
-import { type DocFile, type FindingView, cleanRaisedBy, isCode } from './model'
-import { listPullComments, viewerLogin } from './github'
+import { type CopilotVerdict, type DocFile, type FindingView, type Stance, cleanRaisedBy, copilotSync, findingChain, isCode, isCopilot, isStance, latestCopilotOverview, latestCopilotVerdicts, needsTriage, parseCopilotVerdicts, verdictKey } from './model'
+import { getDiscussion, listPullComments, viewerLogin } from './github'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
 import { cleanupLinks, linkDirs, restoreLinks } from './links'
-import { CHAT_SCHEMA, chatPrompt, commentsBlock } from './prompts'
+import { CHAT_SCHEMA, chatPrompt, commentsBlock, copilotCheckMessage, debateMessage } from './prompts'
 import {
   type MessageRow,
+  debateMessages,
   finishMessage,
   getItem,
   getMessage,
@@ -68,6 +70,12 @@ export interface ChatMessage {
   message: string
   costUsd: number
   createdAt: number
+  /** The finding whose rebuttal thread this turn belongs to; 0 = the round chat. */
+  findingId: number
+  /** The reviewer's answer to a rebuttal; '' otherwise. */
+  stance: Stance | ''
+  /** A Copilot check: Claude's verdict per Copilot comment. */
+  copilot: CopilotVerdict[]
   /** What Claude is doing right now, while the turn runs. */
   activity: LogLine[]
 }
@@ -105,6 +113,9 @@ export async function listChat(roundId: number): Promise<ChatMessage[]> {
       message: m.message,
       costUsd: m.costUsd,
       createdAt: m.createdAt,
+      findingId: m.findingId,
+      stance: isStance(m.stance) ? m.stance : '',
+      copilot: parseCopilotVerdicts(m.copilot),
       activity: m.state === 'running' && m.logPath ? parseLog(await readLog(m.logPath), m.workdir, 4) : [],
     })),
   )
@@ -162,7 +173,61 @@ function clip(text: string): string {
   return `${head}\n\n…[cắt bớt ${text.length - MAX_MESSAGE} ký tự ở giữa]…\n\n${tail}`
 }
 
-export async function sendChat(roundId: number, text: string): Promise<{ ok: boolean; message: string }> {
+/**
+ * Claude review checks Copilot's open comments on the PR: verdict and a
+ * reply per comment, findings proposed for what really needs fixing.
+ */
+export async function checkCopilot(roundId: number): Promise<{ ok: boolean; message: string }> {
+  const round = getRound(roundId)
+  const item = round ? getItem(round.itemId) : undefined
+  const repo = item?.repoId ? getRepo(item.repoId) : undefined
+  if (!round || !item || item.kind !== 'pr' || !item.prNumber || !repo?.githubRepo) return { ok: false, message: 'Không thấy PR của vòng review này.' }
+  let d
+  try {
+    d = await getDiscussion(repo.githubRepo, item.prNumber)
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+  // Threads the reviewer already answered are settled — not checked again, so the review does not go round in circles.
+  const replied = new Set(d.threads.filter((t) => t.comments.slice(1).some((c) => c.author === d.viewer)).map((t) => t.comments[0].id))
+  let threads = d.threads.filter((t) => !t.isResolved && isCopilot(t.comments[0]?.author ?? '') && !replied.has(t.comments[0].id))
+  let missed: CopilotIssue[] = []
+  const before = [...latestCopilotVerdicts(listMessages(roundId).map((m) => ({ state: m.state, copilot: parseCopilotVerdicts(m.copilot) }))).values()]
+  // Copilot's latest overview says what it still sees: check only what the
+  // review has not triaged or tracked yet, or tracks as fixed while Copilot disagrees.
+  const latest = latestCopilotOverview(d.reviews)
+  if (latest && !latest.overview.failed) {
+    const rows = copilotSync(latest.overview, listFindings(roundId), { replied, verdicts: new Map(before.map((v) => [verdictKey(v), v])) })
+    const resolved = new Set(rows.filter((r) => r.section === 'resolved').map((r) => r.issue.commentId))
+    const todo = rows.filter(needsTriage)
+    const ids = new Set(todo.map((r) => r.issue.commentId))
+    missed = todo.filter((r) => r.section === 'missed').map((r) => r.issue)
+    const focused = threads.filter((t) => ids.has(t.comments[0].id))
+    // Nothing new to triage: re-check what is still open (minus what Copilot saw fixed), and the missed ones.
+    if (!focused.length && !missed.length) {
+      threads = threads.filter((t) => !resolved.has(t.comments[0].id))
+      missed = rows.filter((r) => r.section === 'missed' && r.kind !== 'replied').map((r) => r.issue)
+    } else threads = focused
+  }
+  const n = threads.length + missed.length
+  if (!n) return { ok: false, message: 'Không còn điểm Copilot nào cần kiểm tra — các điểm còn lại đã trả lời hoặc đã resolve.' }
+  return sendChat(
+    roundId,
+    `🤖 Kiểm tra ${n} điểm Copilot nêu: cần fix, reply bỏ qua hay cần trao đổi.`,
+    0,
+    copilotCheckMessage(threads, item.selfReview, missed, before, latest?.url ?? ''),
+  )
+}
+
+/**
+ * `findingId`: a rebuttal on that finding of the round, pasted from the Claude
+ * session fixing the code — stored in the finding's thread, and the turn is
+ * asked to concede or hold rather than answer a free question.
+ *
+ * `prompt`: what Claude reads, when it is not the reviewer's own words
+ * (`text` is what the thread shows).
+ */
+export async function sendChat(roundId: number, text: string, findingId = 0, prompt?: string): Promise<{ ok: boolean; message: string }> {
   const body = clip(text.trim())
   if (!body) return { ok: false, message: 'Tin nhắn trống.' }
   const round = getRound(roundId)
@@ -175,8 +240,12 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
   if (!claude.ok) return { ok: false, message: claude.problem }
 
   const item = getItem(round.itemId)!
-  insertMessage({ roundId, role: 'user', body, state: 'done' })
-  const replyId = insertMessage({ roundId, role: 'assistant', state: 'running', bootAt: await bootTime() })
+  const finding = findingId ? listFindings(roundId).find((f) => f.id === findingId) : undefined
+  if (findingId && !finding) return { ok: false, message: 'Finding này không thuộc vòng review này.' }
+  // Earlier turns on this finding (and its versions in earlier rounds), for a session that cannot resume.
+  const history = finding ? debateMessages(findingChain(finding, listItemFindings(item.id))) : []
+  insertMessage({ roundId, role: 'user', body, state: 'done', findingId })
+  const replyId = insertMessage({ roundId, role: 'assistant', state: 'running', bootAt: await bootTime(), findingId })
   const fail = (message: string) => {
     finishMessage(replyId, 'failed', { message })
     return { ok: false, message }
@@ -201,9 +270,9 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
   const resume = roundAccountGone ? '' : round.sessionId
   const account = resume ? round.claudeAccount : cfg.claudeAccount
   if (!resume) updateRound(roundId, { claudeAccount: account, sessionId: '' })
-  const prompt = chatPrompt({
+  const fullPrompt = chatPrompt({
     kind: item.kind,
-    message: body,
+    message: finding ? debateMessage(finding, body, resume ? [] : history) : (prompt ?? body),
     summary: round.summary,
     findings: listFindings(roundId),
     fresh: resume ? null : { title: item.title, baseSha: round.baseSha, headSha: round.headSha, docs: parseDocs(round.docs) },
@@ -219,7 +288,7 @@ export async function sendChat(roundId: number, text: string): Promise<{ ok: boo
 
   const args = [
     '-p',
-    prompt,
+    fullPrompt,
     ...(resume ? ['--resume', resume] : []),
     '--output-format',
     'stream-json',
@@ -285,7 +354,7 @@ export async function reapChats() {
 async function finalize(m: MessageRow) {
   const log = await readLog(m.logPath)
   const result = lastResult(log)
-  const out = result?.structured_output as { reply?: string; changes?: ChatChanges } | undefined
+  const out = result?.structured_output as { reply?: string; stance?: string; changes?: ChatChanges; copilot?: unknown } | undefined
   if (!result || result.is_error || !out?.reply) {
     const why = result?.errors?.join(' ') || result?.result || strayLines(log) || 'claude dừng mà không trả lời.'
     // A session that cannot be resumed will never resume: forget it, so the
@@ -296,6 +365,11 @@ async function finalize(m: MessageRow) {
     finishMessage(m.id, 'done', {
       body: out.reply.trim(),
       changes: out.changes ? JSON.stringify(out.changes) : '',
+      stance: m.findingId && isStance(out.stance) ? out.stance : '',
+      copilot: (() => {
+        const v = parseCopilotVerdicts(out.copilot)
+        return v.length ? JSON.stringify(v) : ''
+      })(),
       costUsd: result.total_cost_usd ?? 0,
     })
     if (result.session_id) updateRound(m.roundId, { sessionId: result.session_id })

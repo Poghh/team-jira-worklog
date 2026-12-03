@@ -509,6 +509,17 @@ export function finishMessage(id: number, state: 'done' | 'failed' | 'cancelled'
   )
 }
 
+/** Rebuttal turns on these findings (one finding across its rounds), oldest first. */
+export function debateMessages(findingIds: number[]): MessageRow[] {
+  if (!findingIds.length) return []
+  return db
+    .select()
+    .from(reviewMessages)
+    .where(and(inArray(reviewMessages.findingId, findingIds), eq(reviewMessages.state, 'done')))
+    .orderBy(asc(reviewMessages.id))
+    .all()
+}
+
 export function runningMessages(): MessageRow[] {
   return db.select().from(reviewMessages).where(eq(reviewMessages.state, 'running')).all()
 }
