@@ -3,6 +3,7 @@ import 'server-only'
 import { SETTING_KEYS, getSetting } from '@/lib/settings'
 
 import { REVIEW_EVENTS, assertGithubRequest, assertGraphql } from './guard'
+import { isCopilot, plainBotBody } from './model'
 
 /**
  * The part of GitHub this module talks to: reading PRs and their discussion,
@@ -204,6 +205,9 @@ export async function compareCommits(repo: string, base: string, head: string): 
 export async function listPullComments(repo: string, number: number): Promise<PullComment[]> {
   type User = { login: string; type?: string } | null
   const human = (u: User) => Boolean(u?.login) && u!.type !== 'Bot' && !u!.login.endsWith('[bot]')
+  // Copilot's review is the one bot that raises what a reviewer would.
+  const counts = (u: User) => human(u) || isCopilot(u?.login ?? '')
+  const author = (u: User) => (isCopilot(u!.login) ? 'Copilot' : u!.login)
   const pages = async <T,>(path: string): Promise<T[]> => {
     const out: T[] = []
     for (let page = 1; page <= 3; page++) {
@@ -224,9 +228,9 @@ export async function listPullComments(repo: string, number: number): Promise<Pu
     safe(pages<{ id: number; user: User; body: string | null; state: string; submitted_at: string | null; html_url: string }>(`/repos/${repo}/pulls/${number}/reviews`)),
   ])
   return [
-    ...inline.filter((c) => human(c.user)).map((c) => ({
+    ...inline.filter((c) => counts(c.user)).map((c) => ({
       id: c.id,
-      author: c.user!.login,
+      author: author(c.user),
       body: c.body,
       path: c.path,
       line: c.line ?? c.original_line,
@@ -247,10 +251,10 @@ export async function listPullComments(repo: string, number: number): Promise<Pu
       replyTo: null,
     })),
     // A review with no summary is just the wrapper of its inline comments.
-    ...reviews.filter((r) => human(r.user) && r.body?.trim()).map((r) => ({
+    ...reviews.filter((r) => counts(r.user) && r.body?.trim()).map((r) => ({
       id: r.id,
-      author: r.user!.login,
-      body: r.body!,
+      author: author(r.user),
+      body: isCopilot(r.user!.login) ? plainBotBody(r.body!) : r.body!,
       path: '',
       line: null,
       createdAt: r.submitted_at ?? '',
@@ -363,6 +367,8 @@ export async function submitReview(
 export interface GhComment {
   id: number
   author: string
+  /** Posted by an app (Copilot, CI…), not a person. */
+  bot: boolean
   avatar: string
   body: string
   createdAt: string
@@ -382,6 +388,8 @@ export interface GhThread {
 export interface GhReview {
   id: number
   author: string
+  /** Commit the review was made on (short sha); '' if unknown. */
+  commit: string
   state: string
   body: string
   submittedAt: string
@@ -413,11 +421,11 @@ async function graphql<T>(query: string, variables: Record<string, unknown>): Pr
   return j.data as T
 }
 
-const COMMENT_FIELDS = 'databaseId author { login avatarUrl } body createdAt url'
+const COMMENT_FIELDS = 'databaseId author { __typename login avatarUrl } body createdAt url'
 
 interface RawComment {
   databaseId: number
-  author: { login: string; avatarUrl: string } | null
+  author: { __typename?: string; login: string; avatarUrl: string } | null
   body: string
   createdAt: string
   url: string
@@ -426,6 +434,7 @@ interface RawComment {
 const toComment = (c: RawComment): GhComment => ({
   id: c.databaseId,
   author: c.author?.login ?? 'ghost',
+  bot: c.author?.__typename === 'Bot',
   avatar: c.author?.avatarUrl ?? '',
   body: c.body,
   createdAt: c.createdAt,
@@ -451,7 +460,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
         }
         comments: { nodes: RawComment[] }
         reviews: {
-          nodes: Array<{ databaseId: number; author: { login: string } | null; state: string; body: string; submittedAt: string; url: string }>
+          nodes: Array<{ databaseId: number; author: { login: string } | null; state: string; body: string; submittedAt: string; url: string; commit: { oid: string } | null }>
         }
       } | null
     }
@@ -464,7 +473,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
             nodes { id path line originalLine isResolved isOutdated comments(first: 100) { nodes { ${COMMENT_FIELDS} } } }
           }
           comments(last: 100) { nodes { ${COMMENT_FIELDS} } }
-          reviews(last: 50) { nodes { databaseId author { login } state body submittedAt url } }
+          reviews(last: 50) { nodes { databaseId author { login } state body submittedAt url commit { oid } } }
         }
       }
     }`,
@@ -488,6 +497,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
       .map((r) => ({
         id: r.databaseId,
         author: r.author?.login ?? 'ghost',
+        commit: r.commit?.oid ?? '',
         state: r.state,
         body: r.body,
         submittedAt: r.submittedAt,

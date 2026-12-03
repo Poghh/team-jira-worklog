@@ -67,7 +67,15 @@ async function newTaskPage(props: PageProps<'/new'>) {
         <div className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">
           Draft · chưa tạo trên Jira
         </div>
-        <h1 className="text-xl font-semibold tracking-tight">Task mới</h1>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-xl font-semibold tracking-tight">Task mới</h1>
+          <Link
+            href="/new/batch"
+            className="rounded-md border border-line-strong bg-surface px-[9px] py-1 text-[12.5px] hover:bg-surface-2"
+          >
+            📄 Tạo hàng loạt từ file md
+          </Link>
+        </div>
         <p className="mt-1 text-[12.5px] text-ink-3">
           Mô tả bằng lời của bạn, Claude dựng title / description / DoD. Sửa thoải mái trước khi tạo.
         </p>
