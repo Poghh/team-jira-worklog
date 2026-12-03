@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { LESSONS_IN_PROMPT, listLessons } from './lessons'
+
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -415,6 +417,7 @@ async function prepareAndSpawn(roundId: number) {
         diffStat: await diffStat(r.localPath, baseSha, headSha),
         globalRules: cfg.globalRules,
         repoRules: r.rules,
+        lessons: listLessons(r.id).slice(0, LESSONS_IN_PROMPT).map((l) => l.text),
       })
     } else {
       schema = DOC_SCHEMA
@@ -506,6 +509,8 @@ async function prepareAndSpawn(roundId: number) {
     DISALLOWED_TOOLS.join(','),
     ...ISOLATION_FLAGS,
     ...(cfg.model ? ['--model', cfg.model] : []),
+    // Depth of a round: more effort = more files followed and scenarios tried before answering.
+    ...(cfg.effort ? ['--effort', cfg.effort] : []),
     ...addDirs.flatMap((d) => ['--add-dir', d]),
   ]
 
