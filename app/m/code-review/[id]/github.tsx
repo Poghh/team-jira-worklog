@@ -5,14 +5,20 @@ import { createContext, useCallback, useContext, useEffect, useRef, useState, us
 import type { ChatMessage } from '@/lib/modules/code-review/chat'
 import type { Discussion, GhComment, GhThread, GithubAccess } from '@/lib/modules/code-review/github'
 import {
+  COPILOT_ACTION_LABEL,
   COPILOT_VERDICT_LABEL,
+  type CopilotAction,
   type CopilotVerdict,
   type CopilotVerdictKind,
   type FindingView,
   type RoundView,
   ghPrNumber,
+  type CopilotSyncRow,
+  copilotSync,
   isCopilot,
+  latestCopilotOverview,
   latestCopilotVerdicts,
+  needsTriage,
   plainBotBody,
   postedHere,
   where,
@@ -26,12 +32,13 @@ import {
   discussionAction,
   followUpAction,
   githubAccessAction,
+  patchFindingAction,
   postFindingAction,
   replyAction,
   resolveThreadAction,
   submitReviewAction,
 } from '../actions'
-import { BTN, BTN_PRI, CARD, CTITLE, CopyButton, INPUT, SeverityPill, Ago } from '../ui'
+import { BTN, BTN_PRI, CARD, CTITLE, CopyButton, INPUT, SeverityPill, StatusPill, Ago } from '../ui'
 import { AskClaude, Proposal, type RoundChat } from './chat'
 
 /**
@@ -547,7 +554,7 @@ export function ThreadView({
 }) {
   const gh = useGh()
   const ask = useContext(AskClaude)
-  const verdict = useCopilotVerdicts().get(thread.comments[0]?.id ?? 0)
+  const verdict = useCopilotVerdicts().get(`c${thread.comments[0]?.id ?? 0}`)
   const [busy, start] = useTransition()
   const [open, setOpen] = useState(!thread.isResolved)
   const viewer = gh.discussion?.viewer ?? ''
@@ -649,7 +656,28 @@ function VerdictPill({ v }: { v: CopilotVerdictKind }) {
   return <span className={'rounded px-1.5 py-px text-[11px] font-medium ' + VERDICT_TONE[v]}>{COPILOT_VERDICT_LABEL[v]}</span>
 }
 
-function useCopilotVerdicts(): Map<number, CopilotVerdict> {
+const ACTION_TONE: Record<CopilotAction, string> = {
+  fix: 'bg-crit-soft text-crit',
+  reply: 'bg-good-soft text-good',
+  discuss: 'bg-warn-soft text-warn',
+}
+
+export function ActionPill({ a }: { a: CopilotAction }) {
+  return <span className={'whitespace-nowrap rounded px-1.5 py-px text-[11px] font-semibold ' + ACTION_TONE[a]}>{COPILOT_ACTION_LABEL[a]}</span>
+}
+
+/** Claude's triage at a glance: what to do, then why (right / wrong / too strict). */
+function TriageTag({ v }: { v: CopilotVerdict }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      <ActionPill a={v.action} />
+      <span className="text-[11px] text-ink-3">{COPILOT_VERDICT_LABEL[v.verdict]}</span>
+      {v.tooStrict && <span className="rounded bg-surface-2 px-1.5 py-px text-[11px] text-ink-2" title="Đúng về lý thuyết nhưng không đáng sửa trong PR này">⚖️ quá gắt</span>}
+    </span>
+  )
+}
+
+function useCopilotVerdicts(): Map<string, CopilotVerdict> {
   const ctx = useContext(CopilotCheckContext)
   return latestCopilotVerdicts(ctx?.chat.messages ?? [])
 }
@@ -670,7 +698,7 @@ function CopilotCheckBar({ open }: { open: number }) {
       setMsg(r.ok ? '' : r.message)
       await chat.load()
     })
-  const counts = turn?.state === 'done' ? turn.copilot.reduce<Partial<Record<CopilotVerdictKind, number>>>((a, v) => ({ ...a, [v.verdict]: (a[v.verdict] ?? 0) + 1 }), {}) : {}
+  const counts = turn?.state === 'done' ? turn.copilot.reduce<Partial<Record<CopilotAction, number>>>((a, v) => ({ ...a, [v.action]: (a[v.action] ?? 0) + 1 }), {}) : {}
 
   return (
     <div className="w-full">
@@ -684,9 +712,9 @@ function CopilotCheckBar({ open }: { open: number }) {
         >
           {turn?.state === 'running' ? 'Claude đang kiểm tra…' : chat.running ? 'Đợi lượt chat đang chạy…' : turn ? '🔎 Kiểm tra lại Copilot' : '🔎 Claude kiểm tra Copilot'}
         </button>
-        {(Object.keys(counts) as CopilotVerdictKind[]).map((k) => (
+        {(Object.keys(counts) as CopilotAction[]).map((k) => (
           <span key={k} className="flex items-center gap-1 text-[12px]">
-            <VerdictPill v={k} /> {counts[k]}
+            <ActionPill a={k} /> {counts[k]}
           </span>
         ))}
         {msg && <span className="text-[12px] text-crit">{msg}</span>}
@@ -733,11 +761,11 @@ function CopilotCheckBar({ open }: { open: number }) {
 function CopilotVerdictCard({ v, thread }: { v: CopilotVerdict; thread: GhThread }) {
   return (
     <div className="mt-1.5 rounded-md border border-line bg-surface px-2.5 py-2 text-[12.5px]">
-      <div className="mb-0.5 flex items-center gap-1.5 text-[11.5px] text-ink-2">
-        🔎 Claude review: <VerdictPill v={v.verdict} />
+      <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-2">
+        🔎 Claude review: <TriageTag v={v} />
       </div>
       <div className="whitespace-pre-wrap leading-relaxed">{v.reason}</div>
-      {v.reply && <ReplyDraft thread={thread} draft={v.reply} later={v.verdict === 'fix' || v.verdict === 'partly'} />}
+      {v.reply && <ReplyDraft thread={thread} draft={v.reply} later={v.action === 'fix'} />}
     </div>
   )
 }
@@ -795,7 +823,7 @@ function ReplyDraft({ thread, draft, later }: { thread: GhThread; draft: string;
  * raised, or under the chat turn that drafted the answer. Collapsed until
  * opened; shows nothing until the PR discussion has loaded the thread.
  */
-export function CopilotReply({ commentId, draft, verdict }: { commentId: number; draft: string; verdict?: CopilotVerdictKind }) {
+export function CopilotReply({ commentId, draft, verdict }: { commentId: number; draft: string; verdict?: CopilotVerdict | null }) {
   const gh = useGh()
   const thread = gh.discussion?.threads.find((t) => t.comments[0]?.id === commentId)
   const [open, setOpen] = useState(false)
@@ -809,14 +837,317 @@ export function CopilotReply({ commentId, draft, verdict }: { commentId: number;
           {thread.path.split('/').pop()}
           {thread.line ? `:${thread.line}` : ''} ↗
         </a>
-        {verdict && <VerdictPill v={verdict} />}
+        {verdict && <TriageTag v={verdict} />}
         {thread.isResolved && <span className="rounded bg-good-soft px-1.5 text-good">Đã xong</span>}
         {replied && <span className="text-ink-3">· bạn đã trả lời</span>}
         <button type="button" className={BTN + ' ml-auto'} onClick={() => setOpen((v) => !v)}>
           {open ? 'Thu gọn' : '↩ Trả lời Copilot'}
         </button>
       </div>
-      {open && <ReplyDraft thread={thread} draft={draft} />}
+      {open && (
+        <>
+          {verdict?.reason && <div className="mt-1.5 whitespace-pre-wrap text-[12px] leading-relaxed text-ink-2">{verdict.reason}</div>}
+          <ReplyDraft thread={thread} draft={draft} later={verdict?.action === 'fix'} />
+        </>
+      )}
+    </div>
+  )
+}
+
+/* ── Copilot's latest review against the findings ───────────────────────── */
+
+/**
+ * Re-read the PR's discussion from GitHub: Copilot's new review, comments,
+ * threads resolved since. Says what changed so it is clear the fetch worked.
+ */
+function FetchCopilot() {
+  const gh = useGh()
+  const [note, setNote] = useState('')
+  const sig = (d: Discussion | null) => {
+    const r = d ? latestCopilotOverview(d.reviews) : null
+    const threads = d?.threads.filter((t) => isCopilot(t.comments[0]?.author ?? '')) ?? []
+    return { at: r?.at ?? '', comments: threads.reduce((n, t) => n + t.comments.length, 0), resolved: threads.filter((t) => t.isResolved).length }
+  }
+  const before = useRef(sig(gh.discussion))
+  const pending = useRef(false)
+  useEffect(() => {
+    if (!pending.current || gh.loading) return
+    pending.current = false
+    if (gh.error) {
+      setNote(`✗ ${gh.error}`)
+      return
+    }
+    const now = sig(gh.discussion)
+    const b = before.current
+    const parts = [
+      now.at !== b.at && now.at ? 'có review mới của Copilot' : '',
+      now.comments > b.comments ? `${now.comments - b.comments} comment mới` : '',
+      now.resolved !== b.resolved ? `${Math.abs(now.resolved - b.resolved)} thread đổi trạng thái` : '',
+    ].filter(Boolean)
+    setNote(parts.length ? `✓ ${parts.join(' · ')}` : '✓ Không có gì mới')
+    const t = setTimeout(() => setNote(''), 6000)
+    return () => clearTimeout(t)
+  }, [gh.loading, gh.discussion, gh.error])
+  return (
+    <span className="ml-auto flex items-center gap-2">
+      {note && <span className={'text-[12px] ' + (note.startsWith('✗') ? 'text-crit' : 'text-good')}>{note}</span>}
+      <button
+        type="button"
+        className={BTN}
+        disabled={gh.loading}
+        title="Tải lại review, comment và trạng thái thread của Copilot từ GitHub"
+        onClick={() => {
+          before.current = sig(gh.discussion)
+          pending.current = true
+          setNote('')
+          void gh.reload()
+        }}
+      >
+        {gh.loading ? 'Đang tải…' : '🔄 Lấy comment mới của Copilot'}
+      </button>
+    </span>
+  )
+}
+
+const SYNC_HINT: Record<CopilotSyncRow['kind'], string> = {
+  'resolved-open': 'Copilot thấy đã sửa — finding còn mở',
+  'resolved-ok': 'Đã xong',
+  'open-tracked': 'Còn tồn — đang theo finding',
+  'open-but-fixed': 'Lệch: review ghi đã sửa, Copilot vẫn thấy',
+  'open-skipped': 'Bạn đã bỏ qua — nên trả lời Copilot',
+  untracked: 'Chưa có finding — chưa đánh giá',
+  triaged: 'Chưa có finding',
+  replied: 'Đã trả lời Copilot — xong',
+}
+
+const SYNC_ICON: Record<CopilotSyncRow['section'], string> = { open: '🔴', missed: '⚠️', resolved: '✅' }
+
+/**
+ * After each Copilot review: what it still sees, what it saw fixed, and how
+ * that lines up with this round's findings — mark fixed what Copilot saw
+ * fixed, look again where they disagree, and have Claude check what no
+ * finding covers yet. Nothing changes without a click.
+ */
+export function CopilotSyncPanel({
+  roundId,
+  headSha,
+  findings,
+  chat,
+  canRun,
+  onChanged,
+}: {
+  roundId: number
+  /** The commit this round reviewed. */
+  headSha: string
+  findings: FindingView[]
+  chat: RoundChat
+  canRun: boolean
+  onChanged: () => void
+}) {
+  const gh = useGh()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const latest = gh.discussion ? latestCopilotOverview(gh.discussion.reviews) : null
+  if (!gh.enabled) return null
+  if (!latest) {
+    return (
+      <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2 text-[12.5px] text-ink-3">
+        <CopilotPill /> {gh.discussion ? 'Chưa có review nào của Copilot trên PR này.' : gh.error || 'Đang tải thảo luận từ GitHub…'}
+        <FetchCopilot />
+      </div>
+    )
+  }
+  const { overview: ov } = latest
+  const at = Math.floor(Date.parse(latest.at) / 1000)
+
+  if (ov.failed) {
+    return (
+      <div className={CARD + ' mb-3 text-[12.5px]'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <CopilotPill /> <span className="text-ink-2">Copilot không review được</span>
+          <span className="text-ink-3">
+            · <Ago epoch={at} />
+          </span>
+          <FetchCopilot />
+        </div>
+        <p className="mt-1 text-ink-3">{ov.failed}</p>
+      </div>
+    )
+  }
+
+  const viewer = gh.discussion?.viewer ?? ''
+  const replied = new Set(
+    (gh.discussion?.threads ?? []).filter((t) => t.comments.slice(1).some((c) => c.author === viewer)).map((t) => t.comments[0].id),
+  )
+  const rows = copilotSync(ov, findings, { replied, verdicts: latestCopilotVerdicts(chat.messages) })
+  // What to do with each point still open: Claude's triage, else what the findings already say.
+  const actionOf = (r: CopilotSyncRow): CopilotAction | null =>
+    r.verdict?.action ??
+    (r.finding && ['open', 'partial', 'not_fixed'].includes(r.finding.status) ? 'fix' : r.finding?.status === 'dismissed' ? 'reply' : null)
+  const live = rows.filter((r) => r.section !== 'resolved' && r.kind !== 'replied')
+  const tally = (a: CopilotAction | null) => live.filter((r) => actionOf(r) === a).length
+  const toFix = rows.filter((r) => r.kind === 'resolved-open')
+  const toCheck = rows.filter(needsTriage)
+  const sameCommit = latest.commit && headSha && latest.commit.startsWith(headSha.slice(0, 7))
+  const turn = lastCheck(chat.messages)
+  const checking = turn?.state === 'running'
+  const STILL = ['open', 'partial', 'not_fixed']
+  // The triage and the findings disagree until its proposal is applied: say what to do.
+  const hint = (r: CopilotSyncRow) => {
+    const a = r.verdict?.action
+    if (a && a !== 'fix' && r.finding && STILL.includes(r.finding.status)) return 'Claude đề xuất bỏ finding — bấm Áp dụng bên dưới, rồi trả lời Copilot'
+    if (a === 'fix' && !r.finding) return 'Áp dụng đề xuất bên dưới để thêm finding'
+    if (a && a !== 'fix' && !r.finding) return a === 'discuss' ? 'Trao đổi trong thread' : 'Trả lời Copilot rồi bỏ qua'
+    if (r.kind === 'resolved-open' && r.finding?.status === 'partial') return 'Copilot thấy đã sửa — review ghi sửa chưa hết'
+    return SYNC_HINT[r.kind]
+  }
+
+  const setStatus = (ids: number[], status: FindingView['status']) =>
+    start(async () => {
+      for (const id of ids) await patchFindingAction(id, { status })
+      setMsg('')
+      onChanged()
+    })
+  const check = () =>
+    start(async () => {
+      const r = await checkCopilotAction(roundId)
+      setMsg(r.ok ? '' : r.message)
+      await chat.load()
+    })
+
+  return (
+    <div className={CARD + ' mb-3'}>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <CopilotPill />
+        <span className="font-semibold">Copilot review gần nhất</span>
+        <a href={latest.url} target="_blank" rel="noreferrer" className="text-ink-3 hover:underline">
+          <Ago epoch={at} /> ↗
+        </a>
+        {latest.commit && (
+          <span className={'font-mono text-[11.5px] ' + (sameCommit ? 'text-ink-3' : 'text-warn')} title={sameCommit ? 'Cùng commit với vòng review này' : `Vòng review này ở ${headSha.slice(0, 7)}`}>
+            @{latest.commit.slice(0, 7)}
+            {!sameCommit && ` ≠ vòng này @${headSha.slice(0, 7)}`}
+          </span>
+        )}
+        {ov.verdict && <span className="text-ink-2">· {ov.verdict}</span>}
+        <FetchCopilot />
+      </div>
+      {ov.summary && <p className="mt-1 text-[12.5px] text-ink-2">{ov.summary}</p>}
+      <div className="mt-1.5 flex flex-wrap gap-3 text-[12px]">
+        <span>✅ {ov.resolved.length} đã resolve</span>
+        <span>
+          🔴 {ov.open.length} còn mở{ov.open.some((i) => i.isNew) ? ` (${ov.open.filter((i) => i.isNew).length} mới)` : ''}
+        </span>
+        {ov.missed.length > 0 && <span>⚠️ {ov.missed.length} bị bỏ sót trước đó</span>}
+        {rows.some((r) => r.kind === 'replied') && <span>💬 {rows.filter((r) => r.kind === 'replied').length} đã trả lời</span>}
+      </div>
+      {live.length > 0 && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px]">
+          <span className="text-ink-3">Cần làm:</span>
+          {(['fix', 'reply', 'discuss'] as const).map(
+            (a) =>
+              tally(a) > 0 && (
+                <span key={a} className="flex items-center gap-1">
+                  <ActionPill a={a} /> {tally(a)}
+                </span>
+              ),
+          )}
+          {tally(null) > 0 && <span className="text-ink-3">· {tally(null)} chưa đánh giá</span>}
+        </div>
+      )}
+
+      {rows.length > 0 && (
+        <div className="mt-2 flex flex-col divide-y divide-line rounded-md border border-line text-[12.5px]">
+          {rows.map((r, i) => {
+            const thread = gh.discussion?.threads.find((t) => t.comments[0]?.id === r.issue.commentId)
+            return (
+              <div key={i} className={'flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 ' + (r.kind === 'resolved-ok' || r.kind === 'replied' ? 'opacity-60' : '')}>
+                <span>{SYNC_ICON[r.section]}</span>
+                <span className="text-[11px] text-ink-3">{r.issue.severity.replace(/ severity/i, '')}</span>
+                {r.issue.isNew && r.section !== 'resolved' && <span className="rounded bg-blue-soft px-1 text-[10.5px] text-blue-ink">mới</span>}
+                {thread ? (
+                  <a href={thread.comments[0].url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:underline" title={r.issue.title}>
+                    {r.issue.title}
+                  </a>
+                ) : (
+                  <span className="min-w-0 flex-1 truncate" title={r.issue.body || r.issue.title}>
+                    {r.issue.title}
+                    {r.issue.where && <span className="ml-1 font-mono text-[11px] text-ink-3">{r.issue.where.split('/').pop()}</span>}
+                  </span>
+                )}
+                {r.section !== 'resolved' && r.kind !== 'replied' && actionOf(r) && (r.verdict ? <TriageTag v={r.verdict} /> : <ActionPill a={actionOf(r)!} />)}
+                {r.finding && (
+                  <span className="flex items-center gap-1 text-[11.5px] text-ink-3">
+                    #{r.finding.id} <StatusPill s={r.finding.status} />
+                  </span>
+                )}
+                <span className={'text-[11.5px] ' + (r.kind === 'open-but-fixed' ? 'text-warn' : 'text-ink-3')}>{hint(r)}</span>
+                {r.kind === 'resolved-open' && (
+                  <button type="button" className={BTN} disabled={busy} onClick={() => setStatus([r.finding!.id], 'fixed')}>
+                    Đánh dấu đã sửa
+                  </button>
+                )}
+                {r.kind === 'open-but-fixed' && (
+                  <button type="button" className={BTN} disabled={busy} onClick={() => setStatus([r.finding!.id], 'open')} title="Mở lại finding — hoặc để Claude kiểm tra ai đúng">
+                    Mở lại finding
+                  </button>
+                )}
+              </div>
+            )
+          })}
+        </div>
+      )}
+
+      <div className="mt-2 flex flex-wrap items-center gap-2">
+        {toFix.length > 0 && (
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => setStatus(toFix.map((r) => r.finding!.id), 'fixed')}>
+            Đồng bộ: đánh dấu {toFix.length} finding đã sửa
+          </button>
+        )}
+        <button
+          type="button"
+          className={toFix.length ? BTN : BTN_PRI}
+          disabled={busy || !canRun || chat.running || (!toCheck.length && !ov.open.length)}
+          onClick={check}
+          title="Claude review đọc lại code ở các điểm Copilot nêu chưa được đánh giá (và điểm hai bên lệch nhau), chốt mỗi điểm: cần fix / reply rồi bỏ qua (kể cả khi Copilot quá gắt) / cần trao đổi — kèm câu trả lời soạn sẵn"
+        >
+          {checking ? 'Claude đang kiểm tra…' : toCheck.length ? `🔎 Claude đánh giá ${toCheck.length} điểm: fix, reply hay trao đổi` : '🔎 Claude kiểm tra lại các điểm còn mở'}
+        </button>
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+
+      {checking && (
+        <div className="mt-2 text-[12px] text-ink-2">
+          <span className="animate-pulse">Claude review đang đọc lại code để chốt từng điểm…</span>
+          {turn.activity.map((a, i) => (
+            <div key={i} className="truncate font-mono text-[11px] text-ink-3">
+              {a.text}
+            </div>
+          ))}
+        </div>
+      )}
+      {turn?.state === 'done' && (
+        <details className="mt-2 rounded-md border border-line px-2.5 py-1.5 text-[12.5px]" open={Boolean(turn.changes && !turn.applied)}>
+          <summary className="cursor-pointer text-[12px] text-ink-2">
+            Kết luận lần đánh giá gần nhất
+            {turn.changes && !turn.applied && <span className="ml-1.5 rounded bg-warn-soft px-1.5 text-warn">có đề xuất chưa áp dụng</span>}
+          </summary>
+          <div className="mt-1.5 whitespace-pre-wrap leading-relaxed">{turn.body}</div>
+          {turn.changes && (
+            <Proposal
+              changes={turn.changes}
+              applied={turn.applied}
+              byId={new Map(findings.map((f) => [f.id, f]))}
+              onApply={async () => {
+                const r = await applyChatAction(turn.id)
+                setMsg(r.ok ? '' : r.message)
+                await chat.load()
+                if (r.ok) onChanged()
+              }}
+            />
+          )}
+        </details>
+      )}
     </div>
   )
 }

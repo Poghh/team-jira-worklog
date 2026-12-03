@@ -373,6 +373,8 @@ export interface GhThread {
 export interface GhReview {
   id: number
   author: string
+  /** Commit the review was made on (short sha); '' if unknown. */
+  commit: string
   state: string
   body: string
   submittedAt: string
@@ -443,7 +445,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
         }
         comments: { nodes: RawComment[] }
         reviews: {
-          nodes: Array<{ databaseId: number; author: { login: string } | null; state: string; body: string; submittedAt: string; url: string }>
+          nodes: Array<{ databaseId: number; author: { login: string } | null; state: string; body: string; submittedAt: string; url: string; commit: { oid: string } | null }>
         }
       } | null
     }
@@ -456,7 +458,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
             nodes { id path line originalLine isResolved isOutdated comments(first: 100) { nodes { ${COMMENT_FIELDS} } } }
           }
           comments(last: 100) { nodes { ${COMMENT_FIELDS} } }
-          reviews(last: 50) { nodes { databaseId author { login } state body submittedAt url } }
+          reviews(last: 50) { nodes { databaseId author { login } state body submittedAt url commit { oid } } }
         }
       }
     }`,
@@ -480,6 +482,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
       .map((r) => ({
         id: r.databaseId,
         author: r.author?.login ?? 'ghost',
+        commit: r.commit?.oid ?? '',
         state: r.state,
         body: r.body,
         submittedAt: r.submittedAt,

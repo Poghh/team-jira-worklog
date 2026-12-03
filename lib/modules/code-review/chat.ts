@@ -8,9 +8,10 @@ import { findAccount, withAccount } from './accounts'
 import { checkClaude } from './claude'
 import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
 import { type RawFinding, buildFreshRows, cleanSeverity } from './findings'
+import type { CopilotIssue } from './model'
 import { addWorktree, diffRanges, gitSays, removeWorktree, withRepoLock } from './git'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
-import { type CopilotVerdict, type DocFile, type FindingView, type Stance, cleanRaisedBy, findingChain, isCopilot, isStance, parseCopilotVerdicts } from './model'
+import { type CopilotVerdict, type DocFile, type FindingView, type Stance, cleanRaisedBy, copilotSync, findingChain, isCopilot, isStance, latestCopilotOverview, latestCopilotVerdicts, needsTriage, parseCopilotVerdicts, verdictKey } from './model'
 import { getDiscussion, listPullComments, viewerLogin } from './github'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
 import { cleanupLinks, linkDirs, restoreLinks } from './links'
@@ -181,14 +182,41 @@ export async function checkCopilot(roundId: number): Promise<{ ok: boolean; mess
   const item = round ? getItem(round.itemId) : undefined
   const repo = item?.repoId ? getRepo(item.repoId) : undefined
   if (!round || !item || item.kind !== 'pr' || !item.prNumber || !repo?.githubRepo) return { ok: false, message: 'Không thấy PR của vòng review này.' }
-  let threads
+  let d
   try {
-    threads = (await getDiscussion(repo.githubRepo, item.prNumber)).threads.filter((t) => !t.isResolved && isCopilot(t.comments[0]?.author ?? ''))
+    d = await getDiscussion(repo.githubRepo, item.prNumber)
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
-  if (!threads.length) return { ok: false, message: 'Không còn comment Copilot nào đang mở trên PR.' }
-  return sendChat(roundId, `🤖 Kiểm tra ${threads.length} comment Copilot đang mở: đúng / sai, cần fix hay trả lời lại.`, 0, copilotCheckMessage(threads, item.selfReview))
+  // Threads the reviewer already answered are settled — not checked again, so the review does not go round in circles.
+  const replied = new Set(d.threads.filter((t) => t.comments.slice(1).some((c) => c.author === d.viewer)).map((t) => t.comments[0].id))
+  let threads = d.threads.filter((t) => !t.isResolved && isCopilot(t.comments[0]?.author ?? '') && !replied.has(t.comments[0].id))
+  let missed: CopilotIssue[] = []
+  const before = [...latestCopilotVerdicts(listMessages(roundId).map((m) => ({ state: m.state, copilot: parseCopilotVerdicts(m.copilot) }))).values()]
+  // Copilot's latest overview says what it still sees: check only what the
+  // review has not triaged or tracked yet, or tracks as fixed while Copilot disagrees.
+  const latest = latestCopilotOverview(d.reviews)
+  if (latest && !latest.overview.failed) {
+    const rows = copilotSync(latest.overview, listFindings(roundId), { replied, verdicts: new Map(before.map((v) => [verdictKey(v), v])) })
+    const resolved = new Set(rows.filter((r) => r.section === 'resolved').map((r) => r.issue.commentId))
+    const todo = rows.filter(needsTriage)
+    const ids = new Set(todo.map((r) => r.issue.commentId))
+    missed = todo.filter((r) => r.section === 'missed').map((r) => r.issue)
+    const focused = threads.filter((t) => ids.has(t.comments[0].id))
+    // Nothing new to triage: re-check what is still open (minus what Copilot saw fixed), and the missed ones.
+    if (!focused.length && !missed.length) {
+      threads = threads.filter((t) => !resolved.has(t.comments[0].id))
+      missed = rows.filter((r) => r.section === 'missed' && r.kind !== 'replied').map((r) => r.issue)
+    } else threads = focused
+  }
+  const n = threads.length + missed.length
+  if (!n) return { ok: false, message: 'Không còn điểm Copilot nào cần kiểm tra — các điểm còn lại đã trả lời hoặc đã resolve.' }
+  return sendChat(
+    roundId,
+    `🤖 Kiểm tra ${n} điểm Copilot nêu: cần fix, reply bỏ qua hay cần trao đổi.`,
+    0,
+    copilotCheckMessage(threads, item.selfReview, missed, before, latest?.url ?? ''),
+  )
 }
 
 /**

@@ -2,7 +2,7 @@ import 'server-only'
 
 import type { GhThread, PullComment } from './github'
 import type { TemplateUse } from './config'
-import { type Addressee, type DocFile, type FindingView, OWN_CATEGORY, type RoundLink, addressOf, ghPrNumber, postedHere } from './model'
+import { type Addressee, type CopilotIssue, type CopilotVerdict, type DocFile, type FindingView, OWN_CATEGORY, type RoundLink, addressOf, ghPrNumber, postedHere } from './model'
 
 /**
  * What Claude is asked, and the shape it must answer in.
@@ -587,12 +587,15 @@ export const CHAT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          comment_id: { type: 'integer', description: 'id của comment Copilot, đúng như trong danh sách.' },
-          verdict: { type: 'string', enum: ['fix', 'partly', 'wrong', 'done'], description: 'fix = đúng, cần sửa · partly = đúng một phần · wrong = sai / không áp dụng · done = đúng nhưng code hiện tại đã sửa.' },
+          comment_id: { type: 'integer', description: 'id của comment Copilot, đúng như trong danh sách; 0 cho điểm không có thread.' },
+          title: { type: 'string', description: 'Chỉ cho điểm không có thread: tiêu đề đúng nguyên văn.' },
+          verdict: { type: 'string', enum: ['fix', 'partly', 'wrong', 'done'], description: 'fix = đúng · partly = đúng một phần · wrong = sai / không áp dụng · done = đúng nhưng code hiện tại đã sửa.' },
+          too_strict: { type: 'boolean', description: 'Đúng về lý thuyết nhưng quá gắt / không đáng sửa trong PR này.' },
+          action: { type: 'string', enum: ['fix', 'reply', 'discuss'], description: 'fix = sửa trong PR này · reply = trả lời Copilot rồi bỏ qua · discuss = cần người khác quyết.' },
           reason: { type: 'string', description: 'Vì sao — 1-3 câu, có file:dòng.' },
           reply: { type: 'string', description: 'Câu trả lời để đăng trong thread của comment đó trên PR; hoàn chỉnh, paste thẳng được. Trống nếu không cần trả lời.' },
         },
-        required: ['comment_id', 'verdict', 'reason'],
+        required: ['comment_id', 'verdict', 'action', 'reason'],
       },
     },
     changes: {
@@ -731,24 +734,45 @@ ${UNTRUSTED}`
  * code, as a reviewer would a colleague's — right (and worth a finding),
  * partly, wrong, or already fixed — with a reply ready for its thread.
  */
-export function copilotCheckMessage(threads: GhThread[], self: boolean): string {
+export function copilotCheckMessage(
+  threads: GhThread[],
+  self: boolean,
+  missed: CopilotIssue[] = [],
+  /** Claude's earlier triage of these points (this round), to stay consistent unless the code changed. */
+  before: CopilotVerdict[] = [],
+  reviewUrl = '',
+): string {
+  const prior = (v: CopilotVerdict | undefined) =>
+    v ? `\n  (Lần trước bạn đã đánh giá: ${v.action} / ${v.verdict}${v.tooStrict ? ' / quá gắt' : ''} — ${v.reason.replace(/\s+/g, ' ').slice(0, 300)})` : ''
+  const byKey = new Map(before.map((v) => [v.commentId ? `c${v.commentId}` : `t${v.title.trim().toLowerCase()}`, v]))
   const list = threads
     .map((t) => {
       const [first, ...rest] = t.comments
       const after = rest.map((c) => `    ↳ ${c.author}: ${c.body.replace(/\s+/g, ' ').slice(0, 600)}`).join('\n')
-      return `- comment_id ${first.id} · ${t.path}${t.line ? `:${t.line}` : ''}${t.isOutdated ? ' (code đã đổi sau comment)' : ''} — ${first.url}\n  ${first.body.replace(/\s+/g, ' ').slice(0, 2000)}${after ? `\n${after}` : ''}`
+      return `- comment_id ${first.id} · ${t.path}${t.line ? `:${t.line}` : ''}${t.isOutdated ? ' (code đã đổi sau comment)' : ''} — ${first.url}\n  ${first.body.replace(/\s+/g, ' ').slice(0, 2000)}${after ? `\n${after}` : ''}${prior(byKey.get(`c${first.id}`))}`
     })
     .join('\n')
   const who = self
     ? 'Đây là PR của chính người review: `reply` viết từ phía tác giả PR trả lời Copilot (đã sửa thế nào, hoặc vì sao không sửa).'
     : '`reply` viết từ phía người review, nói với tác giả PR là nên theo Copilot hay không, theo đúng xưng hô ở trên.'
-  return `[Kiểm tra review của Copilot] Copilot (bot review tự động) để lại ${threads.length} comment đang mở trên PR:
-${list}
-
-Kiểm tra TỪNG comment với code hiện tại của PR (đọc file, lần theo luồng gọi) — đừng tin Copilot, cũng đừng bác cho nhanh. Điền \`copilot\`, mỗi comment một mục:
-- \`fix\`: đúng, cần sửa thật. \`partly\`: có phần đúng (nói rõ phần nào). \`wrong\`: sai hoặc không áp dụng với code này. \`done\`: đúng nhưng code hiện tại đã sửa.
-- \`reason\`: dẫn chứng file:dòng, kịch bản cụ thể.
-- \`reply\`: câu trả lời đăng trong thread đó, ngắn gọn, tiếng Việt; trống nếu không cần. Với \`fix\` / \`partly\`: viết sẵn để đăng sau khi đã sửa, nêu cách sửa. ${who}
-Với mỗi comment \`fix\` / \`partly\` chưa có trong danh sách finding: đề xuất trong \`changes.add\` một finding (comment viết theo cách của bản review, \`raised_by\` = Copilot với link comment nếu có). Nếu đã có finding cùng ý thì không thêm.
-\`reply\` (câu trả lời chung): tóm tắt mấy điểm cần fix thật, mấy điểm Copilot sai.`
+  const missedList = missed.length
+    ? `\nCopilot còn nêu ${missed.length} điểm KHÔNG có thread (bỏ sót ở lần trước, chỉ nằm trong tóm tắt review${reviewUrl ? ` ${reviewUrl}` : ''}) — trong \`copilot\` để comment_id = 0 và điền \`title\` đúng nguyên văn tiêu đề dưới đây:\n${missed
+        .map((m) => `- title "${m.title}" [${m.severity}]${m.where ? ` · ${m.where}` : ''}\n  ${m.body.replace(/\s+/g, ' ').slice(0, 1500)}${prior(byKey.get(`t${m.title.trim().toLowerCase()}`))}`)
+        .join('\n')}\n`
+    : ''
+  return `[Kiểm tra review của Copilot] Copilot (bot review tự động) nêu các điểm sau trên PR:
+${list || '(không có thread nào cần xem)'}
+${missedList}
+Kiểm tra TỪNG điểm với code hiện tại của PR (đọc file, lần theo luồng gọi) — đừng tin Copilot, cũng đừng bác cho nhanh. Rồi CHỐT một hướng xử lý, để người review không phải cân nhắc tới lui. Điền \`copilot\`, mỗi điểm một mục:
+- \`verdict\` (đúng hay sai): \`fix\` đúng · \`partly\` đúng một phần (nói rõ phần nào) · \`wrong\` sai / không áp dụng với code này · \`done\` đúng nhưng code hiện tại đã sửa.
+- \`too_strict\`: true nếu đúng về lý thuyết nhưng quá gắt so với PR này — kịch bản gần như không xảy ra, chỉ là test / tài liệu / quy trình / style, chi phí sửa lớn hơn lợi ích, hoặc ngoài phạm vi PR. Copilot hay nêu kiểu này; đánh giá tỉ lệ, đừng coi mọi điểm đúng là phải sửa.
+- \`action\` (làm gì) — bắt buộc, chọn một:
+  · \`fix\`: lỗi thật, người dùng / dữ liệu bị ảnh hưởng hoặc rủi ro rõ ràng → sửa trong PR này.
+  · \`reply\`: trả lời Copilot rồi bỏ qua — khi \`wrong\`, \`done\`, hoặc \`too_strict\` (nói rõ vì sao không sửa bây giờ, hẹn làm sau nếu đáng).
+  · \`discuss\`: chỉ khi thật sự cần người khác quyết (yêu cầu sản phẩm / thiết kế, đánh đổi mà code không trả lời được). Không dùng \`discuss\` để né việc chốt.
+- \`reason\`: 1-3 câu, dẫn chứng file:dòng, kịch bản cụ thể; với \`too_strict\` nói vì sao không đáng.
+- \`reply\`: câu đăng trong thread, ngắn gọn, tiếng Việt. \`reply\` → lý do bỏ qua / đã sửa. \`fix\` → viết sẵn để đăng sau khi đã sửa, nêu cách sửa. \`discuss\` → câu hỏi / ý kiến để trao đổi. ${who}
+Điểm đã có "Lần trước bạn đã đánh giá": giữ nguyên kết luận trừ khi code đã đổi hoặc có thông tin mới — nếu đổi, nói rõ vì sao trong \`reason\`.
+Với mỗi điểm \`action\` = \`fix\` chưa có trong danh sách finding: đề xuất trong \`changes.add\` một finding (comment viết theo cách của bản review). \`raised_by\` = Copilot: điểm có thread thì url là link comment; điểm không có thread thì url là link review tổng${reviewUrl ? ` (${reviewUrl})` : ''} và \`note\` = đúng nguyên văn title. Đã có finding cùng ý thì không thêm. Điểm \`reply\` mà đang có finding mở → đề xuất \`dismiss\` finding đó kèm \`reason\`.
+\`reply\` (câu trả lời chung): chốt gọn — mấy điểm cần fix (kể tên), mấy điểm reply bỏ qua, mấy điểm cần trao đổi.`
 }

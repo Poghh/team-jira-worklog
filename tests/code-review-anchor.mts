@@ -6,7 +6,7 @@
  * GitHub refuses ("could not be resolved") a comment whose lines are not all
  * inside one hunk — the bug a finding at 121–135 hit against a 120–133 hunk.
  */
-import { anchorInDiff, findingChain, ghPrNumber, copilotCommentId, isCopilot, isStance, latestCopilotVerdicts, parseCopilotVerdicts, plainBotBody, postedHere } from '@/lib/modules/code-review/model'
+import { anchorInDiff, findingChain, ghPrNumber, copilotCommentId, copilotSync, isCopilot, parseCopilotOverview, isStance, latestCopilotVerdicts, parseCopilotVerdicts, plainBotBody, postedHere } from '@/lib/modules/code-review/model'
 
 let n = 0
 let bad = 0
@@ -65,20 +65,96 @@ eq(
     { comment_id: 0, verdict: 'fix', reason: '' },
     { comment_id: 8, verdict: 'maybe', reason: '' },
   ]),
-  [{ commentId: 7, verdict: 'fix', reason: 'r', reply: 'x' }],
-  'Copilot verdicts: bad ids and verdicts dropped',
+  [{ commentId: 7, title: '', verdict: 'fix', action: 'fix', tooStrict: false, reason: 'r', reply: 'x' }],
+  'Copilot verdicts: bad ids and verdicts dropped; old turns get an action',
 )
 eq(parseCopilotVerdicts('not json'), [], 'Copilot verdicts: broken JSON')
 
 eq([copilotCommentId('https://github.com/o/r/pull/2056#discussion_r4752188866'), copilotCommentId('https://github.com/o/r/pull/1#issuecomment-5')], [4752188866, 0], 'Copilot comment id from link')
 {
-  const v = (verdict: 'fix' | 'wrong', reply: string) => ({ commentId: 1, verdict, reason: '', reply })
+  const v = (verdict: 'fix' | 'wrong', reply: string) => ({ commentId: 1, title: '', verdict, action: 'fix' as const, tooStrict: false, reason: '', reply })
   const m = latestCopilotVerdicts([
     { state: 'done', copilot: [v('fix', 'a')] },
     { state: 'done', copilot: [v('wrong', 'b')] },
     { state: 'failed', copilot: [v('fix', 'c')] },
   ])
-  eq(m.get(1)?.reply, 'b', 'latest finished verdict wins')
+  eq(m.get('c1')?.reply, 'b', 'latest finished verdict wins')
+}
+
+// Copilot's overview after a second review, against the findings.
+{
+  const link = (id: number) => `https://github.com/o/r/pull/1#discussion_r${id}`
+  const pic = (sev: string) => `<picture><source srcset="x.svg"><img src="x.png" alt="${sev} severity"></picture>`
+  const body = [
+    '<!-- ccr-overview-v2 -->',
+    '',
+    '### 🟡 Changes recommended',
+    '',
+    'Races cause flashes.',
+    '',
+    '<details open>',
+    '<summary><strong>2 open issues</strong></summary>',
+    '',
+    `- ${pic('Medium')} [Preserve the highlight](${link(5)}) · New`,
+    `- ${pic('Low')} [Add regression tests](${link(4)})`,
+    '</details>',
+    '',
+    '<details>',
+    '<summary><strong>1 previously missed issue</strong></summary>',
+    '',
+    "In code that hasn't changed since last review",
+    '',
+    '<details>',
+    `<summary>${pic('Medium')} Repeat measurements</summary>`,
+    '',
+    '`App/Timeline.swift:2060`',
+    '',
+    'All runs were charging.',
+    '</details>',
+    '</details>',
+    '',
+    '<details>',
+    '<summary><strong>2 resolved since last review</strong></summary>',
+    '',
+    `- ${pic('Medium')} [Row&#39;s elevation](${link(2)})`,
+    `- ${pic('Medium')} [Dark flash](${link(1)})`,
+    '</details>',
+  ].join('\n')
+  const ov = parseCopilotOverview(body)!
+  eq([ov.verdict, ov.summary], ['Changes recommended', 'Races cause flashes.'], 'overview verdict + summary')
+  eq(ov.open.map((i) => [i.commentId, i.isNew, i.severity]), [[5, true, 'Medium severity'], [4, false, 'Low severity']], 'open issues, new marked')
+  eq(ov.missed.map((i) => [i.title, i.where, i.body]), [['Repeat measurements', 'App/Timeline.swift:2060', 'All runs were charging.']], 'missed issue')
+  eq(ov.resolved.map((i) => [i.commentId, i.title]), [[2, "Row's elevation"], [1, 'Dark flash']], 'resolved issues')
+  eq(parseCopilotOverview('Copilot was unable to review this pull request because of quota.')?.failed.length! > 0, true, 'could not review')
+  eq(parseCopilotOverview('LGTM'), null, 'not an overview')
+
+  const f = (id: number, status: string, c: number) =>
+    ({ id, status, raisedBy: { author: 'Copilot', url: link(c), note: '' } }) as unknown as Parameters<typeof copilotSync>[1][number]
+  const rows = copilotSync(ov, [f(10, 'open', 1), f(11, 'fixed', 2), f(12, 'fixed', 4)])
+  eq(
+    rows.map((r) => [r.section, r.kind, r.finding?.id ?? 0]),
+    [
+      ['open', 'untracked', 0],
+      ['open', 'open-but-fixed', 12],
+      ['missed', 'untracked', 0],
+      ['resolved', 'resolved-ok', 11],
+      ['resolved', 'resolved-open', 10],
+    ],
+    'sync rows',
+  )
+  // Answered threads are settled; triaged points without a finding say so; a missed issue matches its finding by title.
+  const verdict = { commentId: 5, title: '', verdict: 'fix' as const, action: 'reply' as const, tooStrict: true, reason: '', reply: '' }
+  const missedF = { id: 13, status: 'open', raisedBy: { author: 'Copilot', url: 'https://github.com/o/r/pull/1#pullrequestreview-9', note: 'Repeat measurements' } } as unknown as Parameters<typeof copilotSync>[1][number]
+  const rows2 = copilotSync(ov, [f(12, 'dismissed', 4), missedF], { replied: new Set([4]), verdicts: new Map([['c5', verdict]]) })
+  eq(
+    rows2.filter((r) => r.section !== 'resolved').map((r) => [r.kind, r.finding?.id ?? 0, r.verdict?.action ?? '']),
+    [
+      ['triaged', 0, 'reply'],
+      ['replied', 12, ''],
+      ['open-tracked', 13, ''],
+    ],
+    'sync: triaged, replied, missed matched by title',
+  )
 }
 
 console.log(bad ? `${bad}/${n} failed` : `code-review anchor: ${n} ok`)

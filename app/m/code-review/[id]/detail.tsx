@@ -66,7 +66,7 @@ import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } fro
 import { Debate } from './debate'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
-import { AccessNote, CopilotCheckContext, CopilotReply, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
+import { AccessNote, CopilotCheckContext, CopilotReply, CopilotSyncPanel, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
   BTN,
   BTN_PRI,
@@ -1149,6 +1149,9 @@ function DoneRound({
         />
       )}
 
+      {isLatest && item.kind === 'pr' && (
+        <CopilotSyncPanel roundId={round.id} headSha={round.headSha} findings={findings} chat={roundChat} canRun={canRun} onChanged={onChanged} />
+      )}
       {isLatest && <SubmitReview round={round} findings={findings} onDone={onChanged} />}
       {isLatest && canRun && item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo) && (
         <DupCheck
@@ -1208,8 +1211,8 @@ function DoneRound({
                 copilot={(() => {
                   const id = item.kind === 'pr' && f.raisedBy && isCopilot(f.raisedBy.author) ? copilotCommentId(f.raisedBy.url) : 0
                   if (!id) return null
-                  const v = copilotVerdicts.get(id)
-                  return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v?.verdict} />
+                  const v = copilotVerdicts.get(`c${id}`)
+                  return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v} />
                 })()}
                 debate={
                   item.selfReview &&

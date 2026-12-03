@@ -610,14 +610,33 @@ export function plainBotBody(body: string): string {
 /** Claude's take on one Copilot comment. */
 export type CopilotVerdictKind = 'fix' | 'partly' | 'wrong' | 'done'
 
+/**
+ * What to do about it — the triage that stops the back-and-forth: fix it in
+ * this PR, answer Copilot and move on, or talk it through with someone.
+ */
+export type CopilotAction = 'fix' | 'reply' | 'discuss'
+
 export interface CopilotVerdict {
-  /** The thread's first comment (Copilot's) — GitHub databaseId. */
+  /** The thread's first comment (Copilot's) — GitHub databaseId; 0 for an issue with no thread. */
   commentId: number
+  /** An issue with no thread ("previously missed"): its title, as Copilot wrote it. */
+  title: string
   verdict: CopilotVerdictKind
+  action: CopilotAction
+  /** Correct but out of proportion (too strict, theoretical, nit, process) — worth a reply, not a fix. */
+  tooStrict: boolean
   reason: string
   /** A reply for the thread on the PR; may be ''. */
   reply: string
 }
+
+export const COPILOT_ACTION_LABEL: Record<CopilotAction, string> = {
+  fix: '🛠 Cần fix',
+  reply: '💬 Reply rồi bỏ qua',
+  discuss: '🗣 Cần trao đổi',
+}
+
+export const isCopilotAction = (v: unknown): v is CopilotAction => v === 'fix' || v === 'reply' || v === 'discuss'
 
 export const COPILOT_VERDICT_LABEL: Record<CopilotVerdictKind, string> = {
   fix: 'Đúng — cần fix',
@@ -637,12 +656,20 @@ export function parseCopilotVerdicts(raw: unknown): CopilotVerdict[] {
   }
   if (!Array.isArray(v)) return []
   return v.flatMap((x) => {
-    const id = Number(x?.comment_id ?? x?.commentId)
+    const n = Number(x?.comment_id ?? x?.commentId ?? 0)
+    const id = Number.isInteger(n) && n > 0 ? n : 0
+    const title = id ? '' : String(x?.title ?? '').trim()
     const verdict = String(x?.verdict ?? '')
-    if (!Number.isInteger(id) || id <= 0 || !(verdict in COPILOT_VERDICT_LABEL)) return []
-    return [{ commentId: id, verdict: verdict as CopilotVerdictKind, reason: String(x?.reason ?? '').trim(), reply: String(x?.reply ?? '').trim() }]
+    if ((!id && !title) || !(verdict in COPILOT_VERDICT_LABEL)) return []
+    const kind = verdict as CopilotVerdictKind
+    // Older turns had no triage: right → fix, wrong / already fixed → reply.
+    const action: CopilotAction = isCopilotAction(x?.action) ? x.action : kind === 'fix' || kind === 'partly' ? 'fix' : 'reply'
+    return [{ commentId: id, title, verdict: kind, action, tooStrict: x?.too_strict === true || x?.tooStrict === true, reason: String(x?.reason ?? '').trim(), reply: String(x?.reply ?? '').trim() }]
   })
 }
+
+/** One key for a verdict: its Copilot comment, or the title of an issue with no thread. */
+export const verdictKey = (v: { commentId: number; title: string }) => (v.commentId ? `c${v.commentId}` : `t${v.title.trim().toLowerCase()}`)
 
 /** A Copilot comment's id from its link (`…/pull/2056#discussion_r4752188866`); 0 if not one. */
 export function copilotCommentId(url: string): number {
@@ -651,8 +678,185 @@ export function copilotCommentId(url: string): number {
 }
 
 /** Claude's latest verdict per Copilot comment, across every finished chat turn. */
-export function latestCopilotVerdicts(turns: Array<{ state: string; copilot: CopilotVerdict[] }>): Map<number, CopilotVerdict> {
-  const out = new Map<number, CopilotVerdict>()
-  for (const t of turns) if (t.state === 'done') for (const v of t.copilot) out.set(v.commentId, v)
+export function latestCopilotVerdicts(turns: Array<{ state: string; copilot: CopilotVerdict[] }>): Map<string, CopilotVerdict> {
+  const out = new Map<string, CopilotVerdict>()
+  for (const t of turns) if (t.state === 'done') for (const v of t.copilot) out.set(verdictKey(v), v)
   return out
 }
+
+/* ── Copilot's overview: what it still sees, what it saw fixed ─────────── */
+
+export interface CopilotIssue {
+  severity: string
+  title: string
+  /** Its thread's first comment; 0 for an issue with no thread (a "missed" one). */
+  commentId: number
+  /** First raised in this review. */
+  isNew: boolean
+  /** Missed issues only: `file:line` and the text, which has no thread to live in. */
+  where: string
+  body: string
+}
+
+export interface CopilotOverview {
+  /** "Changes recommended", "Looks good"… ('' if not stated). */
+  verdict: string
+  summary: string
+  open: CopilotIssue[]
+  /** Raised now on code that did not change since its last review. */
+  missed: CopilotIssue[]
+  resolved: CopilotIssue[]
+  /** Copilot could not review (quota…): its message. */
+  failed: string
+}
+
+const decode = (s: string) =>
+  s.replace(/&#39;/g, "'").replace(/&quot;/g, '"').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/​/g, '')
+
+/**
+ * Copilot's review summary ("ccr-overview"), read into lists. Its sections
+ * are <details> blocks headed "N open issues", "N previously missed issue(s)",
+ * "N resolved since last review"; each issue a line `[Severity] [Title](…#discussion_rID) · New`.
+ * null when the body is not such a summary.
+ */
+export function parseCopilotOverview(body: string): CopilotOverview | null {
+  if (/unable to review/i.test(body) && !/ccr-overview/.test(body)) {
+    return { verdict: '', summary: '', open: [], missed: [], resolved: [], failed: plainBotBody(body) }
+  }
+  if (!/ccr-overview/.test(body)) return null
+  const text = plainBotBody(body)
+  const verdict = /^###\s*(?:\S+\s+)?(.+)$/m.exec(text)?.[1]?.trim() ?? ''
+  const afterVerdict = text.split(/^###.*$/m)[1] ?? ''
+  const summary = afterVerdict.trim().split(/\n\s*\n/)[0]?.trim() ?? ''
+
+  // Sections by their "N <heading>" line (the <summary> text, unwrapped).
+  const section = (re: RegExp): string => {
+    const lines = body.split('\n')
+    const i = lines.findIndex((l) => re.test(plainBotBody(l)))
+    if (i < 0) return ''
+    const out: string[] = []
+    let depth = 1
+    for (const l of lines.slice(i + 1)) {
+      depth += (l.match(/<details\b/gi) ?? []).length - (l.match(/<\/details>/gi) ?? []).length
+      if (depth <= 0) break
+      out.push(l)
+    }
+    return out.join('\n')
+  }
+  const sev = (s: string) => /\[([^\]]*severity)\]/i.exec(s)?.[1] ?? ''
+  const listed = (block: string): CopilotIssue[] =>
+    plainBotBody(block)
+      .split('\n')
+      .flatMap((l) => {
+        const m = /\[((?:[^\[\]]|\[[^\]]*\])+)\]\((https?:[^)]*#discussion_r(\d+))\)(.*)$/.exec(l)
+        if (!m) return []
+        return [{ severity: sev(l), title: decode(m[1]), commentId: Number(m[3]), isNew: /·\s*New\b/i.test(m[4]), where: '', body: '' }]
+      })
+  const missedBlock = section(/^\d+\s+previously missed issues?/i)
+  const missed: CopilotIssue[] = []
+  for (const m of missedBlock.matchAll(/<summary>([\s\S]*?)<\/summary>([\s\S]*?)<\/details>/gi)) {
+    const head = decode(plainBotBody(m[1]))
+    const rest = decode(plainBotBody(m[2]))
+    const where = /`([^`]+:\d+)`/.exec(rest)?.[1] ?? ''
+    missed.push({
+      severity: sev(head),
+      title: head.replace(/^\[[^\]]*\]\s*/, '').trim(),
+      commentId: 0,
+      isNew: true,
+      where,
+      body: rest.replace(/`[^`]+:\d+`/, '').trim(),
+    })
+  }
+  return {
+    verdict: decode(verdict),
+    summary: decode(summary),
+    open: listed(section(/^\d+\s+open issues?/i)),
+    missed,
+    resolved: listed(section(/^\d+\s+resolved since last review/i)),
+    failed: '',
+  }
+}
+
+/** Where one Copilot issue stands against the review's findings. */
+export type CopilotSyncKind =
+  /** Copilot sees it fixed; the finding is still open → mark it fixed. */
+  | 'resolved-open'
+  /** Copilot sees it fixed, and so does the review (or there was no finding). */
+  | 'resolved-ok'
+  /** Still open, and a finding tracks it. */
+  | 'open-tracked'
+  /** Still open for Copilot, but the review marked its finding fixed → look again. */
+  | 'open-but-fixed'
+  /** Still open; the reviewer chose to skip its finding → answer Copilot. */
+  | 'open-skipped'
+  /** Open (or newly "missed") and no finding yet → have Claude check it. */
+  | 'untracked'
+  /** No finding, but Claude has triaged it — its label says what to do. */
+  | 'triaged'
+  /** Still open on Copilot's side, but the reviewer answered it already and no finding asks for a fix → settled. */
+  | 'replied'
+
+export interface CopilotSyncRow {
+  issue: CopilotIssue
+  section: 'open' | 'missed' | 'resolved'
+  finding: FindingView | null
+  kind: CopilotSyncKind
+  /** Claude's latest triage of it, if any. */
+  verdict: CopilotVerdict | null
+}
+
+const STILL_OPEN: FindingStatus[] = ['open', 'partial', 'not_fixed']
+
+/** Copilot's latest overview against a round's findings, matched by the Copilot comment a finding names. */
+export function copilotSync(
+  ov: CopilotOverview,
+  findings: FindingView[],
+  opts: {
+    /** Copilot comments whose thread the reviewer has answered. */
+    replied?: Set<number>
+    verdicts?: Map<string, CopilotVerdict>
+  } = {},
+): CopilotSyncRow[] {
+  const byComment = new Map<number, FindingView>()
+  const byTitle = new Map<string, FindingView>()
+  for (const f of findings) {
+    if (!f.raisedBy || !isCopilot(f.raisedBy.author)) continue
+    const id = copilotCommentId(f.raisedBy.url)
+    if (id) byComment.set(id, f)
+    // An issue with no thread is named by its title in the note.
+    else if (f.raisedBy.note) byTitle.set(f.raisedBy.note.trim().toLowerCase(), f)
+  }
+  const row = (issue: CopilotIssue, section: CopilotSyncRow['section']): CopilotSyncRow => {
+    const f = (issue.commentId ? byComment.get(issue.commentId) : byTitle.get(issue.title.trim().toLowerCase())) ?? null
+    const verdict = opts.verdicts?.get(verdictKey(issue)) ?? null
+    const answered = Boolean(issue.commentId && opts.replied?.has(issue.commentId))
+    let kind: CopilotSyncKind
+    if (section === 'resolved') kind = f && STILL_OPEN.includes(f.status) ? 'resolved-open' : 'resolved-ok'
+    else if (answered && (!f || f.status === 'dismissed') && verdict?.action !== 'fix') kind = 'replied'
+    else if (!f) kind = verdict ? 'triaged' : 'untracked'
+    else if (f.status === 'fixed') kind = 'open-but-fixed'
+    else if (f.status === 'dismissed') kind = 'open-skipped'
+    else kind = 'open-tracked'
+    return { issue, section, finding: f, kind, verdict }
+  }
+  return [...ov.open.map((i) => row(i, 'open')), ...ov.missed.map((i) => row(i, 'missed')), ...ov.resolved.map((i) => row(i, 'resolved'))]
+}
+
+/** The newest Copilot review that is an overview (or a "could not review"), with when and on which commit. */
+export function latestCopilotOverview(
+  reviews: Array<{ author: string; body: string; submittedAt: string; commit: string; url: string }>,
+): { overview: CopilotOverview; at: string; commit: string; url: string } | null {
+  const mine = reviews.filter((r) => isCopilot(r.author)).sort((a, b) => a.submittedAt.localeCompare(b.submittedAt))
+  for (const r of mine.reverse()) {
+    const overview = parseCopilotOverview(r.body)
+    if (overview) return { overview, at: r.submittedAt, commit: r.commit, url: r.url }
+  }
+  return null
+}
+
+/**
+ * What a Copilot check should look at: every point still open that Claude
+ * has not triaged yet (with or without a finding), and any where the review
+ * says fixed but Copilot does not. Triaged once, a point is not re-argued.
+ */
+export const needsTriage = (r: CopilotSyncRow) => r.section !== 'resolved' && r.kind !== 'replied' && (!r.verdict || r.kind === 'open-but-fixed')
