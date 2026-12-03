@@ -355,6 +355,18 @@ CREATE TABLE IF NOT EXISTS pr_checks (
   created_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 CREATE UNIQUE INDEX IF NOT EXISTS pr_checks_pair_item_idx ON pr_checks (repo, head, base, item);
+
+CREATE TABLE IF NOT EXISTS review_lessons (
+  id           INTEGER PRIMARY KEY AUTOINCREMENT,
+  repo_id      TEXT NOT NULL,
+  text         TEXT NOT NULL,
+  source_url   TEXT NOT NULL DEFAULT '',
+  source_title TEXT NOT NULL DEFAULT '',
+  item_id      INTEGER,
+  created_at   INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at   INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS review_lessons_repo_idx ON review_lessons (repo_id);
 `;
 
 /**

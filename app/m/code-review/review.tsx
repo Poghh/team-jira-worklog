@@ -1,5 +1,6 @@
 'use client'
 
+import { LessonsManager } from './lessons-manager'
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -58,6 +59,7 @@ export interface RunnerView {
   concurrency: number
   claudeBin: string
   model: string
+  effort: string
   globalRules: string
 }
 
@@ -112,6 +114,9 @@ export function CodeReview({
       {tab === 'config' && (
         <>
           <Config repos={repos} runner={runner} onClaude={setClaude} />
+          <div className="mt-4">
+            <LessonsManager repos={repos} />
+          </div>
           <div className="mt-4">
             <TemplatesManager templates={templates} repos={repos} />
           </div>
@@ -420,6 +425,9 @@ function NewPr({
             </>
           )}
           {msg && <span className="text-[12px] text-crit">{msg}</span>}
+          <a href="#branch-review" className="ml-auto text-[12px] text-accent-ink hover:underline" title="Review nhánh của bạn trước khi mở PR, để Copilot không bắt lại">
+            🙋 Chưa mở PR? Tự review nhánh trước ↓
+          </a>
         </div>
         {repo && <RefNote repo={repo} repos={repos} />}
 
@@ -732,6 +740,8 @@ function SelfForm({
 function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: RepoPreset[]; canRun: boolean; onDone: () => void }) {
   const [links, setLinks] = useState<PrLink[]>([])
   const [together, setTogether] = useState(true)
+  // On by default: reviewing a branch is mostly checking my own work before the PR exists.
+  const [mine, setMine] = useState(true)
   const [branches, setBranches] = useState<string[]>([])
   const [base, setBase] = useState('')
   const [head, setHead] = useState('')
@@ -755,9 +765,9 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
   }, [repo.id])
 
   return (
-    <div className={CARD}>
+    <div id="branch-review" className={CARD + ' scroll-mt-4'}>
       <div className="mb-2 flex items-center gap-2">
-        <div className={CTITLE}>Hoặc review theo nhánh</div>
+        <div className={CTITLE}>🙋 Tự review nhánh trước khi mở PR — hoặc review nhánh không có PR</div>
         <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => load(true)}>
           {busy ? 'Đang fetch…' : 'git fetch'}
         </button>
@@ -777,6 +787,13 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
           <input list={`br-${repo.id}`} value={base} onChange={(e) => setBase(e.target.value)} className={INPUT} placeholder="develop" />
         </label>
       </div>
+      <label className="mt-2 flex items-start gap-2 text-[12.5px]">
+        <input type="checkbox" className="mt-0.5" checked={mine} onChange={(e) => setMine(e.target.checked)} />
+        <span>
+          <b>Nhánh của tôi</b> — tự review trước khi mở PR, để Copilot / người review chỉ còn thấy code đã sửa. Claude viết finding thành ghi chú tự sửa; sửa xong push và bấm “Review tiếp”. Mở PR rồi thì
+          trong hồ sơ bấm <b>🔗 Gắn vào PR</b>.
+        </span>
+      </label>
       <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT + ' mt-2'} placeholder="Tên hồ sơ (không bắt buộc)" />
       <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} className={INPUT + ' mt-2'} placeholder="Ghi chú cho Claude (không bắt buộc)" />
       <ContextPicker value={context} onChange={setContext} detected={head ? detectJiraKeys({ branch: head, title }) : []} />
@@ -799,7 +816,7 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
             start(async () => {
               const docs = await attach.upload()
               if (!docs) return
-              const r = await queueBranchesAction({ repoId: repo.id, baseRef: base, headRef: head, title, note, docs, links, together: together && links.length > 0, ...contextPayload(context) })
+              const r = await queueBranchesAction({ repoId: repo.id, baseRef: base, headRef: head, title, note, docs, links, together: together && links.length > 0, selfReview: mine, ...contextPayload(context) })
               setMsg(r.message)
               if (r.ok) {
                 attach.clear()
@@ -1825,7 +1842,7 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
 
       <div className={CARD}>
         <div className={CTITLE + ' mb-2'}>Claude Code CLI</div>
-        <div className="grid gap-2 sm:grid-cols-2">
+        <div className="grid gap-2 sm:grid-cols-3">
           <label className="text-[12px] text-ink-2">
             Số review chạy song song
             <input type="number" min={1} max={6} value={r.concurrency} onChange={(e) => setR({ ...r, concurrency: Number(e.target.value) })} className={INPUT} />
@@ -1833,6 +1850,17 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
           <label className="text-[12px] text-ink-2">
             Model (trống = mặc định của CLI)
             <input value={r.model} onChange={(e) => setR({ ...r, model: e.target.value })} className={INPUT + ' font-mono'} placeholder="opus / sonnet / …" />
+          </label>
+          <label className="text-[12px] text-ink-2" title="--effort của Claude CLI cho mỗi vòng review: cao hơn = đọc và lần theo code kỹ hơn, lâu và tốn hơn">
+            Độ kỹ khi review (effort)
+            <select value={r.effort} onChange={(e) => setR({ ...r, effort: e.target.value })} className={INPUT + ' font-mono'}>
+              <option value="">mặc định của CLI</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high — khuyên dùng</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
           </label>
         </div>
         {/* Đường dẫn `claude` từng nằm ở đây. Nó lên Settings vì "Task mới"

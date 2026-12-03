@@ -161,7 +161,7 @@ export const ChatPanel = forwardRef<
                 ) : m.state === 'done' ? (
                   <>
                     <div className="whitespace-pre-wrap leading-relaxed">{m.body}</div>
-                    {m.copilot.map((v) => v.reply && <CopilotReply key={v.commentId} commentId={v.commentId} draft={v.reply} verdict={v} />)}
+                    {m.copilot.map((v) => (v.reply || v.lesson) && <CopilotReply key={v.commentId || v.title} commentId={v.commentId} draft={v.reply} verdict={v} withLesson />)}
                     {m.changes && (
                       <Proposal
                         changes={m.changes}

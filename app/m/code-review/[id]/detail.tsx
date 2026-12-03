@@ -66,6 +66,7 @@ import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } fro
 import { Debate } from './debate'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
+import { LessonSaver, LessonsProvider } from './lesson'
 import { AccessNote, CopilotCheckContext, CopilotReply, CopilotSyncPanel, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
   BTN,
@@ -174,6 +175,7 @@ export function ReviewDetail({
 
   return (
     <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} initialAccess={access}>
+    <LessonsProvider repoId={item.kind === 'pr' ? item.repoId : ''} itemId={item.id}>
     <CfProvider itemId={item.id} enabled={item.kind === 'doc' && item.sources.length > 0} initialAccess={cfAccess}>
       <header className="mb-4">
         <Link href="/m/code-review" className={CTITLE + ' hover:text-ink'}>
@@ -219,7 +221,7 @@ export function ReviewDetail({
           Chỉ hồ sơ tài liệu là không có hai khái niệm này. */}
       {isCode(item.kind) && <LinksBar item={item} repos={repos} linkedItems={linkedItems} />}
       {isCode(item.kind) && <PrContextBar item={item} />}
-      {item.kind === 'pr' && <MovePrBar item={item} live={live} />}
+      {item.kind === 'pr' && <MovePrBar item={item} live={live} hasGithub={Boolean(githubRepo)} />}
 
       <ClaudeBanner check={claude} onChange={setClaude} />
 
@@ -325,6 +327,7 @@ export function ReviewDetail({
         </>
       )}
     </CfProvider>
+    </LessonsProvider>
     </GhProvider>
   )
 }
@@ -1230,6 +1233,15 @@ function DoneRound({
                   const v = copilotVerdicts.get(`c${id}`)
                   return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v} />
                 })()}
+                lesson={
+                  item.kind === 'pr' && f.raisedBy ? (
+                    <LessonSaver
+                      sourceUrl={f.raisedBy.url}
+                      sourceTitle={f.title}
+                      suggested={isCopilot(f.raisedBy.author) ? copilotVerdicts.get(`c${copilotCommentId(f.raisedBy.url)}`)?.lesson : undefined}
+                    />
+                  ) : null
+                }
                 debate={
                   item.selfReview &&
                   item.kind === 'pr' &&
@@ -1259,6 +1271,7 @@ function FindingCard({
   compact,
   debate,
   copilot,
+  lesson,
 }: {
   f: FindingView
   kind: ItemView['kind']
@@ -1273,6 +1286,8 @@ function FindingCard({
   debate?: React.ReactNode
   /** Raised by Copilot: answering its thread. */
   copilot?: React.ReactNode
+  /** Raised by someone else: keep the miss as a lesson for later reviews. */
+  lesson?: React.ReactNode
 }) {
   const [body, setBody] = useState(f.body)
   useEffect(() => setBody(f.body), [f.body])
@@ -1316,6 +1331,7 @@ function FindingCard({
         </div>
       )}
       {copilot}
+      {lesson}
       {kind === 'doc' && f.quote && (
         <div className="mt-1 truncate text-[11.5px] text-ink-3" title={f.quote}>
           ❝ {f.quote}

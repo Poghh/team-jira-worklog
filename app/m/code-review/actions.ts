@@ -6,6 +6,7 @@ import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sen
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import type { WorkBranch } from '@/lib/modules/code-review/model'
 import { findAccount } from '@/lib/modules/code-review/accounts'
+import { deleteLesson, listLessons, saveLesson, updateLesson } from '@/lib/modules/code-review/lessons'
 import { getRepo, getTemplate, pickDocRepos, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
 import {
   changedPaths,
@@ -286,6 +287,8 @@ export async function queueBranchesAction(input: {
   jira?: JiraContext
   /** Also review the linked PRs, now, each with the others as context. */
   together?: boolean
+  /** My own branch, reviewed before opening its PR: fix-it notes, nothing to post. */
+  selfReview?: boolean
 }): Promise<Result & { itemId?: number }> {
   const blocked = await ready()
   if (blocked) return blocked
@@ -307,6 +310,7 @@ export async function queueBranchesAction(input: {
     note: input.note.trim(),
     sources,
     jira: cleanJira(input.jira),
+    selfReview: input.selfReview === true,
   })
   if (input.links?.length) await setLinksAction(itemId, input.links)
   queueRound(itemId, docs)
@@ -437,7 +441,7 @@ export async function reviewTogetherAction(itemId: number): Promise<Result> {
 export async function movePrAction(itemId: number, prNumber: number, review: boolean): Promise<Result> {
   if (!enabled()) return OFF
   const item = getItem(itemId)
-  if (!item || item.kind !== 'pr' || !item.prNumber) return { ok: false, message: 'Chỉ chuyển được hồ sơ đang theo một PR trên GitHub.' }
+  if (!item || item.kind !== 'pr') return { ok: false, message: 'Không thấy hồ sơ PR.' }
   if (!Number.isInteger(prNumber) || prNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   if (prNumber === item.prNumber) return { ok: false, message: 'Hồ sơ đang theo đúng PR này rồi.' }
   const repo = getRepo(item.repoId)
@@ -456,14 +460,15 @@ export async function movePrAction(itemId: number, prNumber: number, review: boo
     return failure(err)
   }
   const old = { repoId: item.repoId, prNumber: item.prNumber }
+  // A branch review (no PR yet) just gets its PR: nothing to remember as "moved from".
   moveItemToPr(
     itemId,
-    { prNumber: item.prNumber, url: item.url, at: Math.floor(Date.now() / 1000) },
+    item.prNumber ? { prNumber: item.prNumber, url: item.url, at: Math.floor(Date.now() / 1000) } : null,
     { prNumber, title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author, url: pull.url },
   )
   // A pair stays a pair: the other side's link follows the move.
   let relinked = 0
-  for (const other of listItems('open')) {
+  for (const other of old.prNumber ? listItems('open') : []) {
     if (!other.links.some((l) => l.repoId === old.repoId && l.prNumber === old.prNumber)) continue
     setItemLinks(
       other.id,
@@ -484,7 +489,7 @@ export async function movePrAction(itemId: number, prNumber: number, review: boo
   revalidatePath(`/m/code-review/${itemId}`)
   return {
     ok: true,
-    message: `Đã chuyển sang PR #${prNumber}${relinked ? ` (cập nhật liên kết ở ${relinked} hồ sơ)` : ''}${review ? ' · đã xếp hàng vòng review mới' : ' — bấm "Review tiếp" khi sẵn sàng'}.`,
+    message: `${old.prNumber ? 'Đã chuyển sang' : 'Đã gắn vào'} PR #${prNumber}${relinked ? ` (cập nhật liên kết ở ${relinked} hồ sơ)` : ''}${review ? ' · đã xếp hàng vòng review mới' : ' — bấm "Review tiếp" khi sẵn sàng'}.`,
   }
 }
 
@@ -1308,6 +1313,7 @@ export async function saveRunnerAction(input: {
   concurrency: number
   claudeBin: string
   model: string
+  effort: string
   globalRules: string
 }): Promise<Result & { claude?: ClaudeCheck }> {
   if (!enabled()) return OFF
@@ -1676,4 +1682,48 @@ export async function setJiraAction(itemId: number, input: JiraContext): Promise
     ok: true,
     message: `${jira.keys.length ? `Đã lưu ${jira.keys.length} ticket` : 'Không có ticket dán tay'}${jira.auto ? ' · tự nhận ticket theo tên nhánh / tiêu đề' : ''} — áp dụng từ vòng tiếp theo.`,
   }
+}
+
+/* ── lessons: misses other reviewers caught, fed to later reviews ──────── */
+
+export interface LessonRow {
+  id: number
+  repoId: string
+  text: string
+  sourceUrl: string
+  sourceTitle: string
+  itemId: number | null
+}
+
+export async function listLessonsAction(repoId?: string): Promise<Result & { lessons: LessonRow[] }> {
+  if (!enabled()) return { ...OFF, lessons: [] }
+  return { ok: true, message: '', lessons: listLessons(repoId) }
+}
+
+/** Saving from the same source comment again rewrites that lesson. */
+export async function saveLessonAction(input: {
+  repoId: string
+  text: string
+  sourceUrl?: string
+  sourceTitle?: string
+  itemId?: number | null
+}): Promise<Result & { id?: number }> {
+  if (!enabled()) return OFF
+  if (!getRepo(input.repoId)) return { ok: false, message: 'Không thấy repo.' }
+  if (!input.text.trim()) return { ok: false, message: 'Bài học đang trống.' }
+  const id = saveLesson(input)
+  return { ok: true, message: 'Đã lưu bài học — các lần review sau của repo này sẽ tự kiểm tra kiểu lỗi đó.', id }
+}
+
+export async function updateLessonAction(id: number, text: string): Promise<Result> {
+  if (!enabled()) return OFF
+  if (!text.trim()) return { ok: false, message: 'Bài học đang trống.' }
+  updateLesson(id, text)
+  return { ok: true, message: 'Đã sửa.' }
+}
+
+export async function deleteLessonAction(id: number): Promise<Result> {
+  if (!enabled()) return OFF
+  deleteLesson(id)
+  return { ok: true, message: 'Đã xoá.' }
 }

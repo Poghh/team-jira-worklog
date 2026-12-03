@@ -24,6 +24,8 @@ const K = {
   claudeAccount: `${PREFIX}claude_account`,
   /** `--model` for the CLI; empty = whatever the CLI defaults to. */
   model: `${PREFIX}model`,
+  /** `--effort` for review rounds; empty = the CLI's default. */
+  effort: `${PREFIX}effort`,
   /** Rules applied to every review, before the per-repo ones. */
   globalRules: `${PREFIX}global_rules`,
   /** `{githubLogin: {handle, honorific}}` — how to address each author, remembered across PRs. */
@@ -53,8 +55,14 @@ export interface ReviewConfig {
   claudeBin: string
   claudeAccount: string
   model: string
+  effort: Effort | ''
   globalRules: string
 }
+
+/** How hard a review round thinks before answering — the CLI's `--effort`. */
+export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+export type Effort = (typeof EFFORTS)[number]
+const isEffort = (v: string): v is Effort => (EFFORTS as readonly string[]).includes(v)
 
 /** Hand-editable JSON, so a bad row reads as empty rather than throwing. */
 function readRepos(raw: string | undefined): RepoPreset[] {
@@ -102,6 +110,7 @@ export function getReviewConfig(): ReviewConfig {
     claudeBin: (getSetting(SETTING_KEYS.claudeBin) ?? '').trim(),
     claudeAccount: (getRaw(K.claudeAccount) ?? '').trim(),
     model: (getRaw(K.model) ?? '').trim(),
+    effort: ((v) => (isEffort(v) ? v : ''))((getRaw(K.effort) ?? '').trim()),
     globalRules: getRaw(K.globalRules) ?? '',
   }
 }
@@ -118,12 +127,14 @@ export function setRunnerConfig(input: {
   concurrency: number
   claudeBin: string
   model: string
+  effort?: string
   globalRules: string
 }) {
   const n = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(input.concurrency) || 1))
   setRaw(K.concurrency, String(n))
   setSetting(SETTING_KEYS.claudeBin, input.claudeBin.trim())
   setRaw(K.model, input.model.trim())
+  setRaw(K.effort, isEffort(input.effort ?? '') ? input.effort! : '')
   setRaw(K.globalRules, input.globalRules)
 }
 
