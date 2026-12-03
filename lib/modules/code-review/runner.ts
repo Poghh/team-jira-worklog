@@ -376,6 +376,8 @@ async function prepareAndSpawn(roundId: number) {
     DISALLOWED_TOOLS.join(','),
     ...ISOLATION_FLAGS,
     ...(cfg.model ? ['--model', cfg.model] : []),
+    // Depth of a round: more effort = more files followed and scenarios tried before answering.
+    ...(cfg.effort ? ['--effort', cfg.effort] : []),
     ...addDirs.flatMap((d) => ['--add-dir', d]),
   ]
 

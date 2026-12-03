@@ -1023,6 +1023,7 @@ export async function saveRunnerAction(input: {
   concurrency: number
   claudeBin: string
   model: string
+  effort: string
   globalRules: string
 }): Promise<Result & { claude?: ClaudeCheck }> {
   if (!enabled()) return OFF

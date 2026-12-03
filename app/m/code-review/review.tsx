@@ -56,6 +56,7 @@ export interface RunnerView {
   concurrency: number
   claudeBin: string
   model: string
+  effort: string
   globalRules: string
 }
 
@@ -1481,7 +1482,7 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
 
       <div className={CARD}>
         <div className={CTITLE + ' mb-2'}>Claude Code CLI</div>
-        <div className="grid gap-2 sm:grid-cols-3">
+        <div className="grid gap-2 sm:grid-cols-4">
           <label className="text-[12px] text-ink-2">
             Số review chạy song song
             <input type="number" min={1} max={6} value={r.concurrency} onChange={(e) => setR({ ...r, concurrency: Number(e.target.value) })} className={INPUT} />
@@ -1489,6 +1490,17 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
           <label className="text-[12px] text-ink-2">
             Model (trống = mặc định của CLI)
             <input value={r.model} onChange={(e) => setR({ ...r, model: e.target.value })} className={INPUT + ' font-mono'} placeholder="opus / sonnet / …" />
+          </label>
+          <label className="text-[12px] text-ink-2" title="--effort của Claude CLI cho mỗi vòng review: cao hơn = đọc và lần theo code kỹ hơn, lâu và tốn hơn">
+            Độ kỹ khi review (effort)
+            <select value={r.effort} onChange={(e) => setR({ ...r, effort: e.target.value })} className={INPUT + ' font-mono'}>
+              <option value="">mặc định của CLI</option>
+              <option value="low">low</option>
+              <option value="medium">medium</option>
+              <option value="high">high — khuyên dùng</option>
+              <option value="xhigh">xhigh</option>
+              <option value="max">max</option>
+            </select>
           </label>
           <label className="text-[12px] text-ink-2">
             Đường dẫn claude (trống = tự tìm)

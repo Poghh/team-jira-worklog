@@ -26,7 +26,7 @@ export default async function CodeReviewPage() {
       <CodeReview
         claude={claude}
         repos={cfg.repos}
-        runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, globalRules: cfg.globalRules }}
+        runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules }}
         items={listItems('open')}
         templates={getTemplates()}
       />
