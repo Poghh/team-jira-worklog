@@ -62,8 +62,18 @@ interface GeminiResponse {
   error?: { message?: string; status?: string }
 }
 
-/** One call. Throws RetryableError for anything worth another go. */
-async function callOnce(model: string, apiKey: string, prompt: string): Promise<GeneratedTask> {
+/**
+ * One call. Throws RetryableError for anything worth another go. `read` turns
+ * the parsed JSON into the caller's shape and throws RetryableError when the
+ * answer is unusable — a bad roll that another sample usually fixes.
+ */
+async function callOnce<T>(
+  model: string,
+  apiKey: string,
+  prompt: string,
+  read: (parsed: unknown) => T,
+  maxOutputTokens?: number,
+): Promise<T> {
   let res: Response
   try {
     res = await fetch(`${ENDPOINT}/${encodeURIComponent(model)}:generateContent`, {
@@ -72,7 +82,7 @@ async function callOnce(model: string, apiKey: string, prompt: string): Promise<
       headers: { 'x-goog-api-key': apiKey, 'Content-Type': 'application/json' },
       body: JSON.stringify({
         contents: [{ parts: [{ text: prompt }] }],
-        generationConfig: { temperature: 0.4, responseMimeType: 'application/json' },
+        generationConfig: { temperature: 0.4, responseMimeType: 'application/json', ...(maxOutputTokens ? { maxOutputTokens } : {}) },
       }),
     })
   } catch (error) {
@@ -120,15 +130,21 @@ async function callOnce(model: string, apiKey: string, prompt: string): Promise<
     )
   }
 
-  let parsed: Partial<GeneratedTask>
+  let parsed: unknown
   try {
     parsed = JSON.parse(extractJson(text))
   } catch {
     // Malformed JSON is the failure this user hits most; it is a sampling
     // artefact and clears on a re-roll, so it is retryable rather than fatal.
-    throw new RetryableError('Gemini trả về dữ liệu không đọc được')
+    throw new RetryableError(
+      candidate?.finishReason === 'MAX_TOKENS' ? 'Gemini dừng sớm (MAX_TOKENS)' : 'Gemini trả về dữ liệu không đọc được',
+    )
   }
+  return read(parsed)
+}
 
+function readTask(raw: unknown): GeneratedTask {
+  const parsed = (raw ?? {}) as Partial<GeneratedTask>
   if (!parsed.title?.trim()) throw new RetryableError('Gemini trả về thiếu title')
 
   const points = Number(parsed.storyPoints)
@@ -162,6 +178,18 @@ export async function generateTask(
   idea: string,
   context: { pointRules: string; parentSummary?: string },
 ): Promise<GenerateOutcome> {
+  const { value, attempts, model } = await runPrompt(buildPrompt(idea, context), readTask)
+  return { ...value, attempts, model }
+}
+
+/**
+ * Any JSON prompt, with the same retries and model fallback as {@link generateTask}.
+ */
+export async function runPrompt<T>(
+  prompt: string,
+  read: (parsed: unknown) => T,
+  opts: { maxOutputTokens?: number } = {},
+): Promise<{ value: T; attempts: number; model: string }> {
   const apiKey = getSetting(SETTING_KEYS.googleApiKey)
   if (!apiKey) throw new Error('Chưa có Google API key — vào Settings điền')
 
@@ -171,16 +199,15 @@ export async function generateTask(
     .map((m) => m.trim())
     .filter((m) => m && m !== primary)
 
-  const prompt = buildPrompt(idea, context)
   let totalAttempts = 0
   let last: Error | null = null
 
   for (const model of [primary, ...fallbacks]) {
     try {
-      const { value, attempts } = await withRetry(() => callOnce(model, apiKey, prompt), {
+      const { value, attempts } = await withRetry(() => callOnce(model, apiKey, prompt, read, opts.maxOutputTokens), {
         maxAttempts: MAX_ATTEMPTS,
       })
-      return { ...value, attempts: totalAttempts + attempts, model }
+      return { value, attempts: totalAttempts + attempts, model }
     } catch (error) {
       totalAttempts += MAX_ATTEMPTS
       last = error instanceof Error ? error : new Error(String(error))
