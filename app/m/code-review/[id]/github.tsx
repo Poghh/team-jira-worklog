@@ -223,6 +223,7 @@ export function FindingGithub({ f, onPosted }: { f: FindingView; onPosted: () =>
       <span className="inline-flex items-center gap-2">
         {old}
         <ConfirmButton
+          primary
           label={f.ghUrl ? `Gửi lại lên PR #${gh.prNumber}` : 'Gửi lên PR'}
           confirm={f.inDiff ? `Gửi comment vào ${where(f)}?` : 'Gửi thành comment chung?'}
           disabled={busy}

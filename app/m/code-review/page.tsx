@@ -5,6 +5,7 @@ import { checkClaude } from '@/lib/modules/code-review/claude'
 import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { ensureTicker, tick } from '@/lib/modules/code-review/runner'
 import { listItems } from '@/lib/modules/code-review/store'
+import { lastUpdates } from '@/lib/modules/code-review/updates-cache'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 import { CodeReview } from './review'
@@ -29,6 +30,7 @@ export default async function CodeReviewPage() {
         runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules }}
         items={listItems('open')}
         templates={getTemplates()}
+        updates={lastUpdates()}
       />
     </ModuleGate>
   )

@@ -27,6 +27,10 @@ import {
   linkLabel,
   validHandle,
   type RoundView,
+  ROUND_LABEL,
+  SEVERITIES,
+  SEVERITY_LABEL,
+  type Severity,
   VERDICT_LABEL,
   allClipboard,
   blobUrl,
@@ -35,11 +39,11 @@ import {
   isFetched,
   jiraTickets,
   OWN_CATEGORY,
+  isCode,
   type DocFile,
   findingClipboard,
   shortSha,
   where,
-  isCode,
   copilotCommentId,
   isCopilot,
   latestCopilotVerdicts,
@@ -58,33 +62,52 @@ import {
   setLinksAction,
   setSourcesAction,
   setTemplateAction,
+  updateSummaryAction,
 } from '../actions'
 import { ContextPicker, type DocRepo, LinkPicker, type PrContext, RepoRows, type SourceRow, SourceRows, contextReady, sourcePayload, useAttachments, useDocUpload } from '../review'
-import { MovePrBar, SelfReviewBar } from './move'
+import { MoveLink, MovePrBar, SelfReviewBar } from './move'
 import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from './confluence'
 import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } from './chat'
 import { Debate } from './debate'
+import { CarryoverCard } from './carryover'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
 import { LessonSaver, LessonsProvider } from './lesson'
 import { AccessNote, CopilotCheckContext, CopilotReply, CopilotSyncPanel, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
   BTN,
+  BTN_GHOST,
+  BTN_LG,
+  BTN_LG_PRI,
   BTN_PRI,
   CARD,
   CTITLE,
+  Chip,
   ClaudeBanner,
+  ClaudeChip,
   CopyButton,
   INPUT,
-  TabBtn,
+  Icon,
+  Markdown,
+  PageTabs,
   RoundPill,
+  SLABEL,
+  SevShape,
   SeverityPill,
   StatusPill,
+  VerdictPill,
   Ago,
   Elapsed,
 } from '../ui'
 
-type Tab = 'review' | 'code' | 'commits' | 'discussion'
+type Tab = 'review' | 'tests' | 'copilot' | 'code' | 'commits' | 'discussion'
+/** The settings edited in a full-width card above the content; the rail only shows them. */
+type Edit = 'context' | 'links' | 'move' | 'sources' | null
+/** The parts of a finished round, each a tab. */
+type Section = 'findings' | 'tests' | 'copilot'
+const SECTION: Partial<Record<Tab, Section>> = { review: 'findings', tests: 'tests', copilot: 'copilot' }
+
+const scrollToId = (id: string) => setTimeout(() => document.getElementById(id)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 60)
 
 export function ReviewDetail({
   item,
@@ -116,21 +139,26 @@ export function ReviewDetail({
 }) {
   const [claude, setClaude] = useState(initialClaude)
   const onGithub = item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo)
-  // Tab "Thay đổi code" hỏi `isCode`, không phải `kind === 'pr'`: tự review là
-  // code và cũng có baseSha/headSha, nên nó xem được diff. Tab "Commit" và
-  // "Thảo luận" thì đúng là chỉ PR mới có.
-  const tabs: Tab[] = isCode(item.kind)
-    ? [
-        'review',
-        'code',
-        ...(item.kind === 'pr' && githubRepo ? (['commits'] as const) : []),
-        ...(onGithub && access.read ? (['discussion'] as const) : []),
-      ]
-    : ['review']
-  const [tab, setTab] = useState<Tab>(tabs.includes(initialTab) ? initialTab : 'review')
+  const [tab, setTab] = useState<Tab>(initialTab)
   const [detail, setDetail] = useState<ItemDetail>({ rounds: [], findings: {}, log: [], logRoundId: null })
   const [selected, setSelected] = useState<number | null>(null)
   const [loaded, setLoaded] = useState(false)
+  const [edit, setEdit] = useState<Edit>(null)
+  const [showNext, setShowNext] = useState(false)
+  const [showLog, setShowLog] = useState(false)
+  /** The info drawer: Claude's summary, the round's facts, the item's settings — out of the way until asked for. */
+  const [showInfo, setShowInfo] = useState(false)
+  useEffect(() => {
+    if (!showInfo) return
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setShowInfo(false)
+    window.addEventListener('keydown', esc)
+    return () => window.removeEventListener('keydown', esc)
+  }, [showInfo])
+  const openEdit = (e: Exclude<Edit, null>) => {
+    setEdit(e)
+    setShowInfo(false)
+    scrollToId('editor')
+  }
   /** A question asked from the Discussion tab, waiting for the review tab's chat. */
   const [pendingAsk, setPendingAsk] = useState<{ roundId: number; text: string } | null>(null)
 
@@ -138,6 +166,8 @@ export function ReviewDetail({
   const current = rounds.find((r) => r.id === selected) ?? rounds.at(-1) ?? null
   const latest = rounds.at(-1) ?? null
   const live = latest ? LIVE_STATES.includes(latest.state) : false
+  const findingsNow = current ? (detail.findings[current.id] ?? []) : []
+  const openNow = findingsNow.filter((f) => f.status !== 'fixed' && f.status !== 'dismissed').length
   // The Discussion tab has no chat of its own: a question goes to the last finished round's.
   const chatRound = [...rounds].reverse().find((r) => r.state === 'done') ?? null
   // Copilot checks run in that round's chat; polled only while the tab is open.
@@ -149,6 +179,17 @@ export function ReviewDetail({
         setTab('review')
       }
     : null
+
+  const tabs: { id: Tab; label: React.ReactNode; count?: React.ReactNode; hidden?: boolean }[] = [
+    { id: 'review', label: item.kind === 'doc' ? 'Vấn đề trong tài liệu' : 'Vấn đề', count: current?.state === 'done' ? openNow : '' },
+    { id: 'tests', label: 'Gợi ý test', count: current?.testPlan.length || '', hidden: !isCode(item.kind) || !current?.testPlan.length },
+    { id: 'copilot', label: 'Copilot', hidden: !onGithub || !access.read },
+    { id: 'code', label: 'Thay đổi code', hidden: !isCode(item.kind) },
+    { id: 'commits', label: 'Commit', hidden: item.kind !== 'pr' || !githubRepo },
+    { id: 'discussion', label: <DiscussionLabel />, hidden: !onGithub || !access.read },
+  ]
+  const shownTab = tabs.find((t) => t.id === tab && !t.hidden) ? tab : 'review'
+  const section = SECTION[shownTab]
 
   const refresh = useCallback(
     async (roundId?: number) => {
@@ -173,158 +214,232 @@ export function ReviewDetail({
   const roundCount = rounds.length
   useEffect(() => setSelected(null), [roundCount])
 
+  const goTo = (id: string) => {
+    if (!section) setTab('review')
+    scrollToId(id)
+  }
+  const nextLabel = live ? 'Đang chạy…' : !latest ? 'Review' : latest.state === 'done' ? 'Review tiếp' : 'Chạy lại'
+
   return (
     <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} initialAccess={access}>
     <LessonsProvider repoId={item.kind === 'pr' ? item.repoId : ''} itemId={item.id}>
     <CfProvider itemId={item.id} enabled={item.kind === 'doc' && item.sources.length > 0} initialAccess={cfAccess}>
-      <header className="mb-4">
-        <Link href="/m/code-review" className={CTITLE + ' hover:text-ink'}>
-          ← Code review
+      <header className="sticky top-0 z-20 mb-5 border-b border-line bg-ground pt-1">
+        <Link href="/m/code-review" className={CTITLE + ' flex w-fit items-center gap-1 hover:text-ink'}>
+          <Icon name="back" size={11} /> Code review
         </Link>
-        <h1 className="mt-1 text-xl font-semibold tracking-tight">
-          {item.kind === 'doc' ? '📄 ' : item.prNumber ? <span className="text-ink-3">#{item.prNumber} </span> : null}
-          {item.title}
-        </h1>
-        <div className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-ink-2">
-          {repoName && <span>{repoName}</span>}
-          {item.kind === 'pr' ? (
-            <span className="font-mono">
-              {item.headRef} → {item.baseRef}
-            </span>
-          ) : (
-            item.headRef && (
-              <span className="font-mono">
-                đối chiếu {item.headRef}
-                {item.links.map((l) => (
-                  <span key={`${l.repoId}:${l.headRef}`}>
-                    {' '}
-                    · {repos.find((r) => r.id === l.repoId)?.name ?? '?'} {l.headRef}
+        <div className="mt-1.5 flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-[1_1_520px]">
+            <h1 className="text-[20px] font-semibold leading-snug tracking-tight">
+              {item.prNumber ? <span className="font-medium text-ink-3">#{item.prNumber} </span> : null}
+              {item.title}
+            </h1>
+            <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-ink-2">
+              {current && <VerdictPill round={current} />}
+              {item.selfReview && <span className="rounded-[5px] bg-accent-soft px-2 py-[2px] font-medium text-accent-ink">Tự review</span>}
+              {repoName && <span className="rounded-[5px] bg-surface-2 px-2 py-[2px]">{repoName}</span>}
+              {item.kind === 'pr' ? (
+                <span className="font-mono text-[11.5px]">
+                  {item.headRef} → {item.baseRef}
+                </span>
+              ) : item.kind === 'self' ? (
+                <span className="font-mono text-[11.5px]">{item.headBranch || item.baseRef} · phần chưa commit</span>
+              ) : (
+                item.headRef && (
+                  <span className="font-mono text-[11.5px]">
+                    đối chiếu {item.headRef}
+                    {item.links.map((l) => (
+                      <span key={`${l.repoId}:${l.headRef}`}>
+                        {' '}
+                        · {repos.find((r) => r.id === l.repoId)?.name ?? '?'} {l.headRef}
+                      </span>
+                    ))}
                   </span>
+                )
+              )}
+              {item.author && <span>@{item.author}</span>}
+              {item.url && (
+                <a href={item.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
+                  {item.kind === 'doc' ? 'Confluence ↗' : 'GitHub ↗'}
+                </a>
+              )}
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {rounds.length > 1 && (
+              <select
+                aria-label="Chọn vòng review"
+                value={current?.id ?? ''}
+                onChange={(e) => setSelected(Number(e.target.value))}
+                className="h-[34px] rounded-md border border-line-strong bg-surface px-2.5 text-[12.5px]"
+              >
+                {rounds.map((r) => (
+                  <option key={r.id} value={r.id}>
+                    Vòng {r.round} / {rounds.length} · {r.state === 'done' && r.verdict ? VERDICT_LABEL[r.verdict] : ROUND_LABEL[r.state]}
+                  </option>
                 ))}
-              </span>
-            )
-          )}
-          {item.author && <span>· {item.author}</span>}
-          {item.url && (
-            <a href={item.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-              {item.kind === 'doc' ? 'Mở trên Confluence ↗' : 'Mở trên GitHub ↗'}
-            </a>
-          )}
+              </select>
+            )}
+            <button type="button" className={BTN_LG} aria-expanded={showInfo} onClick={() => setShowInfo(true)} title="Nhận xét của Claude, thông tin vòng review, xưng hô, ticket, PR liên kết">
+              <Icon name="info" />
+              Thông tin
+            </button>
+            {chatRound && claude.ok && (
+              <button type="button" className={BTN_LG} onClick={() => goTo('chat')}>
+                Hỏi Claude
+              </button>
+            )}
+            {onGithub && !item.selfReview && access.write && latest?.state === 'done' && (
+              <button type="button" className={BTN_LG} onClick={() => goTo('submit-review')}>
+                Gửi review lên GitHub
+              </button>
+            )}
+            <button
+              type="button"
+              className={showNext ? BTN_LG : BTN_LG_PRI}
+              disabled={!loaded || live || !claude.ok}
+              onClick={() => setShowNext((v) => !v)}
+            >
+              {showNext ? 'Đóng' : nextLabel}
+            </button>
+          </div>
+        </div>
+        <div className="mt-2">
+          <PageTabs tabs={tabs} value={shownTab} onChange={setTab} />
         </div>
       </header>
 
-      {item.kind === 'pr' && <SelfReviewBar item={item} />}
-      {item.kind === 'pr' && !item.selfReview && <AddresseeBar item={item} addressee={addressee} />}
-      {item.kind === 'doc' && <TemplateBar item={item} templates={templates} />}
-      {item.kind === 'doc' && <DocSourcesBar item={item} repos={repos} templates={templates} />}
-      {/* `isCode`: tự review cũng nối được repo khác và cũng đọc ticket Jira.
-          Chỉ hồ sơ tài liệu là không có hai khái niệm này. */}
-      {isCode(item.kind) && <LinksBar item={item} repos={repos} linkedItems={linkedItems} />}
-      {isCode(item.kind) && <PrContextBar item={item} />}
-      {item.kind === 'pr' && <MovePrBar item={item} live={live} hasGithub={Boolean(githubRepo)} />}
-
       <ClaudeBanner check={claude} onChange={setClaude} />
 
-      {tabs.length > 1 && (
-        <div className="mb-3 flex w-fit overflow-hidden rounded-md border border-line-strong text-[12.5px]">
-          <TabBtn on={tab === 'review'} onClick={() => setTab('review')}>
-            Kết quả review
-          </TabBtn>
-          <TabBtn on={tab === 'code'} onClick={() => setTab('code')}>
-            Thay đổi code
-          </TabBtn>
-          {tabs.includes('commits') && (
-            <TabBtn on={tab === 'commits'} onClick={() => setTab('commits')}>
-              Commit
-            </TabBtn>
-          )}
-          {tabs.includes('discussion') && (
-            <TabBtn on={tab === 'discussion'} onClick={() => setTab('discussion')}>
-              <DiscussionLabel />
-            </TabBtn>
-          )}
+      {showNext && loaded && !live && (
+        <div className="mb-4">
+          <NextRound
+            item={item}
+            latest={latest}
+            canRun={claude.ok}
+            templates={templates}
+            onQueued={() => {
+              setShowNext(false)
+              void refresh()
+            }}
+          />
         </div>
       )}
 
-      {tab === 'discussion' ? (
-        <AskClaude.Provider value={askFromDiscussion}>
-          <CopilotCheckContext.Provider value={chatRound ? { roundId: chatRound.id, chat: discussionChat, onApplied: () => void refresh(selected ?? undefined) } : null}>
-            <DiscussionPanel />
-          </CopilotCheckContext.Provider>
-        </AskClaude.Provider>
-      ) : tab === 'commits' ? (
-        <CommitsTab itemId={item.id} rounds={rounds} roundsLoaded={loaded} onReview={() => setTab('review')} />
-      ) : (
-        <>
-      {rounds.length > 0 && (
-        <div className="mb-3 flex flex-wrap items-center gap-1.5">
-          {rounds.map((r) => (
-            <button
-              key={r.id}
-              type="button"
-              onClick={() => setSelected(r.id)}
-              className={
-                'flex items-center gap-1.5 rounded-md border px-2.5 py-1 text-[12.5px] ' +
-                (current?.id === r.id ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line bg-surface hover:bg-surface-2')
-              }
-            >
-              Vòng {r.round}
-              <RoundPill s={r.state} />
-            </button>
-          ))}
-        </div>
-      )}
+      <div className="flex flex-wrap items-start gap-5">
+        <main className="flex min-w-0 flex-[999_1_640px] flex-col gap-3">
+          {edit && (
+            <div id="editor" className="scroll-mt-48">
+            <EditorCard edit={edit} onClose={() => setEdit(null)}>
+              {edit === 'context' && <PrContextEditor item={item} onDone={() => setEdit(null)} />}
+              {edit === 'links' && <LinksEditor item={item} repos={repos} onDone={() => setEdit(null)} />}
+              {edit === 'sources' && <DocSourcesEditor item={item} repos={repos} templates={templates} onDone={() => setEdit(null)} />}
+              {edit === 'move' && <MovePrBar item={item} live={live} hasGithub={Boolean(githubRepo)} onDone={() => setEdit(null)} />}
+            </EditorCard>
+            </div>
+          )}
 
-      {!loaded ? (
-        <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang tải…</div>
-      ) : !current ? (
-        <div className={CARD + ' text-[12.5px] text-ink-2'}>Chưa có vòng review nào.</div>
-      ) : tab === 'code' ? (
-        <CodeTab
-          key={current.id}
-          item={item}
-          round={current}
-          findings={detail.findings[current.id] ?? []}
-          githubRepo={githubRepo}
-          canRun={claude.ok}
-          addressee={addressee}
-          onChanged={() => refresh(current.id)}
-          renderFinding={(f, onAsk) => (
-            <FindingCard
-              f={f}
-              kind="pr"
-              docs={current.docs}
-              link={blobUrl(githubRepo, current.headSha, f)}
-              compact
-              onPatch={(p) => void patchFindingAction(f.id, { body: p.body, status: p.status }).then(() => refresh(current.id))}
-              onPosted={() => refresh(current.id)}
-              onAsk={onAsk}
+          {shownTab === 'discussion' ? (
+            <AskClaude.Provider value={askFromDiscussion}>
+              <CopilotCheckContext.Provider value={chatRound ? { roundId: chatRound.id, chat: discussionChat, onApplied: () => void refresh(selected ?? undefined) } : null}>
+                <DiscussionPanel />
+              </CopilotCheckContext.Provider>
+            </AskClaude.Provider>
+          ) : shownTab === 'commits' ? (
+            <CommitsTab itemId={item.id} rounds={rounds} roundsLoaded={loaded} onReview={() => setTab('review')} />
+          ) : !loaded ? (
+            <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang tải…</div>
+          ) : !current ? (
+            <div className={CARD + ' text-[12.5px] text-ink-2'}>Chưa có vòng review nào.</div>
+          ) : shownTab === 'code' ? (
+            <CodeTab
+              key={current.id}
+              item={item}
+              round={current}
+              findings={findingsNow}
+              githubRepo={githubRepo}
+              canRun={claude.ok}
+              addressee={addressee}
+              onChanged={() => refresh(current.id)}
+              renderFinding={(f, onAsk) => (
+                <FindingCard
+                  f={f}
+                  kind="pr"
+                  docs={current.docs}
+                  link={blobUrl(githubRepo, current.headSha, f)}
+                  compact
+                  onPatch={(p) => void patchFindingAction(f.id, { body: p.body, status: p.status }).then(() => refresh(current.id))}
+                  onPosted={() => refresh(current.id)}
+                  onAsk={onAsk}
+                />
+              )}
+            />
+          ) : (
+            <RoundPanel
+              key={current.id}
+              item={item}
+              round={current}
+              section={section ?? 'findings'}
+              isLatest={current.id === latest?.id}
+              findings={findingsNow}
+              log={detail.logRoundId === current.id ? detail.log : []}
+              showLog={showLog}
+              githubRepo={githubRepo}
+              canRun={claude.ok}
+              addressee={addressee}
+              pendingAsk={pendingAsk?.roundId === current.id ? pendingAsk.text : null}
+              onPendingAsked={() => setPendingAsk(null)}
+              onChanged={() => refresh(current.id)}
             />
           )}
-        />
-      ) : (
-        <RoundPanel
-          key={current.id}
-          item={item}
-          round={current}
-          isLatest={current.id === latest?.id}
-          findings={detail.findings[current.id] ?? []}
-          log={detail.logRoundId === current.id ? detail.log : []}
-          githubRepo={githubRepo}
-          repos={repos}
-          canRun={claude.ok}
-          addressee={addressee}
-          templates={templates}
-          pendingAsk={pendingAsk?.roundId === current.id ? pendingAsk.text : null}
-          onPendingAsked={() => setPendingAsk(null)}
-          onChanged={() => refresh(current.id)}
-        />
-      )}
+        </main>
+      </div>
 
-      {loaded && !live && tab === 'review' && (
-        <NextRound item={item} latest={latest} canRun={claude.ok} templates={templates} onQueued={() => refresh()} />
-      )}
-        </>
+      {showInfo && (
+        <div className="fixed inset-0 z-40 flex justify-end">
+          <button type="button" aria-label="Đóng thông tin" className="absolute inset-0 bg-black/40" onClick={() => setShowInfo(false)} />
+          <aside
+            role="dialog"
+            aria-label="Thông tin hồ sơ"
+            className="relative flex h-full w-[400px] max-w-[92vw] flex-col gap-3 overflow-y-auto border-l border-line-strong bg-ground p-4 shadow-2xl"
+          >
+            <div className="flex items-center gap-2">
+              <h2 className="text-[15px] font-semibold">Thông tin hồ sơ</h2>
+              <button type="button" className={BTN_GHOST + ' ml-auto'} onClick={() => setShowInfo(false)}>
+                Đóng ✕
+              </button>
+            </div>
+            {current?.summary.trim() && <SummaryCard text={current.summary} />}
+            {current && (
+              <RoundInfo
+                item={item}
+                round={current}
+                templates={templates}
+                showLog={showLog}
+                onLog={() => {
+                  setShowLog((v) => !v)
+                  setShowInfo(false)
+                  if (!section) setTab('review')
+                }}
+                onChanged={() => refresh(current.id)}
+              />
+            )}
+            {item.kind === 'doc' && current && (item.repoId || current.links.length > 0) && <CodeChecked item={item} round={current} repos={repos} />}
+            <div className={CARD + ' flex flex-col gap-3.5 !px-4 !py-3.5'}>
+              <h2 className={SLABEL}>Cài đặt hồ sơ</h2>
+              {item.kind === 'pr' && <SelfReviewBar item={item} />}
+              {item.kind === 'pr' && !item.selfReview && <AddresseeBar item={item} addressee={addressee} />}
+              {isCode(item.kind) && <PrContextBar item={item} onEdit={() => openEdit('context')} />}
+              {isCode(item.kind) && <LinksBar item={item} repos={repos} linkedItems={linkedItems} onEdit={() => openEdit('links')} />}
+              {item.kind === 'doc' && <TemplateBar item={item} templates={templates} />}
+              {item.kind === 'doc' && <DocSourcesBar item={item} onEdit={() => openEdit('sources')} />}
+              {item.kind === 'pr' && <MoveLink item={item} hasGithub={Boolean(githubRepo)} onOpen={() => openEdit('move')} />}
+            </div>
+            <div className="self-start">
+              <ClaudeChip check={claude} onChange={setClaude} />
+            </div>
+          </aside>
+        </div>
       )}
     </CfProvider>
     </LessonsProvider>
@@ -332,80 +447,132 @@ export function ReviewDetail({
   )
 }
 
-/** Which document template this doc review is held to — changeable, from the next round. */
+const EDIT_TITLE: Record<Exclude<Edit, null>, string> = {
+  context: 'Ticket Jira & trang Confluence để đối chiếu',
+  links: 'PR liên kết ở repo khác',
+  sources: 'Trang Confluence & repo đối chiếu',
+  move: 'Chuyển / gắn hồ sơ sang PR khác',
+}
+
+function EditorCard({ edit, onClose, children }: { edit: Exclude<Edit, null>; onClose: () => void; children: React.ReactNode }) {
+  return (
+    <div className={CARD + ' flex flex-col gap-3 border-accent'}>
+      <div className="flex items-center gap-2">
+        <h2 className="text-[13.5px] font-semibold">{EDIT_TITLE[edit]}</h2>
+        <span className="text-[12px] text-ink-3">áp dụng từ vòng review tiếp theo</span>
+        <button type="button" className={BTN_GHOST + ' ml-auto'} onClick={onClose}>
+          Đóng
+        </button>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+/** Claude's read of the round, for the reviewer only: never posted. Clamped until asked. */
+function SummaryCard({ text }: { text: string }) {
+  const [full, setFull] = useState(false)
+  const long = text.length > 360
+  return (
+    <section className={CARD + ' flex flex-col gap-2 !px-4 !py-3.5'}>
+      <h2 className={SLABEL}>Nhận xét của Claude · chỉ bạn xem</h2>
+      <p className={'whitespace-pre-wrap text-[12.5px] leading-relaxed text-ink-2 ' + (full || !long ? '' : 'line-clamp-6')}>{text}</p>
+      {long && (
+        <button type="button" className="self-start text-[12.5px] text-accent-ink hover:underline" onClick={() => setFull((v) => !v)}>
+          {full ? 'Thu gọn' : 'Xem đầy đủ'}
+        </button>
+      )}
+    </section>
+  )
+}
+
+/** One rail row: a muted label over its value. */
+function InfoRow({ label, action, children }: { label: string; action?: React.ReactNode; children: React.ReactNode }) {
+  return (
+    <div className="flex flex-col gap-1 text-[12.5px]">
+      <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
+        <span>{label}</span>
+        {action && <span className="ml-auto">{action}</span>}
+      </div>
+      <div className="min-w-0">{children}</div>
+    </div>
+  )
+}
+
+const LINK_BTN = 'text-[11.5px] text-ink-3 underline-offset-2 hover:text-ink hover:underline disabled:opacity-50'
+
 /**
  * What a doc review reads: the pasted Confluence pages (fetched afresh every
  * round) and the repos it is checked against. Changes apply from the next round.
  */
-function DocSourcesBar({ item, repos, templates }: { item: ItemView; repos: RepoPreset[]; templates: DocTemplate[] }) {
+function DocSourcesBar({ item, onEdit }: { item: ItemView; onEdit: () => void }) {
+  return (
+    <InfoRow
+      label="Trang Confluence"
+      action={
+        <button type="button" className={LINK_BTN} onClick={onEdit}>
+          sửa
+        </button>
+      }
+    >
+      {item.sources.length > 0 ? (
+        <ul className="flex flex-col gap-0.5">
+          {item.sources.map((s) => (
+            <li key={s.pageId} className="truncate">
+              <a href={s.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline" title={s.title}>
+                {s.title}
+              </a>
+              {s.children && <span className="text-ink-3"> (+ subpage)</span>}
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <span className="text-ink-3">chưa có</span>
+      )}
+    </InfoRow>
+  )
+}
+
+function DocSourcesEditor({ item, repos, templates, onDone }: { item: ItemView; repos: RepoPreset[]; templates: DocTemplate[]; onDone: () => void }) {
   const router = useRouter()
-  // Mang cả `workPath` về: hồ sơ đối chiếu một nhánh chưa push thì mở ra sửa
-  // mà đánh rơi nó là lần chạy sau đi tìm `origin/<nhánh>` không có.
-  const initialRepos = (): DocRepo[] =>
+  const [docRepos, setDocRepos] = useState<DocRepo[]>(() =>
+    // Mang cả `workPath` về: hồ sơ đối chiếu một nhánh chưa push thì mở ra sửa
+    // mà đánh rơi nó là lần chạy sau đi tìm `origin/<nhánh>` không có.
     item.repoId
       ? [
           { repoId: item.repoId, ref: item.headRef, workPath: item.workPath },
           ...item.links.map((l) => ({ repoId: l.repoId, ref: l.headRef, workPath: l.workPath ?? '' })),
         ]
-      : []
-  const initialSources = () => savedSources(item)
-  const [open, setOpen] = useState(false)
-  const [docRepos, setDocRepos] = useState(initialRepos)
-  const [sources, setSources] = useState(initialSources)
+      : [],
+  )
+  const [sources, setSources] = useState(() => savedSources(item))
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
-
   return (
-    <div className="-mt-2 mb-4 text-[12px]">
-      <div className="flex flex-wrap items-center gap-2">
-        {item.sources.length > 0 ? (
-          <span className="text-ink-2">
-            🌐{' '}
-            {item.sources.map((s, i) => (
-              <span key={s.pageId}>
-                {i > 0 && ' · '}
-                <a href={s.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                  {s.title}
-                </a>
-                {s.children && <span className="text-ink-3"> (+ subpage)</span>}
-              </span>
-            ))}
-          </span>
-        ) : (
-          <span className="text-ink-3">🌐 Chưa có trang Confluence</span>
-        )}
-        <button type="button" className={BTN} onClick={() => setOpen((v) => !v)}>
-          {open ? 'Đóng' : 'Sửa link Confluence / repo đối chiếu'}
+    <div className="flex flex-col gap-3 text-[12px]">
+      <SourceRows value={sources} onChange={setSources} templates={templates} fallbackTemplate={item.templateId} />
+      <RepoRows repos={repos} value={docRepos} onChange={setDocRepos} />
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || docRepos.some((r) => !r.ref.trim())}
+          onClick={() =>
+            start(async () => {
+              const a = await setSourcesAction(item.id, sourcePayload(sources))
+              const b = a.ok ? await setDocReposAction(item.id, docRepos) : a
+              setMsg(a.ok && b.ok ? `${a.message} ${b.message}` : b.message)
+              if (a.ok && b.ok) {
+                onDone()
+                router.refresh()
+              }
+            })
+          }
+        >
+          {busy ? 'Đang kiểm tra link…' : 'Lưu'}
         </button>
         {msg && <span className="text-ink-2">{msg}</span>}
       </div>
-      {open && (
-        <div className={CARD + ' mt-2 flex flex-col gap-3'}>
-          <SourceRows value={sources} onChange={setSources} templates={templates} fallbackTemplate={item.templateId} />
-          <RepoRows repos={repos} value={docRepos} onChange={setDocRepos} />
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              className={BTN_PRI}
-              disabled={busy || docRepos.some((r) => !r.ref.trim())}
-              onClick={() =>
-                start(async () => {
-                  const a = await setSourcesAction(item.id, sourcePayload(sources))
-                  const b = a.ok ? await setDocReposAction(item.id, docRepos) : a
-                  setMsg(a.ok && b.ok ? `${a.message} ${b.message}` : b.message)
-                  if (a.ok && b.ok) {
-                    setOpen(false)
-                    router.refresh()
-                  }
-                })
-              }
-            >
-              {busy ? 'Đang kiểm tra link…' : 'Lưu'}
-            </button>
-            <span className="text-ink-3">Áp dụng từ vòng review tiếp theo.</span>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
@@ -417,83 +584,76 @@ const savedSources = (item: ItemView): SourceRow[] =>
  * The Jira tickets and Confluence pages a PR review checks the code against —
  * fetched afresh every round. Changes apply from the next round.
  */
-function PrContextBar({ item }: { item: ItemView }) {
-  const router = useRouter()
-  const initial = (): PrContext => ({ jira: item.jira, sources: savedSources(item) })
-  const [open, setOpen] = useState(false)
-  const [value, setValue] = useState(initial)
-  const [msg, setMsg] = useState('')
-  const [busy, start] = useTransition()
-  const detected = detectJiraKeys({ branch: item.headRef, title: item.title })
-
+function PrContextBar({ item, onEdit }: { item: ItemView; onEdit: () => void }) {
+  const detected = detectJiraKeys({ branch: item.headRef, title: item.title }).filter((k) => !item.jira.keys.includes(k))
   return (
-    <div className="-mt-2 mb-4 text-[12px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-ink-3">🎫 Ticket:</span>
-        {item.jira.keys.length === 0 && !(item.jira.auto && detected.length) && <span className="text-ink-3">chưa có</span>}
+    <InfoRow
+      label="Ticket & tài liệu đối chiếu"
+      action={
+        <button type="button" className={LINK_BTN} onClick={onEdit}>
+          sửa
+        </button>
+      }
+    >
+      <div className="flex flex-wrap items-center gap-1.5">
+        {item.jira.keys.length === 0 && !(item.jira.auto && detected.length) && item.sources.length === 0 && <span className="text-ink-3">chưa có</span>}
         {item.jira.keys.map((k) => (
-          <span key={k} className="rounded-md border border-line bg-surface px-2 py-0.5 font-mono">
+          <span key={k} className="rounded-md border border-line px-1.5 py-[1px] font-mono text-[11.5px]">
             {k}
           </span>
         ))}
         {item.jira.auto && (
-          <span className="text-ink-3" title="Ticket có key trong tên nhánh / tiêu đề / mô tả PR được đọc thêm mỗi vòng">
-            {detected.filter((k) => !item.jira.keys.includes(k)).length
-              ? `+ tự nhận: ${detected.filter((k) => !item.jira.keys.includes(k)).join(', ')}`
-              : '+ tự nhận theo nhánh / mô tả PR'}
+          <span className="text-[11.5px] text-ink-3" title="Ticket có key trong tên nhánh / tiêu đề / mô tả PR được đọc thêm mỗi vòng">
+            {detected.length ? `+ tự nhận: ${detected.join(', ')}` : '+ tự nhận theo nhánh / mô tả PR'}
           </span>
         )}
-        {item.sources.length > 0 && (
-          <span className="text-ink-2">
-            · 🌐{' '}
-            {item.sources.map((s, i) => (
-              <span key={s.pageId}>
-                {i > 0 && ' · '}
-                <a href={s.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                  {s.title}
-                </a>
-                {s.children && <span className="text-ink-3"> (+ subpage)</span>}
-              </span>
-            ))}
-          </span>
-        )}
+      </div>
+      {item.sources.length > 0 && (
+        <ul className="mt-1 flex flex-col gap-0.5">
+          {item.sources.map((s) => (
+            <li key={s.pageId} className="truncate">
+              <a href={s.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline" title={s.title}>
+                {s.title}
+              </a>
+              {s.children && <span className="text-ink-3"> (+ subpage)</span>}
+            </li>
+          ))}
+        </ul>
+      )}
+    </InfoRow>
+  )
+}
+
+function PrContextEditor({ item, onDone }: { item: ItemView; onDone: () => void }) {
+  const router = useRouter()
+  const [value, setValue] = useState<PrContext>(() => ({ jira: item.jira, sources: savedSources(item) }))
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const detected = detectJiraKeys({ branch: item.headRef, title: item.title })
+  return (
+    <div className="text-[12px]">
+      <ContextPicker value={value} onChange={setValue} detected={detected} scope="Có hiệu lực từ vòng review tiếp theo." />
+      <div className="mt-2 flex items-center gap-2">
         <button
           type="button"
-          className="text-ink-3 underline-offset-2 hover:text-ink hover:underline"
-          onClick={() => {
-            if (!open) setValue(initial())
-            setOpen((v) => !v)
-          }}
-        >
-          {open ? 'Đóng' : 'Sửa ticket / Confluence'}
-        </button>
-        {msg && <span className="text-ink-2">{msg}</span>}
-      </div>
-      {open && (
-        <div className={CARD + ' mt-2 !p-3'}>
-          <ContextPicker value={value} onChange={setValue} detected={detected} scope="Có hiệu lực từ vòng review tiếp theo." />
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
-              className={BTN_PRI}
-              disabled={busy || !contextReady(value)}
-              onClick={() =>
-                start(async () => {
-                  const a = await setJiraAction(item.id, value.jira)
-                  const b = a.ok ? await setSourcesAction(item.id, sourcePayload(value.sources.filter((s) => !s.error))) : a
-                  setMsg(b.ok ? 'Đã lưu — áp dụng từ vòng tiếp theo.' : b.message)
-                  if (a.ok && b.ok) {
-                    setOpen(false)
-                    router.refresh()
-                  }
-                })
+          className={BTN_PRI}
+          disabled={busy || !contextReady(value)}
+          onClick={() =>
+            start(async () => {
+              const a = await setJiraAction(item.id, value.jira)
+              const b = a.ok ? await setSourcesAction(item.id, sourcePayload(value.sources.filter((s) => !s.error))) : a
+              setMsg(b.ok ? '' : b.message)
+              if (a.ok && b.ok) {
+                onDone()
+                router.refresh()
               }
-            >
-              {busy ? 'Đang kiểm tra link…' : 'Lưu'}
-            </button>
-          </div>
-        </div>
-      )}
+            })
+          }
+        >
+          {busy ? 'Đang kiểm tra link…' : 'Lưu'}
+        </button>
+        {msg && <span className="text-crit">{msg}</span>}
+      </div>
     </div>
   )
 }
@@ -505,35 +665,36 @@ function TemplateBar({ item, templates }: { item: ItemView; templates: DocTempla
   const [busy, start] = useTransition()
   const current = templates.find((t) => t.id === item.templateId)
   return (
-    <div className="-mt-2 mb-4 flex flex-wrap items-center gap-2 text-[12px]">
-      <span className="text-ink-3" title="Dùng cho file TDD không tự chọn mẫu riêng">📐 Mẫu mặc định cho TDD chưa chọn mẫu:</span>
-      <select value={value} onChange={(e) => setValue(e.target.value)} className="rounded-md border border-line bg-ground px-2 py-[3px]">
-        <option value="">— Không dùng mẫu —</option>
-        {templates.map((t) => (
-          <option key={t.id} value={t.id}>
-            {t.name}
-          </option>
-        ))}
-      </select>
-      {item.templateId && !current && <span className="text-warn">mẫu cũ đã bị xoá khỏi Cấu hình</span>}
-      {value !== item.templateId && (
-        <button
-          type="button"
-          className={BTN}
-          disabled={busy}
-          onClick={() =>
-            start(async () => {
-              const r = await setTemplateAction(item.id, value)
-              setMsg(r.message)
-              if (r.ok) router.refresh()
-            })
-          }
-        >
-          Lưu
-        </button>
-      )}
-      {msg && <span className="text-ink-2">{msg}</span>}
-    </div>
+    <InfoRow label="Mẫu mặc định cho TDD chưa chọn mẫu">
+      <div className="flex flex-wrap items-center gap-2">
+        <select value={value} onChange={(e) => setValue(e.target.value)} className="min-w-0 flex-1 rounded-md border border-line bg-ground px-2 py-1 text-[12.5px]">
+          <option value="">— Không dùng mẫu —</option>
+          {templates.map((t) => (
+            <option key={t.id} value={t.id}>
+              {t.name}
+            </option>
+          ))}
+        </select>
+        {value !== item.templateId && (
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await setTemplateAction(item.id, value)
+                setMsg(r.message)
+                if (r.ok) router.refresh()
+              })
+            }
+          >
+            Lưu
+          </button>
+        )}
+      </div>
+      {item.templateId && !current && <p className="mt-1 text-[11.5px] text-warn">mẫu cũ đã bị xoá khỏi Cấu hình</p>}
+      {msg && <p className="mt-1 text-[11.5px] text-ink-2">{msg}</p>}
+    </InfoRow>
   )
 }
 
@@ -552,52 +713,64 @@ function AddresseeBar({ item, addressee }: { item: ItemView; addressee: Addresse
   const dirty = !addressee || addressee.honorific !== honorific || addressee.handle !== cleanHandle(handle)
 
   return (
-    <div className="-mt-2 mb-2 flex flex-wrap items-center gap-2 text-[12px]">
-      <span className="text-ink-3">🗣 Xưng hô với tác giả:</span>
-      <div className="flex overflow-hidden rounded-md border border-line-strong">
-        {HONORIFICS.map((h) => (
-          <TabBtn key={h} on={honorific === h} onClick={() => setHonorific(h)}>
-            {HONORIFIC_LABEL[h]}
-          </TabBtn>
-        ))}
-      </div>
-      <span className="flex items-center rounded-md border border-line bg-ground pl-2 font-mono">
-        @
-        <input
-          value={cleanHandle(handle)}
-          onChange={(e) => setHandle(e.target.value)}
-          className="w-36 bg-transparent px-1 py-[3px] outline-none"
-          placeholder="username GitHub"
-        />
-      </span>
-      {preview && (
-        <span className="text-ink-2">
-          → “Nhờ <span className="font-medium text-ink">{preview}</span> xác nhận thêm…”
+    <InfoRow label={`Xưng hô với tác giả${!item.addressee && !msg ? ' · mặc định, chưa lưu' : ''}`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="radiogroup" aria-label="Xưng hô" className="flex overflow-hidden rounded-md border border-line-strong text-[12px]">
+          {HONORIFICS.map((h) => (
+            <button
+              key={h}
+              type="button"
+              role="radio"
+              aria-checked={honorific === h}
+              onClick={() => setHonorific(h)}
+              className={'border-l border-line px-3 py-[3px] first:border-l-0 ' + (honorific === h ? 'bg-accent-soft font-semibold text-accent-ink' : 'text-ink-2 hover:bg-surface-2')}
+            >
+              {HONORIFIC_LABEL[h]}
+            </button>
+          ))}
+        </div>
+        <span className="flex min-w-0 flex-1 items-center rounded-md border border-line bg-ground pl-2 font-mono text-[12px]">
+          @
+          <input
+            value={cleanHandle(handle)}
+            onChange={(e) => setHandle(e.target.value)}
+            className="min-w-0 flex-1 bg-transparent px-1 py-[3px] outline-none"
+            placeholder="username GitHub"
+            aria-label="Username GitHub của tác giả"
+          />
         </span>
+      </div>
+      {preview && (
+        <p className="mt-1 text-[11.5px] text-ink-3">
+          → “Nhờ <span className="font-medium text-ink-2">{preview}</span> xác nhận thêm…”
+        </p>
       )}
-      {item.author && (
-        <label className="flex items-center gap-1 text-ink-3" title={`Các PR sau của ${item.author} tự dùng xưng hô này`}>
-          <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
-          nhớ cho {item.author}
-        </label>
+      {dirty && (
+        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+          {item.author && (
+            <label className="flex items-center gap-1 text-[11.5px] text-ink-3" title={`Các PR sau của ${item.author} tự dùng xưng hô này`}>
+              <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} />
+              nhớ cho {item.author}
+            </label>
+          )}
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy || !validHandle(cleanHandle(handle))}
+            onClick={() =>
+              start(async () => {
+                const r = await setAddresseeAction(item.id, { handle, honorific }, remember)
+                setMsg(r.message)
+                if (r.ok) router.refresh()
+              })
+            }
+          >
+            Lưu
+          </button>
+        </div>
       )}
-      <button
-        type="button"
-        className={BTN}
-        disabled={busy || !dirty || !validHandle(cleanHandle(handle))}
-        onClick={() =>
-          start(async () => {
-            const r = await setAddresseeAction(item.id, { handle, honorific }, remember)
-            setMsg(r.message)
-            if (r.ok) router.refresh()
-          })
-        }
-      >
-        Lưu
-      </button>
-      {msg && <span className="text-ink-2">{msg}</span>}
-      {!item.addressee && !msg && <span className="text-ink-3">(mặc định — chưa lưu)</span>}
-    </div>
+      {msg && <p className="mt-1 text-[11.5px] text-ink-2">{msg}</p>}
+    </InfoRow>
   )
 }
 
@@ -605,89 +778,103 @@ function AddresseeBar({ item, addressee }: { item: ItemView; addressee: Addresse
  * The PRs this one is reviewed with. Editing takes effect from the next round
  * — the current one already ran with what it had.
  */
-function LinksBar({ item, repos, linkedItems }: { item: ItemView; repos: RepoPreset[]; linkedItems: Record<string, number> }) {
-  const [links, setLinks] = useState<PrLink[]>(item.links)
-  const [editing, setEditing] = useState(false)
+function LinksBar({ item, repos, linkedItems, onEdit }: { item: ItemView; repos: RepoPreset[]; linkedItems: Record<string, number>; onEdit: () => void }) {
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const router = useRouter()
   const name = (id: string) => repos.find((r) => r.id === id)?.name ?? '?'
-  const saved = JSON.stringify(item.links) === JSON.stringify(links)
 
   return (
-    <div className="-mt-2 mb-4 text-[12px]">
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="text-ink-3">🔗 PR liên kết:</span>
-        {item.links.length === 0 && <span className="text-ink-3">chưa có</span>}
-        {item.links.map((l, i) => {
-          const tracked = l.prNumber ? linkedItems[`${l.repoId}#${l.prNumber}`] : 0
-          return (
-            <span key={i} className="flex items-center gap-1 rounded-md border border-line bg-surface px-2 py-0.5">
-              {tracked ? (
-                <Link href={`/m/code-review/${tracked}`} className="font-medium text-accent-ink hover:underline" title="Mở hồ sơ review của PR này">
-                  {linkLabel(l, name(l.repoId))}
-                </Link>
-              ) : (
-                <span className="font-medium">{linkLabel(l, name(l.repoId))}</span>
-              )}
-              <span className="max-w-[280px] truncate text-ink-3">{l.title}</span>
-              {l.url && (
-                <a href={l.url} target="_blank" rel="noreferrer" className="text-ink-3 hover:text-accent-ink">
-                  ↗
-                </a>
-              )}
-            </span>
-          )
-        })}
-        <button type="button" className="text-ink-3 underline-offset-2 hover:text-ink hover:underline" onClick={() => setEditing((v) => !v)}>
-          {editing ? 'Đóng' : item.links.length ? 'Sửa' : '+ Liên kết PR'}
+    <InfoRow
+      label="PR liên kết"
+      action={
+        <button type="button" className={LINK_BTN} onClick={onEdit}>
+          {item.links.length ? 'sửa' : '+ thêm'}
         </button>
-        {item.links.length > 0 && !editing && (
-          <button
-            type="button"
-            className={BTN}
-            disabled={busy}
-            title="Xếp hàng vòng mới cho PR này và mọi PR liên kết cùng lúc — mỗi bên đọc diff của bên kia"
-            onClick={() =>
-              start(async () => {
-                const r = await reviewTogetherAction(item.id)
-                setMsg(r.message)
+      }
+    >
+      {item.links.length === 0 ? (
+        <span className="text-ink-3">chưa có</span>
+      ) : (
+        <ul className="flex flex-col gap-1">
+          {item.links.map((l, i) => {
+            const tracked = l.prNumber ? linkedItems[`${l.repoId}#${l.prNumber}`] : 0
+            return (
+              <li key={i} className="flex min-w-0 items-center gap-1.5">
+                {tracked ? (
+                  <Link href={`/m/code-review/${tracked}`} className="shrink-0 font-medium text-accent-ink hover:underline" title="Mở hồ sơ review của PR này">
+                    {linkLabel(l, name(l.repoId))}
+                  </Link>
+                ) : (
+                  <span className="shrink-0 font-medium">{linkLabel(l, name(l.repoId))}</span>
+                )}
+                <span className="min-w-0 truncate text-ink-3" title={l.title}>
+                  {l.title}
+                </span>
+                {l.url && (
+                  <a href={l.url} target="_blank" rel="noreferrer" className="shrink-0 text-ink-3 hover:text-accent-ink" aria-label="Mở trên GitHub">
+                    ↗
+                  </a>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {item.links.length > 0 && (
+        <button
+          type="button"
+          className={BTN + ' mt-1.5'}
+          disabled={busy}
+          title="Xếp hàng vòng mới cho PR này và mọi PR liên kết cùng lúc — mỗi bên đọc diff của bên kia"
+          onClick={() =>
+            start(async () => {
+              const r = await reviewTogetherAction(item.id)
+              setMsg(r.message)
+              router.refresh()
+            })
+          }
+        >
+          Review cả cặp
+        </button>
+      )}
+      {msg && <p className="mt-1 text-[11.5px] text-ink-2">{msg}</p>}
+    </InfoRow>
+  )
+}
+
+function LinksEditor({ item, repos, onDone }: { item: ItemView; repos: RepoPreset[]; onDone: () => void }) {
+  const [links, setLinks] = useState<PrLink[]>(item.links)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const router = useRouter()
+  const saved = JSON.stringify(item.links) === JSON.stringify(links)
+  return (
+    <div className="text-[12px]">
+      <p className="mb-2 text-[11.5px] text-ink-3">
+        Vd PR SDK mà PR này dựa vào (hoặc PR iOS dùng SDK này). Claude đọc thêm diff + code của PR kia để soi chỗ nối giữa hai bên.
+      </p>
+      <LinkPicker repos={repos} value={links} onChange={setLinks} preferNot={item.repoId} />
+      <div className="mt-2 flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || saved}
+          onClick={() =>
+            start(async () => {
+              const r = await setLinksAction(item.id, links)
+              setMsg(r.message)
+              if (r.ok) {
+                onDone()
                 router.refresh()
-              })
-            }
-          >
-            🔗 Review cả cặp
-          </button>
-        )}
+              }
+            })
+          }
+        >
+          Lưu liên kết
+        </button>
         {msg && <span className="text-ink-2">{msg}</span>}
       </div>
-      {editing && (
-        <div className={CARD + ' mt-2 !p-3'}>
-          <p className="mb-2 text-[11.5px] text-ink-3">
-            Vd PR SDK mà PR này dựa vào (hoặc PR iOS dùng SDK này). Claude đọc thêm diff + code của PR kia để soi chỗ nối giữa hai bên. Có hiệu lực từ vòng review tiếp theo.
-          </p>
-          <LinkPicker repos={repos} value={links} onChange={setLinks} preferNot={item.repoId} />
-          <div className="mt-2 flex items-center gap-2">
-            <button
-              type="button"
-              className={BTN_PRI}
-              disabled={busy || saved}
-              onClick={() =>
-                start(async () => {
-                  const r = await setLinksAction(item.id, links)
-                  setMsg(r.message)
-                  if (r.ok) {
-                    setEditing(false)
-                    router.refresh()
-                  }
-                })
-              }
-            >
-              Lưu liên kết
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   )
 }
@@ -713,7 +900,7 @@ function TestPlanCard({
   return (
     <div className={CARD}>
       <div className="mb-1 flex flex-wrap items-center gap-2">
-        <span className={CTITLE}>🧪 Gợi ý chạy test</span>
+        <span className={CTITLE}>Gợi ý chạy test</span>
         <span className="text-[11px] text-ink-3">bạn tự chạy trên máy — app không chạy gì · dán kết quả vào chat để Claude phân tích</span>
       </div>
       {round.headSha && (
@@ -743,7 +930,7 @@ function TestPlanCard({
                 // Caret lands inside the empty code fence, ready for ⌘V.
                 onClick={() => onPaste(template, template.length - 4)}
               >
-                📋 Dán kết quả vào chat
+                Dán kết quả vào chat
               </button>
             </li>
           )
@@ -771,128 +958,215 @@ function DiscussionLabel() {
 function RoundPanel({
   item,
   round,
+  section,
   isLatest,
   findings,
   log,
+  showLog,
   githubRepo,
-  repos,
   canRun,
   addressee,
-  templates,
   pendingAsk,
   onPendingAsked,
   onChanged,
 }: {
   item: ItemView
   round: RoundView
+  section: Section
   isLatest: boolean
   findings: FindingView[]
   log: ItemDetail['log']
+  showLog: boolean
   githubRepo: string
-  repos: RepoPreset[]
   canRun: boolean
   addressee: Addressee | null
-  templates: DocTemplate[]
   /** A question from the Discussion tab for this round's chat. */
   pendingAsk: string | null
   onPendingAsked: () => void
   onChanged: () => void
 }) {
   const live = LIVE_STATES.includes(round.state)
-  const [showLog, setShowLog] = useState(live || round.state !== 'done')
+  const done = round.state === 'done'
   const [busy, start] = useTransition()
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className={CARD}>
-        <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5 text-[12px] text-ink-2">
-          <RoundPill s={round.state} />
-          {round.verdict && (
-            <span
-              className={
-                'rounded px-1.5 py-[1px] text-[11px] font-semibold ' +
-                (round.verdict === 'approve'
-                  ? 'bg-good-soft text-good'
-                  : round.verdict === 'request_changes'
-                    ? 'bg-crit-soft text-crit'
-                    : 'bg-surface-2 text-ink-2')
-              }
-            >
-              {VERDICT_LABEL[round.verdict]}
-            </span>
+    <div className="flex flex-col gap-3">
+      {(!done || showLog) && (
+        <div className={CARD}>
+          {!done && (
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+              <RoundPill s={round.state} />
+              {live && round.startedAt && (
+                <span>
+                  chạy <Elapsed from={round.startedAt} to={null} />
+                </span>
+              )}
+              {live && (
+                <button
+                  type="button"
+                  className={BTN + ' ml-auto'}
+                  disabled={busy}
+                  onClick={() =>
+                    start(async () => {
+                      await cancelRoundAction(round.id)
+                      onChanged()
+                    })
+                  }
+                >
+                  Huỷ vòng này
+                </button>
+              )}
+            </div>
           )}
-          {round.headSha && (
-            <span className="font-mono">
+          {!done && round.message && <p className="mb-2 text-[12.5px] text-crit">{round.message}</p>}
+          {round.state === 'queued' && <p className="mb-2 text-[12.5px] text-ink-2">Đang chờ tới lượt — số review song song đặt trong Cấu hình.</p>}
+          <LogView lines={log} live={live} />
+        </div>
+      )}
+
+      {done && (
+        <DoneRound
+          item={item}
+          round={round}
+          section={section}
+          findings={findings}
+          githubRepo={githubRepo}
+          isLatest={isLatest}
+          canRun={canRun}
+          addressee={addressee}
+          pendingAsk={pendingAsk}
+          onPendingAsked={onPendingAsked}
+          onChanged={onChanged}
+        />
+      )}
+    </div>
+  )
+}
+
+/** The round's facts in the rail: state, commits, what it read, time and cost. */
+function RoundInfo({
+  item,
+  round,
+  templates,
+  showLog,
+  onLog,
+  onChanged,
+}: {
+  item: ItemView
+  round: RoundView
+  templates: DocTemplate[]
+  showLog: boolean
+  onLog: () => void
+  onChanged: () => void
+}) {
+  const live = LIVE_STATES.includes(round.state)
+  const [busy, start] = useTransition()
+  const pages = confluencePages(round.docs)
+  const tickets = jiraTickets(round.docs)
+  const files = round.docs.filter((d) => !isFetched(d))
+  const L = 'text-ink-3'
+  return (
+    <section className={CARD + ' flex flex-col gap-2.5 !px-4 !py-3.5'}>
+      <div className="flex items-center gap-2">
+        <h2 className={SLABEL}>Vòng {round.round}</h2>
+        <RoundPill s={round.state} />
+      </div>
+      <div className="grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-[12.5px]">
+        {round.headSha && (
+          <>
+            <span className={L}>Commit</span>
+            <span className="truncate font-mono text-[12px]">
               {item.kind === 'doc'
                 ? `@${shortSha(round.headSha)}`
                 : `${shortSha(round.round > 1 && round.prevHeadSha ? round.prevHeadSha : round.baseSha)}…${shortSha(round.headSha)}`}
             </span>
-          )}
-          {confluencePages(round.docs).length > 0 && (
-            <span title={confluencePages(round.docs).map((d) => `${d.name} · v${d.source.version}`).join('\n')}>
-              🌐 {confluencePages(round.docs).length} trang Confluence
-            </span>
-          )}
-          {jiraTickets(round.docs).length > 0 && (
+          </>
+        )}
+        {round.startedAt && (
+          <>
+            <span className={L}>Thời gian</span>
             <span>
-              🎫{' '}
-              {jiraTickets(round.docs).map((d, i) => (
-                <span key={d.ticket.key}>
-                  {i > 0 && ', '}
-                  <a href={d.ticket.url} target="_blank" rel="noreferrer" className="hover:text-accent-ink hover:underline" title={d.name + (d.ticket.auto ? ' · tự nhận' : '')}>
-                    {d.ticket.key}
-                  </a>
+              <Elapsed from={round.startedAt} to={live ? null : round.endedAt} />
+              <Ago epoch={round.endedAt} prefix=" · " />
+            </span>
+          </>
+        )}
+        {round.costUsd > 0 && (
+          <>
+            <span className={L}>Chi phí</span>
+            <span>~${round.costUsd.toFixed(2)}</span>
+          </>
+        )}
+        {tickets.length > 0 && (
+          <>
+            <span className={L}>Ticket</span>
+            <span className="flex flex-wrap gap-x-1.5">
+              {tickets.map((d) => (
+                <a key={d.ticket.key} href={d.ticket.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline" title={d.name + (d.ticket.auto ? ' · tự nhận' : '')}>
+                  {d.ticket.key}
+                </a>
+              ))}
+            </span>
+          </>
+        )}
+        {pages.length > 0 && (
+          <>
+            <span className={L}>Confluence</span>
+            <span title={pages.map((d) => `${d.name} · v${d.source.version}`).join('\n')}>{pages.length} trang</span>
+          </>
+        )}
+        {files.length > 0 && (
+          <>
+            <span className={L}>Tài liệu</span>
+            <span className="flex flex-col">
+              {files.map((d) => {
+                const t = templates.find((x) => x.id === (d.templateId || (d.role === 'spec' ? '' : item.templateId)))
+                return (
+                  <span key={d.path} className="truncate" title={d.name}>
+                    {DOC_ROLE_LABEL[d.role]}: {d.name}
+                    {t ? ` (mẫu ${t.name})` : ''}
+                  </span>
+                )
+              })}
+            </span>
+          </>
+        )}
+        {round.links.length > 0 && (
+          <>
+            <span className={L}>PR cùng đọc</span>
+            <span className="flex flex-col">
+              {round.links.map((l, i) => (
+                <span key={i} className={l.error ? 'text-warn' : ''} title={l.error || `${l.headRef} → ${l.baseRef}`}>
+                  {linkLabel(l, l.repoName)}
+                  {l.headSha ? <span className="font-mono text-ink-3"> @{shortSha(l.headSha)}</span> : ' (không lấy được)'}
                 </span>
               ))}
             </span>
-          )}
-          {round.docs.some((d) => !isFetched(d)) && (
-            <span>
-              {round.docs
-                .filter((d) => !isFetched(d))
-                .map((d) => {
-                  const t = templates.find((x) => x.id === (d.templateId || (d.role === 'spec' ? '' : item.templateId)))
-                  return `${DOC_ROLE_LABEL[d.role]}: ${d.name}${t ? ` (📐 ${t.name})` : ''}`
-                })
-                .join(' · ')}
-            </span>
-          )}
-          {round.links.map((l, i) => (
-            <span key={i} className={l.error ? 'text-warn' : ''} title={l.error || `${l.headRef} → ${l.baseRef}`}>
-              🔗 {linkLabel(l, l.repoName)}
-              {l.headSha ? <span className="font-mono text-ink-3"> @{shortSha(l.headSha)}</span> : ' (không lấy được)'}
-            </span>
-          ))}
-          <span className="text-ink-3">
-            {round.startedAt ? (live ? 'chạy ' : 'mất ') : ''}
-            <Elapsed from={round.startedAt} to={live ? null : round.endedAt} />
-            <Ago epoch={round.endedAt} prefix=" · " />
-            {round.costUsd ? ` · ~$${round.costUsd.toFixed(2)}` : ''}
-          </span>
-          <div className="ml-auto flex gap-1.5">
-            {live && (
-              <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { await cancelRoundAction(round.id); onChanged() })}>
-                Huỷ
-              </button>
-            )}
-            {!live && (
-              <button type="button" className={BTN} onClick={() => setShowLog((v) => !v)}>
-                {showLog ? 'Ẩn log' : 'Xem log'}
-              </button>
-            )}
-          </div>
-        </div>
-        {round.message && <p className={'mt-2 text-[12.5px] ' + (round.state === 'done' ? 'text-ink-2' : 'text-crit')}>{round.message}</p>}
-        {round.state === 'queued' && <p className="mt-2 text-[12.5px] text-ink-2">Đang chờ tới lượt — số review song song đặt trong Cấu hình.</p>}
-        {showLog && <LogView lines={log} live={live} />}
+          </>
+        )}
       </div>
-
-      {item.kind === 'doc' && (item.repoId || round.links.length > 0) && <CodeChecked item={item} round={round} repos={repos} />}
-
-      {round.state === 'done' && (
-        <DoneRound item={item} round={round} findings={findings} githubRepo={githubRepo} isLatest={isLatest} canRun={canRun} addressee={addressee} pendingAsk={pendingAsk} onPendingAsked={onPendingAsked} onChanged={onChanged} />
-      )}
-    </div>
+      {round.state === 'done' && round.message && <p className="text-[12px] text-ink-2">{round.message}</p>}
+      <div className="flex gap-1.5">
+        <button type="button" className={BTN} onClick={onLog} disabled={round.state !== 'done'}>
+          {round.state !== 'done' ? 'Log đang hiện trên trang' : showLog ? 'Ẩn log' : 'Xem log'}
+        </button>
+        {live && (
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                await cancelRoundAction(round.id)
+                onChanged()
+              })
+            }
+          >
+            Huỷ
+          </button>
+        )}
+      </div>
+    </section>
   )
 }
 
@@ -936,8 +1210,9 @@ function CodeChecked({ item, round, repos }: { item: ItemView; round: RoundView;
   return (
     <div className={CARD}>
       <div className="mb-1.5 flex flex-wrap items-center gap-2">
-        <span className={CTITLE}>🌿 Code đã đối chiếu</span>
-        <span className="text-[11px] text-ink-3">app fetch <code>origin</code> rồi đọc đúng commit đầu nhánh lúc chạy, trong worktree riêng — không dùng nhánh đang checkout ở clone local</span>
+        <span className={CTITLE} title="App fetch origin rồi đọc đúng commit đầu nhánh lúc chạy, trong worktree riêng — không dùng nhánh đang checkout ở clone local">
+          Code đã đối chiếu
+        </span>
       </div>
       <ul className="flex flex-col gap-1 text-[12.5px]">
         {rows.map((r) => (
@@ -1019,7 +1294,7 @@ function LogView({ lines, live }: { lines: ItemDetail['log']; live: boolean }) {
 type Filter = 'live' | 'all' | 'fixed' | 'dismissed'
 
 /** Group of PR findings not tied to a line — questions and doubts for the member. */
-const LOOSE = '💬 Comment rời (không gắn với dòng code)'
+const LOOSE = 'Comment rời (không gắn với dòng code)'
 
 /** The standard "which of these did someone else already say?" question for the chat. */
 const DUP_CHECK = `Đối chiếu các finding còn mở của vòng này với "Comment đã có trên PR" (comment của người khác, đọc mới nhất). Với finding nào người khác ĐÃ nêu cùng vấn đề (cùng chỗ, cùng ý — kể cả khác câu chữ), đề xuất \`update\` với \`raised_by\` (người nêu, link đúng comment đó, note: "trùng" hoặc finding này bổ sung gì) và \`reason\`. Nếu người khác đã nêu VÀ tác giả đã sửa / giải thích hợp lý trong thread, đề xuất \`dismiss\`. Bỏ qua finding đã gửi lên PR và finding chỉ liên quan một phần. Không sửa nội dung comment, không cần đọc lại code trừ khi phải kiểm tra tác giả đã sửa chưa. Trong \`reply\`: liệt kê ngắn finding nào trùng với comment của ai; không có gì trùng thì nói vậy.`
@@ -1033,7 +1308,7 @@ function DupCheck({ onRun }: { onRun: () => void }) {
   return (
     <div className="-mt-1 flex flex-wrap items-center gap-2 text-[12px]">
       <button type="button" className={BTN} onClick={onRun} title="Hỏi Claude qua chat — đề xuất đánh dấu, bấm Áp dụng mới đổi">
-        👥 Kiểm tra trùng với comment trên PR
+        Kiểm tra trùng với comment trên PR
       </button>
       <span className="text-ink-3">Claude đánh dấu finding mà người khác đã nêu — finding đó không được chọn sẵn khi gửi cả review.</span>
     </div>
@@ -1043,6 +1318,7 @@ function DupCheck({ onRun }: { onRun: () => void }) {
 function DoneRound({
   item,
   round,
+  section,
   findings: initial,
   githubRepo,
   isLatest,
@@ -1054,6 +1330,7 @@ function DoneRound({
 }: {
   item: ItemView
   round: RoundView
+  section: Section
   findings: FindingView[]
   githubRepo: string
   isLatest: boolean
@@ -1064,8 +1341,9 @@ function DoneRound({
   onChanged: () => void
 }) {
   const [findings, setFindings] = useState(initial)
-  const [summary, setSummary] = useState(round.summary)
   const [filter, setFilter] = useState<Filter>('live')
+  const [sevOff, setSevOff] = useState<Set<Severity>>(new Set())
+  const [groupBy, setGroupBy] = useState<'place' | 'severity'>('place')
   const chat = useRef<ChatHandle>(null)
   const roundChat = useRoundChat(round.id)
   const copilotVerdicts = latestCopilotVerdicts(roundChat.messages)
@@ -1080,8 +1358,6 @@ function DoneRound({
   }, [pendingAsk, onPendingAsked])
 
   useEffect(() => setFindings(initial), [initial])
-  // Claude's accepted proposal may have rewritten the summary.
-  useEffect(() => setSummary(round.summary), [round.summary])
 
   const patch = (id: number, p: Partial<FindingView>) => {
     setFindings((all) => all.map((f) => (f.id === id ? { ...f, ...p } : f)))
@@ -1099,23 +1375,19 @@ function DoneRound({
     fresh: fresh.filter((f) => f.status !== 'dismissed').length,
   }
 
-  const visible = findings.filter((f) =>
-    filter === 'all'
-      ? true
-      : filter === 'fixed'
-        ? f.status === 'fixed'
-        : filter === 'dismissed'
-          ? f.status === 'dismissed'
-          : f.status !== 'fixed' && f.status !== 'dismissed',
-  )
+  const inFilter = (f: FindingView, x: Filter = filter) =>
+    x === 'all' ? true : x === 'fixed' ? f.status === 'fixed' : x === 'dismissed' ? f.status === 'dismissed' : f.status !== 'fixed' && f.status !== 'dismissed'
+  const byStatus = findings.filter((f) => inFilter(f))
+  const visible = byStatus.filter((f) => !sevOff.has(f.severity))
+  const sevCount = (s: Severity) => byStatus.filter((f) => f.severity === s).length
 
   const groups = useMemo(() => {
+    if (groupBy === 'severity') {
+      return SEVERITIES.map((s) => [SEVERITY_LABEL[s], visible.filter((f) => f.severity === s)] as [string, FindingView[]]).filter(([, l]) => l.length)
+    }
     const m = new Map<string, FindingView[]>()
     for (const f of visible) {
-      const key =
-        item.kind === 'doc'
-          ? DOC_CATEGORY_LABEL[f.category as DocCategory] ?? f.category
-          : f.file || LOOSE
+      const key = item.kind === 'doc' ? (DOC_CATEGORY_LABEL[f.category as DocCategory] ?? f.category) : f.file || LOOSE
       m.set(key, [...(m.get(key) ?? []), f])
     }
     if (item.kind === 'doc') {
@@ -1124,145 +1396,179 @@ function DoneRound({
     }
     // Loose comments first: they are usually questions the member must answer.
     return [...m].sort((a, b) => Number(b[0] === LOOSE) - Number(a[0] === LOOSE))
-  }, [visible, item.kind])
+  }, [visible, item.kind, groupBy])
 
-  const count = (f: Filter) =>
-    findings.filter((x) =>
-      f === 'all' ? true : f === 'fixed' ? x.status === 'fixed' : f === 'dismissed' ? x.status === 'dismissed' : x.status !== 'fixed' && x.status !== 'dismissed',
-    ).length
+  const count = (f: Filter) => findings.filter((x) => inFilter(x, f)).length
 
   return (
     <AskClaude.Provider value={canRun ? askText : null}>
-      <div className="flex flex-wrap items-center gap-2">
-        {round.round > 1 && isCode(item.kind) && (
-          <span className="text-[12px] text-ink-2">
-            Vòng {round.round}: <span className="text-good">✓ {tally.fixed} đã sửa</span>
-            {tally.partial > 0 && <span className="text-warn"> · ◐ {tally.partial} sửa chưa hết</span>}
-            {tally.notFixed > 0 && <span className="text-crit"> · ✗ {tally.notFixed} chưa sửa</span>}
-            <span> · {tally.fresh} vấn đề mới</span>
-          </span>
-        )}
-        {!isLatest && <span className="text-[11.5px] text-ink-3">Đây là vòng cũ — kết quả mới nhất ở vòng sau.</span>}
-        <div className="ml-auto flex gap-1.5">
-          <ChatShortcut />
-          <CopyButton text={allClipboard(item.kind, findings)} label="Copy tất cả comment (markdown)" className={BTN_PRI} />
-        </div>
-      </div>
+      {section === 'findings' && (
+        <>
+          {(round.round > 1 && isCode(item.kind)) || !isLatest ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+              {round.round > 1 && isCode(item.kind) && (
+                <span>
+                  So với vòng trước: <span className="text-good">{tally.fixed} đã sửa</span>
+                  {tally.partial > 0 && <span className="text-warn"> · {tally.partial} sửa chưa hết</span>}
+                  {tally.notFixed > 0 && <span className="text-crit"> · {tally.notFixed} chưa sửa</span>}
+                  <span> · {tally.fresh} vấn đề mới</span>
+                </span>
+              )}
+              {!isLatest && <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[11.5px] text-warn">Đây là vòng cũ — kết quả mới nhất ở vòng sau</span>}
+            </div>
+          ) : null}
 
-      {/* Claude's read of the round, for the reviewer only: no Copy, never posted. */}
-      {summary.trim() && (
-        <div className="rounded-[9px] border border-dashed border-line-strong bg-surface-2 px-4 py-3">
-          <div className="mb-1 flex items-center gap-2">
-            <span className={CTITLE}>📝 Nhận xét của Claude</span>
-            <span className="text-[11px] text-ink-3">chỉ để bạn xem — không gửi cho member</span>
+          {isLatest && (
+            <div id="submit-review" className="scroll-mt-48">
+              <SubmitReview round={round} findings={findings} onDone={onChanged} />
+            </div>
+          )}
+          {isLatest && canRun && item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo) && (
+            <DupCheck
+              onRun={() => {
+                chat.current?.send(DUP_CHECK)
+                scrollToId('chat')
+              }}
+            />
+          )}
+          {isLatest && item.kind === 'doc' && <CfAccessNote />}
+          {isLatest && item.kind === 'doc' && <SendAllConfluence roundId={round.id} findings={findings} docs={round.docs} onDone={onChanged} />}
+          {isLatest && <AccessNote onGithub={item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo)} />}
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  ['live', 'Còn mở'],
+                  ['fixed', 'Đã sửa'],
+                  ['dismissed', 'Bỏ qua'],
+                  ['all', 'Tất cả'],
+                ] as const
+              ).map(([f, label]) => (
+                <Chip key={f} on={filter === f} onClick={() => setFilter(f)}>
+                  {label} <span className="font-mono opacity-80">{count(f)}</span>
+                </Chip>
+              ))}
+              <span aria-hidden="true" className="mx-1 h-5 w-px bg-line" />
+              {SEVERITIES.filter((s) => sevCount(s) > 0).map((s) => (
+                <button
+                  key={s}
+                  type="button"
+                  aria-pressed={!sevOff.has(s)}
+                  title={sevOff.has(s) ? 'Đang ẩn — bấm để hiện' : 'Bấm để ẩn mức này'}
+                  onClick={() =>
+                    setSevOff((cur) => {
+                      const next = new Set(cur)
+                      if (next.has(s)) next.delete(s)
+                      else next.add(s)
+                      return next
+                    })
+                  }
+                  className={
+                    'flex h-[30px] items-center gap-1.5 rounded-full border px-2.5 text-[12.5px] ' +
+                    (sevOff.has(s) ? 'border-line text-ink-3 line-through' : 'border-line-strong font-medium ' + SEV_TEXT[s])
+                  }
+                >
+                  <SevShape s={s} size={10} />
+                  {sevCount(s)} {SEVERITY_LABEL[s].toLowerCase()}
+                </button>
+              ))}
+            </div>
+            <div className="flex items-center gap-1.5">
+              <select
+                aria-label="Nhóm finding"
+                value={groupBy}
+                onChange={(e) => setGroupBy(e.target.value as 'place' | 'severity')}
+                className="h-[30px] rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink-2"
+              >
+                <option value="place">Nhóm: {item.kind === 'doc' ? 'theo loại' : 'theo file'}</option>
+                <option value="severity">Nhóm: theo mức độ</option>
+              </select>
+              <CopyButton text={allClipboard(item.kind, findings)} label="Copy tất cả (markdown)" />
+            </div>
           </div>
-          <div className="whitespace-pre-wrap text-[13px] leading-relaxed text-ink-2">{summary}</div>
-        </div>
+
+          {groups.length === 0 ? (
+            <div className={CARD + ' text-[12.5px] text-ink-2'}>
+              {findings.length === 0 ? 'Claude không thấy vấn đề nào.' : 'Không có mục nào ở bộ lọc này.'}
+            </div>
+          ) : (
+            groups.map(([group, list]) => (
+              <section key={group} className="flex flex-col gap-2">
+                <h3 className={'mt-1 text-[12px] font-medium text-ink-2 ' + (groupBy === 'place' && isCode(item.kind) && group !== LOOSE ? 'font-mono' : '')}>
+                  {group} <span className="font-normal text-ink-3">· {list.length}</span>
+                </h3>
+                {list.map((f) => (
+                  <FindingCard
+                    key={f.id}
+                    f={f}
+                    kind={item.kind}
+                    selfReview={item.selfReview}
+                    docs={round.docs}
+                    link={blobUrl(githubRepo, round.headSha, f)}
+                    onPatch={(p) => patch(f.id, p)}
+                    onPosted={onChanged}
+                    onAsk={() => chat.current?.ask(f)}
+                    copilot={(() => {
+                      const id = item.kind === 'pr' && f.raisedBy && isCopilot(f.raisedBy.author) ? copilotCommentId(f.raisedBy.url) : 0
+                      if (!id) return null
+                      const v = copilotVerdicts.get(`c${id}`)
+                      return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v} />
+                    })()}
+                    lesson={
+                      item.kind === 'pr' && f.raisedBy ? (
+                        <LessonSaver
+                          sourceUrl={f.raisedBy.url}
+                          sourceTitle={f.title}
+                          suggested={isCopilot(f.raisedBy.author) ? copilotVerdicts.get(`c${copilotCommentId(f.raisedBy.url)}`)?.lesson : undefined}
+                        />
+                      ) : null
+                    }
+                    debate={
+                      item.selfReview &&
+                      item.kind === 'pr' &&
+                      (f.status !== 'fixed' && f.status !== 'dismissed' ? true : roundChat.messages.some((m) => m.findingId === f.id)) ? (
+                        <Debate f={f} roundId={round.id} chat={roundChat} canRun={canRun} onApplied={onChanged} />
+                      ) : null
+                    }
+                  />
+                ))}
+              </section>
+            ))
+          )}
+        </>
       )}
 
-      {isCode(item.kind) && round.testPlan.length > 0 && (
-        <TestPlanCard
-          item={item}
-          round={round}
-          onPaste={(text, caret) => chat.current?.prefill(text, caret)}
-        />
-      )}
-
-      {isLatest && item.kind === 'pr' && (
-        <CopilotSyncPanel roundId={round.id} headSha={round.headSha} findings={findings} chat={roundChat} canRun={canRun} onChanged={onChanged} />
-      )}
-      {isLatest && <SubmitReview round={round} findings={findings} onDone={onChanged} />}
-      {isLatest && canRun && item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo) && (
-        <DupCheck
-          onRun={() => {
-            chat.current?.send(DUP_CHECK)
-            document.getElementById('chat')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-          }}
-        />
-      )}
-      {isLatest && item.kind === 'doc' && <CfAccessNote />}
-      {isLatest && item.kind === 'doc' && <SendAllConfluence roundId={round.id} findings={findings} docs={round.docs} onDone={onChanged} />}
-      {isLatest && <AccessNote onGithub={item.kind === 'pr' && Boolean(item.prNumber) && Boolean(githubRepo)} />}
-
-      <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
-        {(
-          [
-            ['live', 'Còn mở'],
-            ['all', 'Tất cả'],
-            ['fixed', 'Đã sửa'],
-            ['dismissed', 'Bỏ qua'],
-          ] as const
-        ).map(([f, label]) => (
-          <button
-            key={f}
-            type="button"
-            onClick={() => setFilter(f)}
-            className={
-              'rounded-md border px-2.5 py-0.5 ' +
-              (filter === f ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line bg-surface hover:bg-surface-2')
-            }
-          >
-            {label} <span className="font-mono text-ink-3">{count(f)}</span>
-          </button>
+      {section === 'tests' &&
+        (round.testPlan.length > 0 ? (
+          <TestPlanCard item={item} round={round} onPaste={(text, caret) => chat.current?.prefill(text, caret)} />
+        ) : (
+          <div className={CARD + ' text-[12.5px] text-ink-2'}>Vòng này không có gợi ý chạy test.</div>
         ))}
+
+      {section === 'copilot' &&
+        (isLatest && item.kind === 'pr' ? (
+          <>
+          <CarryoverCard itemId={item.id} />
+          <CopilotSyncPanel roundId={round.id} headSha={round.headSha} findings={findings} chat={roundChat} canRun={canRun} onChanged={onChanged} />
+          </>
+        ) : (
+          <div className={CARD + ' text-[12.5px] text-ink-2'}>Copilot chỉ được đối chiếu ở vòng mới nhất — chọn vòng mới nhất ở đầu trang.</div>
+        ))}
+
+      <div className="mt-3">
+        <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} chat={roundChat} />
       </div>
-
-      {groups.length === 0 ? (
-        <div className={CARD + ' text-[12.5px] text-ink-2'}>
-          {findings.length === 0 ? 'Claude không thấy vấn đề nào. 🎉' : 'Không có mục nào ở bộ lọc này.'}
-        </div>
-      ) : (
-        groups.map(([group, list]) => (
-          <section key={group} className="flex flex-col gap-2">
-            <h2 className="font-mono text-[12px] font-semibold text-ink-2">
-              {group} <span className="font-normal text-ink-3">· {list.length}</span>
-            </h2>
-            {list.map((f) => (
-              <FindingCard
-                key={f.id}
-                f={f}
-                kind={item.kind}
-                docs={round.docs}
-                link={blobUrl(githubRepo, round.headSha, f)}
-                onPatch={(p) => patch(f.id, p)}
-                onPosted={onChanged}
-                onAsk={() => chat.current?.ask(f)}
-                copilot={(() => {
-                  const id = item.kind === 'pr' && f.raisedBy && isCopilot(f.raisedBy.author) ? copilotCommentId(f.raisedBy.url) : 0
-                  if (!id) return null
-                  const v = copilotVerdicts.get(`c${id}`)
-                  return <CopilotReply commentId={id} draft={v?.reply || f.followReply} verdict={v} />
-                })()}
-                lesson={
-                  item.kind === 'pr' && f.raisedBy ? (
-                    <LessonSaver
-                      sourceUrl={f.raisedBy.url}
-                      sourceTitle={f.title}
-                      suggested={isCopilot(f.raisedBy.author) ? copilotVerdicts.get(`c${copilotCommentId(f.raisedBy.url)}`)?.lesson : undefined}
-                    />
-                  ) : null
-                }
-                debate={
-                  item.selfReview &&
-                  item.kind === 'pr' &&
-                  (f.status !== 'fixed' && f.status !== 'dismissed' ? true : roundChat.messages.some((m) => m.findingId === f.id)) ? (
-                    <Debate f={f} roundId={round.id} chat={roundChat} canRun={canRun} onApplied={onChanged} />
-                  ) : null
-                }
-              />
-            ))}
-          </section>
-        ))
-      )}
-
-      <ChatPanel ref={chat} roundId={round.id} findings={findings} canRun={canRun} addressee={addressee} onApplied={onChanged} chat={roundChat} />
     </AskClaude.Provider>
   )
 }
 
+const SEV_TEXT: Record<Severity, string> = { blocker: 'text-crit', major: 'text-orange', minor: 'text-blue', nit: 'text-ink-2' }
+
 function FindingCard({
   f,
   kind,
+  selfReview,
   docs,
   link,
   onPatch,
@@ -1275,9 +1581,10 @@ function FindingCard({
 }: {
   f: FindingView
   kind: ItemView['kind']
+  selfReview?: boolean
   docs: DocFile[]
   link: string
-  /** Shown under its line in the diff: no code snippet of its own. */
+  /** Shown under its line in the diff: no code snippet of its own, never folded. */
   compact?: boolean
   onPatch: (p: Partial<FindingView>) => void
   onPosted: () => void
@@ -1294,112 +1601,150 @@ function FindingCard({
   const [editing, setEditing] = useState(false)
   // On the PR the review follows now — a comment left on a PR it moved off can be sent again.
   const here = usePostedHere(f)
-  const dim = f.status === 'dismissed' || f.status === 'fixed'
+  const settled = f.status === 'dismissed' || f.status === 'fixed'
+  // Whatever needs no decision now starts folded: settled, already sent, or said by someone else.
+  const [open, setOpen] = useState(compact || !(settled || here || f.raisedBy))
   const loc = kind === 'doc' ? f.location : where(f)
+  const shortLoc = isCode(kind) && f.line ? `:${f.line}${f.endLine && f.endLine > f.line ? `-${f.endLine}` : ''}` : ''
+
+  const tags = (
+    <>
+      {(f.origin === 'carried' || f.status === 'dismissed') && <StatusPill s={f.status} />}
+      {here && f.ghUrl && (
+        <a href={f.ghUrl} target="_blank" rel="noreferrer" className="rounded-full bg-accent-soft px-2 py-[1px] text-[11.5px] text-accent-ink hover:underline" onClick={(e) => e.stopPropagation()}>
+          Đã gửi lên PR ↗
+        </a>
+      )}
+      {f.raisedBy && (
+        <a
+          href={f.raisedBy.url}
+          target="_blank"
+          rel="noreferrer"
+          className="rounded-full border border-line-strong px-2 py-[1px] text-[11.5px] text-ink-2 hover:text-accent-ink"
+          title={f.raisedBy.note || undefined}
+          onClick={(e) => e.stopPropagation()}
+        >
+          @{f.raisedBy.author} cũng nêu ↗
+        </a>
+      )}
+    </>
+  )
+
+  if (!open) {
+    return (
+      <div className={'flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-surface px-4 py-2.5 ' + (settled ? 'opacity-60' : '')}>
+        <SeverityPill s={f.severity} />
+        <button type="button" className="min-w-0 flex-[1_1_320px] truncate text-left text-[13px] font-medium hover:text-accent-ink" onClick={() => setOpen(true)} title={f.title}>
+          {f.title}
+        </button>
+        {shortLoc && <span className="font-mono text-[11.5px] text-ink-3">{shortLoc}</span>}
+        {tags}
+        <button type="button" aria-expanded={false} className={BTN_GHOST} onClick={() => setOpen(true)}>
+          Mở ▾
+        </button>
+      </div>
+    )
+  }
 
   return (
-    <div className={CARD + ' !p-3.5 ' + (dim ? 'opacity-60' : '')}>
-      <div className="flex flex-wrap items-center gap-1.5">
-        <SeverityPill s={f.severity} />
-        {kind === 'doc' && (
-          <span className="rounded bg-epic-soft px-1.5 py-[1px] text-[11px] font-medium text-epic-ink">
-            {DOC_CATEGORY_LABEL[f.category as DocCategory] ?? f.category}
-          </span>
+    <div className={'overflow-hidden rounded-[10px] border border-line bg-surface ' + (settled ? 'opacity-70' : '')}>
+      <div className="flex flex-col gap-1.5 px-4 pb-2 pt-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <SeverityPill s={f.severity} />
+          {kind === 'doc' && (
+            <span className="rounded bg-epic-soft px-1.5 py-[1px] text-[11px] font-medium text-epic-ink">{DOC_CATEGORY_LABEL[f.category as DocCategory] ?? f.category}</span>
+          )}
+          <h4 className="text-[14px] font-semibold leading-snug">{f.title}</h4>
+          {/* `isCode`: nhãn phân loại — kể cả "Bạn viết" — là của mọi finding
+              về code, không riêng finding trên một PR. */}
+          {isCode(kind) &&
+            f.category &&
+            (f.category === OWN_CATEGORY ? (
+              <span className="rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-medium text-accent-ink">Bạn viết</span>
+            ) : /tài liệu/i.test(f.category) ? (
+              <span className="rounded bg-epic-soft px-1.5 py-[1px] text-[11px] font-medium text-epic-ink">{f.category}</span>
+            ) : (
+              <span className="text-[12px] text-ink-3">· {f.category}</span>
+            ))}
+          {!compact && (
+            <button type="button" aria-expanded className={BTN_GHOST + ' ml-auto'} onClick={() => setOpen(false)}>
+              Thu gọn ▴
+            </button>
+          )}
+        </div>
+        {(loc || (kind === 'doc' && f.file) || f.raisedBy || (here && f.ghUrl) || f.origin === 'carried' || f.status === 'dismissed') && (
+          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-ink-3">
+            {kind === 'doc' && f.file && <span className="font-mono">{loc}</span>}
+            {link ? (
+              <a href={link} target="_blank" rel="noreferrer" className="font-mono text-ink-2 hover:text-accent-ink">
+                {kind === 'doc' ? where({ ...f, location: '' }) : loc} ↗
+              </a>
+            ) : kind === 'doc' && f.file ? (
+              <span className="font-mono">· {where({ ...f, location: '' })}</span>
+            ) : (
+              loc && <span className="font-mono">{loc}</span>
+            )}
+            {kind === 'pr' && f.line && !selfReview && (
+              <span
+                className={f.inDiff ? 'text-good' : 'text-warn'}
+                title={f.inDiff ? 'Dòng này nằm trong diff — comment inline được' : 'Dòng này ngoài diff — GitHub không cho comment inline, nên dán vào comment chung'}
+              >
+                {f.inDiff ? '● comment được trên dòng này' : '○ ngoài diff — gửi thành comment chung'}
+              </span>
+            )}
+            {tags}
+          </div>
         )}
-        {(f.origin === 'carried' || f.status === 'dismissed') && <StatusPill s={f.status} />}
-        <span className="text-[13px] font-medium">{f.title}</span>
-        {/* `isCode`: nhãn phân loại — kể cả "✍️ Bạn viết" — là của mọi
-            finding về code, không riêng finding trên một PR. */}
-        {isCode(kind) &&
-          f.category &&
-          (f.category === OWN_CATEGORY ? (
-            <span className="rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-medium text-accent-ink">✍️ Bạn viết</span>
-          ) : /tài liệu/i.test(f.category) ? (
-            <span className="rounded bg-epic-soft px-1.5 py-[1px] text-[11px] font-medium text-epic-ink">📎 {f.category}</span>
-          ) : (
-            <span className="text-[11px] text-ink-3">· {f.category}</span>
-          ))}
+        {f.raisedBy?.note && <p className="text-[12px] text-ink-3">@{f.raisedBy.author}: {f.raisedBy.note}</p>}
+        {copilot}
+        {lesson}
+        {kind === 'doc' && f.quote && (
+          <div className="truncate text-[11.5px] text-ink-3" title={f.quote}>
+            ❝ {f.quote}
+          </div>
+        )}
       </div>
-      {f.raisedBy && (
-        <div className="mt-1 text-[12px] text-ink-2">
-          👥 Đã có{' '}
-          <a href={f.raisedBy.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink hover:underline">
-            @{f.raisedBy.author} nêu trên PR ↗
-          </a>
-          {f.raisedBy.note && <span className="text-ink-3"> — {f.raisedBy.note}</span>}
-          {!here && <span className="text-ink-3"> · không chọn sẵn khi gửi cả review</span>}
-        </div>
-      )}
-      {copilot}
-      {lesson}
-      {kind === 'doc' && f.quote && (
-        <div className="mt-1 truncate text-[11.5px] text-ink-3" title={f.quote}>
-          ❝ {f.quote}
-        </div>
-      )}
-      {(loc || (kind === 'doc' && f.file)) && (
-        <div className="mt-1 flex flex-wrap items-center gap-2 font-mono text-[11.5px] text-ink-3">
-          {kind === 'doc' && f.file && <span>{loc}</span>}
-          {link ? (
-            <a href={link} target="_blank" rel="noreferrer" className="hover:text-accent-ink">
-              {kind === 'doc' ? where({ ...f, location: '' }) : loc} ↗
-            </a>
-          ) : kind === 'doc' && f.file ? (
-            <span>· {where({ ...f, location: '' })}</span>
-          ) : (
-            <span>{loc}</span>
-          )}
-          {kind === 'pr' && f.line && (
-            <span className={f.inDiff ? 'text-good' : 'text-warn'} title={f.inDiff ? 'Dòng này nằm trong diff — comment inline được' : 'Dòng này ngoài diff — GitHub không cho comment inline, nên dán vào comment chung'}>
-              {f.inDiff ? '● comment được trên dòng này' : '○ ngoài diff — gửi thành comment chung'}
-            </span>
-          )}
-        </div>
-      )}
       {f.snippet && !compact && (
-        <pre className="mt-2 overflow-x-auto rounded-md bg-ground p-2 font-mono text-[11.5px] leading-[1.55]">
+        <pre className="mx-4 overflow-x-auto rounded-md border border-line bg-ground py-1.5 font-mono text-[11.5px] leading-[1.6]">
           {f.snippet.split('\n').map((line, i) => {
             const n = f.snippetStart + i
             const hit = f.line && n >= f.line && n <= (f.endLine ?? f.line)
             return (
-              <div key={i} className={hit ? 'bg-warn-soft' : ''}>
-                <span className="mr-3 inline-block w-8 select-none text-right text-ink-3">{n}</span>
+              <div key={i} className={'border-l-2 pr-3 ' + (hit ? 'border-accent bg-accent-soft' : 'border-transparent')}>
+                <span className={'mr-3 inline-block w-9 select-none text-right ' + (hit ? 'text-accent-ink' : 'text-ink-3')}>{n}</span>
                 {line}
               </div>
             )
           })}
         </pre>
       )}
-      {f.followNote && (
-        <p className="mt-2 rounded-md bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink-2">
-          <span className="font-medium">Vòng này: </span>
-          {f.followNote}
-        </p>
-      )}
-      {editing ? (
-        <textarea
-          autoFocus
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          onBlur={() => {
-            setEditing(false)
-            if (body !== f.body) onPatch({ body })
-          }}
-          rows={Math.min(16, Math.max(3, body.split('\n').length + 1))}
-          className={INPUT + ' mt-2 leading-relaxed'}
-        />
-      ) : (
-        <div
-          className="mt-2 cursor-text whitespace-pre-wrap text-[13px] leading-relaxed"
-          title="Bấm để sửa"
-          onClick={() => setEditing(true)}
-        >
-          {body}
-        </div>
-      )}
-      <div className="mt-2 flex flex-wrap items-center gap-1.5">
-        <CopyButton text={findingClipboard({ ...f, body }, kind)} />
-        {!here && f.status !== 'dismissed' && f.status !== 'fixed' && <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
+      <div className="px-4 pt-2.5">
+        {f.followNote && (
+          <p className="mb-2 rounded-md bg-surface-2 px-2.5 py-1.5 text-[12px] text-ink-2">
+            <span className="font-medium">Vòng này: </span>
+            {f.followNote}
+          </p>
+        )}
+        {editing ? (
+          <textarea
+            autoFocus
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            onBlur={() => {
+              setEditing(false)
+              if (body !== f.body) onPatch({ body })
+            }}
+            rows={Math.min(16, Math.max(3, body.split('\n').length + 1))}
+            className={INPUT + ' leading-relaxed'}
+          />
+        ) : (
+          <div className="cursor-text text-[13px] leading-relaxed text-ink" title="Bấm để sửa" onClick={() => setEditing(true)}>
+            <Markdown text={body} />
+          </div>
+        )}
+      </div>
+      <div className="mt-3 flex flex-wrap items-center gap-1.5 border-t border-line px-4 py-2.5">
+        {!here && !settled && <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         <ReplyWithBody f={f} body={body} onSent={onPosted} />
         {kind === 'doc' && !f.ghUrl && <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} />}
         <button type="button" className={BTN} onClick={() => setEditing(true)}>
@@ -1408,24 +1753,27 @@ function FindingCard({
         <button type="button" className={BTN} title="Hỏi lại / phản biện điểm này với Claude" onClick={onAsk}>
           Hỏi Claude
         </button>
-        {f.status === 'dismissed' ? (
-          <button type="button" className={BTN} onClick={() => onPatch({ status: f.origin === 'carried' ? 'not_fixed' : 'open' })}>
-            Khôi phục
-          </button>
-        ) : (
-          f.status !== 'fixed' && (
-            <button type="button" className={BTN} title="Không đưa vào comment, và vòng sau không kiểm tra lại" onClick={() => onPatch({ status: 'dismissed' })}>
-              Bỏ qua
+        <div className="ml-auto flex items-center gap-1">
+          {f.status === 'dismissed' ? (
+            <button type="button" className={BTN_GHOST} onClick={() => onPatch({ status: f.origin === 'carried' ? 'not_fixed' : 'open' })}>
+              Khôi phục
             </button>
-          )
-        )}
+          ) : (
+            f.status !== 'fixed' && (
+              <button type="button" className={BTN_GHOST} title="Không đưa vào comment, và vòng sau không kiểm tra lại" onClick={() => onPatch({ status: 'dismissed' })}>
+                Bỏ qua
+              </button>
+            )
+          )}
+          <CopyButton text={findingClipboard({ ...f, body }, kind)} className={BTN_GHOST} />
+        </div>
       </div>
       {here && (
-        <div className="mt-2">
+        <div className="border-t border-line px-4 py-2.5">
           {kind === 'doc' ? <FindingConfluence f={f} body={body} docs={docs} onPosted={onPosted} /> : <FindingGithub f={{ ...f, body }} onPosted={onPosted} />}
         </div>
       )}
-      {debate && <div className="mt-2 flex">{debate}</div>}
+      {debate && <div className="flex border-t border-line px-4 py-2.5">{debate}</div>}
     </div>
   )
 }
@@ -1475,8 +1823,8 @@ function NextRound({
     })
 
   return (
-    <div className={CARD + ' mt-4'}>
-      <div className={CTITLE + ' mb-1'}>{done ? 'Member đã sửa xong? Review tiếp' : 'Chạy lại'}</div>
+    <div className={CARD + ' border-accent'}>
+      <div className="mb-1 text-[13.5px] font-semibold">{done ? (item.selfReview ? 'Sửa xong? Review tiếp' : 'Member đã sửa xong? Review tiếp') : 'Chạy lại'}</div>
       <p className="mb-2 text-[12px] text-ink-2">
         {isCode(item.kind)
           ? done
@@ -1489,7 +1837,7 @@ function NextRound({
       {item.kind === 'doc' && <div className="mb-2">{up.picker}</div>}
       {isCode(item.kind) && current.length > 0 && (
         <p className="mb-2 text-[12px] text-ink-2">
-          📎 Vòng sau vẫn đối chiếu với: {current.map((d) => `${DOC_ROLE_LABEL[d.role]}: ${d.name}`).join(' · ')}
+          Vòng sau vẫn đối chiếu với: {current.map((d) => `${DOC_ROLE_LABEL[d.role]}: ${d.name}`).join(' · ')}
           {attach.count > 0 && <span className="text-warn"> — sẽ được thay bằng {attach.count} file mới bên dưới</span>}
         </p>
       )}

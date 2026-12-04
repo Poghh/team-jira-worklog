@@ -597,6 +597,8 @@ export interface ItemSummary extends ItemView {
   latest: RoundView | null
   rounds: number
   openFindings: number
+  /** The latest round's open findings by severity. */
+  openBySeverity: Record<Severity, number>
 }
 
 export const shortSha = (sha: string) => sha.slice(0, 7)
@@ -991,3 +993,65 @@ export function latestCopilotOverview(
  * says fixed but Copilot does not. Triaged once, a point is not re-argued.
  */
 export const needsTriage = (r: CopilotSyncRow) => r.section !== 'resolved' && r.kind !== 'replied' && (!r.verdict || r.kind === 'open-but-fixed')
+
+/* ── "Đã chốt ở PR trước": a PR description section for promotion PRs ───── */
+
+/** One review thread of an earlier PR that was answered or resolved. */
+export interface CarryPoint {
+  path: string
+  line: number | null
+  raisedBy: string
+  raised: string
+  decidedBy: string
+  /** The last human reply, or '' when the thread was only resolved. */
+  decision: string
+  url: string
+  resolved: boolean
+}
+
+/** First sentence-ish of a comment, without quotes, code blocks or markdown noise. */
+export function gist(text: string, max = 220): string {
+  const flat = text
+    .replace(/```[\s\S]*?```/g, ' ')
+    .split('\n')
+    .filter((l) => !l.trim().startsWith('>'))
+    .join(' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/[*_#]+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (flat.length <= max) return flat
+  const cut = flat.slice(0, max)
+  const end = Math.max(cut.lastIndexOf('. '), cut.lastIndexOf('? '), cut.lastIndexOf('! '))
+  return end > max * 0.5 ? cut.slice(0, end + 1) : `${cut.replace(/\s+\S*$/, '')}…`
+}
+
+/**
+ * Markdown for the description of a PR that carries already-reviewed code to
+ * another branch: each point settled on the earlier PR, where it is, what was
+ * decided and the thread — so Copilot and reviewers see it was discussed.
+ */
+export function carryoverMarkdown(o: {
+  prevNumber: number
+  prevUrl: string
+  prevBase: string
+  base: string
+  points: CarryPoint[]
+  dismissed: { where: string; title: string }[]
+}): string {
+  const out = [
+    `## Đã review ở PR trước`,
+    `Code trong PR này đã được review và trao đổi ở [#${o.prevNumber}](${o.prevUrl})${o.prevBase ? ` (→ \`${o.prevBase}\`)` : ''}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt ở PR trước — không cần nêu lại nếu code ở các chỗ này không đổi.`,
+    '',
+  ]
+  for (const p of o.points) {
+    const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : 'Comment chung'
+    out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
+    out.push(`  → Đã chốt${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision)}` : ': đã resolve'} ([thread](${p.url}))`)
+  }
+  if (o.dismissed.length) {
+    out.push('', `### Đã cân nhắc và giữ nguyên`)
+    for (const d of o.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
+  }
+  return out.join('\n')
+}
