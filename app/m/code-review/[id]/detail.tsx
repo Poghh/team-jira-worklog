@@ -70,6 +70,7 @@ import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from '
 import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } from './chat'
 import { Debate } from './debate'
 import { CarryoverCard } from './carryover'
+import { SettledSummary } from './settled'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
 import { LessonSaver, LessonsProvider } from './lesson'
@@ -1404,6 +1405,12 @@ function DoneRound({
     <AskClaude.Provider value={canRun ? askText : null}>
       {section === 'findings' && (
         <>
+          {isLatest && isCode(item.kind) && (
+            <SettledSummary
+              itemId={item.id}
+              refresh={`${findings.filter((f) => f.status === 'dismissed').length}:${copilotVerdicts.size}`}
+            />
+          )}
           {(round.round > 1 && isCode(item.kind)) || !isLatest ? (
             <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
               {round.round > 1 && isCode(item.kind) && (

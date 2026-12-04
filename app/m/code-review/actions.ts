@@ -62,8 +62,9 @@ import { type DiffFile, parseDiff } from '@/lib/modules/code-review/diff'
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
-import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where, type CarryPoint, carryoverMarkdown, detectJiraKeys, isCopilot } from '@/lib/modules/code-review/model'
+import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where, carryoverMarkdown, gist, detectJiraKeys, isCopilot } from '@/lib/modules/code-review/model'
 import { type LogLine, cancelRound, ensureTicker, tick, updateRoundSummary, viewLog } from '@/lib/modules/code-review/runner'
+import { settledOf, settledOfBranch } from '@/lib/modules/code-review/settled'
 import {
   createItem,
   deleteItem,
@@ -1803,35 +1804,45 @@ export async function carryoverAction(itemId: number, prevNumber: number): Promi
   if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   if (prevNumber === ctx.number) return { ok: false, message: 'Chọn PR trước đó, không phải chính PR này.' }
   try {
-    const [pull, d] = await Promise.all([getPull(ctx.repo, prevNumber), getDiscussion(ctx.repo, prevNumber)])
-    const points: CarryPoint[] = []
-    for (const t of d.threads) {
-      const first = t.comments[0]
-      if (!first) continue
-      const replies = t.comments.slice(1).filter((c) => !c.bot && !isCopilot(c.author))
-      if (!replies.length && !t.isResolved) continue
-      const last = replies.at(-1)
-      points.push({
-        path: t.path,
-        line: t.line,
-        raisedBy: isCopilot(first.author) ? 'Copilot' : `@${first.author}`,
-        raised: first.body,
-        decidedBy: last ? `@${last.author}` : '',
-        decision: last?.body ?? '',
-        url: first.url,
-        resolved: t.isResolved,
-      })
-    }
     // The review of that PR here: what was weighed and left as it is.
     const prevItem = findPrItem(ctx.item.repoId, prevNumber) ?? (ctx.item.movedFrom.some((m) => m.prNumber === prevNumber) ? ctx.item : null)
-    const round = prevItem ? lastRound(prevItem.id) : null
-    const dismissed = round ? listFindings(round.id).filter((f) => f.status === 'dismissed').map((f) => ({ where: where(f), title: f.title })) : []
-    if (!points.length && !dismissed.length) {
+    const prev = await settledOf(ctx.repo, prevNumber, prevItem?.id ?? null)
+    if (!prev.points.length && !prev.dismissed.length) {
       return { ok: false, message: `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.` }
     }
-    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base: ctx.item.baseRef, points, dismissed })
-    return { ok: true, message: '', markdown, count: points.length + dismissed.length }
+    const markdown = carryoverMarkdown({ base: ctx.item.baseRef, prs: [prev] })
+    return { ok: true, message: '', markdown, count: prev.points.length + prev.dismissed.length }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
   }
+}
+
+/* ── Settled points of this branch, at a glance ──────────────────────────── */
+
+export interface SettledLine {
+  /** Who raised it: Copilot, a reviewer (@login) or this app's review. */
+  who: string
+  what: string
+  /** How it was settled; '' when it was dismissed without a rebuttal. */
+  decision: string
+  url: string
+}
+
+/**
+ * What the reviews of this item's branch settled — dismissed findings with
+ * their rebuttal, Copilot comments answered and left — in short lines for the
+ * reviewer to see, plus the markdown the PR description gets (same as the
+ * Git & PR page suggests). `null` when nothing is settled yet.
+ */
+export async function settledSummaryAction(itemId: number): Promise<{ lines: SettledLine[]; markdown: string } | null> {
+  if (!enabled()) return null
+  const item = getItem(itemId)
+  if (!item || !isCode(item.kind)) return null
+  const own = settledOfBranch(item.repoId, [item.kind === 'pr' ? item.headRef : item.headBranch])
+  if (!own) return null
+  const lines: SettledLine[] = [
+    ...own.points.map((p) => ({ who: p.raisedBy, what: gist(p.raised, 120), decision: gist(p.decision, 180), url: p.url })),
+    ...own.dismissed.map((d) => ({ who: 'Review', what: d.title, decision: '', url: '' })),
+  ]
+  return { lines, markdown: carryoverMarkdown({ base: item.baseRef, prs: [own] }) }
 }
