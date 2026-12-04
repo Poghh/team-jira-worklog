@@ -345,9 +345,13 @@ async function prepareAndSpawn(roundId: number) {
           headSha = await fetchPull(r.localPath, item.prNumber, item.baseRef)
         } else {
           await fetchAll(r.localPath)
-          headSha = await revParse(r.localPath, `origin/${item.headRef}`)
+          headSha = await revParse(r.localPath, `origin/${item.headRef}`).catch(() => {
+            throw new Error(`repo ${r.name} không có nhánh "${item.headRef}" trên remote (chọn nhầm repo, hoặc nhánh chưa push / đã xoá)`)
+          })
         }
-        baseSha = await mergeBase(r.localPath, `origin/${item.baseRef}`, headSha)
+        baseSha = await mergeBase(r.localPath, `origin/${item.baseRef}`, headSha).catch(() => {
+          throw new Error(`repo ${r.name} không có nhánh "${item.baseRef}" trên remote, hoặc hai nhánh không chung lịch sử`)
+        })
         workdir = await addWorktree(r.localPath, `r${roundId}`, headSha)
       })
 
