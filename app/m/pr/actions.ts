@@ -98,7 +98,7 @@ export interface PrGuideView {
  *    bỏ qua kèm lý do phản biện, điểm Copilot đã chốt "reply" — mọi đường,
  *    kể cả PR task con vào nhánh cha;
  *  - PR trước trên GitHub của cùng việc, khi PR này đưa code đã review sang
- *    nhánh khác: nhánh resolve, nhánh làm việc lên develop / staging.
+ *    nhánh khác: nhánh resolve.
  * PR môi trường của Tech Lead gom nhiều task — không gợi ý. Lỗi thì bỏ qua,
  * mô tả vẫn gợi ý được.
  */
@@ -110,7 +110,7 @@ async function carriedForward(
   try {
     const repoId = getReviewConfig().repos.find((r) => r.githubRepo === repo)?.id ?? "";
     const own = settledOfBranch(repoId, [o.head, o.origin]);
-    const carries = o.route === "promote" || isResolveBranch(o.head);
+    const carries = isResolveBranch(o.head);
     const pulls = carries
       ? await earlierPulls(repo, {
           heads: [o.head, o.origin],
@@ -173,9 +173,7 @@ export async function prGuideAction(input: {
      không phải của nhánh card — đổi nguồn. Gõ tay ở thanh base ← compare thì
      người dùng muốn soát đúng nhánh họ gõ: giữ nguyên, checklist báo sai đích. */
   const envFrom = route === "env" ? envHead(base, envs) : "";
-  // Nhánh làm việc vào môi trường giờ là đường `promote` của chính nó — không
-  // còn đổi nguồn sang môi trường trước như PR của Tech Lead.
-  const head = branch;
+  const head = input.cardId && route === "env" && !envs.includes(branch) ? envFrom : branch;
   if (!head) return { ok: false, message: `Không biết nhánh nào PR vào ${base}` };
 
   const card = input.cardId ? getTaskNote(input.cardId) : null;
