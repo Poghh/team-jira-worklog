@@ -188,6 +188,57 @@ export function prTitle(plan: PrPlan, text: string, keys: string[]): string {
   return [plan.prefix, body].filter(Boolean).join(' ') + (plan.kind === 'env' ? '' : k)
 }
 
+const T = {
+  vi: {
+    tasks: '## Danh sách task',
+    noTasks: '- <!-- chưa nhận ra mã task trong các commit — điền tay -->',
+    carried: '## PR được đưa lên',
+    jira: '## Jira',
+    jiraLink: '- <!-- link task Jira -->',
+    oldPr: '## PR cũ',
+    oldPrLink: '<!-- link PR cũ bị conflict -->',
+    conflicts: '## File bị conflict và cách xử lý',
+    conflictHow: '<!-- cách xử lý -->',
+    conflictLine: '- <!-- file — cách sửa -->',
+    changes: '## Thay đổi',
+    byTask: '<!-- PR lớn: chia thay đổi theo từng task -->',
+    changeLine: '- <!-- nội dung thay đổi -->',
+    cause: '## Nguyên nhân lỗi',
+    impact: '## Phạm vi ảnh hưởng',
+    rollback: '## Cách rollback',
+    test: '## Cách kiểm tra',
+    testLine: '- [ ] <!-- bước kiểm tra -->',
+    shots: '## Ảnh chụp',
+    shotsLine: '<!-- ảnh trước / sau nếu có thay đổi UI -->',
+    large: '## Lý do PR lớn',
+    largeLine: '<!-- đã được Tech Lead / Team Lead đồng ý vì… -->',
+  },
+  en: {
+    tasks: '## Tasks',
+    noTasks: '- <!-- no task keys found in the commits — fill in -->',
+    carried: '## Pull requests included',
+    jira: '## Jira',
+    jiraLink: '- <!-- Jira task link -->',
+    oldPr: '## Previous PR',
+    oldPrLink: '<!-- link to the conflicting PR -->',
+    conflicts: '## Conflicted files and how they were resolved',
+    conflictHow: '<!-- how it was resolved -->',
+    conflictLine: '- <!-- file — resolution -->',
+    changes: '## Changes',
+    byTask: '<!-- large PR: group the changes by task -->',
+    changeLine: '- <!-- what changed -->',
+    cause: '## Root cause',
+    impact: '## Impact',
+    rollback: '## Rollback',
+    test: '## How to test',
+    testLine: '- [ ] <!-- test step -->',
+    shots: '## Screenshots',
+    shotsLine: '<!-- before / after, if the UI changed -->',
+    large: '## Why this PR is large',
+    largeLine: '<!-- agreed with the Tech Lead / Team Lead because… -->',
+  },
+} as const
+
 export function prBody(o: {
   plan: PrPlan
   tickets: Ticket[]
@@ -198,34 +249,67 @@ export function prBody(o: {
   carried: { number: number; title: string; url: string }[]
   uiTouched: boolean
   oldPr: string
+  /** Resolve PRs: the files the original PR conflicted on, when known. */
+  conflictFiles?: string[]
+  lang?: 'vi' | 'en'
 }): string {
+  const t = T[o.lang ?? 'vi']
   const out: string[] = []
-  const ticketLine = (t: Ticket) => `- [${t.key}](${t.url})${t.summary ? ` — ${t.summary}` : ''}`
+  const ticketLine = (k: Ticket) => `- [${k.key}](${k.url})${k.summary ? ` — ${k.summary}` : ''}`
 
   if (o.plan.kind === 'env') {
-    out.push('## Danh sách task')
-    out.push(...(o.tickets.length ? o.tickets.map(ticketLine) : ['- <!-- chưa nhận ra mã task trong các commit — điền tay -->']))
+    out.push(t.tasks)
+    out.push(...(o.tickets.length ? o.tickets.map(ticketLine) : [t.noTasks]))
     if (o.carried.length) {
-      out.push('', '## PR được đưa lên')
+      out.push('', t.carried)
       out.push(...o.carried.map((p) => `- [#${p.number}](${p.url}) ${p.title}`))
     }
     return out.join('\n')
   }
 
-  out.push('## Jira')
-  out.push(...(o.tickets.length ? o.tickets.map(ticketLine) : ['- <!-- link task Jira -->']))
+  out.push(t.jira)
+  out.push(...(o.tickets.length ? o.tickets.map(ticketLine) : [t.jiraLink]))
   if (o.plan.kind === 'resolve') {
-    out.push('', '## PR cũ', `- ${o.oldPr || '<!-- link PR cũ bị conflict -->'}`)
-    out.push('', '## File bị conflict và cách xử lý', '- <!-- file — cách sửa -->')
+    out.push('', t.oldPr, `- ${o.oldPr || t.oldPrLink}`)
+    out.push('', t.conflicts, ...(o.conflictFiles?.length ? o.conflictFiles.map((f) => `- \`${f}\` — ${t.conflictHow}`) : [t.conflictLine]))
   }
-  out.push('', '## Thay đổi')
-  if (o.size?.level === 'Lớn' && o.tickets.length > 1) out.push('<!-- PR lớn: chia thay đổi theo từng task -->')
-  out.push(...(o.changes.length ? o.changes.map((c) => `- ${c}`) : ['- <!-- nội dung thay đổi -->']))
-  if (o.plan.kind === 'hotfix') {
-    out.push('', '## Nguyên nhân lỗi', '<!-- -->', '', '## Phạm vi ảnh hưởng', '<!-- -->', '', '## Cách rollback', '<!-- -->')
-  }
-  out.push('', '## Cách kiểm tra', '- [ ] <!-- bước kiểm tra -->')
-  if (o.uiTouched) out.push('', '## Ảnh chụp', '<!-- ảnh trước / sau nếu có thay đổi UI -->')
-  if (o.size?.level === 'Quá lớn') out.push('', '## Lý do PR lớn', '<!-- đã được Tech Lead / Team Lead đồng ý vì… -->')
+  out.push('', t.changes)
+  if (o.size?.level === 'Lớn' && o.tickets.length > 1) out.push(t.byTask)
+  out.push(...(o.changes.length ? o.changes.map((c) => `- ${c}`) : [t.changeLine]))
+  if (o.plan.kind === 'hotfix') out.push('', t.cause, '<!-- -->', '', t.impact, '<!-- -->', '', t.rollback, '<!-- -->')
+  out.push('', t.test, t.testLine)
+  if (o.uiTouched) out.push('', t.shots, t.shotsLine)
+  if (o.size?.level === 'Quá lớn') out.push('', t.large, t.largeLine)
   return out.join('\n')
+}
+
+/* ── conflicts (rules §5) ───────────────────────────────────────────────── */
+
+export type ResolveAdvice =
+  | { kind: 'branch'; branch: string; commands: string; note: string }
+  | { kind: 'none'; note: string }
+
+/**
+ * How the rules say to resolve a PR's conflict: a separate resolve branch
+ * `<team>/resolve/<KEY>_<target, / → ->` cut from the work branch, never the
+ * target merged into the work branch. Not for master or a subtask vs its parent.
+ */
+export function resolveAdvice(head: string, base: string, keys: string[]): ResolveAdvice {
+  const h = branchParts(head)
+  const b = branchParts(base)
+  if (base === 'master') return { kind: 'none', note: 'Conflict với master: không cần nhánh resolve — sync master về nhánh làm việc (mục 2: rebase nếu chưa merge vào ctalk/develop, merge nếu đã merge).' }
+  if (b && h?.type === 'task') {
+    return { kind: 'none', note: `Task con conflict với nhánh cha: không cần nhánh resolve — rebase (hoặc merge) origin/${base} vào nhánh task con rồi push.` }
+  }
+  if (h?.type === 'resolve') return { kind: 'none', note: 'Đây đã là nhánh resolve — merge lại nhánh đích vào nó, sửa conflict rồi push.' }
+  if (!h) return { kind: 'none', note: 'Nhánh nguồn không phải nhánh làm việc (<team>/<loại>/<MÃ>): PR môi trường bị conflict thì báo Tech Lead xử lý.' }
+  const key = taskKeys(head)[0] ?? keys[0] ?? 'MÃ-TASK'
+  const branch = `${h.team}/resolve/${key}_${base.replace(/\//g, '-')}`
+  const commands = ['git fetch origin', `git checkout -b ${branch} origin/${head}`, `git merge origin/${base}      # sửa conflict rồi commit`, `git push -u origin ${branch}`].join('\n')
+  return {
+    kind: 'branch',
+    branch,
+    commands,
+    note: 'Không merge nhánh đích vào nhánh gốc. Mở PR từ nhánh resolve (tiêu đề giữ như PR gốc), đóng PR cũ nếu đã mở; mô tả ghi link PR cũ, file conflict và cách xử lý.',
+  }
 }

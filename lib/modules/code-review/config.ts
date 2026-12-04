@@ -27,6 +27,10 @@ const K = {
   effort: `${PREFIX}effort`,
   /** Rules applied to every review, before the per-repo ones. */
   globalRules: `${PREFIX}global_rules`,
+  /** Language of finding comments posted to the PR (and follow-up replies). */
+  commentLang: `${PREFIX}comment_lang`,
+  /** Language of replies drafted for Copilot's threads. */
+  copilotLang: `${PREFIX}copilot_lang`,
   /** `{githubLogin: {handle, honorific}}` — how to address each author, remembered across PRs. */
   people: `${PREFIX}people`,
   /** Document templates (TDD iOS / TDD SDK…), JSON DocTemplate[]. */
@@ -56,7 +60,13 @@ export interface ReviewConfig {
   model: string
   effort: Effort | ''
   globalRules: string
+  commentLang: Lang
+  copilotLang: Lang
 }
+
+/** Language of text that goes onto the PR: 'vi' Vietnamese, 'en' English. */
+export type Lang = 'vi' | 'en'
+const asLang = (v: string | undefined): Lang => (v === 'en' ? 'en' : 'vi')
 
 /** How hard a review round thinks before answering — the CLI's `--effort`. */
 export const EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
@@ -95,6 +105,8 @@ export function getReviewConfig(): ReviewConfig {
     model: (getRaw(K.model) ?? '').trim(),
     effort: ((v) => (isEffort(v) ? v : ''))((getRaw(K.effort) ?? '').trim()),
     globalRules: getRaw(K.globalRules) ?? '',
+    commentLang: asLang(getRaw(K.commentLang)),
+    copilotLang: asLang(getRaw(K.copilotLang)),
   }
 }
 
@@ -112,6 +124,8 @@ export function setRunnerConfig(input: {
   model: string
   effort?: string
   globalRules: string
+  commentLang?: string
+  copilotLang?: string
 }) {
   const n = Math.max(1, Math.min(MAX_CONCURRENCY, Math.round(input.concurrency) || 1))
   setRaw(K.concurrency, String(n))
@@ -119,6 +133,8 @@ export function setRunnerConfig(input: {
   setRaw(K.model, input.model.trim())
   setRaw(K.effort, isEffort(input.effort ?? '') ? input.effort! : '')
   setRaw(K.globalRules, input.globalRules)
+  if (input.commentLang) setRaw(K.commentLang, asLang(input.commentLang))
+  if (input.copilotLang) setRaw(K.copilotLang, asLang(input.copilotLang))
 }
 
 export function setClaudeAccount(name: string) {

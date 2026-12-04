@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, useTransition } from 'react'
+import { useEffect, useId, useRef, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import {
@@ -735,3 +735,192 @@ export function ActionBar({ children }: { children: React.ReactNode }) {
 /** The way back to the list, at the top of every other screen — a button, not a small caption. */
 export const BACK_BTN =
   'inline-flex h-8 w-fit items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-[12.5px] font-medium text-ink hover:border-accent hover:bg-accent-soft hover:text-accent-ink'
+
+/* ── branch picker: type to narrow the list, pick with mouse or keys ───── */
+
+/** The branches people pick most, first when nothing is typed yet. */
+const COMMON_BRANCHES = ['ctalk/develop', 'develop', 'staging', 'master']
+const escapeRe = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+
+function Marked({ text, tokens }: { text: string; tokens: string[] }) {
+  if (!tokens.length) return <>{text}</>
+  const re = new RegExp(`(${tokens.map(escapeRe).join('|')})`, 'gi')
+  return (
+    <>
+      {text.split(re).map((part, i) =>
+        i % 2 ? (
+          <b key={i} className="font-semibold text-accent-ink">
+            {part}
+          </b>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  )
+}
+
+/**
+ * A text field for a branch name with a filtering list under it: every word
+ * typed must appear in the name ("vt 2451 us-10"), best matches first. Free
+ * text still works for a branch the list does not know yet.
+ */
+export function BranchPicker({
+  value,
+  onChange,
+  options,
+  placeholder,
+  ariaLabel,
+  loading,
+}: {
+  value: string
+  onChange: (v: string) => void
+  options: string[]
+  placeholder?: string
+  ariaLabel?: string
+  loading?: boolean
+}) {
+  const [open, setOpen] = useState(false)
+  const [active, setActive] = useState(0)
+  const box = useRef<HTMLDivElement>(null)
+  const list = useRef<HTMLUListElement>(null)
+  const id = useId()
+  /** What was typed since the field got focus; null = nothing yet, so the whole list shows. */
+  const [query, setQuery] = useState<string | null>(null)
+  const q = (query ?? '').toLowerCase().trim()
+  const tokens = q.split(/\s+/).filter(Boolean)
+
+  const all = tokens.length
+    ? options
+        .filter((o) => tokens.every((t) => o.toLowerCase().includes(t)))
+        .map((o) => {
+          const l = o.toLowerCase()
+          const score = l === q ? 0 : l.startsWith(q) ? 1 : l.split('/').some((seg) => seg.startsWith(tokens[0])) ? 2 : 3
+          return { o, score }
+        })
+        .sort((a, b) => a.score - b.score || a.o.length - b.o.length)
+        .map((x) => x.o)
+    : [...COMMON_BRANCHES.filter((b) => options.includes(b)), ...options.filter((o) => !COMMON_BRANCHES.includes(o))]
+  // The selected branch stays reachable even far down an unfiltered list.
+  const shown = all.slice(0, Math.max(60, all.indexOf(value) + 1))
+
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+  useEffect(() => {
+    list.current?.querySelector(`[data-i="${active}"]`)?.scrollIntoView({ block: 'nearest' })
+  }, [active])
+
+  const pick = (v: string) => {
+    onChange(v)
+    setOpen(false)
+  }
+
+  return (
+    <div ref={box} className="relative">
+      <div className="relative">
+        <input
+          role="combobox"
+          aria-label={ariaLabel}
+          aria-expanded={open}
+          aria-controls={`${id}-list`}
+          aria-activedescendant={open && shown[active] ? `${id}-${active}` : undefined}
+          aria-autocomplete="list"
+          autoComplete="off"
+          spellCheck={false}
+          value={value}
+          placeholder={placeholder}
+          onFocus={(e) => {
+            setQuery(null)
+            setOpen(true)
+            const at = all.indexOf(value)
+            setActive(at >= 0 ? at : 0)
+            e.currentTarget.select()
+          }}
+          onChange={(e) => {
+            onChange(e.target.value)
+            setQuery(e.target.value)
+            setOpen(true)
+            setActive(0)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'ArrowDown') {
+              e.preventDefault()
+              setOpen(true)
+              setActive((a) => Math.min(a + 1, shown.length - 1))
+            } else if (e.key === 'ArrowUp') {
+              e.preventDefault()
+              setActive((a) => Math.max(a - 1, 0))
+            } else if (e.key === 'Enter' && open && shown[active]) {
+              e.preventDefault()
+              pick(shown[active])
+            } else if (e.key === 'Escape') {
+              setOpen(false)
+            } else if (e.key === 'Tab') {
+              setOpen(false)
+            }
+          }}
+          className={INPUT + ' pr-14 font-mono text-[12.5px]'}
+        />
+        <span className="pointer-events-none absolute right-8 top-1/2 flex -translate-y-1/2 items-center gap-1 text-ink-3">
+          {loading && <span className="size-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
+        </span>
+        {value && (
+          <button
+            type="button"
+            aria-label="Xoá"
+            className="absolute right-2 top-1/2 -translate-y-1/2 rounded px-1 text-ink-3 hover:text-ink"
+            onClick={() => {
+              onChange('')
+              setQuery('')
+              setOpen(true)
+              setActive(0)
+            }}
+          >
+            ✕
+          </button>
+        )}
+      </div>
+      {open && (
+        <div className="absolute left-0 right-0 top-[calc(100%+4px)] z-30 overflow-hidden rounded-[10px] border border-line-strong bg-surface shadow-lg">
+          {shown.length ? (
+            <ul ref={list} id={`${id}-list`} role="listbox" className="max-h-[280px] overflow-y-auto py-1">
+              {shown.map((o, i) => (
+                <li
+                  key={o}
+                  id={`${id}-${i}`}
+                  data-i={i}
+                  role="option"
+                  aria-selected={i === active}
+                  onMouseDown={(e) => {
+                    e.preventDefault()
+                    pick(o)
+                  }}
+                  onMouseEnter={() => setActive(i)}
+                  className={'cursor-pointer truncate px-3 py-1.5 font-mono text-[12.5px] ' + (i === active ? 'bg-accent-soft text-ink' : 'text-ink-2')}
+                  title={o}
+                >
+                  <Marked text={o} tokens={tokens} />
+                  {o === value && <span className="ml-2 text-good">✓</span>}
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <div className="px-3 py-2.5 text-[12px] text-ink-3">
+              {loading ? 'Đang tải danh sách nhánh…' : options.length ? 'Không có nhánh nào khớp — vẫn dùng được tên vừa gõ.' : 'Chưa có danh sách nhánh — gõ tên nhánh, hoặc bấm git fetch.'}
+            </div>
+          )}
+          <div className="border-t border-line px-3 py-1.5 text-[11px] text-ink-3">
+            {tokens.length ? `${all.length} nhánh khớp` : `${options.length} nhánh`}
+            {all.length > shown.length && ` · hiện ${shown.length} — gõ thêm để lọc`} · ↑↓ chọn, Enter
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}

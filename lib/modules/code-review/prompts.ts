@@ -131,12 +131,25 @@ export const DOC_SCHEMA = {
   required: ['verdict', 'reviewer_note', 'findings'],
 } as const
 
-const VOICE = `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào GitHub):
+export type Lang = 'vi' | 'en'
+
+/** How comments are written — in the language set in Cấu hình for text posted on the PR. */
+function voice(lang: Lang = 'vi'): string {
+  return lang === 'en'
+    ? `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào GitHub):
+- Viết comment (\`comment\`) bằng TIẾNG ANH tự nhiên, giọng một senior góp ý cho đồng nghiệp: thẳng vào vấn đề, lịch sự, không rào đón, không khen xã giao. \`title\` và \`reviewer_note\` vẫn viết tiếng Việt (chỉ người review đọc).
+- Mỗi comment nói rõ: vấn đề là gì, vì sao là vấn đề (hậu quả cụ thể: crash, leak, sai logic, race, khó bảo trì…), và nên sửa thế nào. Có thể kèm một đoạn code ngắn trong \`\`\`swift … \`\`\` (hoặc ngôn ngữ phù hợp).
+- Không đánh số, không ghi tên file/dòng trong comment (app đã gắn sẵn vị trí).
+- Không dùng tiêu đề markdown (#).`
+    : `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào GitHub):
 - Viết bằng tiếng Việt tự nhiên, giọng một senior góp ý cho đồng nghiệp: thẳng vào vấn đề, lịch sự, không rào đón, không khen xã giao.
 - Mỗi comment nói rõ: vấn đề là gì, vì sao là vấn đề (hậu quả cụ thể: crash, leak, sai logic, race, khó bảo trì…), và nên sửa thế nào. Có thể kèm một đoạn code ngắn trong \`\`\`swift … \`\`\` (hoặc ngôn ngữ phù hợp).
 - Thuật ngữ kỹ thuật, tên hàm, tên biến giữ nguyên tiếng Anh.
 - Không đánh số, không ghi tên file/dòng trong comment (app đã gắn sẵn vị trí).
 - Không dùng tiêu đề markdown (#).`
+}
+
+const LANG_NAME: Record<Lang, string> = { vi: 'tiếng Việt', en: 'TIẾNG ANH' }
 
 /**
  * The reviewer's own PR: nobody to address and nothing to post. Findings are
@@ -211,8 +224,15 @@ Tài liệu không có mẫu (vd mô tả chức năng) thì chỉ review nội 
  * "anh @x" / "chị @x" for someone older — never as "tác giả" / "bạn". The
  * mention also pings them once the comment is posted.
  */
-function addressBlock(a: Addressee | null): string {
+function addressBlock(a: Addressee | null, lang: Lang = 'vi'): string {
   if (!a) return ''
+  if (lang === 'en') {
+    return `
+## Gọi tác giả (comment tiếng Anh)
+Khi hỏi hay nhờ tác giả trong comment, gọi là "@${a.handle}" — không dùng anh / chị / em hay "the author". Ví dụ: "@${a.handle}, could you confirm …?".
+Chỉ gọi khi thật sự hỏi / nhờ tác giả; comment chỉ mô tả vấn đề thì không cần gọi tên.
+`
+  }
   const w = addressOf(a)
   const cap = w.charAt(0).toUpperCase() + w.slice(1)
   return `
@@ -420,6 +440,8 @@ Với những vấn đề này: \`category\` = "Lệch tài liệu" (làm khác)
 }
 
 export function codePrompt(input: {
+  /** Language of text posted on the PR (comments, follow-up replies). */
+  lang?: Lang
   repoName: string
   title: string
   prNumber: number | null
@@ -498,7 +520,7 @@ ${UNTRUSTED}
 
 ${SEVERITY_GUIDE}
 
-${input.self ? SELF_VOICE : `${VOICE}\n${addressBlock(input.addressee)}`}
+${input.self ? SELF_VOICE : `${voice(input.lang)}\n${addressBlock(input.addressee, input.lang)}`}
 ## Thống kê diff
 \`\`\`
 ${input.diffStat.slice(0, 6000)}
@@ -508,6 +530,8 @@ Khi xong, trả kết quả qua structured output theo schema.`
 }
 
 export function docPrompt(input: {
+  /** Language of text posted on the PR (comments, follow-up replies). */
+  lang?: Lang
   title: string
   repoName: string
   ref: string
@@ -606,8 +630,8 @@ ${UNTRUSTED}
 
 ${SEVERITY_GUIDE}
 
-${VOICE}
-${addressBlock(input.addressee)}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules)}${previousBlock(input.previous, 'doc', input.talk)}
+${voice(input.lang)}
+${addressBlock(input.addressee, input.lang)}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules)}${previousBlock(input.previous, 'doc', input.talk)}
 Khi xong, trả kết quả qua structured output theo schema.`
 }
 
@@ -724,6 +748,8 @@ Nếu Claude fix nói đã / sẽ sửa theo cách khác: code mới chưa có t
 }
 
 export function chatPrompt(input: {
+  /** Language of text posted on the PR (comments, follow-up replies). */
+  lang?: Lang
   kind: 'pr' | 'doc'
   message: string
   summary: string
@@ -754,7 +780,7 @@ export function chatPrompt(input: {
 
   const followBullet = input.self
     ? ''
-    : `- \`update[].follow_reply\`: khi người review hỏi về trao đổi sau một finding "đã gửi lên PR" (member trả lời, câu trả lời tiếp đang soạn) hoặc nhờ soạn / sửa câu trả lời tiếp — đặt câu trả lời tiếp HOÀN CHỈNH ở đây (paste thẳng lên PR được), kèm \`reason\`. Đừng sửa \`comment\` của finding đó: comment đã gửi rồi. Trong \`reply\` chỉ cần nói ngắn vì sao viết vậy.`
+    : `- \`update[].follow_reply\`: khi người review hỏi về trao đổi sau một finding "đã gửi lên PR" (member trả lời, câu trả lời tiếp đang soạn) hoặc nhờ soạn / sửa câu trả lời tiếp — đặt câu trả lời tiếp HOÀN CHỈNH ở đây (${LANG_NAME[input.lang ?? 'vi']}, paste thẳng lên PR được), kèm \`reason\`. Đừng sửa \`comment\` của finding đó: comment đã gửi rồi. Trong \`reply\` chỉ cần nói ngắn vì sao viết vậy.`
   return `${context}Người review đang trao đổi với bạn về kết quả review. Trạng thái HIỆN TẠI của bản review (người review có thể đã sửa tay — dùng bản này, không dùng bản bạn nhớ):
 
 ## Nhận xét nội bộ của bạn cho người review (không gửi member)
@@ -773,8 +799,8 @@ Trả lời trong \`reply\`: tiếng Việt, đi thẳng vào câu hỏi; mở l
 - \`update\`: sửa title / comment / severity của finding theo id, hoặc \`dismiss: true\` nếu nó sai; kèm \`reason\`.
 ${followBullet}
 ${input.comments ? '- `update[].raised_by`: khi một finding hiện có trùng với điều người khác đã nêu trên PR (danh sách "Comment đã có trên PR" ở trên) — kèm `reason`. Finding mới trong `add` cũng có thể điền `raised_by`.\n' : ''}- \`add\`: finding mới (cùng dạng như lúc review${input.kind === 'pr' ? '; điều không gắn với dòng code nào là comment rời — bỏ trống file / line' : ''}).
-${input.self ? 'Comment đề xuất viết như ghi chú để người review tự sửa PR của chính họ (không xưng hô, không gửi lên GitHub).' : 'Comment đề xuất giữ đúng giọng văn đã quy định (tiếng Việt, paste thẳng lên GitHub được).'} Không có gì cần đổi thì bỏ \`changes\`. Người review sẽ tự bấm áp dụng.
-${input.self ? '' : addressBlock(input.addressee)}
+${input.self ? 'Comment đề xuất viết như ghi chú để người review tự sửa PR của chính họ (không xưng hô, không gửi lên GitHub).' : `Comment đề xuất giữ đúng giọng văn đã quy định (${LANG_NAME[input.lang ?? 'vi']}, paste thẳng lên GitHub được).`} Không có gì cần đổi thì bỏ \`changes\`. Người review sẽ tự bấm áp dụng.
+${input.self ? '' : addressBlock(input.addressee, input.lang)}
 ${UNTRUSTED}`
 }
 
@@ -790,6 +816,8 @@ export function copilotCheckMessage(
   /** Claude's earlier triage of these points (this round), to stay consistent unless the code changed. */
   before: CopilotVerdict[] = [],
   reviewUrl = '',
+  /** Language of the replies posted in Copilot's threads (Cấu hình). */
+  lang: Lang = 'vi',
 ): string {
   const prior = (v: CopilotVerdict | undefined) =>
     v ? `\n  (Lần trước bạn đã đánh giá: ${v.action} / ${v.verdict}${v.tooStrict ? ' / quá gắt' : ''} — ${v.reason.replace(/\s+/g, ' ').slice(0, 300)})` : ''
@@ -820,7 +848,7 @@ Kiểm tra TỪNG điểm với code hiện tại của PR (đọc file, lần t
   · \`reply\`: trả lời Copilot rồi bỏ qua — khi \`wrong\`, \`done\`, hoặc \`too_strict\` (nói rõ vì sao không sửa bây giờ, hẹn làm sau nếu đáng).
   · \`discuss\`: chỉ khi thật sự cần người khác quyết (yêu cầu sản phẩm / thiết kế, đánh đổi mà code không trả lời được). Không dùng \`discuss\` để né việc chốt.
 - \`reason\`: 1-3 câu, dẫn chứng file:dòng, kịch bản cụ thể; với \`too_strict\` nói vì sao không đáng.
-- \`reply\`: câu đăng trong thread, ngắn gọn, tiếng Việt. \`reply\` → lý do bỏ qua / đã sửa. \`fix\` → viết sẵn để đăng sau khi đã sửa, nêu cách sửa. \`discuss\` → câu hỏi / ý kiến để trao đổi. ${who}
+- \`reply\`: câu đăng trong thread, ngắn gọn, viết bằng ${LANG_NAME[lang]}. \`reply\` → lý do bỏ qua / đã sửa. \`fix\` → viết sẵn để đăng sau khi đã sửa, nêu cách sửa. \`discuss\` → câu hỏi / ý kiến để trao đổi. ${who}
 - \`lesson\`: chỉ khi \`verdict\` là \`fix\` / \`partly\` VÀ danh sách finding của mình chưa từng nêu điểm này (bản review đã bỏ sót): MỘT câu tiếng Việt nêu kiểu lỗi tổng quát và dấu hiệu nhận ra, áp dụng được cho PR khác của repo — không nhắc tên PR, tên biến cụ thể. Ví dụ: "UIView.animate có thể chạy completion ngay lập tức khi animation bị tắt (UI test, Reduce Motion) — state gán SAU lời gọi animate sẽ bị completion bỏ lỡ." Các trường hợp khác để trống.
 Điểm đã có "Lần trước bạn đã đánh giá": giữ nguyên kết luận trừ khi code đã đổi hoặc có thông tin mới — nếu đổi, nói rõ vì sao trong \`reason\`.
 Với mỗi điểm \`action\` = \`fix\` chưa có trong danh sách finding: đề xuất trong \`changes.add\` một finding (comment viết theo cách của bản review). \`raised_by\` = Copilot: điểm có thread thì url là link comment; điểm không có thread thì url là link review tổng${reviewUrl ? ` (${reviewUrl})` : ''} và \`note\` = đúng nguyên văn title. Đã có finding cùng ý thì không thêm. Điểm \`reply\` mà đang có finding mở → đề xuất \`dismiss\` finding đó kèm \`reason\`.

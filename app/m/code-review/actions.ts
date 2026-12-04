@@ -9,7 +9,7 @@ import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import { findAccount } from '@/lib/modules/code-review/accounts'
 import { deleteLesson, listLessons, saveLesson, updateLesson } from '@/lib/modules/code-review/lessons'
 import { getRepo, getReviewConfig, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
-import { changedPaths, commitExists, diffRanges, diffText, fileAt, isRepo, numstat, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
+import { changedPaths, commitExists, diffRanges, diffText, fileAt, isRepo, mergeBase, numstat, predictConflicts, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
 import {
   type Discussion,
   type GithubAccess,
@@ -41,7 +41,8 @@ import {
   resolveSources,
 } from '@/lib/modules/code-review/confluence'
 import { type DiffFile, parseDiff } from '@/lib/modules/code-review/diff'
-import { type PrPlan, type PrSize, mergedPrNumbers, planPr, prBody, prTitle, sizeOf, subjectText, taskKeys } from '@/lib/modules/code-review/pr-rules'
+import { type PrLang, writePr } from '@/lib/modules/code-review/pr-writer'
+import { type PrPlan, type PrSize, type ResolveAdvice, countsForSize, resolveAdvice, mergedPrNumbers, planPr, prBody, prTitle, sizeOf, subjectText, taskKeys } from '@/lib/modules/code-review/pr-rules'
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
@@ -1067,6 +1068,8 @@ export async function saveRunnerAction(input: {
   model: string
   effort: string
   globalRules: string
+  commentLang: string
+  copilotLang: string
 }): Promise<Result & { claude?: ClaudeCheck }> {
   if (!enabled()) return OFF
   setRunnerConfig(input)
@@ -1507,12 +1510,12 @@ export async function carryoverCandidatesAction(itemId: number): Promise<CarryCa
  * findings dismissed in its review here, as a markdown section to paste into
  * this PR's description. Nothing is written to GitHub.
  */
-export async function carryoverAction(itemId: number, prevNumber: number): Promise<CarryResult> {
+export async function carryoverAction(itemId: number, prevNumber: number, lang: 'vi' | 'en' = 'vi'): Promise<CarryResult> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const ctx = prContext(itemId)
   if (typeof ctx === 'string') return { ok: false, message: ctx }
   if (prevNumber === ctx.number) return { ok: false, message: 'Chọn PR trước đó, không phải chính PR này.' }
-  return buildCarryover(ctx.repo, ctx.item.repoId, prevNumber, ctx.item.baseRef, ctx.item)
+  return buildCarryover(ctx.repo, ctx.item.repoId, prevNumber, ctx.item.baseRef, ctx.item, lang)
 }
 
 export type CarryResult = Result & { markdown?: string; count?: number; prevTitle?: string; prevHead?: string }
@@ -1521,12 +1524,12 @@ export type CarryResult = Result & { markdown?: string; count?: number; prevTitl
  * The same, before the new PR exists — Copilot reviews a PR the moment it is
  * opened, so the description has to be there from the start.
  */
-export async function carryoverForAction(input: { repoId: string; prevNumber: number; base: string }): Promise<CarryResult> {
+export async function carryoverForAction(input: { repoId: string; prevNumber: number; base: string; lang?: 'vi' | 'en' }): Promise<CarryResult> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const repo = getRepo(input.repoId)
   if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
   if (!input.base.trim()) return { ok: false, message: 'Điền nhánh đích (vd develop).' }
-  return buildCarryover(repo.githubRepo, repo.id, input.prevNumber, input.base.trim(), null)
+  return buildCarryover(repo.githubRepo, repo.id, input.prevNumber, input.base.trim(), null, input.lang)
 }
 
 /** Tracked PRs of a repo, newest first — the earlier PR to carry from is usually among them. */
@@ -1541,7 +1544,7 @@ export async function carryoverRepoCandidatesAction(repoId: string): Promise<Car
     .map((i) => ({ number: i.prNumber!, title: i.title, baseRef: i.baseRef, why: '' }))
 }
 
-async function buildCarryover(githubRepo: string, repoId: string, prevNumber: number, base: string, current: ItemView | null): Promise<CarryResult> {
+async function buildCarryover(githubRepo: string, repoId: string, prevNumber: number, base: string, current: ItemView | null, lang: 'vi' | 'en' = 'vi'): Promise<CarryResult> {
   if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   try {
     const [pull, d] = await Promise.all([getPull(githubRepo, prevNumber), getDiscussion(githubRepo, prevNumber)])
@@ -1570,7 +1573,7 @@ async function buildCarryover(githubRepo: string, repoId: string, prevNumber: nu
     if (!points.length && !dismissed.length) {
       return { ok: false, message: `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.` }
     }
-    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base, points, dismissed })
+    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base, points, dismissed, lang })
     return { ok: true, message: '', markdown, count: points.length + dismissed.length, prevTitle: pull.title, prevHead: pull.headRef }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
@@ -1589,6 +1592,10 @@ export interface ComposedPr {
   carried: number[]
   template: string
   commits: number
+  /** Predicted from the local clone; null when it could not be checked. */
+  conflicts: { files: string[]; maybe: string[] } | null
+  /** What the rules say to do about it, when there is a conflict. */
+  resolve: ResolveAdvice | null
 }
 
 /**
@@ -1596,7 +1603,23 @@ export interface ComposedPr {
  * (Jira), the diff size and the repo's PR template (the local clone), turned
  * into the title, description and checks the PR rules ask for. Creates nothing.
  */
-export async function composePrAction(input: { repoId: string; head: string; base: string; oldPr?: string }): Promise<Result & { pr?: ComposedPr }> {
+export async function composePrAction(input: { repoId: string; head: string; base: string; oldPr?: string; conflictFiles?: string[]; lang?: 'vi' | 'en' }): Promise<Result & { pr?: ComposedPr }> {
+  const r = await composePr(input)
+  if (!r.pr) return { ok: r.ok, message: r.message }
+  const { more: _more, ...pr } = r.pr
+  void _more
+  return { ok: true, message: '', pr }
+}
+
+/** What composing read, kept for Claude to write from. */
+interface ComposeMore {
+  repoPath: string
+  commits: { title: string; body: string }[]
+  tickets: { key: string; summary: string; url: string }[]
+  files: { path: string; added: number; removed: number }[]
+}
+
+async function composePr(input: { repoId: string; head: string; base: string; oldPr?: string; conflictFiles?: string[]; lang?: 'vi' | 'en' }): Promise<Result & { pr?: ComposedPr & { more: ComposeMore } }> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const repo = getRepo(input.repoId)
   if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
@@ -1635,10 +1658,14 @@ export async function composePrAction(input: { repoId: string; head: string; bas
     let size: PrSize | null = null
     let template = ''
     let paths: string[] = []
+    let files: { path: string; added: number; removed: number }[] = []
+    let conflicts: { files: string[]; maybe: string[] } | null = null
     if (repo.localPath && (await isRepo(repo.localPath))) {
       try {
         const stat = await numstat(repo.localPath, `origin/${base}`, `origin/${head}`)
         size = sizeOf(stat)
+        files = stat
+        conflicts = await predictConflicts(repo.localPath, `origin/${base}`, `origin/${head}`).catch(() => null)
         // The size limits are for work PRs; a promotion carries everyone's merged work.
         if (plan.kind === 'env') size = { ...size, level: 'Không áp dụng', note: 'Giới hạn kích thước chỉ áp cho PR làm việc.' }
         paths = stat.map((f) => f.path)
@@ -1658,14 +1685,59 @@ export async function composePrAction(input: { repoId: string; head: string; bas
     const title = prTitle(plan, text, plan.keyRequired || keys.length ? keys.slice(0, 3) : [])
     const uiTouched = paths.some((p) => /(Screens|Views?|UI)\//.test(p) || /View\.swift$/.test(p))
     const changes = [...new Set(own.map((c) => subjectText(c.title)))].slice(0, 20)
-    const body = prBody({ plan, tickets, changes, size, carried: carriedRows, uiTouched, oldPr: input.oldPr?.trim() ?? '' })
+    const body = prBody({ plan, tickets, changes, size, carried: carriedRows, uiTouched, oldPr: input.oldPr?.trim() ?? '', conflictFiles: input.conflictFiles?.slice(0, 50), lang: input.lang })
     if (plan.keyRequired && !keys.length) plan.warnings.push('PR này bắt buộc có mã task trong tiêu đề, nhưng không thấy mã nào trong tên nhánh / commit.')
     const missingRef = plan.kind === 'work' && own.filter((c) => !/\bRef:\s*[A-Z]/.test(c.body)).length
     if (missingRef) plan.warnings.push(`${missingRef} commit thiếu dòng "Ref: <MÃ-TASK>" — bắt buộc với fix bug / improve có mã task.`)
     const longFirst = plan.kind === 'env' ? 0 : own.filter((c) => c.title.length > 72 || /\.$/.test(c.title)).length
     if (longFirst) plan.warnings.push(`${longFirst} commit có dòng đầu dài quá 72 ký tự hoặc có dấu chấm cuối.`)
-    return { ok: true, message: '', pr: { title, body, plan, size, keys, carried, template, commits: commits.length } }
+    const resolve = conflicts?.files.length ? resolveAdvice(head, base, keys) : null
+    if (conflicts?.files.length) plan.warnings.unshift(`Có thể conflict với ${base} ở ${conflicts.files.length} file — xem gợi ý nhánh resolve.`)
+    const more: ComposeMore = { repoPath: repo.localPath, commits: own.map((c) => ({ title: c.title, body: c.body })), tickets, files }
+    return { ok: true, message: '', pr: { title, body, plan, size, keys, carried, template, commits: commits.length, conflicts, resolve, more } }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
   }
+}
+
+/**
+ * Claude writes the title and description from the branch's commits and diff,
+ * on the rules' skeleton. Reads only; the reviewer edits the result and opens
+ * the PR on GitHub themselves.
+ */
+export async function writePrAction(input: { repoId: string; head: string; base: string; oldPr?: string; conflictFiles?: string[]; lang: PrLang }): Promise<Result & { title?: string; body?: string; cost?: number }> {
+  if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
+  const r = await composePr(input)
+  if (!r.pr) return { ok: false, message: r.message }
+  const { more, plan } = r.pr
+  if (!more.repoPath || !(await isRepo(more.repoPath))) return { ok: false, message: 'Repo chưa có clone local trong Cấu hình — Claude cần diff để viết.' }
+  let diff = ''
+  try {
+    const mb = await mergeBase(more.repoPath, `origin/${input.base}`, `origin/${input.head}`)
+    const full = await diffText(more.repoPath, mb, `origin/${input.head}`)
+    // Same files the size rule leaves out: lock files, project file, assets, generated code.
+    diff = full
+      .split(/^(?=diff --git )/m)
+      .filter((block) => {
+        const m = block.match(/^diff --git a\/(.+?) b\//)
+        return !m || countsForSize(m[1])
+      })
+      .join('')
+  } catch (e) {
+    return { ok: false, message: `Không đọc được diff (${gitSays(e)}) — bấm git fetch ở form review nhánh rồi thử lại.` }
+  }
+  const w = await writePr({
+    head: input.head.trim(),
+    base: input.base.trim(),
+    plan,
+    draftTitle: r.pr.title,
+    skeleton: r.pr.body,
+    tickets: more.tickets,
+    commits: more.commits,
+    files: more.files,
+    diff,
+    lang: input.lang === 'en' ? 'en' : 'vi',
+  })
+  if (!w.ok) return { ok: false, message: w.message }
+  return { ok: true, message: '', title: w.title, body: w.body, cost: w.cost }
 }

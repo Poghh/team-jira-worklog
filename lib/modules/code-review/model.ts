@@ -909,19 +909,28 @@ export function carryoverMarkdown(o: {
   base: string
   points: CarryPoint[]
   dismissed: { where: string; title: string }[]
+  lang?: 'vi' | 'en'
 }): string {
-  const out = [
-    `## Đã review ở PR trước`,
-    `Code trong PR này đã được review và trao đổi ở [#${o.prevNumber}](${o.prevUrl})${o.prevBase ? ` (→ \`${o.prevBase}\`)` : ''}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt ở PR trước — không cần nêu lại nếu code ở các chỗ này không đổi.`,
-    '',
-  ]
+  const en = o.lang === 'en'
+  const out = en
+    ? [
+        `## Already reviewed in the previous PR`,
+        `The code in this PR was reviewed and discussed in [#${o.prevNumber}](${o.prevUrl})${o.prevBase ? ` (→ \`${o.prevBase}\`)` : ''}. This PR brings it to \`${o.base}\`. The points below were discussed and settled there — no need to raise them again while the code at these places is unchanged.`,
+        '',
+      ]
+    : [
+        `## Đã review ở PR trước`,
+        `Code trong PR này đã được review và trao đổi ở [#${o.prevNumber}](${o.prevUrl})${o.prevBase ? ` (→ \`${o.prevBase}\`)` : ''}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt ở PR trước — không cần nêu lại nếu code ở các chỗ này không đổi.`,
+        '',
+      ]
   for (const p of o.points) {
-    const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : 'Comment chung'
+    const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : en ? 'General comment' : 'Comment chung'
     out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
-    out.push(`  → Đã chốt${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision)}` : ': đã resolve'} ([thread](${p.url}))`)
+    const settled = en ? 'Settled' : 'Đã chốt'
+    out.push(`  → ${settled}${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision)}` : en ? ': resolved' : ': đã resolve'} ([thread](${p.url}))`)
   }
   if (o.dismissed.length) {
-    out.push('', `### Đã cân nhắc và giữ nguyên`)
+    out.push('', en ? '### Considered and kept as is' : '### Đã cân nhắc và giữ nguyên')
     for (const d of o.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
   }
   return out.join('\n')

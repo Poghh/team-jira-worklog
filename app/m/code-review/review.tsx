@@ -69,6 +69,7 @@ import {
   VerdictPill,
   Ago,
   ActionBar,
+  BranchPicker,
   DropZone,
   Step,
 } from './ui'
@@ -81,6 +82,8 @@ export interface RunnerView {
   model: string
   effort: string
   globalRules: string
+  commentLang: string
+  copilotLang: string
 }
 
 const TAB_TITLE: Record<Exclude<Tab, 'items'>, [string, string]> = {
@@ -98,7 +101,10 @@ export function CodeReview({
   items: initialItems,
   templates,
   updates,
+  view,
 }: {
+  /** ?view= from the address: the screen to open on, without a flash of the list first. */
+  view: string
   claude: ClaudeCheck
   repos: RepoPreset[]
   runner: RunnerView
@@ -107,7 +113,7 @@ export function CodeReview({
   /** The last GitHub check, so rows start in their group; refreshed in the background. */
   updates: Updates
 }) {
-  const [tab, setShown] = useState<Tab>(repos.length ? 'items' : 'config')
+  const [tab, setShown] = useState<Tab>(view in TAB_TITLE ? (view as Tab) : repos.length ? 'items' : 'config')
   const [claude, setClaude] = useState(initialClaude)
   // Each screen has its own ?view=, so the browser's Back returns to the list.
   const setTab = useCallback((t: Tab) => {
@@ -856,11 +862,6 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
 
   return (
     <div id="branch-review" className="flex flex-col gap-4">
-      <datalist id={`br-${repo.id}`}>
-        {branches.map((b) => (
-          <option key={b} value={b} />
-        ))}
-      </datalist>
       <Step
         n={1}
         title="Chọn nhánh"
@@ -872,14 +873,14 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
         }
       >
         <div className="grid gap-2.5 sm:grid-cols-2">
-          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+          <div className="flex flex-col gap-1 text-[12px] text-ink-2">
             Nhánh nguồn (head)
-            <input list={`br-${repo.id}`} value={head} onChange={(e) => setHead(e.target.value)} className={INPUT} placeholder="ctalk/task/VT-123_…" />
-          </label>
-          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+            <BranchPicker value={head} onChange={setHead} options={branches} loading={busy && !branches.length} ariaLabel="Nhánh nguồn (head)" placeholder="gõ để tìm, vd VT-123" />
+          </div>
+          <div className="flex flex-col gap-1 text-[12px] text-ink-2">
             Merge vào (base)
-            <input list={`br-${repo.id}`} value={base} onChange={(e) => setBase(e.target.value)} className={INPUT} placeholder="ctalk/develop" />
-          </label>
+            <BranchPicker value={base} onChange={setBase} options={branches} loading={busy && !branches.length} ariaLabel="Merge vào (base)" placeholder="ctalk/develop" />
+          </div>
         </div>
         <label className="flex items-start gap-2.5 rounded-md border border-line bg-surface-2/50 px-3 py-2.5 text-[12.5px]">
           <input type="checkbox" className="mt-0.5" checked={mine} onChange={(e) => setMine(e.target.checked)} />
@@ -1173,18 +1174,7 @@ export function RepoRows({ repos, value, onChange }: { repos: RepoPreset[]; valu
               </option>
             ))}
           </select>
-          <input
-            list={`doc-branches-${i}`}
-            value={v.ref}
-            onChange={(e) => set(i, { ref: e.target.value })}
-            className={INPUT}
-            placeholder="Nhánh — develop / feature/…"
-          />
-          <datalist id={`doc-branches-${i}`}>
-            {(branches[v.repoId] ?? []).map((b) => (
-              <option key={b} value={b} />
-            ))}
-          </datalist>
+          <BranchPicker value={v.ref} onChange={(ref) => set(i, { ref })} options={branches[v.repoId] ?? []} ariaLabel="Nhánh đối chiếu" placeholder="Nhánh — gõ để tìm, vd develop" />
           <button type="button" className="text-ink-3 hover:text-crit" title="Bỏ repo này" onClick={() => onChange(value.filter((_, j) => j !== i))}>
             ✕
           </button>
@@ -1860,6 +1850,24 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
           <label className="flex flex-col gap-1 text-[12px] text-ink-2">
             Đường dẫn claude
             <input value={r.claudeBin} onChange={(e) => setR({ ...r, claudeBin: e.target.value })} className={INPUT + ' font-mono'} placeholder="trống = tự tìm" />
+          </label>
+        </div>
+        <div className="grid gap-2.5 sm:grid-cols-2">
+          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+            Ngôn ngữ comment finding gửi lên PR
+            <select value={r.commentLang} onChange={(e) => setR({ ...r, commentLang: e.target.value })} className={INPUT}>
+              <option value="vi">Tiếng Việt</option>
+              <option value="en">Tiếng Anh</option>
+            </select>
+            <span className="text-[11.5px] text-ink-3">Comment của finding và câu trả lời tiếp trên PR. Tiêu đề finding, nhận xét cho bạn vẫn tiếng Việt. Áp dụng từ vòng review / tin chat tiếp theo.</span>
+          </label>
+          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+            Ngôn ngữ trả lời Copilot
+            <select value={r.copilotLang} onChange={(e) => setR({ ...r, copilotLang: e.target.value })} className={INPUT}>
+              <option value="vi">Tiếng Việt</option>
+              <option value="en">Tiếng Anh</option>
+            </select>
+            <span className="text-[11.5px] text-ink-3">Câu trả lời Claude soạn sẵn cho từng thread của Copilot. Áp dụng từ lần kiểm tra Copilot tiếp theo.</span>
           </label>
         </div>
         <label className="flex flex-col gap-1 text-[12px] text-ink-2">

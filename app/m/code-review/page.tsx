@@ -10,7 +10,7 @@ import { isModuleEnabled } from '@/lib/modules/state'
 
 import { CodeReview } from './review'
 
-export default async function CodeReviewPage() {
+export default async function CodeReviewPage({ searchParams }: { searchParams: Promise<{ view?: string }> }) {
   await connection()
   if (!isModuleEnabled('code-review')) return <ModuleGate id="code-review">{null}</ModuleGate>
 
@@ -28,10 +28,11 @@ export default async function CodeReviewPage() {
       <CodeReview
         claude={claude}
         repos={cfg.repos}
-        runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules }}
+        runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules, commentLang: cfg.commentLang, copilotLang: cfg.copilotLang }}
         items={items}
         templates={getTemplates()}
         updates={lastUpdates(items)}
+        view={(await searchParams).view ?? ''}
       />
     </ModuleGate>
   )
