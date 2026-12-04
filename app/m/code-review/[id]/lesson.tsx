@@ -55,7 +55,7 @@ export function LessonSaver({ sourceUrl, sourceTitle, suggested }: { sourceUrl: 
       <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[12px]">
         {saved ? (
           <>
-            <span className="text-good">📚 Đã thành bài học:</span>
+            <span className="text-good">Đã thành bài học:</span>
             <span className="text-ink-2">{saved.text}</span>
             <button type="button" className="text-ink-3 underline-offset-2 hover:text-ink hover:underline" onClick={edit}>
               sửa
@@ -68,7 +68,7 @@ export function LessonSaver({ sourceUrl, sourceTitle, suggested }: { sourceUrl: 
             title="Bản review đã bỏ sót điểm này? Lưu thành một quy tắc chung — các lần review sau của repo này sẽ tự kiểm tra kiểu lỗi đó"
             onClick={edit}
           >
-            📚 Lưu thành bài học{suggested ? ' (Claude đã gợi ý)' : ''}
+            Lưu thành bài học{suggested ? ' (Claude đã gợi ý)' : ''}
           </button>
         )}
         {msg && <span className={msg.ok ? 'text-good' : 'text-crit'}>{msg.text}</span>}
@@ -79,7 +79,7 @@ export function LessonSaver({ sourceUrl, sourceTitle, suggested }: { sourceUrl: 
   return (
     <div className="mt-1.5 rounded-md border border-line bg-surface-2/60 p-2 text-[12px]">
       <div className="mb-1 text-ink-2">
-        📚 Bài học cho các lần review sau — viết <b>kiểu lỗi tổng quát và dấu hiệu nhận ra</b>, không nhắc tên PR / biến cụ thể.
+        Bài học cho các lần review sau — viết <b>kiểu lỗi tổng quát và dấu hiệu nhận ra</b>, không nhắc tên PR / biến cụ thể.
       </div>
       <textarea
         value={text}

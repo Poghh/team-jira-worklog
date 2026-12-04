@@ -1028,9 +1028,11 @@ export function gist(text: string, max = 220): string {
 
 /** Heading of the settled-points section, so the review prompt can find it in a PR description. */
 export const SETTLED_HEADING = '## Đã review ở PR trước'
+/** Same heading when the PR description is written in English. */
+export const SETTLED_HEADING_EN = '## Already reviewed in the previous PR'
 
 /** A level-2 heading of a settled-points section: the one this app writes, or a hand-written "## Đã chốt…". */
-const SETTLED_SECTION = /^##\s+(Đã review ở PR trước|Đã chốt)/i
+const SETTLED_SECTION = /^##\s+(Đã review ở PR trước|Đã chốt|Already reviewed)/i
 
 /**
  * Splits a PR description into its settled-points sections and the rest. The
@@ -1063,12 +1065,15 @@ export interface CarryPr {
   base: string
   /** Shown instead of the PR number for a branch review. */
   label?: string
+  /** The PR's title and head branch, when it is a PR. */
+  title?: string
+  head?: string
   points: CarryPoint[]
   dismissed: { where: string; title: string }[]
 }
 
-const carrySource = (p: CarryPr) =>
-  p.number ? `[#${p.number}](${p.url})${p.base ? ` (→ \`${p.base}\`)` : ''}` : (p.label ?? 'review trước')
+const carrySource = (p: CarryPr, en: boolean) =>
+  p.number ? `[#${p.number}](${p.url})${p.base ? ` (→ \`${p.base}\`)` : ''}` : (p.label ?? (en ? 'an earlier review' : 'review trước'))
 
 /**
  * Markdown for the description of a PR that carries already-reviewed code to
@@ -1079,23 +1084,27 @@ const carrySource = (p: CarryPr) =>
  * loses its "only when …" reads as a blanket claim, and the next review raises
  * the case the premise excluded.
  */
-export function carryoverMarkdown(o: { base: string; prs: CarryPr[] }): string {
+export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en' }): string {
+  const en = o.lang === 'en'
   const prs = o.prs.filter((p) => p.points.length || p.dismissed.length)
-  const refs = prs.map(carrySource).join(', ')
+  const refs = prs.map((p) => carrySource(p, en)).join(', ')
   const out = [
-    SETTLED_HEADING,
-    `Code trong PR này đã được review và trao đổi ở ${refs}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt — không cần nêu lại nếu code ở các chỗ này không đổi. Một vấn đề mới chỉ đáng nêu khi nó nằm ngoài điều kiện đã ghi ở điểm tương ứng.`,
+    en ? SETTLED_HEADING_EN : SETTLED_HEADING,
+    en
+      ? `The code in this PR was reviewed and discussed in ${refs}. This PR brings it to \`${o.base}\`. The points below were discussed and settled — no need to raise them again while the code at these places is unchanged. A new issue is only worth raising when it falls outside the condition stated in the matching point.`
+      : `Code trong PR này đã được review và trao đổi ở ${refs}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt — không cần nêu lại nếu code ở các chỗ này không đổi. Một vấn đề mới chỉ đáng nêu khi nó nằm ngoài điều kiện đã ghi ở điểm tương ứng.`,
   ]
   for (const pr of prs) {
-    if (prs.length > 1) out.push('', `### Từ ${pr.number ? `#${pr.number}${pr.base ? ` (→ \`${pr.base}\`)` : ''}` : (pr.label ?? 'review trước')}`)
+    if (prs.length > 1) out.push('', `### ${en ? 'From' : 'Từ'} ${pr.number ? `#${pr.number}${pr.base ? ` (→ \`${pr.base}\`)` : ''}` : carrySource(pr, en)}`)
     out.push('')
     for (const p of pr.points) {
-      const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : 'Comment chung'
+      const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : en ? 'General comment' : 'Comment chung'
       out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
-      out.push(`  → Đã chốt${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}` : ': đã resolve'}${p.url ? ` ([thread](${p.url}))` : ''}`)
+      const settled = en ? 'Settled' : 'Đã chốt'
+      out.push(`  → ${settled}${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}` : en ? ': resolved' : ': đã resolve'}${p.url ? ` ([thread](${p.url}))` : ''}`)
     }
     if (pr.dismissed.length) {
-      out.push('', `${prs.length > 1 ? '####' : '###'} Đã cân nhắc và giữ nguyên`)
+      out.push('', `${prs.length > 1 ? '####' : '###'} ${en ? 'Considered and kept as is' : 'Đã cân nhắc và giữ nguyên'}`)
       for (const d of pr.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
     }
   }

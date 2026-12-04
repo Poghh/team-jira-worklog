@@ -33,7 +33,7 @@ export async function settledOf(repo: string, number: number, reviewItemId: numb
   }
   const round = reviewItemId ? lastRound(reviewItemId) : null
   const dismissed = round ? listFindings(round.id).filter((f) => f.status === 'dismissed').map((f) => ({ where: where(f), title: f.title })) : []
-  return { number, url: pull.url, base: pull.baseRef, points, dismissed }
+  return { number, url: pull.url, base: pull.baseRef, title: pull.title, head: pull.headRef, points, dismissed }
 }
 
 /**

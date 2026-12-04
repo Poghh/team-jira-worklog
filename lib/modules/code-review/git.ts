@@ -333,3 +333,119 @@ export async function snippetAt(
     return { text: '', start: 0 }
   }
 }
+
+/** Lines added / removed per file of `from...to` (three dots: since they forked). Binary files count 0. */
+export async function numstat(repoPath: string, from: string, to: string): Promise<{ path: string; added: number; removed: number }[]> {
+  const out = await git(repoPath, ['diff', '--numstat', '-z', `${from}...${to}`], 60_000)
+  const rows: { path: string; added: number; removed: number }[] = []
+  // -z: "<a>\t<r>\t<path>\0", or for a rename "<a>\t<r>\t\0<old>\0<new>\0".
+  const parts = out.split('\0')
+  for (let i = 0; i < parts.length; i++) {
+    const m = parts[i].match(/^(-|\d+)\t(-|\d+)\t(.*)$/)
+    if (!m) continue
+    let p = m[3]
+    if (!p) {
+      p = parts[i + 2] ?? ''
+      i += 2
+    }
+    rows.push({ path: p, added: m[1] === '-' ? 0 : Number(m[1]), removed: m[2] === '-' ? 0 : Number(m[2]) })
+  }
+  return rows
+}
+
+/** A file's text at a ref, or '' when it is not there. */
+export async function fileAt(repoPath: string, ref: string, file: string): Promise<string> {
+  try {
+    return await git(repoPath, ['show', `${ref}:${file}`])
+  } catch {
+    return ''
+  }
+}
+
+/** A hunk of `-U0` diff: the old-side lines it replaces ([n+1, n] for an insertion after n) and its text. */
+interface Hunk {
+  range: [number, number]
+  text: string
+}
+
+/** Each file's hunks in `from..to` with no context lines. */
+async function touchedRanges(repoPath: string, from: string, to: string, files: string[]): Promise<Map<string, Hunk[]>> {
+  const out = new Map<string, Hunk[]>()
+  if (!files.length) return out
+  const text = await git(repoPath, ['diff', '--no-color', '--no-ext-diff', '-U0', from, to, '--', ...files], 120_000)
+  let file = ''
+  let cur: Hunk | null = null
+  for (const line of text.split('\n')) {
+    if (line.startsWith('diff --git ')) {
+      file = ''
+      cur = null
+      continue
+    }
+    const f = line.match(/^--- a\/(.+)$/) ?? line.match(/^\+\+\+ b\/(.+)$/)
+    if (f && !file) {
+      file = f[1]
+      continue
+    }
+    const h = line.match(/^@@ -(\d+)(?:,(\d+))? /)
+    if (h && file) {
+      const start = Number(h[1])
+      const count = h[2] === undefined ? 1 : Number(h[2])
+      cur = { range: count === 0 ? [start + 1, start] : [start, start + count - 1], text: '' }
+      out.set(file, [...(out.get(file) ?? []), cur])
+      continue
+    }
+    if (cur && (line.startsWith('+') || line.startsWith('-')) && !line.startsWith('+++') && !line.startsWith('---')) cur.text += line + '\n'
+  }
+  return out
+}
+
+/** Whether lines next to each other (not overlapping) count as a clash — git's own merge decides; see tests. */
+const ADJACENT = false
+
+/**
+ * Two old-side ranges [start, end] (inclusive; an insertion after line n is
+ * [n+1, n]) clash when they share a line, when both insert at the same point,
+ * or when one inserts strictly inside the other's changed lines.
+ */
+function clashes([s1, e1]: [number, number], [s2, e2]: [number, number], adjacent: boolean): boolean {
+  const ins1 = e1 < s1
+  const ins2 = e2 < s2
+  if (ins1 && ins2) return s1 === s2
+  if (ins1) return s1 > s2 && s1 <= e2 + (adjacent ? 1 : 0)
+  if (ins2) return s2 > s1 && s2 <= e1 + (adjacent ? 1 : 0)
+  return adjacent ? s1 <= e2 + 1 && s2 <= e1 + 1 : s1 <= e2 && s2 <= e1
+}
+
+/**
+ * Would merging `head` into `base` conflict? Predicted with read-only diffs:
+ * the files both sides changed since they forked, and in each, whether their
+ * changed lines overlap or touch — which is when git stops at a conflict.
+ * Binary files changed on both sides count as conflicting. A prediction, not
+ * a merge: a rename on one side, or two identical edits, can make it differ.
+ */
+export async function predictConflicts(repoPath: string, base: string, head: string): Promise<{ files: string[]; maybe: string[] }> {
+  const mb = await mergeBase(repoPath, base, head)
+  const [ours, theirs] = await Promise.all([changedPaths(repoPath, mb, base), changedPaths(repoPath, mb, head)])
+  const changedBoth = ours.filter((p) => theirs.includes(p))
+  // The same change on both sides (both took the same commit) merges cleanly: only files that still differ count.
+  const differ = changedBoth.length ? new Set(await changedPaths(repoPath, base, head)) : new Set<string>()
+  const both = changedBoth.filter((p) => differ.has(p))
+  if (!both.length) return { files: [], maybe: [] }
+  const [a, b] = await Promise.all([touchedRanges(repoPath, mb, base, both), touchedRanges(repoPath, mb, head, both)])
+  const files: string[] = []
+  const maybe: string[] = []
+  for (const p of both) {
+    const ra = a.get(p)
+    const rb = b.get(p)
+    // No text hunks on a side: binary (or mode-only) — git cannot merge two binary changes.
+    if (!ra || !rb) {
+      files.push(p)
+      continue
+    }
+    // The same hunk on both sides (both took the same commit) is not a conflict.
+    const clash = ra.some((x) => rb.some((y) => clashes(x.range, y.range, ADJACENT) && !(x.range[0] === y.range[0] && x.range[1] === y.range[1] && x.text === y.text)))
+    if (clash) files.push(p)
+    else maybe.push(p)
+  }
+  return { files, maybe }
+}
