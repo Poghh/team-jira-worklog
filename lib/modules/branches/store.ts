@@ -333,6 +333,22 @@ export function saveTaskNote(
 }
 
 /**
+ * Card đã trỏ vào một trong các `repo#nhánh` này, nếu có.
+ *
+ * Chốt chặn cuối trước khi tạo card: một nhánh, một card. Card không có mã
+ * chính (`issue_key` rỗng) thì unique index trên cột đó không chặn được gì,
+ * và phép quét từng tạo hai card cho cùng `ctalk/feature/VT-6444_…` (03/12).
+ */
+function cardOnBranches(sides: CardSide[]): number | undefined {
+  const wanted = new Set(sides.filter((x) => x.repo && x.branch.trim()).map((x) => `${x.repo}#${x.branch.trim()}`));
+  if (!wanted.size) return undefined;
+  for (const r of db.select().from(taskNotes).orderBy(taskNotes.id).all()) {
+    if (parseCardSides(r.sides, r).some((x) => wanted.has(`${x.repo}#${x.branch.trim()}`))) return r.id;
+  }
+  return undefined;
+}
+
+/**
  * One branch from a GitHub scan, written onto its card.
  *
  * Deliberately narrow: it touches the branch, the PR fields and — only when
@@ -386,7 +402,8 @@ export function applyGitHubBranch(input: {
           .from(taskNotes)
           .where(eq(taskNotes.issueKey, input.issueKey))
           .get()?.id
-      : undefined);
+      : undefined) ??
+    cardOnBranches(input.sides);
 
   if (id) {
     db.update(taskNotes)

@@ -1559,6 +1559,57 @@ export interface PlanRow {
   sides: CardSide[];
 }
 
+/** `repo#nhánh` của mọi nửa mà một hàng quét sẽ ghi lên card. */
+function rowBranches(r: PlanRow): Set<string> {
+  const out = new Set<string>([`${r.branch.repo}#${r.branch.name}`]);
+  for (const x of r.sides) if (x.repo && x.branch.trim()) out.add(`${x.repo}#${x.branch.trim()}`);
+  return out;
+}
+
+/**
+ * Một nhánh, một hàng.
+ *
+ * Phép quét nhận ra một nhánh theo hai đường — theo mã Jira trong tên nhánh,
+ * và theo `repo#nhánh` mà một card không có mã chính đang trỏ tới — và hai
+ * đường đó có thể cùng ra một nhánh. Thật, 03/12/2026:
+ * `ctalk/feature/VT-6444_missing-messages` có ở cả iOS lẫn SDK, ra một hàng
+ * theo mã (nửa đầu iOS) và một hàng theo nhánh (nửa đầu SDK). Lúc chưa có card
+ * nào, cả hai đều "tạo mới", nên bảng có hai card cho cùng một nhánh. Từ đó
+ * cả hai hàng cùng trỏ vào một card, còn card kia không bao giờ được cập nhật.
+ *
+ * Hai hàng là một khi cùng trỏ một card, hoặc chung ít nhất một `repo#nhánh`.
+ * Giữ hàng có việc để làm (không phải "match") và nhiều nửa hơn; hàng giữ lại
+ * nhận `noteId` và mã chính của hàng bị bỏ nếu nó chưa có.
+ */
+export function dedupePlanRows(rows: PlanRow[]): PlanRow[] {
+  const kept: { row: PlanRow; branches: Set<string> }[] = [];
+  const score = (r: PlanRow) => (r.action === "match" ? 0 : 1000) + r.sides.length;
+  for (const row of rows) {
+    const branches = rowBranches(row);
+    const twin = kept.find(
+      (k) =>
+        (row.noteId !== null && k.row.noteId === row.noteId) ||
+        [...branches].some((b) => k.branches.has(b)),
+    );
+    if (!twin) {
+      kept.push({ row, branches });
+      continue;
+    }
+    const [win, lose] = score(row) > score(twin.row) ? [row, twin.row] : [twin.row, row];
+    const noteId = win.noteId ?? lose.noteId;
+    twin.row = {
+      ...win,
+      noteId,
+      issueKey: win.issueKey || lose.issueKey,
+      issueKeys: [...new Set([...win.issueKeys, ...lose.issueKeys])],
+      // Đã có card để ghi vào thì không còn là "tạo mới".
+      action: win.action === "create" && noteId !== null ? "fill" : win.action,
+    };
+    for (const b of branches) twin.branches.add(b);
+  }
+  return kept.map((k) => k.row);
+}
+
 export function planSummary(rows: PlanRow[]): string {
   const n = (a: PlanAction) => rows.filter((r) => r.action === a).length;
   const parts = [

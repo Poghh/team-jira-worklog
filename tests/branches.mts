@@ -141,6 +141,7 @@ import {
   stageFor,
   envLadder,
   envFurthest,
+  dedupePlanRows,
 } from '@/lib/modules/branches/github-model'
 
 let n = 0
@@ -2019,6 +2020,58 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(resolvePlan(ctx)?.branch, 'ctalk/resolve/VT-2323_staging', 'conflict thì nhánh resolve theo mục 5')
   eq(suggestPrTitle({ route: 'promote', head, base: 'staging', issues: [], feature: { key: 'VT-2323', summary: '[CTALK][iOS Lite] Defect Detection & Fixing – iPhone Duo / iOS 27' } }),
      '[Staging] Defect Detection & Fixing – iPhone Duo / iOS 27 (VT-2323)', 'tiêu đề như #2037')
+}
+
+/* ── một nhánh, một hàng quét (VT-6444 ra hai card, 03/12) ──────────── */
+{
+  const NAME = 'ctalk/feature/VT-6444_missing-messages'
+  const IOS = 'atthetalk/viptalk-ios-x'
+  const SDK = 'atthetalk/viptalk-matrix-rust-sdk-ruma'
+  const side = (repo: string) => ({ repo, branch: NAME, prs: [], envState: '', landedVia: '', branchGone: false, localAhead: 0, localOnly: false, localPath: '' })
+  const row = (o: { first: string; key: string; noteId: number | null; action: 'create' | 'fill' | 'match'; sides: string[] }) =>
+    ({
+      branch: { repo: o.first, name: NAME, committedAt: 0, login: '', email: '', prs: [], pr: null },
+      issueKey: o.key,
+      action: o.action,
+      noteId: o.noteId,
+      currentBranch: '',
+      currentStage: '',
+      stage: '',
+      issueKeys: ['VT-6444'],
+      title: 'VT 6444 missing messages',
+      envState: {},
+      landedVia: '',
+      sides: o.sides.map(side),
+    }) as unknown as Parameters<typeof dedupePlanRows>[0][number]
+
+  // Lúc chưa có card: một hàng theo mã (iOS đầu), một hàng theo nhánh (SDK đầu).
+  const fresh = dedupePlanRows([
+    row({ first: SDK, key: '', noteId: null, action: 'create', sides: [SDK] }),
+    row({ first: IOS, key: 'VT-6444', noteId: null, action: 'create', sides: [IOS, SDK] }),
+  ])
+  eq(fresh.length, 1, 'hai hàng cùng nhánh → một hàng, một card')
+  eq(fresh[0].sides.map((x) => x.repo), [IOS, SDK], 'giữ hàng đủ hai nửa')
+  eq(fresh[0].issueKey, 'VT-6444', 'giữ mã chính')
+
+  // Đã có card: cả hai hàng cùng trỏ card 125.
+  const known = dedupePlanRows([
+    row({ first: SDK, key: '', noteId: 125, action: 'fill', sides: [IOS, SDK] }),
+    row({ first: IOS, key: 'VT-6444', noteId: 125, action: 'fill', sides: [IOS, SDK] }),
+  ])
+  eq(known.length, 1, 'cùng card → một hàng')
+
+  // Hàng "tạo mới" trùng nhánh với hàng đã có card → ghi vào card đó.
+  const merged = dedupePlanRows([
+    row({ first: SDK, key: '', noteId: 127, action: 'fill', sides: [SDK] }),
+    row({ first: IOS, key: 'VT-6444', noteId: null, action: 'create', sides: [IOS, SDK] }),
+  ])
+  eq([merged.length, merged[0].noteId, merged[0].action], [1, 127, 'fill'], 'không tạo card thứ hai khi đã có card trên nhánh')
+
+  // Nhánh khác tên thì không đụng nhau.
+  const other = row({ first: IOS, key: 'VT-4551', noteId: null, action: 'create', sides: [IOS] })
+  other.branch = { ...other.branch, name: 'ctalk/task/VT-4551_x' }
+  other.sides = [{ ...other.sides[0], branch: 'ctalk/task/VT-4551_x' }]
+  eq(dedupePlanRows([fresh[0], other]).length, 2, 'nhánh khác giữ hàng riêng')
 }
 
 console.log(bad ? `\n${bad}/${n} FAILED` : `\nall ${n} ok`)
