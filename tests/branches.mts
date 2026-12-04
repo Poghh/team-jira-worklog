@@ -1718,8 +1718,8 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   const ENVS = ['ctalk/develop', 'develop', 'staging']
   eq(routeOf('ctalk/bugfix/VT-1', 'ctalk/develop', ENVS), 'integration', 'nhánh làm việc vào ctalk/develop')
   eq(routeOf('ctalk/hotfix/VT-1', 'staging', ENVS), 'hotfix', 'hotfix đi thẳng staging')
-  eq(routeOf('ctalk/feature/VT-1_x', 'develop', ENVS), 'promote', 'nhánh làm việc vào develop là PR lên môi trường')
-  eq(routeOf('ctalk/feature/VT-2323_x', 'staging', ENVS), 'promote', 'nhánh làm việc thẳng vào staging (#2037)')
+  eq(routeOf('ctalk/feature/VT-1_x', 'develop', ENVS), 'env', 'nhánh làm việc vào develop vẫn là PR môi trường (luật upstream)')
+  eq(routeOf('ctalk/feature/VT-2323_x', 'staging', ENVS), 'env', 'nhánh làm việc thẳng vào staging (#2037) là PR môi trường')
   eq(routeOf('ctalk/develop', 'develop', ENVS), 'env', 'môi trường → môi trường là PR của Tech Lead')
   eq(routeOf('ctalk/task/VT-2', 'ctalk/feature/VT-1_x', ENVS), 'parent', 'task con vào nhánh cha')
   eq(envHead('develop', ENVS), 'ctalk/develop', 'PR môi trường vào develop đi từ ctalk/develop')
@@ -1936,7 +1936,7 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   const ctx = (head: string) => ({ repo: 'o/ios', head, base: 'develop', route: 'env' as const,
     behind: null, sdkVersion: null, issueKeys: [], envFrom: 'ctalk/develop' })
   const item = (head: string) => buildChecklist(ctx(head), null).find((i) => i.id === 'env-source')
-  eq(item('cxp/bugfix/fix-unitest')?.state, 'fail', 'nhánh làm việc PR vào develop là sai đích')
+  eq(item('cxp/bugfix/fix-unitest')?.state, 'warn', 'nhánh làm việc PR vào develop: cảnh báo, không chặn (luật upstream)')
   eq(item('ctalk/develop'), undefined, 'ctalk/develop → develop là PR môi trường đúng')
 }
 
@@ -2006,23 +2006,19 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(parseChildBuilds('hỏng'), {}, 'cột hỏng thì rỗng')
 }
 
-/* ── nhánh làm việc thẳng vào staging là đường hợp lệ ─────────────── */
+/* ── PR vào môi trường theo luật upstream (pr-rules.ts), chốt 05/12 ───── */
 {
-  // Thật, 28/11: PR #2037 ctalk/feature/VT-2323_defect-fixing-ios27-bug → staging
-  // bị ✗ "Đúng nhánh PR vào staging" dù team vẫn làm vậy (#1988, #1908, #1972…).
+  // Thật, 28/11: PR #2037 ctalk/feature/VT-2323_defect-fixing-ios27-bug → staging.
   const head = 'ctalk/feature/VT-2323_defect-fixing-ios27-bug'
-  const ctx = { repo: 'o/ios', head, base: 'staging', route: 'promote' as const, behind: 0, sdkVersion: null, issueKeys: ['VT-2323'] }
+  const ctx = { repo: 'o/ios', head, base: 'staging', route: 'env' as const, behind: 0, sdkVersion: null, issueKeys: ['VT-2323'], envFrom: 'develop' }
   const items = buildChecklist(ctx, null)
-  eq(items.find((i) => i.id === 'env-source'), undefined, 'không còn báo sai đích')
-  eq(expectedLabel('promote', head), null, 'label type chỉ gắn ở ctalk/develop')
-  eq(buildChecklist(ctx, null).some((i) => i.id === 'label'), false, 'PR lên staging: không có mục label')
-  eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), null, 'hotfix lên staging cũng không gắn label')
+  eq(items.find((i) => i.id === 'env-source')?.state, 'warn', 'nhánh làm việc vào staging: cảnh báo "thường đi từ develop"')
+  eq(expectedLabel('env', head), null, 'PR môi trường không gắn label')
+  eq(items.some((i) => i.id === 'label'), false, 'PR lên staging: không có mục label')
+  eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), null, 'hotfix lên staging không gắn label')
   eq(expectedLabel('integration', head), 'type:feature', 'vào ctalk/develop vẫn type:feature')
-  eq(usesSquash('promote', head), false, 'feature lên môi trường dùng Merge commit')
-  eq(usesSquash('promote', 'ctalk/bugfix/VT-1854'), true, 'bugfix lên môi trường squash')
-  eq(resolvePlan(ctx)?.branch, 'ctalk/resolve/VT-2323_staging', 'conflict thì nhánh resolve theo mục 5')
-  eq(suggestPrTitle({ route: 'promote', head, base: 'staging', issues: [], feature: { key: 'VT-2323', summary: '[CTALK][iOS Lite] Defect Detection & Fixing – iPhone Duo / iOS 27' } }),
-     '[Staging] Defect Detection & Fixing – iPhone Duo / iOS 27 (VT-2323)', 'tiêu đề như #2037')
+  eq(usesSquash('env', head), false, 'PR môi trường dùng Merge commit')
+  eq(resolvePlan(ctx), null, 'PR môi trường không gợi ý nhánh resolve')
 }
 
 /* ── một nhánh, một hàng quét (VT-6444 ra hai card, 03/12) ──────────── */

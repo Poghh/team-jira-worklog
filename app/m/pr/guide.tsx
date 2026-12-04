@@ -57,7 +57,6 @@ const ROUTE_LABEL: Record<PrGuideView["route"], string> = {
   integration: "PR làm việc vào môi trường tích hợp",
   parent: "PR task con vào nhánh cha",
   hotfix: "Hotfix đi thẳng vào staging",
-  promote: "PR làm việc lên môi trường",
   env: "PR môi trường (Tech Lead)",
 };
 
@@ -449,7 +448,7 @@ function Guide({ target }: { target: Target }) {
         <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
           {ROUTE_LABEL[view.route]}
           {/* PR môi trường đi từ môi trường trước, không phải nhánh trên dòng. */}
-          {(view.route === "env" || view.route === "promote") && (
+          {view.route === "env" && (
             <>
               : <code className="font-mono">{view.head}</code> → <code className="font-mono">{view.base}</code>
             </>
