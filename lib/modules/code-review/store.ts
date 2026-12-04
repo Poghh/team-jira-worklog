@@ -292,13 +292,18 @@ export function listItems(status: 'open' | 'archived' = 'open'): ItemSummary[] {
   }
   const latestIds = [...latest.values()].map((r) => r.id)
   const open = new Map<number, number>()
+  const bySev = new Map<number, Record<Severity, number>>()
   if (latestIds.length) {
     for (const f of db
-      .select({ roundId: reviewFindings.roundId, status: reviewFindings.status })
+      .select({ roundId: reviewFindings.roundId, status: reviewFindings.status, severity: reviewFindings.severity })
       .from(reviewFindings)
       .where(inArray(reviewFindings.roundId, latestIds))
       .all()) {
-      if (f.status !== 'fixed' && f.status !== 'dismissed') open.set(f.roundId, (open.get(f.roundId) ?? 0) + 1)
+      if (f.status === 'fixed' || f.status === 'dismissed') continue
+      open.set(f.roundId, (open.get(f.roundId) ?? 0) + 1)
+      const c = bySev.get(f.roundId) ?? { blocker: 0, major: 0, minor: 0, nit: 0 }
+      if (f.severity in c) c[f.severity as Severity]++
+      bySev.set(f.roundId, c)
     }
   }
   return items.map((i) => {
@@ -308,6 +313,7 @@ export function listItems(status: 'open' | 'archived' = 'open'): ItemSummary[] {
       latest: l ? toRound(l) : null,
       rounds: counts.get(i.id) ?? 0,
       openFindings: l ? open.get(l.id) ?? 0 : 0,
+      openBySeverity: (l && bySev.get(l.id)) || { blocker: 0, major: 0, minor: 0, nit: 0 },
     }
   })
 }

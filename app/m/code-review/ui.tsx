@@ -6,10 +6,13 @@ import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import {
   type FindingStatus,
   FINDING_STATUS_LABEL,
+  LIVE_STATES,
   ROUND_LABEL,
   type RoundState,
+  type RoundView,
   SEVERITY_LABEL,
   type Severity,
+  VERDICT_LABEL,
 } from '@/lib/modules/code-review/model'
 
 import { useNow } from '@/lib/use-now'
@@ -23,6 +26,18 @@ export const BTN =
 export const BTN_PRI =
   'rounded-md bg-accent px-3 py-1 text-[12.5px] font-medium text-white hover:bg-accent-2 disabled:opacity-50'
 export const INPUT = 'w-full rounded-md border border-line bg-ground px-2.5 py-1.5 text-[13px]'
+/** Header-size buttons (34px), for a page's main actions. */
+export const BTN_LG =
+  'inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-md border border-line-strong bg-surface px-3 text-[12.5px] hover:bg-surface-2 disabled:opacity-50'
+export const BTN_LG_PRI =
+  'inline-flex h-[34px] items-center gap-1.5 whitespace-nowrap rounded-md bg-accent px-3.5 text-[12.5px] font-semibold text-white hover:bg-accent-2 disabled:opacity-50'
+/** Square "⋯" button. */
+export const BTN_ICON =
+  'inline-flex size-[30px] items-center justify-center rounded-md border border-line text-ink-2 hover:bg-surface-2 hover:text-ink disabled:opacity-50'
+/** A muted text button: "Bỏ qua", "Thu gọn". */
+export const BTN_GHOST = 'rounded-md px-2 py-1 text-[12.5px] text-ink-2 hover:bg-surface-2 hover:text-ink disabled:opacity-50'
+/** Section label inside a card: "VÒNG 1", "THÔNG TIN". */
+export const SLABEL = 'font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3'
 
 export function TabBtn({ on, onClick, children }: { on: boolean; onClick: () => void; children: React.ReactNode }) {
   return (
@@ -68,7 +83,8 @@ const SEVERITY_CLS: Record<Severity, string> = {
 
 export function SeverityPill({ s }: { s: Severity }) {
   return (
-    <span className={`whitespace-nowrap rounded px-1.5 py-[1px] text-[11px] font-semibold ${SEVERITY_CLS[s]}`}>
+    <span className={`inline-flex items-center gap-1 whitespace-nowrap rounded px-1.5 py-[1px] text-[11px] font-semibold ${SEVERITY_CLS[s]}`}>
+      <SevShape s={s} size={9} />
       {SEVERITY_LABEL[s]}
     </span>
   )
@@ -91,7 +107,7 @@ const ROUND_CLS: Record<RoundState, string> = {
   preparing: 'bg-blue-soft text-blue-ink',
   running: 'bg-blue-soft text-blue-ink',
   finalizing: 'bg-blue-soft text-blue-ink',
-  done: 'bg-good-soft text-good',
+  done: 'bg-surface-2 text-ink-2',
   failed: 'bg-crit-soft text-crit',
   cancelled: 'bg-surface-2 text-ink-3',
   lost: 'bg-warn-soft text-warn',
@@ -107,29 +123,26 @@ export function RoundPill({ s }: { s: RoundState }) {
   )
 }
 
-/**
- * The gate every review passes: is the Claude Code CLI here and signed in?
- * Shown at the top of every screen of the module, green or red.
- */
-export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onChange: (c: ClaudeCheck) => void }) {
+/** Which Claude account the module's new reviews and chats run under (cca profiles). */
+function AccountPicker({ check: c, onChange }: { check: ClaudeCheck; onChange: (c: ClaudeCheck) => void }) {
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
-  const recheck = () => start(async () => onChange(await claudeStatusAction(true)))
+  // Shown once cca has accounts besides default, or one was picked already.
+  if (!(c.profiles.length > 1 || c.profile)) return null
   const pick = (name: string) =>
     start(async () => {
       const r = await setClaudeAccountAction(name)
       setMsg(r.ok ? '' : r.message)
       if (r.claude) onChange(r.claude)
     })
-  // Shown once cca has accounts besides default, or one was picked already.
-  const picker = (c.profiles.length > 1 || c.profile) && (
-    <label className="flex items-center gap-1.5 text-ink-2" title="Tài khoản Claude (cca) dùng cho các review và chat mới">
-      Tài khoản
+  return (
+    <label className="flex flex-col gap-1 text-ink-2" title="Tài khoản Claude (cca) dùng cho các review và chat mới">
+      <span className="text-[11.5px] text-ink-3">Tài khoản</span>
       <select
         value={c.profile || 'default'}
         disabled={busy}
         onChange={(e) => pick(e.target.value)}
-        className="rounded border border-line bg-ground px-1.5 py-0.5 font-mono text-[11.5px] text-ink"
+        className="rounded-md border border-line bg-ground px-2 py-1 font-mono text-[11.5px] text-ink"
       >
         {!c.profiles.some((p) => p.name === (c.profile || 'default')) && <option value={c.profile}>{c.profile} (đã xoá)</option>}
         {c.profiles.map((p) => (
@@ -142,22 +155,66 @@ export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onCha
       {msg && <span className="text-crit">{msg}</span>}
     </label>
   )
+}
 
-  if (c.ok) {
-    return (
-      <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 rounded-md border border-line bg-surface px-3 py-2 text-[12px] text-ink-2">
-        <span className="font-medium text-good">● Claude Code CLI sẵn sàng</span>
-        <span className="font-mono text-ink-3">{c.version}</span>
-        {c.account && <span>· {c.account}</span>}
-        {picker}
-        <button type="button" onClick={recheck} disabled={busy} className="ml-auto text-ink-3 hover:text-ink">
-          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
-        </button>
-      </div>
-    )
-  }
+/**
+ * The gate every review passes, as a small chip in the page header: green and
+ * quiet while the Claude Code CLI is ready (click for version, account and a
+ * re-check), red when it is not — `ClaudeBanner` then explains under the header.
+ */
+export function ClaudeChip({ check: c, onChange }: { check: ClaudeCheck; onChange: (c: ClaudeCheck) => void }) {
+  const [open, setOpen] = useState(false)
+  const [busy, start] = useTransition()
+  const box = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node)) setOpen(false)
+    }
+    window.addEventListener('mousedown', close)
+    return () => window.removeEventListener('mousedown', close)
+  }, [open])
+  const recheck = () => start(async () => onChange(await claudeStatusAction(true)))
   return (
-    <div className="mb-4 rounded-md border border-crit bg-crit-soft px-3 py-2.5 text-[12.5px] text-crit">
+    <div ref={box} className="relative">
+      <button
+        type="button"
+        onClick={() => setOpen(!open)}
+        aria-expanded={open}
+        className={
+          'flex h-[34px] items-center gap-1.5 rounded-full border px-3 text-[12px] ' +
+          (c.ok ? 'border-line bg-surface text-ink-2 hover:border-line-strong' : 'border-crit bg-crit-soft font-medium text-crit')
+        }
+      >
+        <span className={'size-[7px] rounded-full ' + (c.ok ? 'bg-good' : 'bg-crit')} />
+        {c.ok ? `Claude sẵn sàng${c.profile ? ` · ${c.profile}` : ''}` : 'Claude chưa sẵn sàng'}
+        <Icon name="chevron" size={12} />
+      </button>
+      {open && (
+        <div className="absolute right-0 top-[40px] z-30 flex w-[300px] flex-col gap-2.5 rounded-[10px] border border-line-strong bg-surface p-3.5 text-[12px] shadow-lg">
+          <div className="flex items-center gap-1.5">
+            <span className={'font-medium ' + (c.ok ? 'text-good' : 'text-crit')}>{c.ok ? '● Claude Code CLI sẵn sàng' : '✗ Chưa sẵn sàng'}</span>
+          </div>
+          {c.version && <div className="font-mono text-[11.5px] text-ink-3">{c.version}</div>}
+          {c.account && <div className="text-ink-2">{c.account}</div>}
+          {!c.ok && c.problem && <p className="text-ink-2">{c.problem}</p>}
+          <AccountPicker check={c} onChange={onChange} />
+          <button type="button" onClick={recheck} disabled={busy} className={BTN + ' self-start'}>
+            {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+          </button>
+        </div>
+      )}
+    </div>
+  )
+}
+
+/** Only when the CLI is not usable: what is wrong, under the page header. Nothing when it is ready. */
+export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onChange: (c: ClaudeCheck) => void }) {
+  const [busy, start] = useTransition()
+  if (c.ok) return null
+  const recheck = () => start(async () => onChange(await claudeStatusAction(true)))
+  return (
+    <div className="mb-4 rounded-[10px] border border-crit bg-crit-soft px-3.5 py-2.5 text-[12.5px] text-crit">
       <div className="flex flex-wrap items-center gap-2">
         <span className="font-semibold">✗ Chưa review được — Claude Code CLI chưa sẵn sàng</span>
         <button type="button" onClick={recheck} disabled={busy} className={BTN + ' ml-auto text-ink'}>
@@ -165,8 +222,278 @@ export function ClaudeBanner({ check: c, onChange }: { check: ClaudeCheck; onCha
         </button>
       </div>
       <p className="mt-1 text-ink-2">{c.problem}</p>
-      {picker && <div className="mt-1.5 text-[12px]">{picker}</div>}
+      <div className="mt-1.5 max-w-[320px] text-[12px]">
+        <AccountPicker check={c} onChange={onChange} />
+      </div>
       {c.bin && <p className="mt-0.5 font-mono text-[11px] text-ink-3">{c.bin}</p>}
+    </div>
+  )
+}
+
+/* ── icons: thin strokes in the text colour, in place of emoji labels ───── */
+
+const ICONS = {
+  pr: 'M6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5',
+  branch: 'M6 7.5v9M18 10.5a6 6 0 0 1-6 6H8.5',
+  doc: 'M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8zM14 3v5h5M9 13h6M9 17h6',
+  gear: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM19.4 15a1.7 1.7 0 0 0 .3 1.8l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.8-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.8.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.8 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.8l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.8.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.8-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.8V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z',
+  plus: 'M12 5v14M5 12h14',
+  chevron: 'm6 9 6 6 6-6',
+  search: 'M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-3.5-3.5',
+  more: 'M5 12h.01M12 12h.01M19 12h.01',
+  back: 'M15 18l-6-6 6-6',
+  info: 'M12 22a10 10 0 1 0 0-20 10 10 0 0 0 0 20zM12 16v-4M12 8h.01',
+  external: 'M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V7a1 1 0 0 1 1-1h5',
+} as const
+
+const ICON_DOTS: Partial<Record<keyof typeof ICONS, [number, number][]>> = {
+  pr: [
+    [6, 6],
+    [6, 18],
+    [18, 18],
+  ],
+  branch: [
+    [6, 5],
+    [6, 19],
+    [18, 8],
+  ],
+}
+
+export function Icon({ name, size = 14, className }: { name: keyof typeof ICONS; size?: number; className?: string }) {
+  return (
+    <svg
+      aria-hidden="true"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={name === 'more' ? 3 : 2}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      className={'shrink-0 ' + (className ?? '')}
+    >
+      <path d={ICONS[name]} />
+      {ICON_DOTS[name]?.map(([x, y]) => <circle key={`${x}-${y}`} cx={x} cy={y} r={2.5} />)}
+    </svg>
+  )
+}
+
+/* ── severity as shape + colour, so it reads without telling colours apart ─ */
+
+const SEV_COLOR: Record<Severity, string> = { blocker: 'text-crit', major: 'text-orange', minor: 'text-blue', nit: 'text-ink-3' }
+
+export function SevShape({ s, size = 11 }: { s: Severity; size?: number }) {
+  return (
+    <svg aria-hidden="true" width={size} height={size} viewBox="0 0 24 24" fill="currentColor" className="shrink-0">
+      {s === 'blocker' ? (
+        <rect x="3" y="3" width="18" height="18" rx="2" />
+      ) : s === 'major' ? (
+        <path d="M12 2 23 21H1z" />
+      ) : s === 'minor' ? (
+        <circle cx="12" cy="12" r="10" />
+      ) : (
+        <circle cx="12" cy="12" r="6" />
+      )}
+    </svg>
+  )
+}
+
+/** "⬣ 1  ▲ 5  ● 4": one fixed slot per severity, '–' for none, so a column of rows lines up. */
+export function SevCounts({ counts }: { counts: Record<Severity, number> }) {
+  const shown: Severity[] = ['blocker', 'major', 'minor']
+  const title = shown.map((s) => `${counts[s]} ${SEVERITY_LABEL[s].toLowerCase()}`).join(' · ') + (counts.nit ? ` · ${counts.nit} góp ý vặt` : '')
+  return (
+    <span title={title} aria-label={title} className="grid grid-cols-[repeat(3,40px)] items-center font-mono text-[12.5px]">
+      {shown.map((s) => (
+        <span key={s} className={'flex items-center gap-1 ' + (counts[s] ? SEV_COLOR[s] + ' font-medium' : 'text-line-strong')}>
+          <SevShape s={s} />
+          {counts[s] || '–'}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+export function SevLegend() {
+  return (
+    <span aria-hidden="true" className="flex gap-2.5 text-[11.5px] text-ink-3">
+      {(['blocker', 'major', 'minor'] as Severity[]).map((s) => (
+        <span key={s} className="flex items-center gap-1">
+          <span className={SEV_COLOR[s]}>
+            <SevShape s={s} size={10} />
+          </span>
+          {s === 'blocker' ? 'chặn' : SEVERITY_LABEL[s].toLowerCase()}
+        </span>
+      ))}
+    </span>
+  )
+}
+
+/* ── verdict: what the review concluded, the one status worth colouring ─── */
+
+export function VerdictPill({ round }: { round: Pick<RoundView, 'state' | 'verdict'> | null }) {
+  if (!round) return <span className="text-[12px] text-ink-3">Chưa chạy</span>
+  const live = LIVE_STATES.includes(round.state)
+  const [cls, label] = live
+    ? ['bg-warn-soft text-warn', ROUND_LABEL[round.state]]
+    : round.state !== 'done'
+      ? [round.state === 'failed' ? 'bg-crit-soft text-crit' : 'bg-surface-2 text-ink-2', ROUND_LABEL[round.state]]
+      : round.verdict === 'approve'
+        ? ['bg-good-soft text-good', 'Ổn']
+        : round.verdict === 'request_changes'
+          ? ['bg-crit-soft text-crit', 'Cần sửa']
+          : ['bg-blue-soft text-blue-ink', round.verdict ? VERDICT_LABEL[round.verdict] : 'Xong']
+  return (
+    <span className={`inline-flex items-center gap-1 self-start whitespace-nowrap rounded-[5px] px-2 py-[2px] text-[12px] font-semibold ${cls}`}>
+      {live && <span className="size-1.5 animate-pulse rounded-full bg-current" />}
+      {label}
+    </span>
+  )
+}
+
+/* ── small building blocks shared by every screen ───────────────────────── */
+
+/** Rounded filter chip: "Còn mở 6". */
+export function Chip({ on, onClick, children, tone }: { on: boolean; onClick: () => void; children: React.ReactNode; tone?: string }) {
+  return (
+    <button
+      type="button"
+      aria-pressed={on}
+      onClick={onClick}
+      className={
+        'h-[30px] whitespace-nowrap rounded-full border px-3 text-[12.5px] ' +
+        (on ? tone ?? 'border-accent bg-accent-soft font-semibold text-accent-ink' : 'border-line text-ink-2 hover:border-line-strong')
+      }
+    >
+      {children}
+    </button>
+  )
+}
+
+/** Underlined page tabs under a header. */
+export function PageTabs<T extends string>({
+  tabs,
+  value,
+  onChange,
+}: {
+  tabs: { id: T; label: React.ReactNode; count?: React.ReactNode; hidden?: boolean }[]
+  value: T
+  onChange: (t: T) => void
+}) {
+  return (
+    <div role="tablist" className="-mb-px flex gap-0.5 overflow-x-auto">
+      {tabs
+        .filter((t) => !t.hidden)
+        .map((t) => (
+          <button
+            key={t.id}
+            type="button"
+            role="tab"
+            aria-selected={t.id === value}
+            onClick={() => onChange(t.id)}
+            className={
+              'whitespace-nowrap border-b-2 px-3.5 py-2.5 text-[13px] ' +
+              (t.id === value ? 'border-accent font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink')
+            }
+          >
+            {t.label}
+            {t.count !== undefined && t.count !== null && t.count !== '' && (
+              <span className={'ml-1.5 font-mono text-[11.5px] ' + (t.id === value ? 'text-accent-ink' : 'text-ink-3')}>{t.count}</span>
+            )}
+          </button>
+        ))}
+    </div>
+  )
+}
+
+/** A button that opens a small list of actions; closes on pick or outside click. */
+export function Menu({
+  label,
+  items,
+  className,
+  align = 'right',
+  ariaLabel,
+}: {
+  label: React.ReactNode
+  items: ({ label: React.ReactNode; onClick?: () => void; href?: string; hint?: string; danger?: boolean; disabled?: boolean } | null | false | undefined | '')[]
+  className?: string
+  align?: 'left' | 'right'
+  ariaLabel?: string
+}) {
+  // Fixed to the viewport, so a row inside a scrolling or clipping box never cuts it off.
+  const [pos, setPos] = useState<React.CSSProperties | null>(null)
+  const open = pos !== null
+  const box = useRef<HTMLDivElement>(null)
+  const pop = useRef<HTMLDivElement>(null)
+  const setOpen = (on: boolean) => {
+    if (!on) return setPos(null)
+    const r = box.current?.getBoundingClientRect()
+    if (!r) return
+    const below = window.innerHeight - r.bottom > 220
+    setPos({
+      position: 'fixed',
+      ...(below ? { top: r.bottom + 4 } : { bottom: window.innerHeight - r.top + 4 }),
+      ...(align === 'right' ? { right: window.innerWidth - r.right } : { left: r.left }),
+    })
+  }
+  useEffect(() => {
+    if (!open) return
+    const close = (e: MouseEvent) => {
+      if (!box.current?.contains(e.target as Node) && !pop.current?.contains(e.target as Node)) setPos(null)
+    }
+    const away = () => setPos(null)
+    const esc = (e: KeyboardEvent) => e.key === 'Escape' && setPos(null)
+    window.addEventListener('keydown', esc)
+    window.addEventListener('mousedown', close)
+    window.addEventListener('scroll', away, true)
+    window.addEventListener('resize', away)
+    return () => {
+      window.removeEventListener('keydown', esc)
+      window.removeEventListener('mousedown', close)
+      window.removeEventListener('scroll', away, true)
+      window.removeEventListener('resize', away)
+    }
+  }, [open])
+  const list = items.filter(Boolean) as Exclude<(typeof items)[number], null | false | undefined | ''>[]
+  return (
+    <div ref={box} className="relative">
+      <button type="button" aria-label={ariaLabel} aria-expanded={open} className={className ?? BTN_ICON} onClick={() => setOpen(!open)}>
+        {label}
+      </button>
+      {open && (
+        <div ref={pop} role="menu" style={pos ?? undefined} className="z-50 flex min-w-[220px] flex-col rounded-[10px] border border-line-strong bg-surface p-1 text-[12.5px] shadow-lg">
+          {list.map((it, i) => {
+            const cls =
+              'flex flex-col items-start rounded-md px-2.5 py-1.5 text-left hover:bg-surface-2 disabled:opacity-50 ' + (it.danger ? 'text-crit' : 'text-ink')
+            const body = (
+              <>
+                <span>{it.label}</span>
+                {it.hint && <span className="text-[11.5px] text-ink-3">{it.hint}</span>}
+              </>
+            )
+            return it.href ? (
+              <a key={i} role="menuitem" href={it.href} target={it.href.startsWith('http') ? '_blank' : undefined} rel="noreferrer" className={cls} onClick={() => setOpen(false)}>
+                {body}
+              </a>
+            ) : (
+              <button
+                key={i}
+                type="button"
+                role="menuitem"
+                disabled={it.disabled}
+                className={cls}
+                onClick={() => {
+                  setOpen(false)
+                  it.onClick?.()
+                }}
+              >
+                {body}
+              </button>
+            )
+          })}
+        </div>
+      )}
     </div>
   )
 }
@@ -287,7 +614,7 @@ export function DropZone({
               : 'border-line-strong text-ink-2 hover:border-accent hover:bg-surface-2')
         }
       >
-        <span className="font-medium">{over ? 'Thả file vào đây' : '📂 Kéo thả nhiều file vào đây, hoặc bấm để chọn'}</span>
+        <span className="font-medium">{over ? 'Thả file vào đây' : 'Kéo thả nhiều file vào đây, hoặc bấm để chọn'}</span>
         <span className="text-[11.5px] text-ink-3">{hint ?? `Nhận ${extensions.join(', ')} — chọn được nhiều file một lần`}</span>
       </div>
       <input
@@ -302,6 +629,64 @@ export function DropZone({
         }}
       />
       {skipped && <p className="mt-1 text-[12px] text-warn">{skipped}</p>}
+    </div>
+  )
+}
+
+/* ── comment bodies: the little markdown Claude writes ──────────────────── */
+
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g
+
+function Inline({ text }: { text: string }) {
+  return (
+    <>
+      {text.split(INLINE).map((part, i) =>
+        part.startsWith('`') && part.endsWith('`') && part.length > 1 ? (
+          <code key={i} className="rounded bg-surface-2 px-1 py-[1px] font-mono text-[0.92em]">
+            {part.slice(1, -1)}
+          </code>
+        ) : part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
+          <b key={i} className="font-semibold">
+            {part.slice(2, -2)}
+          </b>
+        ) : (
+          part
+        ),
+      )}
+    </>
+  )
+}
+
+/**
+ * Fenced code as a code block, `code` and **bold** inline; everything else as
+ * written, line breaks kept. Not a full markdown renderer: comments are plain
+ * text with code in them, and are posted to GitHub as they are.
+ */
+export function Markdown({ text }: { text: string }) {
+  const out: React.ReactNode[] = []
+  let rest = text
+  let key = 0
+  const fence = /^```[^\n]*\n([\s\S]*?)\n?^```[ \t]*$/m
+  for (;;) {
+    const m = fence.exec(rest)
+    if (!m) break
+    const before = rest.slice(0, m.index)
+    if (before.trim()) out.push(<Prose key={key++} text={before} />)
+    out.push(
+      <pre key={key++} className="my-2 overflow-x-auto rounded-md border border-line bg-ground px-3 py-2 font-mono text-[12px] leading-[1.6]">
+        {m[1]}
+      </pre>,
+    )
+    rest = rest.slice(m.index + m[0].length)
+  }
+  if (rest.trim() || !out.length) out.push(<Prose key={key++} text={rest} />)
+  return <>{out}</>
+}
+
+function Prose({ text }: { text: string }) {
+  return (
+    <div className="whitespace-pre-wrap">
+      <Inline text={text.replace(/^\n+|\n+$/g, '')} />
     </div>
   )
 }

@@ -2,6 +2,8 @@
 
 import { revalidatePath } from 'next/cache'
 
+import { type Updates, rememberUpdates } from '@/lib/modules/code-review/updates-cache'
+
 import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sendChat } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import { findAccount } from '@/lib/modules/code-review/accounts'
@@ -42,7 +44,7 @@ import { type DiffFile, parseDiff } from '@/lib/modules/code-review/diff'
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
-import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where } from '@/lib/modules/code-review/model'
+import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where, type CarryPoint, carryoverMarkdown, detectJiraKeys, isCopilot } from '@/lib/modules/code-review/model'
 import { type LogLine, cancelRound, ensureTicker, tick, updateRoundSummary, viewLog } from '@/lib/modules/code-review/runner'
 import {
   createItem,
@@ -571,12 +573,7 @@ export async function dashboardAction(archived = false): Promise<ItemSummary[]> 
   return listItems(archived ? 'archived' : 'open')
 }
 
-export interface Updates {
-  /** Item id → PR head sha, when it moved past the latest round. */
-  commits: Record<number, string>
-  /** Item id → comments by other people since the discussion was last read. */
-  replies: Record<number, number>
-}
+export type { Updates } from '@/lib/modules/code-review/updates-cache'
 
 /**
  * New commits and new replies on the tracked PRs. Reads only: one call for
@@ -617,6 +614,7 @@ export async function checkUpdatesAction(): Promise<Updates> {
       } catch {}
     }),
   )
+  rememberUpdates(out)
   return out
 }
 
@@ -1462,4 +1460,79 @@ export async function deleteLessonAction(id: number): Promise<Result> {
   if (!enabled()) return OFF
   deleteLesson(id)
   return { ok: true, message: 'Đã xoá.' }
+}
+
+/* ── PR description: points settled on an earlier PR ────────────────────── */
+
+export interface CarryCandidate {
+  number: number
+  title: string
+  baseRef: string
+  /** Why it is suggested: shared ticket, same author, moved from. */
+  why: string
+}
+
+/** Earlier PRs of the same repo this one likely carries forward, best first. */
+export async function carryoverCandidatesAction(itemId: number): Promise<CarryCandidate[]> {
+  if (!enabled()) return []
+  const item = getItem(itemId)
+  if (!item || item.kind !== 'pr') return []
+  const keys = detectJiraKeys({ branch: item.headRef, title: item.title })
+  const all = [...listItems('open'), ...listItems('archived')].filter((i) => i.kind === 'pr' && i.repoId === item.repoId && i.prNumber && i.prNumber !== item.prNumber)
+  const scored = all.map((i) => {
+    const shared = detectJiraKeys({ branch: i.headRef, title: i.title }).filter((k) => keys.includes(k))
+    const why = [shared.length ? `cùng ticket ${shared.join(', ')}` : '', i.author && i.author === item.author ? 'cùng tác giả' : ''].filter(Boolean)
+    return { c: { number: i.prNumber!, title: i.title, baseRef: i.baseRef, why: why.join(' · ') }, s: shared.length * 2 + (i.author === item.author ? 1 : 0) }
+  })
+  const moved = item.movedFrom.map((m) => ({ c: { number: m.prNumber, title: '', baseRef: '', why: 'hồ sơ này chuyển từ PR đó' }, s: 10 }))
+  return [...moved, ...scored]
+    .filter((x) => x.s > 0)
+    .sort((a, b) => b.s - a.s)
+    .slice(0, 8)
+    .map((x) => x.c)
+}
+
+/**
+ * Read-only: the earlier PR's answered or resolved review threads, plus the
+ * findings dismissed in its review here, as a markdown section to paste into
+ * this PR's description. Nothing is written to GitHub.
+ */
+export async function carryoverAction(itemId: number, prevNumber: number): Promise<Result & { markdown?: string; count?: number }> {
+  if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
+  const ctx = prContext(itemId)
+  if (typeof ctx === 'string') return { ok: false, message: ctx }
+  if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
+  if (prevNumber === ctx.number) return { ok: false, message: 'Chọn PR trước đó, không phải chính PR này.' }
+  try {
+    const [pull, d] = await Promise.all([getPull(ctx.repo, prevNumber), getDiscussion(ctx.repo, prevNumber)])
+    const points: CarryPoint[] = []
+    for (const t of d.threads) {
+      const first = t.comments[0]
+      if (!first) continue
+      const replies = t.comments.slice(1).filter((c) => !c.bot && !isCopilot(c.author))
+      if (!replies.length && !t.isResolved) continue
+      const last = replies.at(-1)
+      points.push({
+        path: t.path,
+        line: t.line,
+        raisedBy: isCopilot(first.author) ? 'Copilot' : `@${first.author}`,
+        raised: first.body,
+        decidedBy: last ? `@${last.author}` : '',
+        decision: last?.body ?? '',
+        url: first.url,
+        resolved: t.isResolved,
+      })
+    }
+    // The review of that PR here: what was weighed and left as it is.
+    const prevItem = findPrItem(ctx.item.repoId, prevNumber) ?? (ctx.item.movedFrom.some((m) => m.prNumber === prevNumber) ? ctx.item : null)
+    const round = prevItem ? lastRound(prevItem.id) : null
+    const dismissed = round ? listFindings(round.id).filter((f) => f.status === 'dismissed').map((f) => ({ where: where(f), title: f.title })) : []
+    if (!points.length && !dismissed.length) {
+      return { ok: false, message: `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.` }
+    }
+    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base: ctx.item.baseRef, points, dismissed })
+    return { ok: true, message: '', markdown, count: points.length + dismissed.length }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
 }

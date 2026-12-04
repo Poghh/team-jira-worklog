@@ -48,9 +48,27 @@ import {
   saveRunnerAction,
   saveTemplatesAction,
 } from './actions'
-import { BTN, BTN_PRI, CARD, CTITLE, ClaudeBanner, INPUT, RoundPill, TabBtn, Ago, DropZone } from './ui'
+import {
+  BTN,
+  BTN_LG,
+  BTN_LG_PRI,
+  BTN_PRI,
+  CARD,
+  CTITLE,
+  Chip,
+  ClaudeBanner,
+  ClaudeChip,
+  INPUT,
+  Icon,
+  Menu,
+  SevCounts,
+  SevLegend,
+  VerdictPill,
+  Ago,
+  DropZone,
+} from './ui'
 
-type Tab = 'items' | 'pr' | 'doc' | 'config'
+type Tab = 'items' | 'pr' | 'branch' | 'doc' | 'config'
 
 export interface RunnerView {
   concurrency: number
@@ -60,60 +78,89 @@ export interface RunnerView {
   globalRules: string
 }
 
+const TAB_TITLE: Record<Exclude<Tab, 'items'>, [string, string]> = {
+  pr: ['Review PR', 'Chọn một hoặc nhiều PR đang mở — Claude review song song, kết quả vào danh sách hồ sơ.'],
+  branch: ['Tự review nhánh', 'Review nhánh của bạn trước khi mở PR, để Copilot / đồng nghiệp không bắt lại.'],
+  doc: ['Review tài liệu', 'Mô tả chức năng, TDD… đối chiếu với code của repo.'],
+  config: ['Cấu hình', 'Repo, cách chạy Claude, bài học và mẫu tài liệu.'],
+}
+
 export function CodeReview({
   claude: initialClaude,
   repos,
   runner,
   items: initialItems,
   templates,
+  updates,
 }: {
   claude: ClaudeCheck
   repos: RepoPreset[]
   runner: RunnerView
   items: ItemSummary[]
   templates: DocTemplate[]
+  /** The last GitHub check, so rows start in their group; refreshed in the background. */
+  updates: Updates
 }) {
   const [tab, setTab] = useState<Tab>(repos.length ? 'items' : 'config')
   const [claude, setClaude] = useState(initialClaude)
 
   return (
     <>
-      <header className="mb-4 flex flex-wrap items-end justify-between gap-3">
-        <div>
-          <div className={CTITLE}>Module · review PR & tài liệu bằng Claude Code</div>
-          <h1 className="text-xl font-semibold tracking-tight">Code review</h1>
+      <header className="mb-5 flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          {tab === 'items' ? (
+            <div className={CTITLE}>Module · review PR & tài liệu bằng Claude Code</div>
+          ) : (
+            <button type="button" onClick={() => setTab('items')} className={CTITLE + ' flex items-center gap-1 self-start hover:text-ink'}>
+              <Icon name="back" size={11} /> Code review
+            </button>
+          )}
+          <h1 className="text-[22px] font-semibold tracking-tight">{tab === 'items' ? 'Code review' : TAB_TITLE[tab][0]}</h1>
+          {tab !== 'items' && <p className="text-[12.5px] text-ink-2">{TAB_TITLE[tab][1]}</p>}
         </div>
-        <div className="flex overflow-hidden rounded-md border border-line-strong text-[12.5px]">
-          <TabBtn on={tab === 'items'} onClick={() => setTab('items')}>
-            Hồ sơ
-          </TabBtn>
-          <TabBtn on={tab === 'pr'} onClick={() => setTab('pr')}>
-            + Review PR
-          </TabBtn>
-          <TabBtn on={tab === 'doc'} onClick={() => setTab('doc')}>
-            + Review tài liệu
-          </TabBtn>
-          <TabBtn on={tab === 'config'} onClick={() => setTab('config')}>
-            Cấu hình{repos.length === 0 && <span className="ml-1 text-warn">•</span>}
-          </TabBtn>
+        <div className="flex flex-wrap items-center gap-2">
+          <ClaudeChip check={claude} onChange={setClaude} />
+          <button type="button" className={BTN_LG + (tab === 'config' ? ' border-accent text-accent-ink' : '')} onClick={() => setTab('config')}>
+            <Icon name="gear" />
+            Cấu hình{repos.length === 0 && <span className="text-warn">•</span>}
+          </button>
+          <Menu
+            className={BTN_LG_PRI}
+            label={
+              <>
+                <Icon name="plus" /> Review mới <Icon name="chevron" size={12} />
+              </>
+            }
+            items={[
+              { label: 'PR đang mở', hint: 'chọn từ GitHub, nhiều PR cùng lúc', onClick: () => setTab('pr') },
+              { label: 'Nhánh của tôi (chưa mở PR)', hint: 'tự review trước khi mở PR', onClick: () => setTab('branch') },
+              { label: 'Tài liệu', hint: 'spec, TDD — PDF / Markdown / Confluence', onClick: () => setTab('doc') },
+            ]}
+          />
         </div>
       </header>
 
       <ClaudeBanner check={claude} onChange={setClaude} />
 
-      {tab === 'items' && <Dashboard initial={initialItems} repos={repos} canRun={claude.ok} onNew={() => setTab('pr')} />}
-      {tab === 'pr' && <NewPr repos={repos} canRun={claude.ok} onDone={() => setTab('items')} onConfig={() => setTab('config')} />}
+      {tab === 'items' && <Dashboard initial={initialItems} initialUpdates={updates} repos={repos} canRun={claude.ok} onNew={() => setTab('pr')} />}
+      {(tab === 'pr' || tab === 'branch') && (
+        <NewPr
+          key={tab}
+          mode={tab}
+          onMode={setTab}
+          repos={repos}
+          canRun={claude.ok}
+          onDone={() => setTab('items')}
+          onConfig={() => setTab('config')}
+        />
+      )}
       {tab === 'doc' && <NewDoc repos={repos} templates={templates} canRun={claude.ok} />}
       {tab === 'config' && (
-        <>
+        <div className="flex flex-col gap-4">
           <Config repos={repos} runner={runner} onClaude={setClaude} />
-          <div className="mt-4">
-            <LessonsManager repos={repos} />
-          </div>
-          <div className="mt-4">
-            <TemplatesManager templates={templates} repos={repos} />
-          </div>
-        </>
+          <LessonsManager repos={repos} />
+          <TemplatesManager templates={templates} repos={repos} />
+        </div>
       )}
     </>
   )
@@ -121,20 +168,50 @@ export function CodeReview({
 
 /* ── dashboard ──────────────────────────────────────────────────────────── */
 
+type Filter = 'all' | 'pr' | 'branch' | 'doc' | 'archived'
+
+const kindOf = (i: ItemSummary): 'pr' | 'branch' | 'doc' => (i.kind === 'doc' ? 'doc' : i.prNumber ? 'pr' : 'branch')
+
+/** Why a row needs the reviewer now, if it does: the first that applies. */
+function reasonOf(i: ItemSummary, updates: Updates): { text: string; tone: 'new' | 'run' | 'bad' | 'wait' } | null {
+  const st = i.latest?.state
+  if (!st) return { text: 'Chưa chạy vòng nào', tone: 'wait' }
+  if (st === 'queued') return { text: 'Đang chờ lượt chạy', tone: 'run' }
+  if (LIVE_STATES.includes(st)) return { text: 'Đang chạy', tone: 'run' }
+  if (st === 'failed' || st === 'lost') return { text: i.latest?.message ? `Lỗi: ${i.latest.message}` : 'Vòng gần nhất bị lỗi', tone: 'bad' }
+  if (updates.commits[i.id]) return { text: 'Có commit mới — review tiếp', tone: 'new' }
+  if (updates.replies[i.id] > 0) return { text: `${updates.replies[i.id]} phản hồi mới trên PR`, tone: 'new' }
+  if (i.selfReview && i.openFindings > 0) return { text: 'Tự review · sửa xong bấm Review tiếp', tone: 'wait' }
+  return null
+}
+
+const REASON_CLS = {
+  new: 'bg-accent-soft text-accent-ink font-medium',
+  run: 'bg-warn-soft text-warn font-medium',
+  bad: 'bg-crit-soft text-crit font-medium',
+  wait: 'bg-surface-2 text-ink-2',
+}
+
 function Dashboard({
   initial,
+  initialUpdates,
   repos,
   canRun,
   onNew,
 }: {
   initial: ItemSummary[]
+  initialUpdates: Updates
   repos: RepoPreset[]
   canRun: boolean
   onNew: () => void
 }) {
   const [items, setItems] = useState(initial)
-  const [archived, setArchived] = useState(false)
-  const [updates, setUpdates] = useState<Updates>({ commits: {}, replies: {} })
+  const [filter, setFilter] = useState<Filter>('all')
+  const [query, setQuery] = useState('')
+  const [repoFilter, setRepoFilter] = useState('')
+  const archived = filter === 'archived'
+  const [updates, setUpdates] = useState<Updates>(initialUpdates)
+  const [checking, setChecking] = useState(true)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const repoName = (id: string) => repos.find((r) => r.id === id)?.name ?? '—'
@@ -154,7 +231,9 @@ function Dashboard({
   }, [live, items, refresh])
 
   useEffect(() => {
-    void checkUpdatesAction().then(setUpdates)
+    void checkUpdatesAction()
+      .then(setUpdates)
+      .finally(() => setChecking(false))
   }, [])
 
   const act = (fn: () => Promise<{ ok: boolean; message: string }>) =>
@@ -165,142 +244,215 @@ function Dashboard({
     })
 
   const counts = useMemo(() => {
-    const c = { running: 0, queued: 0 }
-    for (const i of items) {
-      if (i.latest?.state === 'running' || i.latest?.state === 'preparing') c.running++
-      if (i.latest?.state === 'queued') c.queued++
-    }
+    const c = { pr: 0, branch: 0, doc: 0 }
+    for (const i of items) c[kindOf(i)]++
     return c
   }, [items])
 
+  const q = query.trim().toLowerCase()
+  const shown = items.filter(
+    (i) =>
+      (filter === 'all' || filter === 'archived' || kindOf(i) === filter) &&
+      (!repoFilter || i.repoId === repoFilter) &&
+      (!q || `${i.prNumber ?? ''} ${i.title} ${i.headRef} ${i.baseRef} ${i.author} ${i.jira.keys.join(' ')}`.toLowerCase().includes(q)),
+  )
+
+  const groups: { title: string; hint: string; rows: ItemSummary[] }[] = archived
+    ? [{ title: 'Đã lưu trữ', hint: 'PR đã merge / xong việc — mở lại hoặc xoá hẳn', rows: shown }]
+    : [
+        {
+          title: 'Cần bạn xử lý',
+          hint: 'đang chạy, có commit / phản hồi mới, hoặc nhánh bạn tự review',
+          rows: shown.filter((i) => i.kind !== 'doc' && reasonOf(i, updates)),
+        },
+        { title: 'Chờ member sửa', hint: 'chưa có commit mới từ lần review trước', rows: shown.filter((i) => i.kind !== 'doc' && !reasonOf(i, updates)) },
+        { title: 'Tài liệu', hint: 'spec, TDD đối chiếu với code', rows: shown.filter((i) => i.kind === 'doc') },
+      ]
+
   return (
-    <div className={CARD}>
-      <div className="mb-3 flex flex-wrap items-center gap-3">
-        <div className={CTITLE}>
-          {archived ? 'Đã lưu trữ' : 'Đang theo dõi'} · {items.length}
-          {counts.running > 0 && ` · ${counts.running} đang chạy`}
-          {counts.queued > 0 && ` · ${counts.queued} chờ`}
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap gap-1.5">
+          <Chip on={filter === 'all'} onClick={() => setFilter('all')}>
+            Đang theo dõi <span className="font-mono opacity-80">{archived ? '' : items.length}</span>
+          </Chip>
+          <Chip on={filter === 'pr'} onClick={() => setFilter('pr')}>
+            PR <span className="font-mono text-ink-3">{archived ? '' : counts.pr}</span>
+          </Chip>
+          <Chip on={filter === 'branch'} onClick={() => setFilter('branch')}>
+            Nhánh tự review <span className="font-mono text-ink-3">{archived ? '' : counts.branch}</span>
+          </Chip>
+          <Chip on={filter === 'doc'} onClick={() => setFilter('doc')}>
+            Tài liệu <span className="font-mono text-ink-3">{archived ? '' : counts.doc}</span>
+          </Chip>
+          <Chip on={archived} onClick={() => setFilter('archived')}>
+            Lưu trữ
+          </Chip>
         </div>
-        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
-        <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
-          <input type="checkbox" checked={archived} onChange={(e) => setArchived(e.target.checked)} />
-          Xem lưu trữ
-        </label>
+        <div className="flex flex-wrap items-center gap-2">
+          {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+          {checking && !archived && (
+            <span className="flex items-center gap-1.5 text-[12px] text-ink-3" title="Đang hỏi GitHub xem PR nào có commit / phản hồi mới">
+              <span className="size-1.5 animate-pulse rounded-full bg-ink-3" />
+              Đang kiểm tra GitHub…
+            </span>
+          )}
+          <label className="flex h-[30px] min-w-[220px] items-center gap-1.5 rounded-md border border-line bg-surface px-2.5 text-ink-3">
+            <Icon name="search" size={13} />
+            <span className="sr-only">Tìm hồ sơ</span>
+            <input
+              type="search"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Tìm PR, nhánh, ticket…"
+              className="min-w-0 flex-1 bg-transparent text-[12.5px] text-ink outline-none"
+            />
+          </label>
+          {repos.length > 1 && (
+            <select
+              value={repoFilter}
+              onChange={(e) => setRepoFilter(e.target.value)}
+              aria-label="Lọc theo repo"
+              className="h-[30px] rounded-md border border-line bg-surface px-2 text-[12.5px] text-ink-2"
+            >
+              <option value="">Mọi repo</option>
+              {repos.map((r) => (
+                <option key={r.id} value={r.id}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          )}
+        </div>
       </div>
 
       {items.length === 0 ? (
-        <p className="text-[12.5px] text-ink-2">
-          Chưa có gì.{' '}
-          <button type="button" onClick={onNew} className="text-accent-ink underline underline-offset-2">
-            Chọn PR để review
-          </button>
-        </p>
-      ) : (
-        <div className="overflow-x-auto">
-          <table className="w-full text-[12.5px]">
-            <thead>
-              <tr className="border-b border-line text-left text-[11px] text-ink-3">
-                <th className="py-1.5 pr-2 font-medium">PR / Tài liệu</th>
-                <th className="px-2 font-medium">Repo</th>
-                <th className="px-2 font-medium">Vòng</th>
-                <th className="px-2 font-medium">Trạng thái</th>
-                <th className="px-2 font-medium">Còn mở</th>
-                <th className="px-2" />
-              </tr>
-            </thead>
-            <tbody>
-              {items.map((i) => {
-                const st = i.latest?.state
-                const isLive = st ? LIVE_STATES.includes(st) : false
-                const newSha = updates.commits[i.id]
-                const replies = updates.replies[i.id]
-                return (
-                  <tr key={i.id} className="border-b border-line last:border-0 hover:bg-surface-2/50">
-                    <td className="py-2 pr-2">
-                      <Link href={`/m/code-review/${i.id}`} className="font-medium hover:text-accent-ink">
-                        {i.kind === 'doc' ? '📄 ' : i.prNumber ? `#${i.prNumber} ` : '⎇ '}
-                        {i.title}
-                      </Link>
-                      <div className="mt-0.5 font-mono text-[11px] text-ink-3">
-                        {i.kind === 'pr'
-                          ? `${i.headRef} → ${i.baseRef}${i.author ? ` · ${i.author}` : ''}${i.latest?.docs.length ? ` · 📎 ${i.latest.docs.length} tài liệu` : ''}${i.links.length ? ` · 🔗 ${i.links.length} PR liên kết` : ''}`
-                          : `${i.latest?.docs.length ?? 0} file${i.headRef ? ` · đối chiếu ${i.headRef}` : ''}`}
-                      </div>
-                    </td>
-                    <td className="px-2 text-ink-2">{i.repoId ? repoName(i.repoId) : '—'}</td>
-                    <td className="px-2 font-mono">{i.rounds}</td>
-                    <td className="px-2">
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        {st && <RoundPill s={st} />}
-                        {newSha && !isLive && (
-                          <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-medium text-warn" title={newSha}>
-                            🔔 Có commit mới
-                          </span>
-                        )}
-                        {replies > 0 && (
-                          <Link
-                            href={`/m/code-review/${i.id}?tab=discussion`}
-                            className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-medium text-blue-ink"
-                          >
-                            💬 {replies} phản hồi mới
-                          </Link>
-                        )}
-                        <span className="text-[11px] text-ink-3">
-                          <Ago epoch={i.latest?.endedAt ?? i.latest?.createdAt} />
-                        </span>
-                      </div>
-                      {st === 'failed' && i.latest?.message && (
-                        <div className="mt-0.5 max-w-[360px] truncate text-[11px] text-crit" title={i.latest.message}>
-                          {i.latest.message}
-                        </div>
-                      )}
-                    </td>
-                    <td className="px-2 font-mono">{st === 'done' ? i.openFindings : '—'}</td>
-                    <td className="px-2 py-2">
-                      <div className="flex justify-end gap-1.5">
-                        {isLive ? (
-                          <button type="button" className={BTN} disabled={busy} onClick={() => act(() => cancelRoundAction(i.latest!.id))}>
-                            Huỷ
-                          </button>
-                        ) : i.kind === 'pr' ? (
-                          <button
-                            type="button"
-                            className={newSha ? BTN_PRI : BTN}
-                            disabled={busy || !canRun}
-                            onClick={() => act(() => reReviewAction(i.id))}
-                          >
-                            {i.rounds ? 'Review tiếp' : 'Review'}
-                          </button>
-                        ) : (
-                          <Link href={`/m/code-review/${i.id}`} className={BTN}>
-                            Mở
-                          </Link>
-                        )}
-                        {!isLive && (
-                          <button
-                            type="button"
-                            className={BTN}
-                            disabled={busy}
-                            title={archived ? 'Mở lại' : 'Lưu trữ (PR đã merge / xong việc)'}
-                            onClick={() => act(() => archiveItemAction(i.id, !archived))}
-                          >
-                            {archived ? '↩' : '✓'}
-                          </button>
-                        )}
-                        {archived && (
-                          <button type="button" className={BTN} disabled={busy} onClick={() => act(() => deleteItemAction(i.id))}>
-                            Xoá
-                          </button>
-                        )}
-                      </div>
-                    </td>
-                  </tr>
-                )
-              })}
-            </tbody>
-          </table>
+        <div className={CARD + ' text-[12.5px] text-ink-2'}>
+          {archived ? 'Chưa lưu trữ hồ sơ nào.' : 'Chưa có hồ sơ nào.'}{' '}
+          {!archived && (
+            <button type="button" onClick={onNew} className="text-accent-ink underline underline-offset-2">
+              Chọn PR để review
+            </button>
+          )}
         </div>
+      ) : shown.length === 0 ? (
+        <div className={CARD + ' text-[12.5px] text-ink-2'}>Không có hồ sơ nào khớp bộ lọc.</div>
+      ) : (
+        groups
+          .filter((g) => g.rows.length)
+          .map((g, gi) => (
+            <section key={g.title} className="overflow-hidden rounded-[10px] border border-line bg-surface">
+              <div className="flex flex-wrap items-baseline gap-x-2.5 gap-y-1 border-b border-line px-4 py-3">
+                <h2 className="text-[13.5px] font-semibold">{g.title}</h2>
+                <span className="font-mono text-[11.5px] text-ink-3">{g.rows.length}</span>
+                <span className="flex-1 text-[12px] text-ink-3">{g.hint}</span>
+                {gi === 0 && <SevLegend />}
+              </div>
+              <div className="overflow-x-auto">
+                {g.rows.map((i) => (
+                  <ItemRow key={i.id} i={i} updates={updates} repo={i.repoId ? repoName(i.repoId) : '—'} archived={archived} busy={busy} canRun={canRun} act={act} />
+                ))}
+              </div>
+            </section>
+          ))
       )}
+    </div>
+  )
+}
+
+function ItemRow({
+  i,
+  updates,
+  repo,
+  archived,
+  busy,
+  canRun,
+  act,
+}: {
+  i: ItemSummary
+  updates: Updates
+  repo: string
+  archived: boolean
+  busy: boolean
+  canRun: boolean
+  act: (fn: () => Promise<{ ok: boolean; message: string }>) => void
+}) {
+  const router = useRouter()
+  const st = i.latest?.state
+  const isLive = st ? LIVE_STATES.includes(st) : false
+  const kind = kindOf(i)
+  const reason = archived ? null : reasonOf(i, updates)
+  const href = `/m/code-review/${i.id}`
+  const sub =
+    i.kind === 'doc'
+      ? `${i.latest?.docs.length ?? 0} file${i.headRef ? ` · đối chiếu ${i.headRef}` : ''}`
+      : kind === 'branch'
+        ? `→ ${i.baseRef}`
+        : `${i.headRef} → ${i.baseRef}${i.author ? ` · @${i.author}` : ''}`
+  const extras = [i.latest?.docs.length && i.kind === 'pr' ? `${i.latest.docs.length} tài liệu` : '', i.links.length ? `${i.links.length} PR liên kết` : '']
+    .filter(Boolean)
+    .join(' · ')
+  // The one action that moves this item along; the rest go in ⋯.
+  const main = isLive
+    ? { label: 'Xem tiến độ', pri: false, run: () => router.push(href) }
+    : i.kind === 'pr' && (updates.commits[i.id] || i.selfReview || st === 'failed' || st === 'lost' || !st)
+      ? { label: st ? 'Review tiếp' : 'Review', pri: true, run: () => act(() => reReviewAction(i.id)), disabled: !canRun }
+      : { label: 'Mở', pri: !!reason, run: () => router.push(href) }
+
+  return (
+    <div className="grid min-w-[960px] grid-cols-[28px_minmax(360px,1fr)_96px_120px_150px_150px] items-center gap-3.5 border-t border-line px-4 py-2.5 first:border-t-0 hover:bg-surface-2/40">
+      <span className="flex size-7 items-center justify-center rounded-md bg-surface-2 text-ink-2" title={kind === 'pr' ? 'PR' : kind === 'branch' ? 'Nhánh tự review' : 'Tài liệu'}>
+        <Icon name={kind === 'pr' ? 'pr' : kind === 'branch' ? 'branch' : 'doc'} size={15} />
+      </span>
+      <div className="flex min-w-0 flex-col gap-1">
+        <Link href={href} className="truncate text-[13.5px] font-medium hover:text-accent-ink" title={i.title}>
+          {i.prNumber && <span className="font-mono font-normal text-ink-3">#{i.prNumber} </span>}
+          {kind === 'branch' ? i.headRef : i.title}
+        </Link>
+        <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
+          <span className="max-w-[460px] truncate font-mono" title={sub}>
+            {sub}
+          </span>
+          {extras && <span>· {extras}</span>}
+          {reason && (
+            <span className={'max-w-[360px] truncate rounded-full px-2 py-[1px] ' + REASON_CLS[reason.tone]} title={reason.text}>
+              {reason.text}
+            </span>
+          )}
+        </div>
+      </div>
+      <span className="truncate text-[12.5px] text-ink-2">{repo}</span>
+      {st === 'done' ? <SevCounts counts={i.openBySeverity} /> : <span className="text-[12px] text-ink-3">—</span>}
+      <div className="flex flex-col gap-0.5">
+        <VerdictPill round={i.latest} />
+        {i.latest && (
+          <span className="text-[11.5px] text-ink-3">
+            Vòng {i.rounds} · <Ago epoch={i.latest.endedAt ?? i.latest.createdAt} />
+          </span>
+        )}
+      </div>
+      <div className="flex justify-end gap-1.5">
+        {!archived && (
+          <button type="button" className={main.pri ? BTN_PRI : BTN} disabled={busy || main.disabled} onClick={main.run}>
+            {main.label}
+          </button>
+        )}
+        <Menu
+          ariaLabel="Thêm thao tác"
+          label={<Icon name="more" size={16} />}
+          items={[
+            archived && { label: 'Mở hồ sơ', href },
+            isLive && { label: 'Huỷ vòng đang chạy', onClick: () => act(() => cancelRoundAction(i.latest!.id)) },
+            i.url && { label: 'Mở trên GitHub ↗', href: i.url },
+            !isLive && {
+              label: archived ? 'Mở lại (bỏ lưu trữ)' : 'Lưu trữ',
+              hint: archived ? undefined : 'PR đã merge / xong việc',
+              onClick: () => act(() => archiveItemAction(i.id, !archived)),
+            },
+            archived && { label: 'Xoá hẳn', danger: true, onClick: () => act(() => deleteItemAction(i.id)) },
+          ]}
+        />
+      </div>
     </div>
   )
 }
@@ -308,11 +460,15 @@ function Dashboard({
 /* ── new PR review ──────────────────────────────────────────────────────── */
 
 function NewPr({
+  mode,
+  onMode,
   repos,
   canRun,
   onDone,
   onConfig,
 }: {
+  mode: 'pr' | 'branch'
+  onMode: (m: 'pr' | 'branch') => void
   repos: RepoPreset[]
   canRun: boolean
   onDone: () => void
@@ -344,17 +500,6 @@ function NewPr({
   useEffect(() => {
     void load()
   }, [load])
-
-  if (!repos.length) {
-    return (
-      <div className={CARD + ' text-[12.5px] text-ink-2'}>
-        Chưa có repo nào.{' '}
-        <button type="button" onClick={onConfig} className="text-accent-ink underline underline-offset-2">
-          Thêm repo trong Cấu hình
-        </button>
-      </div>
-    )
-  }
 
   const toggle = (n: number) =>
     setPicked((s) => {
@@ -398,10 +543,41 @@ function NewPr({
       }
     })
 
+  if (!repos.length) {
+    return (
+      <div className={CARD + ' text-[12.5px] text-ink-2'}>
+        Chưa có repo nào.{' '}
+        <button type="button" onClick={onConfig} className="text-accent-ink underline underline-offset-2">
+          Thêm repo trong Cấu hình
+        </button>
+      </div>
+    )
+  }
+
   return (
     <div className="flex flex-col gap-4">
-      <div className={CARD}>
-        <div className="mb-3 flex flex-wrap items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <div role="tablist" className="flex overflow-hidden rounded-md border border-line-strong text-[12.5px]">
+          {(
+            [
+              ['pr', 'PR đang mở'],
+              ['branch', 'Nhánh chưa mở PR'],
+            ] as const
+          ).map(([m, label]) => (
+            <button
+              key={m}
+              type="button"
+              role="tab"
+              aria-selected={mode === m}
+              onClick={() => onMode(m)}
+              className={'border-l border-line px-3.5 py-[6px] first:border-l-0 ' + (mode === m ? 'bg-accent-soft font-semibold text-accent-ink' : 'bg-surface text-ink-2 hover:bg-surface-2')}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <label className="ml-2 flex items-center gap-2 text-[12.5px] text-ink-2">
+          Repo
           <select value={repoId} onChange={(e) => setRepoId(e.target.value)} className={INPUT + ' w-auto'}>
             {repos.map((r) => (
               <option key={r.id} value={r.id}>
@@ -409,23 +585,24 @@ function NewPr({
               </option>
             ))}
           </select>
-          {repo?.githubRepo && (
-            <>
-              <span className="font-mono text-[11.5px] text-ink-3">{repo.githubRepo}</span>
-              <button type="button" className={BTN} onClick={() => void load()} disabled={loading}>
-                {loading ? 'Đang tải…' : 'Tải lại'}
-              </button>
-            </>
-          )}
+        </label>
+        {repo?.githubRepo && <span className="font-mono text-[11.5px] text-ink-3">{repo.githubRepo}</span>}
+      </div>
+
+      {mode === 'pr' && (
+      <div className={CARD}>
+        <div className="mb-2 flex flex-wrap items-center gap-2">
+          <div className={CTITLE}>PR đang mở · chọn nhiều cái để review song song</div>
           {msg && <span className="text-[12px] text-crit">{msg}</span>}
-          <a href="#branch-review" className="ml-auto text-[12px] text-accent-ink hover:underline" title="Review nhánh của bạn trước khi mở PR, để Copilot không bắt lại">
-            🙋 Chưa mở PR? Tự review nhánh trước ↓
-          </a>
+          {repo?.githubRepo && (
+            <button type="button" className={BTN + ' ml-auto'} onClick={() => void load()} disabled={loading}>
+              {loading ? 'Đang tải…' : 'Tải lại'}
+            </button>
+          )}
         </div>
 
         {repo?.githubRepo ? (
           <>
-            <div className={CTITLE + ' mb-1.5'}>PR đang mở · chọn nhiều cái để review song song</div>
             {pulls.length === 0 && !loading ? (
               <p className="text-[12.5px] text-ink-2">Không có PR nào đang mở.</p>
             ) : (
@@ -437,7 +614,7 @@ function NewPr({
                       ? { t: 'Chưa review', c: 'text-ink-3' }
                       : p.reviewedSha === p.headSha
                         ? { t: `Đã review @${shortSha(p.reviewedSha)}`, c: 'text-good' }
-                        : { t: '🔔 Có commit mới', c: 'text-warn font-medium' }
+                        : { t: 'Có commit mới', c: 'text-warn font-medium' }
                   return (
                     <li key={p.number}>
                       <label className="flex cursor-pointer items-start gap-2.5 px-3 py-2 hover:bg-surface-2/60">
@@ -504,11 +681,18 @@ function NewPr({
             </div>
           </>
         ) : (
-          <p className="text-[12.5px] text-ink-2">Repo này chưa gắn GitHub — review theo nhánh ở dưới.</p>
+          <p className="text-[12.5px] text-ink-2">
+            Repo này chưa gắn GitHub —{' '}
+            <button type="button" className="text-accent-ink underline underline-offset-2" onClick={() => onMode('branch')}>
+              review theo nhánh
+            </button>
+            .
+          </p>
         )}
       </div>
+      )}
 
-      {repo && <BranchForm repo={repo} repos={repos} canRun={canRun} onDone={onDone} />}
+      {mode === 'branch' && repo && <BranchForm repo={repo} repos={repos} canRun={canRun} onDone={onDone} />}
     </div>
   )
 }
@@ -543,7 +727,7 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
   return (
     <div id="branch-review" className={CARD + ' scroll-mt-4'}>
       <div className="mb-2 flex items-center gap-2">
-        <div className={CTITLE}>🙋 Tự review nhánh trước khi mở PR — hoặc review nhánh không có PR</div>
+        <div className={CTITLE}>Nhánh cần review · nhánh của bạn trước khi mở PR, hoặc nhánh không có PR</div>
         <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => load(true)}>
           {busy ? 'Đang fetch…' : 'git fetch'}
         </button>
@@ -567,7 +751,7 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
         <input type="checkbox" className="mt-0.5" checked={mine} onChange={(e) => setMine(e.target.checked)} />
         <span>
           <b>Nhánh của tôi</b> — tự review trước khi mở PR, để Copilot / người review chỉ còn thấy code đã sửa. Claude viết finding thành ghi chú tự sửa; sửa xong push và bấm “Review tiếp”. Mở PR rồi thì
-          trong hồ sơ bấm <b>🔗 Gắn vào PR</b>.
+          trong hồ sơ bấm <b>Gắn vào PR</b>.
         </span>
       </label>
       <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT + ' mt-2'} placeholder="Tên hồ sơ (không bắt buộc)" />
@@ -576,7 +760,7 @@ function BranchForm({ repo, repos, canRun, onDone }: { repo: RepoPreset; repos: 
       {attach.section('Mô tả chức năng, TDD… Claude sẽ kiểm tra code trên nhánh có làm đúng và đủ theo tài liệu không.')}
       <details className="mt-2 rounded-md border border-line px-3 py-2" open={links.length > 0}>
         <summary className="cursor-pointer text-[12.5px] text-ink-2">
-          🔗 Liên kết PR ở repo khác{links.length ? ` · ${links.length}` : ' (không bắt buộc)'}
+          Liên kết PR ở repo khác{links.length ? ` · ${links.length}` : ' (không bắt buộc)'}
         </summary>
         <div className="mt-2">
           <LinkPicker repos={repos} value={links} onChange={setLinks} preferNot={repo.id} />
@@ -686,10 +870,10 @@ function DocPicker({
                   className="max-w-[180px] rounded-md border border-line bg-ground px-1.5 py-0.5 text-[12px]"
                   title="Mẫu tài liệu file này phải theo"
                 >
-                  <option value="">📐 Không mẫu</option>
+                  <option value="">Không mẫu</option>
                   {templates.map((t) => (
                     <option key={t.id} value={t.id}>
-                      📐 {t.name}
+                      {t.name}
                     </option>
                   ))}
                 </select>
@@ -746,7 +930,7 @@ export function useAttachments() {
     section: (hint: string) => (
       <details className="mt-3 rounded-md border border-line px-3 py-2" open={docs.length > 0}>
         <summary className="cursor-pointer text-[12.5px] text-ink-2">
-          📎 Đính kèm tài liệu để đối chiếu với code{docs.length ? ` · ${docs.length} file` : ' (không bắt buộc)'}
+          Đính kèm tài liệu để đối chiếu với code{docs.length ? ` · ${docs.length} file` : ' (không bắt buộc)'}
         </summary>
         <p className="mb-2 mt-1 text-[11.5px] text-ink-3">{hint}</p>
         <DocPicker docs={docs} setDocs={setDocs} />
@@ -954,10 +1138,10 @@ function RoleTemplate({
           className="max-w-[180px] rounded-md border border-line bg-ground px-1.5 py-0.5 text-[12px] disabled:opacity-50"
           title="Mẫu tài liệu trang này phải theo"
         >
-          <option value="">📐 Không mẫu</option>
+          <option value="">Không mẫu</option>
           {templates.map((t) => (
             <option key={t.id} value={t.id}>
-              📐 {t.name}
+              {t.name}
             </option>
           ))}
         </select>
@@ -1055,7 +1239,7 @@ export function SourceRows({
     <div className="flex flex-col gap-1.5">
       <div className="text-[12px] text-ink-2">
         {hint ??
-          '🌐 Trang Confluence — dán một hoặc nhiều link (mỗi dòng một link). Trang có subpage thì Claude tự đọc luôn cả cây bên dưới; chọn loại / mẫu cho từng subpage ở danh sách hiện ra.'}
+          'Trang Confluence — dán một hoặc nhiều link (mỗi dòng một link). Trang có subpage thì Claude tự đọc luôn cả cây bên dưới; chọn loại / mẫu cho từng subpage ở danh sách hiện ra.'}
       </div>
       <textarea
         value={draft}
@@ -1263,12 +1447,12 @@ export function ContextPicker({
   return (
     <details className="mt-2 rounded-md border border-line px-3 py-2" open>
       <summary className="cursor-pointer text-[12.5px] text-ink-2">
-        🎫 Ticket Jira · 🌐 trang Confluence — để Claude đối chiếu code với yêu cầu{count ? ` · ${count}` : ' (không bắt buộc)'}
+        Ticket Jira · trang Confluence — để Claude đối chiếu code với yêu cầu{count ? ` · ${count}` : ' (không bắt buộc)'}
       </summary>
       <div className="mt-2 flex flex-col gap-3">
         <div className="flex flex-col gap-1.5">
           <div className="text-[12px] text-ink-2">
-            🎫 Ticket Jira — dán key hoặc link (vd <span className="font-mono">VTL-286</span>, nhiều cái cách nhau bởi dấu phẩy / xuống dòng). Claude đọc mô tả, tiêu chí chấp nhận, comment, subtask và ticket cha. Chỉ đọc, không sửa gì trên Jira.
+            Ticket Jira — dán key hoặc link (vd <span className="font-mono">VTL-286</span>, nhiều cái cách nhau bởi dấu phẩy / xuống dòng). Claude đọc mô tả, tiêu chí chấp nhận, comment, subtask và ticket cha. Chỉ đọc, không sửa gì trên Jira.
             {scope && <span className="text-ink-3"> {scope}</span>}
           </div>
           <input
@@ -1353,7 +1537,7 @@ export function ContextPicker({
           templates={[]}
           fallbackTemplate=""
           noTemplate
-          hint="🌐 Trang Confluence (mô tả chức năng, TDD…) — dán một hoặc nhiều link. Trang có subpage thì Claude đọc cả cây bên dưới; bỏ tick những subpage không liên quan tới PR."
+          hint="Trang Confluence (mô tả chức năng, TDD…) — dán một hoặc nhiều link. Trang có subpage thì Claude đọc cả cây bên dưới; bỏ tick những subpage không liên quan tới PR."
         />
       </div>
     </details>
@@ -1384,7 +1568,7 @@ function NewDoc({ repos, templates, canRun }: { repos: RepoPreset[]; templates: 
         <RepoRows repos={repos} value={docRepos} onChange={setDocRepos} />
         <SourceRows value={sources} onChange={setSources} templates={templates} fallbackTemplate={fallback} />
         <div className="text-[12px] text-ink-2">
-          📄 PDF (không bắt buộc nếu đã có link Confluence) — mỗi file chọn loại và <span className="font-medium">📐 mẫu</span> nó phải theo (vd Mô tả chức năng: không mẫu · TDD iOS: mẫu iOS · TDD SDK: mẫu SDK). Mẫu được đoán sẵn theo tên.
+          PDF (không bắt buộc nếu đã có link Confluence) — mỗi file chọn loại và <span className="font-medium">mẫu</span> nó phải theo (vd Mô tả chức năng: không mẫu · TDD iOS: mẫu iOS · TDD SDK: mẫu SDK). Mẫu được đoán sẵn theo tên.
           {templates.length === 0 && <span className="text-ink-3"> Chưa có mẫu nào — thêm ở tab Cấu hình → Mẫu tài liệu.</span>}
         </div>
         {up.picker}
@@ -1569,7 +1753,7 @@ function PairPicker({
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-3 pb-2 pl-8 text-[12px]">
-      <span className="text-ink-3">🔗 Cặp:</span>
+      <span className="text-ink-3">Cặp:</span>
       {value.length === 0 && !suggested.length && <span className="text-ink-3">chưa ghép</span>}
       {value.map((l, i) => (
         <span key={i} className="flex items-center gap-1 rounded-md border border-accent/40 bg-accent-soft px-2 py-0.5">
@@ -1664,7 +1848,7 @@ export function LinkPicker({
         <ul className="mb-2 flex flex-wrap gap-1.5">
           {value.map((l, i) => (
             <li key={i} className="flex items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2 py-0.5 text-[12px]">
-              🔗 <span className="font-medium">{linkLabel(l, name(l.repoId))}</span>
+              <span className="font-medium">{linkLabel(l, name(l.repoId))}</span>
               <span className="max-w-[260px] truncate text-ink-3">{l.title}</span>
               <button type="button" className="text-ink-3 hover:text-crit" onClick={() => onChange(value.filter((_, j) => j !== i))}>
                 ✕
@@ -1764,7 +1948,7 @@ function TemplatesManager({ templates, repos }: { templates: DocTemplate[]; repo
 
   return (
     <div className={CARD}>
-      <div className={CTITLE + ' mb-1'}>📐 Mẫu tài liệu</div>
+      <div className={CTITLE + ' mb-1'}>Mẫu tài liệu</div>
       <p className="mb-3 text-[12px] text-ink-2">
         Mẫu TDD iOS / TDD SDK… mà tài liệu phải theo. Khi review tài liệu và chọn mẫu, Claude đọc mẫu trước rồi kiểm tra tài liệu có đủ mục, đúng cấu trúc, mục nào để trống hay chung chung. Nhận PDF, Markdown (.md) hoặc .txt.
       </p>
@@ -1792,7 +1976,7 @@ function TemplatesManager({ templates, repos }: { templates: DocTemplate[]; repo
                 <ul className="mb-1.5 flex flex-col gap-1">
                   {t.files.map((f, k) => (
                     <li key={k} className="flex items-center gap-2 text-[12.5px]">
-                      📄 <span className="truncate">{f.name}</span>
+                      <span className="truncate">{f.name}</span>
                       <button
                         type="button"
                         className="text-ink-3 hover:text-crit"
