@@ -2015,7 +2015,7 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(items.find((i) => i.id === 'env-source')?.state, 'warn', 'nhánh làm việc vào staging: cảnh báo "thường đi từ develop"')
   eq(expectedLabel('env', head), null, 'PR môi trường không gắn label')
   eq(items.some((i) => i.id === 'label'), false, 'PR lên staging: không có mục label')
-  eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), null, 'hotfix lên staging không gắn label')
+  eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), 'type:hotfix', 'hotfix vào staging gắn type:hotfix')
   eq(expectedLabel('integration', head), 'type:feature', 'vào ctalk/develop vẫn type:feature')
   eq(usesSquash('env', head), false, 'PR môi trường dùng Merge commit')
   eq(resolvePlan(ctx), null, 'PR môi trường không gợi ý nhánh resolve')
