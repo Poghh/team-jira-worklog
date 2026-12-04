@@ -181,11 +181,17 @@ Với MỖI state, cờ, animation, timer, callback, closure async, observer hay
 4. **Sự kiện chen ngang**: trong lúc chuyển trạng thái, các đường khác có chạm cùng state/view không — reload / apply snapshot, cell reuse, \`willDisplay\` / \`prepareForReuse\`, layout, xoay màn hình, app vào background, view disappear, sự kiện của tính năng KHÁC (nhấn giữ, swipe, scroll) trên cùng view?
 5. **Giá trị cực đoan**: 0, rỗng, một phần tử, rất nhiều, rất lớn (nhảy hơn một màn hình, hàng rất cao, batch lớn), âm, nil, lần đầu / lần cuối.
 6. **Hai thứ dựa vào nhau ngầm**: hằng số, thứ tự, z-order, giả định "luôn nhỏ hơn" nằm ở file khác mà không có gì ràng buộc / test giữ.
+7. **Khoá và guard**: lock / guard / borrow có bị giữ qua \`await\`, hay qua một lời gọi lấy lại chính khoá đó không (biến tạm trong \`match\` / \`if let\` sống tới hết khối; \`RwLock\` ưu tiên bên ghi thì lần đọc thứ hai chờ mãi khi có người chờ ghi)?
+8. **Dọn trạng thái ở mọi đường**: cờ, danh sách chờ, bộ đếm, cache mà diff thêm vào có được dọn / đặt lại ở MỌI đường ra — thành công, lỗi, huỷ, thử lại — không? Đường thành công hay bị quên nhất.
+9. **Trạng thái để lại giữa các lần chạy**: lần chạy trước để lại trạng thái (chờ xử lý, đã thử, đã đếm) thì lần chạy sau — với input mới, hay đúng input cũ gửi lại — xử lý có đúng không? Lần theo chuỗi 2-3 lần liên tiếp, không chỉ từng nhánh riêng lẻ.
 Mỗi tình huống có hậu quả thật thì viết thành finding dạng kịch bản cụ thể: "Khi A xảy ra trong lúc B đang …, thì C (người dùng thấy gì)", kèm cách sửa. Không có hậu quả thì bỏ, không nêu cho có.
 
 ## Test
 - Test thêm / sửa có thật sự chạy qua đoạn code vừa đổi không, hay chỉ kiểm một struct / helper nên bug ở controller vẫn lọt? Test có trùng ý với test đã có không? Nhánh rủi ro nhất (các tình huống ở trên) có test giữ không?
 - Thay đổi UI: preview / snapshot / accessibility test của repo có render được trạng thái mới không?
+- Test có bắt được đúng lỗi nó nhắm tới không: bỏ phần sửa thì test có đỏ không (assert đủ chặt, không pass vì lý do khác)? Assert chỉ kiểm "không có gì đổi" thì có chứng minh được việc thật sự đi tiếp không?
+- Test chờ bằng \`sleep\` cố định (dễ đỏ trên máy CI chậm) thay vì chờ điều kiện có giới hạn thời gian?
+- Đề xuất test theo đúng loại test repo đang dùng (vd repo iOS phủ giao diện bằng Preview + snapshot, không phải UI test) — không đòi thêm loại test / cơ chế test mới chỉ cho trường hợp rất hiếm.
 
 ## Quy trình của repo
 - Đọc \`AGENTS.md\` / \`CLAUDE.md\`, \`.github/PULL_REQUEST_TEMPLATE.md\`, \`CONTRIBUTING.md\` và tài liệu trong \`docs/\` mà diff có liên quan (vd đụng timeline → tài liệu đo hiệu năng). Kiểm tra PR làm đúng yêu cầu ở đó.
@@ -557,7 +563,7 @@ Việc cần làm:
 Không lặp lại vấn đề đã có trong danh sách vòng trước.`
       : `Đây là **vòng review thứ ${input.round}**, nhưng không còn ảnh chụp cũ ${input.prevHeadSha} để so. Review lại toàn bộ \`git diff ${input.baseSha} ${input.headSha}\`, đánh giá lại từng vấn đề vòng trước vào \`previous\`, và chỉ đưa vào \`findings\` những vấn đề mới.`
     : input.selfReview
-      ? `Diff cần review: \`git diff ${input.baseSha} ${input.headSha}\` — đúng phần đang sửa dở, so với HEAD lúc bấm (${input.baseSha}). Không soi phần còn lại của nhánh: nó đã nằm trong lịch sử rồi, và không phải thứ cần review lượt này.`
+      ? `Diff cần review: \`git diff ${input.baseSha} ${input.headSha}\` — đúng phần đang sửa dở, so với HEAD lúc bấm (${input.baseSha}). Finding chỉ nhắm vào phần này, nhưng hãy đọc code đã có trên nhánh mà phần này gọi tới hoặc dùng chung trạng thái (\`git log\`, \`git show\`, mở file đầy đủ): lỗi hay nằm đúng chỗ code mới gặp code cũ của nhánh (giữ khoá qua lời gọi sang hàm cũ, trạng thái cũ không được dọn). Lỗi chỉ nằm trong code cũ, không liên quan phần đang sửa thì bỏ qua.`
       : `Diff cần review: \`git diff ${input.baseSha} ${input.headSha}\` (base là merge-base với \`${input.baseRef}\`). Danh sách commit: \`git log --oneline ${input.baseSha}..${input.headSha}\`.`
 
   return `Bạn đang review code cho ${pr} của repo **${input.repoName}**: "${input.title}"${input.author ? ` — tác giả ${input.author}` : ''}.
@@ -574,12 +580,13 @@ Cách làm:
 - Ưu tiên số một là lỗi HÀNH VI người dùng thấy được (xem "Săn lỗi hành vi"), rồi tới an toàn luồng, vòng đời bộ nhớ, xử lý lỗi, bảo mật, tương thích API công khai, và việc code có làm đúng mục tiêu của PR không. Vệ sinh code (thừa, comment, đặt tên, style) xếp sau — đừng để chúng chiếm chỗ của bug.
 - Dành thời gian lần theo code thật: mở file đầy đủ, đọc nơi gọi và callback liên quan. Một bug hành vi kiểm chứng được giá trị hơn mười góp ý vệ sinh.
 - Chỉ nêu vấn đề có thật và kiểm chứng được trong code. Không đoán mò; nếu không chắc thì nói rõ là cần tác giả xác nhận.
+- Đề xuất cách sửa nhỏ nhất đủ chặn lỗi. Không đòi thêm cơ chế mới (store chèn lỗi, ghi trạng thái xuống đĩa, kiến trúc retry khác…) cho trường hợp rất hiếm hoặc giống hệt upstream — những thứ đó ghi vào \`reviewer_note\` như rủi ro đã biết, không thành finding.
 - \`line\`/\`end_line\` là số dòng trong file ở commit head, ưu tiên dòng nằm trong diff.
 - KHÔNG viết comment tóm tắt cho member. Mỗi điều muốn nói với member là một finding riêng.
 - \`reviewer_note\` là nhận xét RIÊNG cho người review (tech lead) — không gửi member, không xưng hô với tác giả: 3–6 câu, PR làm gì, đánh giá tổng thể, rủi ro lớn nhất, chỗ nào người review nên tự xem kỹ, kết luận merge được chưa.${input.round > 1 ? ' Vòng này: member đã sửa được bao nhiêu, còn gì đáng lo.' : ''}
 - Điều không gắn với dòng code cụ thể — câu hỏi cho member, chỗ nghi ngờ cần member kiểm tra lại (config, backend, môi trường, ý định thiết kế, phạm vi PR, commit/nhánh…) — là **comment rời**: \`file\` để trống, không có \`line\`, \`category\` = "Cần xác nhận" (hỏi / nghi ngờ) hoặc "Chung". Chỉ tạo khi thật sự cần member trả lời hoặc làm gì đó.
 - Nếu PR ổn, \`findings\` có thể rỗng và verdict = approve.
-- \`test_plan\`: 0–5 test người review nên TỰ chạy trên máy để kiểm chứng những finding chưa chắc chắn hoặc phần thay đổi rủi ro. Bạn không chạy gì cả — chỉ gợi ý. Tìm cách repo chạy test (workflow CI, Makefile, fastlane, Package.swift, Cargo.toml / workspace) và đưa lệnh cụ thể, hẹp nhất có thể (một crate / một test / \`-only-testing:\`), không chạy cả bộ. Ưu tiên test đã có; nếu chưa có test phù hợp thì nói rõ trong \`purpose\` là cần viết thêm. Không có gì đáng chạy thì để mảng rỗng.
+- \`test_plan\`: 0–5 test người review nên TỰ chạy trên máy để kiểm chứng những finding chưa chắc chắn hoặc phần thay đổi rủi ro. Bạn không chạy gì cả — chỉ gợi ý. Tìm cách repo chạy test (workflow CI, Makefile, fastlane, Package.swift, Cargo.toml / workspace) và đưa lệnh cụ thể, hẹp nhất có thể (một crate / một test / \`-only-testing:\`), không chạy cả bộ. Ưu tiên test đã có; nếu chưa có test phù hợp thì nói rõ trong \`purpose\` là cần viết thêm. Diff có code mới (kể cả code test) thì thêm một mục là đúng lệnh lint CI của repo (vd \`cargo run -p xtask -- ci clippy\` chạy với \`-D warnings\`, \`swiftlint\`): import thừa hay cảnh báo trong file test vẫn làm CI đỏ dù test pass. Không có gì đáng chạy thì để mảng rỗng.
 
 ${HUNT}
 
