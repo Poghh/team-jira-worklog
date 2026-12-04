@@ -21,6 +21,7 @@ import {
   type PullRequest,
   type RemoteBranch,
   advanceStage,
+  dedupePlanRows,
   extractIssueKey,
   extractIssueKeys,
   isRevertBranch,
@@ -1525,6 +1526,12 @@ export async function scanGitHub(): Promise<ScanResult> {
     });
   }
 
+  // Hai đường nhận nhánh (theo mã / theo `repo#nhánh` của card) có thể cùng ra
+  // một nhánh — gộp lại trước khi báo cáo hay ghi, xem dedupePlanRows.
+  const unique = dedupePlanRows(rows);
+  rows.length = 0;
+  rows.push(...unique);
+
   const shown = new Set(rows.map((r) => `${r.branch.repo}#${r.branch.name}`));
   const localHidden = branches
     .filter(
@@ -1702,7 +1709,8 @@ export function applyPlan(
   const markedGone = markBranchesGone(goneIds);
 
   let n = 0;
-  for (const row of rows) {
+  // Hàng do client gửi lại: gộp lần nữa cho chắc, rẻ và không đổi gì nếu đã gộp.
+  for (const row of dedupePlanRows(rows)) {
     if (row.action === "match") continue;
     applyGitHubBranch({
       id: row.noteId,
