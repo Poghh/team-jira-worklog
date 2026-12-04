@@ -27,10 +27,10 @@ export function LessonsManager({ repos }: { repos: RepoPreset[] }) {
 
   return (
     <div className={CARD}>
-      <div className={CTITLE + ' mb-1'}>📚 Bài học từ các lần bỏ sót</div>
+      <div className={CTITLE + ' mb-1'}>Bài học từ các lần bỏ sót</div>
       <p className="mb-3 text-[12px] text-ink-2">
         Lỗi Copilot / đồng nghiệp đã bắt mà bản review của mình bỏ sót, viết thành quy tắc chung. Mỗi lần review code của repo, Claude đọc 40 bài học mới nhất và chủ động kiểm tra PR có mắc lại không.
-        Lưu từ finding có <b>👥 @… nêu trên PR</b> (nút 📚), hoặc thêm tay ở đây.
+        Lưu từ finding có <b>@… cũng nêu</b> (nút “Lưu thành bài học”), hoặc thêm tay ở đây.
       </p>
       <div className="mb-2 flex flex-wrap gap-1.5">
         {repos.map((r) => {

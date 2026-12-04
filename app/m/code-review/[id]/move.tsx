@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 
 import { type ItemView, detectJiraKeys } from '@/lib/modules/code-review/model'
 
@@ -14,9 +14,8 @@ import { BTN, BTN_PRI, CARD, INPUT } from '../ui'
  * a new one: point the review at the new PR and keep going. Rounds, findings
  * and the chat stay; the old PR is remembered and shown here.
  */
-export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; live: boolean; hasGithub?: boolean }) {
+export function MovePrBar({ item, live, hasGithub = true, onDone }: { item: ItemView; live: boolean; hasGithub?: boolean; onDone: () => void }) {
   const router = useRouter()
-  const [open, setOpen] = useState(false)
   const [pulls, setPulls] = useState<PullRow[] | null>(null)
   const [picked, setPicked] = useState<number | null>(null)
   const [typed, setTyped] = useState('')
@@ -25,7 +24,8 @@ export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; li
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
   const [busy, start] = useTransition()
 
-  if (item.kind !== 'pr' || !hasGithub) return null
+  /** Shown only from the rail's MoveLink, which already checks the item is a PR on GitHub. */
+  void hasGithub
   /** A branch reviewed before its PR existed: the PR is attached, not moved to. */
   const branch = !item.prNumber
 
@@ -52,40 +52,15 @@ export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; li
       }
     })
 
+  useEffect(() => {
+    if (!pulls) load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
   return (
-    <div className="-mt-2 mb-4 text-[12px]">
-      <div className="flex flex-wrap items-center gap-2">
-        {item.movedFrom.length > 0 && (
-          <span className="text-ink-3">
-            ↪ Chuyển từ{' '}
-            {item.movedFrom.map((m, i) => (
-              <span key={m.prNumber}>
-                {i > 0 && ', '}
-                <a href={m.url} target="_blank" rel="noreferrer" className="font-mono text-ink-2 hover:underline">
-                  PR #{m.prNumber} ↗
-                </a>
-              </span>
-            ))}
-          </span>
-        )}
-        <button
-          type="button"
-          className="text-ink-3 underline-offset-2 hover:text-ink hover:underline"
-          title={
-            branch
-              ? 'Đã mở PR cho nhánh này: gắn hồ sơ vào PR, giữ nguyên các vòng tự review'
-              : 'Member đóng PR này (conflict…) và mở PR mới: review tiếp trên PR mới, giữ nguyên lịch sử review'
-          }
-          onClick={() => {
-            setOpen((v) => !v)
-            if (!pulls) load()
-          }}
-        >
-          {open ? 'Đóng' : branch ? '🔗 Đã mở PR cho nhánh này? Gắn vào PR' : '↪ Member chuyển sang PR mới?'}
-        </button>
-      </div>
-      {open && (
-        <div className={CARD + ' mt-2 !p-3'}>
+    <div className="text-[12px]">
+      {(
+        <div>
           <p className="mb-2 text-[11.5px] text-ink-3">
             {branch ? (
               <>
@@ -166,7 +141,7 @@ export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; li
                     setMsg({ ok: r.ok, text: r.message })
                     setArmed(false)
                     if (r.ok) {
-                      setOpen(false)
+                      onDone()
                       router.refresh()
                     }
                   })
@@ -191,6 +166,41 @@ export function MovePrBar({ item, live, hasGithub = true }: { item: ItemView; li
   )
 }
 
+/** Rail row: the PRs this review moved off, and the way to move or attach it. */
+export function MoveLink({ item, hasGithub, onOpen }: { item: ItemView; hasGithub: boolean; onOpen: () => void }) {
+  if (item.kind !== 'pr' || !hasGithub) return null
+  const branch = !item.prNumber
+  return (
+    <div className="flex flex-col gap-1 text-[12px]">
+      {item.movedFrom.length > 0 && (
+        <span className="text-ink-3">
+          Chuyển từ{' '}
+          {item.movedFrom.map((m, i) => (
+            <span key={m.prNumber}>
+              {i > 0 && ', '}
+              <a href={m.url} target="_blank" rel="noreferrer" className="font-mono text-ink-2 hover:underline">
+                PR #{m.prNumber} ↗
+              </a>
+            </span>
+          ))}
+        </span>
+      )}
+      <button
+        type="button"
+        className="self-start text-ink-3 underline underline-offset-[3px] hover:text-ink"
+        title={
+          branch
+            ? 'Đã mở PR cho nhánh này: gắn hồ sơ vào PR, giữ nguyên các vòng tự review'
+            : 'Member đóng PR này (conflict…) và mở PR mới: review tiếp trên PR mới, giữ nguyên lịch sử review'
+        }
+        onClick={onOpen}
+      >
+        {branch ? 'Đã mở PR cho nhánh này? Gắn vào PR' : 'Member chuyển sang PR mới?'}
+      </button>
+    </div>
+  )
+}
+
 /**
  * "PR của tôi — tự review": the reviewer reads the findings, fixes the code
  * and runs the next round; nothing is offered for posting to the PR.
@@ -206,29 +216,29 @@ export function SelfReviewBar({ item }: { item: ItemView }) {
       if (r.ok) router.refresh()
     })
 
-  return item.selfReview ? (
-    <div className="-mt-2 mb-4 flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-1.5 text-[12px]">
-      <span className="font-medium">🙋 PR của tôi — tự review</span>
-      <span className="text-ink-2">
-        Claude viết finding như ghi chú để bạn tự sửa (không xưng hô); không có nút gửi lên PR. Sửa xong thì push và bấm &quot;Review tiếp&quot; — vòng sau kiểm tra lại từng điểm.
-      </span>
-      <button type="button" className="ml-auto text-ink-3 underline-offset-2 hover:text-ink hover:underline" disabled={busy} onClick={() => set(false)}>
-        Không phải PR của tôi
-      </button>
-      {msg && <span className="w-full text-ink-2">{msg}</span>}
-    </div>
-  ) : (
-    <div className="-mt-2 mb-2 flex flex-wrap items-center gap-2 text-[12px]">
-      <button
-        type="button"
-        className="text-ink-3 underline-offset-2 hover:text-ink hover:underline"
-        disabled={busy}
-        title="Tự review PR của chính mình: finding là ghi chú để tự sửa, không gửi lên GitHub"
-        onClick={() => set(true)}
-      >
-        🙋 Đây là PR của tôi — tự review
-      </button>
-      {msg && <span className="text-ink-2">{msg}</span>}
+  return (
+    <div className="flex flex-col gap-1 text-[12.5px]">
+      <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
+        <span>Loại</span>
+        <button
+          type="button"
+          className="ml-auto text-[11.5px] underline-offset-2 hover:text-ink hover:underline"
+          disabled={busy}
+          title={item.selfReview ? 'PR của member: Claude xưng hô và có nút gửi lên PR' : 'Tự review PR của chính mình: finding là ghi chú để tự sửa, không gửi lên GitHub'}
+          onClick={() => set(!item.selfReview)}
+        >
+          {item.selfReview ? 'không phải PR của tôi' : 'đây là PR của tôi'}
+        </button>
+      </div>
+      {item.selfReview ? (
+        <>
+          <span className="font-medium">PR của tôi — tự review</span>
+          <span className="text-[11.5px] leading-relaxed text-ink-3">Finding là ghi chú để bạn tự sửa, không có nút gửi lên PR. Sửa xong push và bấm “Review tiếp”.</span>
+        </>
+      ) : (
+        <span>{item.prNumber ? 'PR của member' : 'Nhánh của member'}</span>
+      )}
+      {msg && <span className="text-[11.5px] text-ink-2">{msg}</span>}
     </div>
   )
 }
