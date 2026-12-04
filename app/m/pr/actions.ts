@@ -26,6 +26,9 @@ import {
 import { getPrChecks, setPrCheck } from "@/lib/modules/pr/store";
 import { getReviewConfig } from "@/lib/modules/code-review/config";
 import { conflictFiles, withRepoLock } from "@/lib/modules/code-review/git";
+import { carryoverMarkdown } from "@/lib/modules/code-review/model";
+import { earlierPulls, settledOf, settledOfBranch } from "@/lib/modules/code-review/settled";
+import { findPrItem } from "@/lib/modules/code-review/store";
 import {
   type IssueRef,
   bugIssue,
@@ -86,6 +89,48 @@ export interface PrGuideView {
   titleSample: string;
   /** Label cần gắn (mục 6) — `label: null` là không gắn, `note` nói vì sao. */
   label: { label: string | null; note: string };
+}
+
+/**
+ * Mục "đã chốt" cho mô tả PR, để Copilot và người review không nêu lại điểm
+ * đã trao đổi — Copilot không nhớ gì giữa các lượt và các PR. Hai nguồn:
+ *  - review trong app (module Code review) của chính nhánh này: finding đã
+ *    bỏ qua kèm lý do phản biện, điểm Copilot đã chốt "reply" — mọi đường,
+ *    kể cả PR task con vào nhánh cha;
+ *  - PR trước trên GitHub của cùng việc, khi PR này đưa code đã review sang
+ *    nhánh khác: nhánh resolve, nhánh làm việc lên develop / staging.
+ * PR môi trường của Tech Lead gom nhiều task — không gợi ý. Lỗi thì bỏ qua,
+ * mô tả vẫn gợi ý được.
+ */
+async function carriedForward(
+  repo: string,
+  o: { route: PrRoute; head: string; origin: string; base: string; keys: string[]; current: number | null },
+): Promise<{ markdown: string; replaces: number[] } | null> {
+  if (o.route === "env") return null;
+  try {
+    const repoId = getReviewConfig().repos.find((r) => r.githubRepo === repo)?.id ?? "";
+    const own = settledOfBranch(repoId, [o.head, o.origin]);
+    const carries = o.route === "promote" || isResolveBranch(o.head);
+    const pulls = carries
+      ? await earlierPulls(repo, {
+          heads: [o.head, o.origin],
+          keys: o.keys.length ? o.keys : [keyInBranch(o.head)].filter(Boolean),
+          exclude: o.current ? [o.current] : [],
+        })
+      : [];
+    const earlier = await Promise.all(
+      pulls.map((p) => settledOf(repo, p.number, repoId ? (findPrItem(repoId, p.number)?.id ?? null) : null)),
+    );
+    const prs = [...earlier, ...(own ? [own] : [])];
+    const any = prs.some((p) => p.points.length || p.dismissed.length);
+    return {
+      markdown: any ? carryoverMarkdown({ base: o.base, prs }) : "",
+      // Dòng `Replaces` của nhánh resolve: PR vào cùng đích đã đóng không merge.
+      replaces: pulls.filter((p) => p.closedAs === "closed" && p.baseRef === o.base).map((p) => p.number),
+    };
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -188,6 +233,7 @@ export async function prGuideAction(input: {
         ? compare.files.map((f) => f.path)
         : null;
     const sdkChanged = paths ? paths.some((p) => /(^|\/)project\.yml$/.test(p)) : undefined;
+    const carried = await carriedForward(repo, { route, head, origin, base, keys, current: gh.facts?.number ?? null });
     const pair = { repo, head, base };
     const ctx = {
       repo,
@@ -260,6 +306,8 @@ export async function prGuideAction(input: {
                 sdkPrs: sdkPrsOf(card, repo, base),
                 sdkVersion: gh.sdkVersion,
                 changes: changesFromCommits(commits),
+                replaces: carried?.replaces,
+                settled: carried?.markdown,
               },
         titleSample: titlePattern(ctx).sample,
         label: labelAdvice(route, head, origin || undefined),

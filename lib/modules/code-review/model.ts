@@ -1026,32 +1026,78 @@ export function gist(text: string, max = 220): string {
   return end > max * 0.5 ? cut.slice(0, end + 1) : `${cut.replace(/\s+\S*$/, '')}…`
 }
 
+/** Heading of the settled-points section, so the review prompt can find it in a PR description. */
+export const SETTLED_HEADING = '## Đã review ở PR trước'
+
+/** A level-2 heading of a settled-points section: the one this app writes, or a hand-written "## Đã chốt…". */
+const SETTLED_SECTION = /^##\s+(Đã review ở PR trước|Đã chốt)/i
+
 /**
- * Markdown for the description of a PR that carries already-reviewed code to
- * another branch: each point settled on the earlier PR, where it is, what was
- * decided and the thread — so Copilot and reviewers see it was discussed.
+ * Splits a PR description into its settled-points sections and the rest. The
+ * review prompt shows the settled part whole and on its own, with the rule not
+ * to raise those points again — left inside the description, it is cut with the
+ * rest of a long body, and it usually sits at the end.
  */
-export function carryoverMarkdown(o: {
-  prevNumber: number
-  prevUrl: string
-  prevBase: string
+export function splitSettled(body: string): { rest: string; settled: string } {
+  const lines = body.split('\n')
+  const rest: string[] = []
+  const settled: string[] = []
+  let inSettled = false
+  for (const line of lines) {
+    const t = line.trim()
+    if (/^##\s/.test(t)) inSettled = SETTLED_SECTION.test(t)
+    if (inSettled) settled.push(line)
+    else rest.push(line)
+  }
+  return { rest: rest.join('\n').trim(), settled: settled.join('\n').trim() }
+}
+
+/**
+ * Where settled points come from: an earlier PR on GitHub, or this app's
+ * reviews of a branch (`number` null, `label` says which).
+ */
+export interface CarryPr {
+  number: number | null
+  url: string
+  /** Branch that PR went into; '' for a branch review. */
   base: string
+  /** Shown instead of the PR number for a branch review. */
+  label?: string
   points: CarryPoint[]
   dismissed: { where: string; title: string }[]
-}): string {
+}
+
+const carrySource = (p: CarryPr) =>
+  p.number ? `[#${p.number}](${p.url})${p.base ? ` (→ \`${p.base}\`)` : ''}` : (p.label ?? 'review trước')
+
+/**
+ * Markdown for the description of a PR that carries already-reviewed code to
+ * another branch: each point settled on the earlier PRs, where it is, what was
+ * decided and the thread — so Copilot and reviewers see it was discussed.
+ *
+ * The decision is kept long enough to hold its premise: a settled point that
+ * loses its "only when …" reads as a blanket claim, and the next review raises
+ * the case the premise excluded.
+ */
+export function carryoverMarkdown(o: { base: string; prs: CarryPr[] }): string {
+  const prs = o.prs.filter((p) => p.points.length || p.dismissed.length)
+  const refs = prs.map(carrySource).join(', ')
   const out = [
-    `## Đã review ở PR trước`,
-    `Code trong PR này đã được review và trao đổi ở [#${o.prevNumber}](${o.prevUrl})${o.prevBase ? ` (→ \`${o.prevBase}\`)` : ''}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt ở PR trước — không cần nêu lại nếu code ở các chỗ này không đổi.`,
-    '',
+    SETTLED_HEADING,
+    `Code trong PR này đã được review và trao đổi ở ${refs}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt — không cần nêu lại nếu code ở các chỗ này không đổi. Một vấn đề mới chỉ đáng nêu khi nó nằm ngoài điều kiện đã ghi ở điểm tương ứng.`,
   ]
-  for (const p of o.points) {
-    const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : 'Comment chung'
-    out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
-    out.push(`  → Đã chốt${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision)}` : ': đã resolve'} ([thread](${p.url}))`)
-  }
-  if (o.dismissed.length) {
-    out.push('', `### Đã cân nhắc và giữ nguyên`)
-    for (const d of o.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
+  for (const pr of prs) {
+    if (prs.length > 1) out.push('', `### Từ ${pr.number ? `#${pr.number}${pr.base ? ` (→ \`${pr.base}\`)` : ''}` : (pr.label ?? 'review trước')}`)
+    out.push('')
+    for (const p of pr.points) {
+      const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : 'Comment chung'
+      out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
+      out.push(`  → Đã chốt${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}` : ': đã resolve'}${p.url ? ` ([thread](${p.url}))` : ''}`)
+    }
+    if (pr.dismissed.length) {
+      out.push('', `${prs.length > 1 ? '####' : '###'} Đã cân nhắc và giữ nguyên`)
+      for (const d of pr.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
+    }
   }
   return out.join('\n')
 }

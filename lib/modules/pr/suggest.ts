@@ -172,6 +172,13 @@ export function suggestPrBody(input: {
   sdkVersion?: string | null;
   /** Các thay đổi — từ commit ({@link changesFromCommits}) hoặc Claude đọc diff. */
   changes?: string[];
+  /** PR trước mà nhánh resolve thay cho — điền vào dòng `Replaces`. */
+  replaces?: number[];
+  /**
+   * Mục "Đã review ở PR trước" (`carryoverMarkdown`) khi PR đưa code đã review
+   * sang nhánh khác — để Copilot và người review không nêu lại điểm đã chốt.
+   */
+  settled?: string;
 }): string {
   if (input.route === "env") return "";
   const link = (i: IssueRef) => `[${i.key}](${i.url})`;
@@ -183,7 +190,9 @@ export function suggestPrBody(input: {
   if (fr) out.push(`- FR: ${link(fr)}${cleanSummary(fr.summary) ? ` — ${cleanSummary(fr.summary)}` : ""}`);
   // `<team>/resolve/…` theo mục 5, hoặc kiểu cũ còn gặp `ctalk/task/resolve_VTL-286_…`.
   if (kindOfBranch(input.head) === "resolve" || /^resolve[_-]/i.test(input.head.split("/").pop() ?? ""))
-    out.push("- Replaces #… (review threads answered there)");
+    out.push(
+      `- Replaces ${input.replaces?.length ? input.replaces.map((n) => `#${n}`).join(", ") : "#…"} (review threads answered there)`,
+    );
   const changes = input.changes ?? [];
   out.push(...(changes.length ? changes.map((c) => `- ${c}`) : ["- <thay đổi chính, mỗi dòng một ý>"]));
 
@@ -193,6 +202,7 @@ export function suggestPrBody(input: {
     out.push(...sdkPrs.map((r) => `- ${r}`));
     if (input.sdkVersion) out.push(`- MatrixRustSDK \`${input.sdkVersion}\``);
   }
+  if (input.settled?.trim()) out.push("", input.settled.trim());
   return out.join("\n");
 }
 

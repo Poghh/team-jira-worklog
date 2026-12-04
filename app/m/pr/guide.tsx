@@ -576,6 +576,7 @@ function Guide({ target }: { target: Target }) {
           </span>
         </div>
         {view.body && <BodySuggestion view={view} input={view.body} />}
+        {view.body?.settled && <SettledSuggestion markdown={view.body.settled} />}
         {squash && (
           <details className="group border-t border-line pt-2">
             <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
@@ -779,6 +780,29 @@ function BodySuggestion({ view, input }: { view: PrGuideView; input: NonNullable
       {error && <p className="mt-1 text-[12px] text-crit">{error}</p>}
       <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">{body}</pre>
       <p className="text-[11px] text-ink-3">Dán lên trên checklist của PR template, sửa lại nếu cần.</p>
+    </details>
+  );
+}
+
+/**
+ * Mục "đã chốt" riêng, để dán thêm vào mô tả của PR đã mở — khung "Mô tả PR"
+ * ở trên đã có nó ở cuối, nhưng PR đã có mô tả thì chỉ cần thêm phần này.
+ */
+function SettledSuggestion({ markdown }: { markdown: string }) {
+  return (
+    <details className="group border-t border-line pt-2">
+      <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
+        <span className="text-ink-3 group-open:rotate-90">▸</span>
+        <span className="flex-1">Mục đã chốt</span>
+        <span onClick={(e) => e.preventDefault()}>
+          <CopyBtn text={markdown} what="mục đã chốt" />
+        </span>
+      </summary>
+      <p className="mt-1 text-[11px] text-ink-3">
+        Điểm đã trao đổi ở review của nhánh này và ở PR trước — để Copilot và người review không nêu lại. Dán vào cuối
+        mô tả PR; sửa lại câu chốt nếu thiếu điều kiện.
+      </p>
+      <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">{markdown}</pre>
     </details>
   );
 }
