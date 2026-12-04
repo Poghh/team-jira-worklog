@@ -2,14 +2,14 @@
 
 import { revalidatePath } from 'next/cache'
 
-import { type Updates, rememberUpdates } from '@/lib/modules/code-review/updates-cache'
+import { type Updates, forgetReplies, previousUpdates, rememberUpdates } from '@/lib/modules/code-review/updates-cache'
 
 import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sendChat } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import { findAccount } from '@/lib/modules/code-review/accounts'
 import { deleteLesson, listLessons, saveLesson, updateLesson } from '@/lib/modules/code-review/lessons'
 import { getRepo, getReviewConfig, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
-import { changedPaths, commitExists, diffRanges, diffText, isRepo, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
+import { changedPaths, commitExists, diffRanges, diffText, fileAt, isRepo, numstat, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
 import {
   type Discussion,
   type GithubAccess,
@@ -41,6 +41,7 @@ import {
   resolveSources,
 } from '@/lib/modules/code-review/confluence'
 import { type DiffFile, parseDiff } from '@/lib/modules/code-review/diff'
+import { type PrPlan, type PrSize, mergedPrNumbers, planPr, prBody, prTitle, sizeOf, subjectText, taskKeys } from '@/lib/modules/code-review/pr-rules'
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
@@ -73,6 +74,7 @@ import {
   toRound,
 } from '@/lib/modules/code-review/store'
 import { validDocs } from '@/lib/modules/code-review/uploads'
+import { SETTING_KEYS, getSetting } from '@/lib/settings'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 export interface Result {
@@ -582,6 +584,7 @@ export type { Updates } from '@/lib/modules/code-review/updates-cache'
 export async function checkUpdatesAction(): Promise<Updates> {
   const out: Updates = { commits: {}, replies: {} }
   if (!enabled()) return out
+  const prev = previousUpdates()
   const items = listItems('open').filter((i) => i.kind === 'pr' && i.prNumber && i.latest)
   const byRepo = new Map<string, typeof items>()
   for (const i of items) byRepo.set(i.repoId, [...(byRepo.get(i.repoId) ?? []), i])
@@ -599,7 +602,10 @@ export async function checkUpdatesAction(): Promise<Updates> {
           const p = pulls.find((x) => x.number === i.prNumber)
           if (p && i.latest!.headSha && p.headSha !== i.latest!.headSha) out.commits[i.id] = p.headSha
         }
-      } catch {}
+      } catch {
+        // GitHub did not answer this time: keep what the last check knew rather than move rows.
+        for (const i of list) if (prev.commits[i.id] && prev.commits[i.id] !== i.latest!.headSha) out.commits[i.id] = prev.commits[i.id]
+      }
       if (!viewer) return
       // Never opened → count from the first review; after that, from the last read.
       const since = (i: (typeof list)[number]) => i.seenAt ?? i.latest!.createdAt
@@ -611,7 +617,9 @@ export async function checkUpdatesAction(): Promise<Updates> {
           const n = (replies.get(i.prNumber!) ?? []).filter((at) => at > after).length
           if (n) out.replies[i.id] = n
         }
-      } catch {}
+      } catch {
+        for (const i of list) if (prev.replies[i.id]) out.replies[i.id] = prev.replies[i.id]
+      }
     }),
   )
   rememberUpdates(out)
@@ -775,6 +783,7 @@ export async function discussionAction(itemId: number): Promise<Result & { discu
   try {
     const discussion = await getDiscussion(ctx.repo, ctx.number)
     markSeen(itemId)
+    forgetReplies(itemId)
     return { ok: true, message: '', discussion }
   } catch (err) {
     return failure(err)
@@ -1488,6 +1497,7 @@ export async function carryoverCandidatesAction(itemId: number): Promise<CarryCa
   return [...moved, ...scored]
     .filter((x) => x.s > 0)
     .sort((a, b) => b.s - a.s)
+    .filter((x, k, all) => all.findIndex((y) => y.c.number === x.c.number) === k)
     .slice(0, 8)
     .map((x) => x.c)
 }
@@ -1497,14 +1507,44 @@ export async function carryoverCandidatesAction(itemId: number): Promise<CarryCa
  * findings dismissed in its review here, as a markdown section to paste into
  * this PR's description. Nothing is written to GitHub.
  */
-export async function carryoverAction(itemId: number, prevNumber: number): Promise<Result & { markdown?: string; count?: number }> {
+export async function carryoverAction(itemId: number, prevNumber: number): Promise<CarryResult> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const ctx = prContext(itemId)
   if (typeof ctx === 'string') return { ok: false, message: ctx }
-  if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   if (prevNumber === ctx.number) return { ok: false, message: 'Chọn PR trước đó, không phải chính PR này.' }
+  return buildCarryover(ctx.repo, ctx.item.repoId, prevNumber, ctx.item.baseRef, ctx.item)
+}
+
+export type CarryResult = Result & { markdown?: string; count?: number; prevTitle?: string; prevHead?: string }
+
+/**
+ * The same, before the new PR exists — Copilot reviews a PR the moment it is
+ * opened, so the description has to be there from the start.
+ */
+export async function carryoverForAction(input: { repoId: string; prevNumber: number; base: string }): Promise<CarryResult> {
+  if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
+  const repo = getRepo(input.repoId)
+  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  if (!input.base.trim()) return { ok: false, message: 'Điền nhánh đích (vd develop).' }
+  return buildCarryover(repo.githubRepo, repo.id, input.prevNumber, input.base.trim(), null)
+}
+
+/** Tracked PRs of a repo, newest first — the earlier PR to carry from is usually among them. */
+export async function carryoverRepoCandidatesAction(repoId: string): Promise<CarryCandidate[]> {
+  if (!enabled()) return []
+  return [...listItems('open'), ...listItems('archived')]
+    .filter((i) => i.kind === 'pr' && i.repoId === repoId && i.prNumber)
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+    // A PR can have two items (one archived): list it once.
+    .filter((i, k, all) => all.findIndex((x) => x.prNumber === i.prNumber) === k)
+    .slice(0, 10)
+    .map((i) => ({ number: i.prNumber!, title: i.title, baseRef: i.baseRef, why: '' }))
+}
+
+async function buildCarryover(githubRepo: string, repoId: string, prevNumber: number, base: string, current: ItemView | null): Promise<CarryResult> {
+  if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   try {
-    const [pull, d] = await Promise.all([getPull(ctx.repo, prevNumber), getDiscussion(ctx.repo, prevNumber)])
+    const [pull, d] = await Promise.all([getPull(githubRepo, prevNumber), getDiscussion(githubRepo, prevNumber)])
     const points: CarryPoint[] = []
     for (const t of d.threads) {
       const first = t.comments[0]
@@ -1524,14 +1564,107 @@ export async function carryoverAction(itemId: number, prevNumber: number): Promi
       })
     }
     // The review of that PR here: what was weighed and left as it is.
-    const prevItem = findPrItem(ctx.item.repoId, prevNumber) ?? (ctx.item.movedFrom.some((m) => m.prNumber === prevNumber) ? ctx.item : null)
+    const prevItem = findPrItem(repoId, prevNumber) ?? (current?.movedFrom.some((m) => m.prNumber === prevNumber) ? current : null)
     const round = prevItem ? lastRound(prevItem.id) : null
     const dismissed = round ? listFindings(round.id).filter((f) => f.status === 'dismissed').map((f) => ({ where: where(f), title: f.title })) : []
     if (!points.length && !dismissed.length) {
       return { ok: false, message: `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.` }
     }
-    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base: ctx.item.baseRef, points, dismissed })
-    return { ok: true, message: '', markdown, count: points.length + dismissed.length }
+    const markdown = carryoverMarkdown({ prevNumber, prevUrl: pull.url, prevBase: pull.baseRef, base, points, dismissed })
+    return { ok: true, message: '', markdown, count: points.length + dismissed.length, prevTitle: pull.title, prevHead: pull.headRef }
+  } catch (e) {
+    return { ok: false, message: e instanceof Error ? e.message : String(e) }
+  }
+}
+
+/* ── PR composer: title, description and checks by the team's PR rules ──── */
+
+export interface ComposedPr {
+  title: string
+  body: string
+  plan: PrPlan
+  size: PrSize | null
+  keys: string[]
+  /** Earlier PRs this one carries (promotions), for "Đã review ở PR trước". */
+  carried: number[]
+  template: string
+  commits: number
+}
+
+/**
+ * Read-only: the commits of head over base (GitHub), the tickets they name
+ * (Jira), the diff size and the repo's PR template (the local clone), turned
+ * into the title, description and checks the PR rules ask for. Creates nothing.
+ */
+export async function composePrAction(input: { repoId: string; head: string; base: string; oldPr?: string }): Promise<Result & { pr?: ComposedPr }> {
+  if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
+  const repo = getRepo(input.repoId)
+  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  const head = input.head.trim()
+  const base = input.base.trim()
+  if (!head || !base) return { ok: false, message: 'Điền nhánh nguồn và nhánh đích.' }
+  if (head === base) return { ok: false, message: 'Nhánh nguồn và nhánh đích trùng nhau.' }
+  const plan = planPr(head, base)
+  try {
+    const commits = await compareCommits(repo.githubRepo, base, head)
+    if (!commits.length) return { ok: false, message: `"${head}" không có commit nào mới so với "${base}".` }
+    const titles = commits.map((c) => c.title)
+    const own = commits.filter((c) => !/^Merge (pull request|branch|remote-tracking)/.test(c.title))
+    const carried = plan.kind === 'env' ? mergedPrNumbers(titles) : []
+    // Spec ids look like keys too (US-10, APP-3): keep what Jira knows, or shares a project with what it knows.
+    const found = taskKeys(head, ...commits.map((c) => `${c.title}\n${c.body}`)).slice(0, plan.kind === 'env' ? 30 : 8)
+    const previews = await previewTickets(found.slice(0, 10))
+    const projects = new Set([...taskKeys(head), ...previews.filter((p) => p.ok).map((p) => p.key)].map((k) => k.split('-')[0]))
+    const keys = found.filter((k) => previews.find((p) => p.key === k)?.ok || (!previews.some((p) => p.key === k) && projects.has(k.split('-')[0])) || taskKeys(head).includes(k))
+    const tickets = keys.map((k) => {
+      const p = previews.find((x) => x.key === k)
+      return { key: k, summary: p?.summary ?? '', url: p?.url ?? `${getSetting(SETTING_KEYS.jiraBaseUrl)?.replace(/\/+$/, '') ?? ''}/browse/${k}` }
+    })
+    // Titles of the PRs a promotion carries; best effort, a few at most.
+    const carriedRows = await Promise.all(
+      carried.slice(0, 15).map(async (n) => {
+        try {
+          const p = await getPull(repo.githubRepo, n)
+          return { number: n, title: p.title, url: p.url }
+        } catch {
+          return { number: n, title: '', url: `https://github.com/${repo.githubRepo}/pull/${n}` }
+        }
+      }),
+    )
+    // Size and template from the local clone; skipped (not failed) if the branches are not there yet.
+    let size: PrSize | null = null
+    let template = ''
+    let paths: string[] = []
+    if (repo.localPath && (await isRepo(repo.localPath))) {
+      try {
+        const stat = await numstat(repo.localPath, `origin/${base}`, `origin/${head}`)
+        size = sizeOf(stat)
+        // The size limits are for work PRs; a promotion carries everyone's merged work.
+        if (plan.kind === 'env') size = { ...size, level: 'Không áp dụng', note: 'Giới hạn kích thước chỉ áp cho PR làm việc.' }
+        paths = stat.map((f) => f.path)
+      } catch {}
+      for (const f of ['.github/PULL_REQUEST_TEMPLATE.md', '.github/pull_request_template.md', 'PULL_REQUEST_TEMPLATE.md', 'docs/PULL_REQUEST_TEMPLATE.md']) {
+        template = (await fileAt(repo.localPath, `origin/${base}`, f)).trim()
+        if (template) break
+      }
+    }
+    const first = tickets.find((t) => t.summary)
+    const text =
+      plan.kind === 'env'
+        ? carriedRows.length === 1 && carriedRows[0].title
+          ? carriedRows[0].title.replace(/^(\[[^\]]+\]\s*)+/, '')
+          : `Đưa ${keys.length || carriedRows.length || own.length} ${keys.length ? 'task' : carriedRows.length ? 'PR' : 'commit'} lên ${base}`
+        : first?.summary || subjectText(own[0]?.title ?? commits[0].title)
+    const title = prTitle(plan, text, plan.keyRequired || keys.length ? keys.slice(0, 3) : [])
+    const uiTouched = paths.some((p) => /(Screens|Views?|UI)\//.test(p) || /View\.swift$/.test(p))
+    const changes = [...new Set(own.map((c) => subjectText(c.title)))].slice(0, 20)
+    const body = prBody({ plan, tickets, changes, size, carried: carriedRows, uiTouched, oldPr: input.oldPr?.trim() ?? '' })
+    if (plan.keyRequired && !keys.length) plan.warnings.push('PR này bắt buộc có mã task trong tiêu đề, nhưng không thấy mã nào trong tên nhánh / commit.')
+    const missingRef = plan.kind === 'work' && own.filter((c) => !/\bRef:\s*[A-Z]/.test(c.body)).length
+    if (missingRef) plan.warnings.push(`${missingRef} commit thiếu dòng "Ref: <MÃ-TASK>" — bắt buộc với fix bug / improve có mã task.`)
+    const longFirst = plan.kind === 'env' ? 0 : own.filter((c) => c.title.length > 72 || /\.$/.test(c.title)).length
+    if (longFirst) plan.warnings.push(`${longFirst} commit có dòng đầu dài quá 72 ký tự hoặc có dấu chấm cuối.`)
+    return { ok: true, message: '', pr: { title, body, plan, size, keys, carried, template, commits: commits.length } }
   } catch (e) {
     return { ok: false, message: e instanceof Error ? e.message : String(e) }
   }

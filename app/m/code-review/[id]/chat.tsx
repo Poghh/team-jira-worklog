@@ -126,7 +126,7 @@ export const ChatPanel = forwardRef<
     return (
       <div className={CARD} id="chat">
         <div className="mb-2 flex flex-wrap items-center gap-2">
-          <div className={CTITLE}>💬 Trao đổi với Claude về vòng review này</div>
+          <div className={CTITLE}>Trao đổi với Claude về vòng review này</div>
           <span className="text-[11.5px] text-ink-3">
             Claude nối lại đúng phiên đã review — hỏi lại, phản biện, nhờ sửa comment. Thay đổi chỉ áp dụng khi bạn bấm.
           </span>
@@ -210,7 +210,7 @@ export const ChatPanel = forwardRef<
               title="Nhờ Claude đề xuất viết lại comment theo xưng hô đang chọn — bạn bấm Áp dụng mới đổi"
               onClick={rewriteAddress}
             >
-              🗣 Cập nhật xưng hô “{addressOf(addressee)}” vào bản review
+              Cập nhật xưng hô “{addressOf(addressee)}” vào bản review
             </button>
           )}
           {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -271,7 +271,7 @@ export function Proposal({
             return (
               <div key={`u${i}`} className="border-l-2 border-line pl-2">
                 <div className="font-medium">
-                  {u.dismiss ? '🗑 Bỏ' : u.title || u.comment || u.severity ? '✏️ Sửa' : u.follow_reply?.trim() ? '↩ Trả lời tiếp' : '👥 Đánh dấu'} #{u.id} {f ? `“${f.title}”` : '(không thuộc vòng này — sẽ bỏ qua)'}
+                  {u.dismiss ? 'Bỏ' : u.title || u.comment || u.severity ? 'Sửa' : u.follow_reply?.trim() ? '↩ Trả lời tiếp' : 'Đánh dấu trùng'} #{u.id} {f ? `“${f.title}”` : '(không thuộc vòng này — sẽ bỏ qua)'}
                   {u.severity && f && u.severity !== f.severity && (
                     <span className="ml-1 text-ink-3">
                       {SEVERITY_LABEL[f.severity]} → {SEVERITY_LABEL[u.severity as Severity] ?? u.severity}
@@ -294,7 +294,7 @@ export function Proposal({
           {adds.map((a, i) => (
             <div key={`a${i}`} className="border-l-2 border-accent pl-2">
               <div className="font-medium">
-                ➕ [{a.severity}] {a.title}{' '}
+                Thêm [{a.severity}] {a.title}{' '}
                 <span className="font-mono text-[11px] text-ink-3">
                   {a.location || (a.file ? `${a.file}${a.line ? `:${a.line}` : ''}` : '')}
                 </span>
@@ -313,7 +313,7 @@ export function Proposal({
 export function ChatShortcut() {
   return (
     <a href="#chat" className={BTN}>
-      💬 Hỏi Claude
+      Hỏi Claude
     </a>
   )
 }
@@ -322,7 +322,7 @@ export function ChatShortcut() {
 function RaisedNote({ r }: { r: { author?: string; url?: string; note?: string } }) {
   return (
     <div className="mt-0.5 text-[11.5px] text-ink-3">
-      👥 Đã có{' '}
+      Đã có{' '}
       <a href={r.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
         @{r.author} nêu ↗
       </a>

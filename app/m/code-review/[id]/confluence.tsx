@@ -51,7 +51,7 @@ export function CfAccessNote() {
   if (!cf.enabled || cf.access.write) return null
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong bg-surface px-3 py-2 text-[12px] text-ink-2">
-      <span>🔒 {cf.access.reason || 'Tài khoản Atlassian chưa có quyền comment.'} Dùng nút Copy rồi tự dán comment trên Confluence.</span>
+      <span>{cf.access.reason || 'Tài khoản Atlassian chưa có quyền comment.'} Dùng nút Copy rồi tự dán comment trên Confluence.</span>
       <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => start(() => cf.recheck())}>
         {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại quyền'}
       </button>
@@ -121,7 +121,7 @@ export function FindingConfluence({ f, body, docs, onPosted }: { f: FindingView;
           {!f.docRef && <option value="">— Chọn trang —</option>}
           {pages.map((p) => (
             <option key={p.source.pageId} value={p.source.pageId}>
-              🌐 {short(p.name, 40)}
+              {short(p.name, 40)}
             </option>
           ))}
         </select>
@@ -236,7 +236,7 @@ export function SendAllConfluence({ roundId, findings, docs, onDone }: { roundId
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface px-3 py-2 text-[12px] text-ink-2">
       <span>
-        🌐 {ready.length} mục còn mở chưa gửi — bấm <span className="font-medium">Bỏ qua</span> những mục không muốn gửi, rồi gửi phần còn lại lên đúng trang.
+        {ready.length} mục còn mở chưa gửi — bấm <span className="font-medium">Bỏ qua</span> những mục không muốn gửi, rồi gửi phần còn lại lên đúng trang.
         {noPage > 0 && <span className="text-ink-3"> ({noPage} mục chưa rõ trang — gửi từng cái.)</span>}
       </span>
       <span className="ml-auto inline-flex items-center gap-2">

@@ -20,6 +20,7 @@ export default async function CodeReviewPage() {
   await tick()
 
   const cfg = getReviewConfig()
+  const items = listItems('open')
   const claude = await checkClaude()
 
   return (
@@ -28,9 +29,9 @@ export default async function CodeReviewPage() {
         claude={claude}
         repos={cfg.repos}
         runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules }}
-        items={listItems('open')}
+        items={items}
         templates={getTemplates()}
-        updates={lastUpdates()}
+        updates={lastUpdates(items)}
       />
     </ModuleGate>
   )

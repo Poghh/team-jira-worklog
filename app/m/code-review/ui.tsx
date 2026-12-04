@@ -690,3 +690,48 @@ function Prose({ text }: { text: string }) {
     </div>
   )
 }
+
+/* ── forms: numbered steps and a footer that stays in view ──────────────── */
+
+/** One step of a form: "1  Chọn PR", what it is for, then its fields. */
+export function Step({
+  n,
+  title,
+  hint,
+  optional,
+  aside,
+  children,
+}: {
+  n: number
+  title: string
+  hint?: React.ReactNode
+  optional?: boolean
+  aside?: React.ReactNode
+  children: React.ReactNode
+}) {
+  return (
+    <section className={CARD + ' flex flex-col gap-3'}>
+      <header className="flex flex-wrap items-center gap-2.5">
+        <span className="flex size-6 shrink-0 items-center justify-center rounded-full bg-accent-soft text-[12px] font-semibold text-accent-ink">{n}</span>
+        <h2 className="text-[14px] font-semibold">{title}</h2>
+        {optional && <span className="rounded-full bg-surface-2 px-2 py-[1px] text-[11.5px] text-ink-3">không bắt buộc</span>}
+        {aside && <div className="ml-auto flex items-center gap-2">{aside}</div>}
+      </header>
+      {hint && <p className="-mt-1.5 text-[12px] leading-relaxed text-ink-3">{hint}</p>}
+      {children}
+    </section>
+  )
+}
+
+/** The form's submit row, pinned to the bottom of the window while the form is longer than it. */
+export function ActionBar({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2.5 rounded-t-[10px] border border-b-0 border-line-strong bg-surface/95 px-4 py-3 shadow-[0_-8px_24px_rgba(0,0,0,0.18)] backdrop-blur">
+      {children}
+    </div>
+  )
+}
+
+/** The way back to the list, at the top of every other screen — a button, not a small caption. */
+export const BACK_BTN =
+  'inline-flex h-8 w-fit items-center gap-1.5 rounded-md border border-line-strong bg-surface px-2.5 text-[12.5px] font-medium text-ink hover:border-accent hover:bg-accent-soft hover:text-accent-ink'

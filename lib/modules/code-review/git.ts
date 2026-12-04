@@ -218,3 +218,31 @@ export async function snippetAt(
     return { text: '', start: 0 }
   }
 }
+
+/** Lines added / removed per file of `from...to` (three dots: since they forked). Binary files count 0. */
+export async function numstat(repoPath: string, from: string, to: string): Promise<{ path: string; added: number; removed: number }[]> {
+  const out = await git(repoPath, ['diff', '--numstat', '-z', `${from}...${to}`], 60_000)
+  const rows: { path: string; added: number; removed: number }[] = []
+  // -z: "<a>\t<r>\t<path>\0", or for a rename "<a>\t<r>\t\0<old>\0<new>\0".
+  const parts = out.split('\0')
+  for (let i = 0; i < parts.length; i++) {
+    const m = parts[i].match(/^(-|\d+)\t(-|\d+)\t(.*)$/)
+    if (!m) continue
+    let p = m[3]
+    if (!p) {
+      p = parts[i + 2] ?? ''
+      i += 2
+    }
+    rows.push({ path: p, added: m[1] === '-' ? 0 : Number(m[1]), removed: m[2] === '-' ? 0 : Number(m[2]) })
+  }
+  return rows
+}
+
+/** A file's text at a ref, or '' when it is not there. */
+export async function fileAt(repoPath: string, ref: string, file: string): Promise<string> {
+  try {
+    return await git(repoPath, ['show', `${ref}:${file}`])
+  } catch {
+    return ''
+  }
+}

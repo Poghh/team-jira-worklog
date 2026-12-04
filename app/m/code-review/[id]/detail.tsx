@@ -74,6 +74,7 @@ import { CodeTab } from './diff'
 import { LessonSaver, LessonsProvider } from './lesson'
 import { AccessNote, CopilotCheckContext, CopilotReply, CopilotSyncPanel, DiscussionPanel, FindingGithub, GhProvider, ReplyWithBody, SubmitReview, useGh, usePostedHere } from './github'
 import {
+  BACK_BTN,
   BTN,
   BTN_GHOST,
   BTN_LG,
@@ -223,9 +224,9 @@ export function ReviewDetail({
     <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} initialAccess={access}>
     <LessonsProvider repoId={item.kind === 'pr' ? item.repoId : ''} itemId={item.id}>
     <CfProvider itemId={item.id} enabled={item.kind === 'doc' && item.sources.length > 0} initialAccess={cfAccess}>
-      <header className="sticky top-0 z-20 mb-5 border-b border-line bg-ground pt-1">
-        <Link href="/m/code-review" className={CTITLE + ' flex w-fit items-center gap-1 hover:text-ink'}>
-          <Icon name="back" size={11} /> Code review
+      <header className="sticky top-0 z-20 mb-5 border-b border-line bg-ground pt-2">
+        <Link href="/m/code-review" className={BACK_BTN}>
+          <Icon name="back" size={14} /> Danh sách review
         </Link>
         <div className="mt-1.5 flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-[1_1_520px]">
