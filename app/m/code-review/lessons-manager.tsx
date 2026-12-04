@@ -6,7 +6,7 @@ import { useEffect, useState, useTransition } from 'react'
 import type { RepoPreset } from '@/lib/modules/code-review/model'
 
 import { type LessonRow, deleteLessonAction, listLessonsAction, saveLessonAction, updateLessonAction } from './actions'
-import { BTN, BTN_PRI, CARD, CTITLE, INPUT } from './ui'
+import { BTN, BTN_PRI, CARD, INPUT } from './ui'
 
 /**
  * Every repo's lessons: what other reviewers caught that this module missed.
@@ -27,8 +27,8 @@ export function LessonsManager({ repos }: { repos: RepoPreset[] }) {
 
   return (
     <div className={CARD}>
-      <div className={CTITLE + ' mb-1'}>Bài học từ các lần bỏ sót</div>
-      <p className="mb-3 text-[12px] text-ink-2">
+      <h2 className="text-[15px] font-semibold">Bài học từ các lần bỏ sót</h2>
+      <p className="mb-3 mt-0.5 text-[12px] text-ink-3">
         Lỗi Copilot / đồng nghiệp đã bắt mà bản review của mình bỏ sót, viết thành quy tắc chung. Mỗi lần review code của repo, Claude đọc 40 bài học mới nhất và chủ động kiểm tra PR có mắc lại không.
         Lưu từ finding có <b>@… cũng nêu</b> (nút “Lưu thành bài học”), hoặc thêm tay ở đây.
       </p>

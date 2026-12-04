@@ -215,7 +215,7 @@ export async function checkCopilot(roundId: number): Promise<{ ok: boolean; mess
     roundId,
     `🤖 Kiểm tra ${n} điểm Copilot nêu: cần fix, reply bỏ qua hay cần trao đổi.`,
     0,
-    copilotCheckMessage(threads, item.selfReview, missed, before, latest?.url ?? ''),
+    copilotCheckMessage(threads, item.selfReview, missed, before, latest?.url ?? '', getReviewConfig().copilotLang),
   )
 }
 
@@ -271,6 +271,7 @@ export async function sendChat(roundId: number, text: string, findingId = 0, pro
   const account = resume ? round.claudeAccount : cfg.claudeAccount
   if (!resume) updateRound(roundId, { claudeAccount: account, sessionId: '' })
   const fullPrompt = chatPrompt({
+    lang: cfg.commentLang,
     kind: item.kind,
     message: finding ? debateMessage(finding, body, resume ? [] : history) : (prompt ?? body),
     summary: round.summary,

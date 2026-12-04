@@ -393,6 +393,7 @@ async function prepareAndSpawn(roundId: number) {
       const docsChanged = round.round > 1 && Boolean(prev) && docSignature(docs) !== docSignature(parseDocs(prev!.docs))
 
       prompt = codePrompt({
+        lang: cfg.commentLang,
         repoName: r.name,
         docs,
         docsChanged,
@@ -468,6 +469,7 @@ async function prepareAndSpawn(roundId: number) {
       }
 
       prompt = docPrompt({
+        lang: cfg.commentLang,
         title: item.title,
         repoName: repo?.name ?? '',
         ref: item.headRef,

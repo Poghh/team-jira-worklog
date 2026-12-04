@@ -62,7 +62,7 @@ export function Debate({
   if (!shown) {
     return (
       <button type="button" className={BTN} title="Claude sửa code không đồng ý điểm này? Dán phản biện để Claude review trả lời" onClick={() => setOpen(true)}>
-        ⚖️ Phản biện
+        Phản biện
       </button>
     )
   }
@@ -70,10 +70,10 @@ export function Debate({
   return (
     <div className="mt-2 w-full rounded-md border border-line bg-surface-2/60 px-2.5 py-2">
       <div className="mb-1.5 flex flex-wrap items-center gap-2 text-[12px]">
-        <span className="font-semibold">⚖️ Phản biện</span>
+        <span className="font-semibold">Phản biện</span>
         <span className="text-ink-3">Claude fix ↔ Claude review · thay đổi chỉ áp dụng khi bạn bấm</span>
         <button type="button" className={BTN + ' ml-auto'} onClick={copy} title="Finding + trao đổi tới giờ, để dán cho Claude đang sửa code">
-          {copied ? '✓ Đã copy' : last ? '📋 Copy trả lời cho Claude fix' : '📋 Copy finding cho Claude fix'}
+          {copied ? '✓ Đã copy' : last ? 'Copy trả lời cho Claude fix' : 'Copy finding cho Claude fix'}
         </button>
       </div>
 
@@ -81,13 +81,13 @@ export function Debate({
         {turns.map((m) =>
           m.role === 'user' ? (
             <div key={m.id} className="rounded-md border-l-2 border-accent bg-surface px-2.5 py-1.5 text-[12.5px]">
-              <div className="mb-0.5 text-[11px] font-medium text-accent-ink">🛠 Claude fix</div>
+              <div className="mb-0.5 text-[11px] font-medium text-accent-ink">Claude fix</div>
               <div className="whitespace-pre-wrap">{m.body}</div>
             </div>
           ) : (
             <div key={m.id} className="rounded-md border-l-2 border-line-strong bg-surface px-2.5 py-1.5 text-[12.5px]">
               <div className="mb-0.5 flex items-center gap-1.5 text-[11px] font-medium text-ink-2">
-                🔎 Claude review
+                Claude review
                 {m.stance && <span className={'rounded px-1.5 py-px ' + STANCE_TONE[m.stance]}>{STANCE_LABEL[m.stance]}</span>}
               </div>
               {m.state === 'running' ? (

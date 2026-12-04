@@ -294,7 +294,7 @@ export function CodeTab({
             </button>
           )}
           <button type="button" className={BTN} onClick={() => setChatOpen((v) => !v)}>
-            💬 {chatOpen ? 'Ẩn' : 'Mở'} chat với Claude
+            {chatOpen ? 'Ẩn' : 'Mở'} chat với Claude
           </button>
         </div>
       </div>
@@ -388,7 +388,7 @@ export function CodeTab({
       )}
       {!chatOpen && done && (
         <button type="button" onClick={() => setChatOpen(true)} className={BTN_PRI + ' fixed bottom-5 right-5 z-30 shadow-lg'}>
-          💬 Chat với Claude
+          Chat với Claude
         </button>
       )}
     </AskClaude.Provider>
@@ -971,7 +971,7 @@ function Composer({
           </>
         )}
         <button type="button" className={BTN} disabled={busy || !canAsk || !text.trim()} title="Hỏi Claude về đoạn code này — trả lời ở khung chat" onClick={ask}>
-          🤖 Hỏi Claude
+          Hỏi Claude
         </button>
         <button type="button" className={BTN} onClick={onCancel}>
           Huỷ

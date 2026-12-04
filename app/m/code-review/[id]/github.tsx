@@ -155,7 +155,7 @@ export function AccessNote({ onGithub }: { onGithub: boolean }) {
   if (!onGithub || gh.canWrite || gh.self) return null
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong bg-surface px-3 py-2 text-[12px] text-ink-2">
-      <span>🔒 {gh.access.reason || 'Token GitHub chưa có quyền ghi.'} Dùng nút Copy rồi tự dán comment trên GitHub.</span>
+      <span>{gh.access.reason || 'Token GitHub chưa có quyền ghi.'} Dùng nút Copy rồi tự dán comment trên GitHub.</span>
       <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => start(() => gh.recheck())}>
         {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại quyền'}
       </button>
@@ -314,7 +314,7 @@ function ConversationReplies({ f }: { f: FindingView }) {
         {pending && <span className="rounded bg-blue-soft px-1.5 text-blue-ink">Chờ bạn trả lời</span>}
         {after.length > 0 && ask && (
           <button type="button" className="ml-auto text-accent-ink hover:underline" onClick={() => ask(followUpQuestion(f, '', gh.discussion))}>
-            🤖 Hỏi Claude
+            Hỏi Claude
           </button>
         )}
         {after.length > 0 && (
@@ -439,7 +439,7 @@ function FollowUp({ f, onSent }: { f: FindingView; onSent: () => void }) {
                 title="Đưa finding, các trả lời của member và câu trả lời đang soạn vào khung chat với Claude"
                 onClick={() => ask(followUpQuestion(f, text, gh.discussion))}
               >
-                🤖 Hỏi Claude
+                Hỏi Claude
               </button>
             )}
             <button type="button" className={BTN} onClick={() => setOpen(false)}>
@@ -474,7 +474,7 @@ function CommentView({ c, viewer }: { c: GhComment; viewer: string }) {
   )
 }
 
-const CopilotPill = () => <span className="rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">🤖 Copilot</span>
+const CopilotPill = () => <span className="rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">Copilot</span>
 
 /** Threads Copilot opened — its review comments, with whatever was said after. */
 const byCopilot = (t: GhThread) => isCopilot(t.comments[0]?.author ?? '')
@@ -593,7 +593,7 @@ export function ThreadView({
             title="Đưa cả trao đổi trong thread này vào khung chat với Claude — sửa câu hỏi rồi gửi"
             onClick={() => ask(threadQuestion(thread, viewer))}
           >
-            🤖 Hỏi Claude
+            Hỏi Claude
           </button>
         )}
         <button type="button" className={(ask && (!compact || shown.length > 0) ? '' : 'ml-auto ') + 'text-ink-3 hover:text-ink'} onClick={() => setOpen((v) => !v)}>
@@ -713,7 +713,7 @@ function CopilotCheckBar({ open }: { open: number }) {
           title="Claude review đọc lại code, đánh giá từng comment Copilot đang mở: cần fix thật, đúng một phần, sai, hay đã sửa — kèm câu trả lời cho từng thread"
           onClick={run}
         >
-          {turn?.state === 'running' ? 'Claude đang kiểm tra…' : chat.running ? 'Đợi lượt chat đang chạy…' : turn ? '🔎 Kiểm tra lại Copilot' : '🔎 Claude kiểm tra Copilot'}
+          {turn?.state === 'running' ? 'Claude đang kiểm tra…' : chat.running ? 'Đợi lượt chat đang chạy…' : turn ? 'Kiểm tra lại Copilot' : 'Claude kiểm tra Copilot'}
         </button>
         {(Object.keys(counts) as CopilotAction[]).map((k) => (
           <span key={k} className="flex items-center gap-1 text-[12px]">
@@ -765,7 +765,7 @@ function CopilotVerdictCard({ v, thread }: { v: CopilotVerdict; thread: GhThread
   return (
     <div className="mt-1.5 rounded-md border border-line bg-surface px-2.5 py-2 text-[12.5px]">
       <div className="mb-0.5 flex flex-wrap items-center gap-1.5 text-[11.5px] text-ink-2">
-        🔎 Claude review: <TriageTag v={v} />
+        Claude review: <TriageTag v={v} />
       </div>
       <div className="whitespace-pre-wrap leading-relaxed">{v.reason}</div>
       {v.reply && <ReplyDraft thread={thread} draft={v.reply} later={v.action === 'fix'} />}
@@ -918,7 +918,7 @@ function FetchCopilot() {
           void gh.reload()
         }}
       >
-        {gh.loading ? 'Đang tải…' : '🔄 Lấy comment mới của Copilot'}
+        {gh.loading ? 'Đang tải…' : 'Lấy comment mới của Copilot'}
       </button>
     </span>
   )
@@ -935,7 +935,7 @@ const SYNC_HINT: Record<CopilotSyncRow['kind'], string> = {
   replied: 'Đã trả lời Copilot — xong',
 }
 
-const SYNC_ICON: Record<CopilotSyncRow['section'], string> = { open: '🔴', missed: '⚠️', resolved: '✅' }
+const SYNC_ICON: Record<CopilotSyncRow['section'], string> = { open: '●', missed: '!', resolved: '✓' }
 
 /**
  * After each Copilot review: what it still sees, what it saw fixed, and how
@@ -1049,12 +1049,12 @@ export function CopilotSyncPanel({
       </div>
       {ov.summary && <p className="mt-1 text-[12.5px] text-ink-2">{ov.summary}</p>}
       <div className="mt-1.5 flex flex-wrap gap-3 text-[12px]">
-        <span>✅ {ov.resolved.length} đã resolve</span>
+        <span className="text-good">✓ {ov.resolved.length} đã resolve</span>
         <span>
-          🔴 {ov.open.length} còn mở{ov.open.some((i) => i.isNew) ? ` (${ov.open.filter((i) => i.isNew).length} mới)` : ''}
+          ● {ov.open.length} còn mở{ov.open.some((i) => i.isNew) ? ` (${ov.open.filter((i) => i.isNew).length} mới)` : ''}
         </span>
-        {ov.missed.length > 0 && <span>⚠️ {ov.missed.length} bị bỏ sót trước đó</span>}
-        {rows.some((r) => r.kind === 'replied') && <span>💬 {rows.filter((r) => r.kind === 'replied').length} đã trả lời</span>}
+        {ov.missed.length > 0 && <span className="text-warn">! {ov.missed.length} bị bỏ sót trước đó</span>}
+        {rows.some((r) => r.kind === 'replied') && <span>{rows.filter((r) => r.kind === 'replied').length} đã trả lời</span>}
       </div>
       {live.length > 0 && (
         <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[12px]">
@@ -1077,7 +1077,7 @@ export function CopilotSyncPanel({
             const thread = gh.discussion?.threads.find((t) => t.comments[0]?.id === r.issue.commentId)
             return (
               <div key={i} className={'flex flex-wrap items-center gap-x-2 gap-y-1 px-2.5 py-1.5 ' + (r.kind === 'resolved-ok' || r.kind === 'replied' ? 'opacity-60' : '')}>
-                <span>{SYNC_ICON[r.section]}</span>
+                <span className={'w-3 text-center font-semibold ' + (r.section === 'open' ? 'text-crit' : r.section === 'missed' ? 'text-warn' : 'text-good')}>{SYNC_ICON[r.section]}</span>
                 <span className="text-[11px] text-ink-3">{r.issue.severity.replace(/ severity/i, '')}</span>
                 {r.issue.isNew && r.section !== 'resolved' && <span className="rounded bg-blue-soft px-1 text-[10.5px] text-blue-ink">mới</span>}
                 {thread ? (
@@ -1126,7 +1126,7 @@ export function CopilotSyncPanel({
           onClick={check}
           title="Claude review đọc lại code ở các điểm Copilot nêu chưa được đánh giá (và điểm hai bên lệch nhau), chốt mỗi điểm: cần fix / reply rồi bỏ qua (kể cả khi Copilot quá gắt) / cần trao đổi — kèm câu trả lời soạn sẵn"
         >
-          {checking ? 'Claude đang kiểm tra…' : toCheck.length ? `🔎 Claude đánh giá ${toCheck.length} điểm: fix, reply hay trao đổi` : '🔎 Claude kiểm tra lại các điểm còn mở'}
+          {checking ? 'Claude đang kiểm tra…' : toCheck.length ? `Claude đánh giá ${toCheck.length} điểm: fix, reply hay trao đổi` : 'Claude kiểm tra lại các điểm còn mở'}
         </button>
         {msg && <span className="text-[12px] text-crit">{msg}</span>}
       </div>
@@ -1170,9 +1170,9 @@ export function CopilotSyncPanel({
 /* ── the whole discussion ───────────────────────────────────────────────── */
 
 const REVIEW_STATE: Record<string, string> = {
-  APPROVED: '✅ Đã duyệt',
-  CHANGES_REQUESTED: '✋ Yêu cầu sửa',
-  COMMENTED: '💬 Góp ý',
+  APPROVED: '✓ Đã duyệt',
+  CHANGES_REQUESTED: 'Yêu cầu sửa',
+  COMMENTED: 'Góp ý',
   DISMISSED: 'Đã gỡ',
 }
 
@@ -1233,12 +1233,12 @@ export function DiscussionPanel() {
                 title="Đưa mọi comment Copilot đang mở vào khung chat — Claude review kiểm tra từng điểm, soạn câu trả lời cho điểm sai"
                 onClick={() => ask(copilotQuestion(copilotOpen, d.viewer))}
               >
-                🤖 Hỏi Claude về comment Copilot
+                Hỏi Claude về comment Copilot
               </button>
             )}
             <CopyButton
               text={copilotForFixer(copilotOpen, d.viewer)}
-              label="📋 Copy cho Claude fix"
+              label="Copy cho Claude fix"
               className={BTN + (ask ? '' : ' ml-auto')}
             />
             <CopilotCheckBar open={copilotOpen.length} />
@@ -1367,7 +1367,7 @@ export function SubmitReview({
                   <span className="truncate">{f.title}</span>
                   {f.raisedBy && (
                     <span className="shrink-0 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3" title={f.raisedBy.note || 'Người khác đã nêu trên PR'}>
-                      👥 @{f.raisedBy.author} đã nêu
+                      @{f.raisedBy.author} đã nêu
                     </span>
                   )}
                   <span className="ml-auto shrink-0 font-mono text-[11px] text-ink-3">
@@ -1386,8 +1386,8 @@ export function SubmitReview({
           />
           <div className="flex flex-wrap items-center gap-2">
             <select value={event} onChange={(e) => setEvent(e.target.value as typeof event)} className={INPUT + ' w-auto'}>
-              <option value="COMMENT">💬 Góp ý (Comment)</option>
-              <option value="REQUEST_CHANGES">✋ Yêu cầu sửa (Request changes)</option>
+              <option value="COMMENT">Góp ý (Comment)</option>
+              <option value="REQUEST_CHANGES">Yêu cầu sửa (Request changes)</option>
             </select>
             <ConfirmButton
               primary
