@@ -16,6 +16,7 @@ import {
   ghPrNumber,
   isCode,
   postedHere,
+  splitSettled,
 } from './model'
 
 /**
@@ -470,6 +471,30 @@ Với những vấn đề này: \`category\` = "Lệch tài liệu" (làm khác)
 `
 }
 
+/**
+ * The PR description, with its settled-points section (see `splitSettled`)
+ * shown whole and on its own: Copilot and this review both forget earlier PRs,
+ * and a description cut at 4000 characters loses the section that sits at its
+ * end.
+ */
+function bodyBlocks(prBody: string): string {
+  const { rest, settled } = splitSettled(prBody)
+  return `${rest ? `\n## Mô tả PR\n${rest.slice(0, 4000)}\n` : ''}${settledBlock(settled)}`
+}
+
+function settledBlock(settled: string): string {
+  if (!settled) return ''
+  return `
+## Điểm đã chốt ở PR trước (từ mô tả PR)
+${settled.slice(0, 12000)}
+
+Các điểm trên đã được trao đổi và chốt (sửa, hoặc giữ nguyên có lý do). KHÔNG nêu lại chúng, kể cả diễn đạt khác đi. Chỉ nêu một vấn đề chạm tới điểm đã chốt khi:
+- code ở đúng chỗ đó đã đổi so với lúc chốt, hoặc
+- vấn đề nằm NGOÀI điều kiện / tiền đề ghi ở điểm đó (vd điểm ghi "event đã nằm trong store", còn vấn đề là trường hợp event chưa vào store).
+Khi đó mở đầu \`body\` bằng "(ngoài điểm đã chốt: …)" và nói rõ tiền đề nào không còn đúng.
+`
+}
+
 export function codePrompt(input: {
   repoName: string
   title: string
@@ -567,7 +592,7 @@ ${input.self ? SELF_VOICE : `${VOICE}\n${addressBlock(input.addressee)}`}
 \`\`\`
 ${input.diffStat.slice(0, 6000)}
 \`\`\`
-${linksBlock(input.links)}${docsBlock(input.docs, input.docsChanged, input.context)}${input.prBody.trim() ? `\n## Mô tả PR\n${input.prBody.trim().slice(0, 4000)}\n` : ''}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules, true)}${lessonsBlock(input.lessons)}${commentsBlock(input.comments, input.commentsContext)}${previousBlock(input.previous, 'code', input.talk, input.prNumber, input.self)}
+${linksBlock(input.links)}${docsBlock(input.docs, input.docsChanged, input.context)}${bodyBlocks(input.prBody)}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules, true)}${lessonsBlock(input.lessons)}${commentsBlock(input.comments, input.commentsContext)}${previousBlock(input.previous, 'code', input.talk, input.prNumber, input.self)}
 Khi xong, trả kết quả qua structured output theo schema.`
 }
 
@@ -885,6 +910,8 @@ Kiểm tra TỪNG điểm với code hiện tại của PR (đọc file, lần t
   · \`discuss\`: chỉ khi thật sự cần người khác quyết (yêu cầu sản phẩm / thiết kế, đánh đổi mà code không trả lời được). Không dùng \`discuss\` để né việc chốt.
 - \`reason\`: 1-3 câu, dẫn chứng file:dòng, kịch bản cụ thể; với \`too_strict\` nói vì sao không đáng.
 - \`reply\`: câu đăng trong thread, ngắn gọn, tiếng Việt. \`reply\` → lý do bỏ qua / đã sửa. \`fix\` → viết sẵn để đăng sau khi đã sửa, nêu cách sửa. \`discuss\` → câu hỏi / ý kiến để trao đổi. ${who}
+  Với \`reply\` bỏ qua: ghi đủ ĐIỀU KIỆN và mọi nhánh của kết luận ("chỉ khi …", "nếu đã … thì …; nếu chưa … thì …") cùng hậu quả có giới hạn tới đâu, không chỉ một câu khẳng định chung — câu này sẽ được chép sang mục "đã chốt" của PR sau, và một câu thiếu tiền đề sẽ bị lật lại bằng đúng trường hợp nó không nói tới.
+- Điểm trùng với mục "Điểm đã chốt ở PR trước" (nếu ngữ cảnh có) mà vẫn nằm trong điều kiện đã ghi ở đó → \`action\` = \`reply\`, \`reply\` dẫn link thread cũ và nhắc lại kết luận. Chỉ coi là điểm mới khi nó nằm ngoài tiền đề đã ghi — khi đó nói rõ tiền đề nào không còn đúng.
 - \`lesson\`: chỉ khi \`verdict\` là \`fix\` / \`partly\` VÀ danh sách finding của mình chưa từng nêu điểm này (bản review đã bỏ sót): MỘT câu tiếng Việt nêu kiểu lỗi tổng quát và dấu hiệu nhận ra, áp dụng được cho PR khác của repo — không nhắc tên PR, tên biến cụ thể. Ví dụ: "UIView.animate có thể chạy completion ngay lập tức khi animation bị tắt (UI test, Reduce Motion) — state gán SAU lời gọi animate sẽ bị completion bỏ lỡ." Các trường hợp khác để trống.
 Điểm đã có "Lần trước bạn đã đánh giá": giữ nguyên kết luận trừ khi code đã đổi hoặc có thông tin mới — nếu đổi, nói rõ vì sao trong \`reason\`.
 Với mỗi điểm \`action\` = \`fix\` chưa có trong danh sách finding: đề xuất trong \`changes.add\` một finding (comment viết theo cách của bản review). \`raised_by\` = Copilot: điểm có thread thì url là link comment; điểm không có thread thì url là link review tổng${reviewUrl ? ` (${reviewUrl})` : ''} và \`note\` = đúng nguyên văn title. Đã có finding cùng ý thì không thêm. Điểm \`reply\` mà đang có finding mở → đề xuất \`dismiss\` finding đó kèm \`reason\`.
