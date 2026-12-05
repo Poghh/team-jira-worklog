@@ -10,7 +10,7 @@ import { type ItemKind, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, 
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { branchesAction, createFeatureAction, driveFoldersAction, saveCodingConfigAction, ticketAction } from './actions'
+import { addTemplatePageAction, branchesAction, createFeatureAction, driveFoldersAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -56,6 +56,7 @@ export function CodingHome({
   claude,
   config,
   repos,
+  templates,
   features,
   tasks,
   view,
@@ -63,6 +64,7 @@ export function CodingHome({
   claude: ClaudeCheck
   config: CodingConfig
   repos: Array<{ id: string; name: string }>
+  templates: Array<{ id: string; name: string }>
   features: FeatureSummary[]
   tasks: TaskView[]
   view: string
@@ -130,7 +132,7 @@ export function CodingHome({
         </div>
       )}
 
-      {tab === 'config' && <ConfigForm config={config} repos={repos} onSaved={() => router.refresh()} />}
+      {tab === 'config' && <ConfigForm config={config} repos={repos} templates={templates} onSaved={() => router.refresh()} />}
       {tab === 'new' && <NewFeature repos={repos} config={config} onCreated={(id) => router.push(`/m/coding/${id}`)} />}
 
       {tab === 'list' && (
@@ -608,9 +610,74 @@ const KIND_BRANCH_NOTE: Record<ItemKind, string> = {
   investigate: 'Agent đọc nhánh này như đang có trên origin (bản mới nhất), chỉ đọc.',
 }
 
+/** Confluence pages used as document templates: read once, saved as markdown, refreshed on demand. */
+function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templatePages']; repos: Array<{ id: string; name: string }>; onChanged: () => void }) {
+  const [target, setTarget] = useState('spec')
+  const [url, setUrl] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const label = (p: { kind: string; repoId: string }) => (p.kind === 'spec' ? 'Mô tả chức năng' : `TDD ${repos.find((r) => r.id === p.repoId)?.name ?? p.repoId}`)
+  const add = (kind: 'spec' | 'tdd', repoId: string, link: string) =>
+    start(async () => {
+      const r = await addTemplatePageAction({ kind, repoId, url: link })
+      setMsg(r.message)
+      if (r.ok) {
+        setUrl('')
+        onChanged()
+      }
+    })
+  return (
+    <div className="flex flex-col gap-2 border-t border-line pt-3">
+      <span className="text-[12.5px] font-medium">Mẫu từ trang Confluence có sẵn</span>
+      <span className="text-[11.5px] text-ink-3">Dán link một tài liệu đã viết chuẩn (vd một TDD / mô tả chức năng cũ) — app đọc trang (chỉ đọc), lưu bản markdown trên máy để agent bắt chước và reviewer soát theo. Trang đổi thì bấm Cập nhật.</span>
+      {pages.map((p) => (
+        <div key={`${p.kind}-${p.repoId}-${p.pageId}`} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+          <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11.5px] text-ink-2">{label(p)}</span>
+          <a href={p.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-accent-ink hover:underline">
+            {p.title}
+          </a>
+          <span className="text-[11.5px] text-ink-3">lưu {new Date(p.savedAt).toLocaleDateString('vi-VN')}</span>
+          <button type="button" className={BTN} disabled={busy} onClick={() => add(p.kind, p.repoId, p.url)}>
+            Cập nhật
+          </button>
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await removeTemplatePageAction({ kind: p.kind, repoId: p.repoId, pageId: p.pageId })
+                setMsg(r.message)
+                onChanged()
+              })
+            }
+          >
+            Bỏ
+          </button>
+        </div>
+      ))}
+      <div className="flex flex-wrap gap-2">
+        <select value={target} onChange={(e) => setTarget(e.target.value)} className="w-56 rounded-md border border-line bg-ground px-2 py-1.5 text-[13px]" aria-label="Mẫu cho">
+          <option value="spec">Mẫu mô tả chức năng</option>
+          {repos.map((r) => (
+            <option key={r.id} value={`tdd:${r.id}`}>
+              Mẫu TDD · {r.name}
+            </option>
+          ))}
+        </select>
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Link trang Confluence" className={INPUT + ' min-w-0 flex-1'} aria-label="Link trang mẫu" />
+        <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => (target === 'spec' ? add('spec', '', url) : add('tdd', target.slice(4), url))}>
+          {busy ? 'Đang đọc…' : 'Thêm mẫu'}
+        </button>
+      </div>
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </div>
+  )
+}
+
 /* ── config ─────────────────────────────────────────────────────────────── */
 
-function ConfigForm({ config, repos, onSaved }: { config: CodingConfig; repos: Array<{ id: string; name: string }>; onSaved: () => void }) {
+function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfig; repos: Array<{ id: string; name: string }>; templates: Array<{ id: string; name: string }>; onSaved: () => void }) {
   const [c, setC] = useState(config)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
@@ -648,6 +715,26 @@ function ConfigForm({ config, repos, onSaved }: { config: CodingConfig; repos: A
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
         </div>
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Mẫu tài liệu</h2>
+        <p className="text-[12px] text-ink-3">
+          Mẫu tải lên ở <a href="/m/code-review?view=config" className="text-accent-ink hover:underline">Code review → Cấu hình → Mẫu tài liệu</a> (PDF / MD / TXT + ghi chú yêu cầu). TDD dùng mẫu gắn với từng repo ở đó; tài liệu mô tả chức năng dùng mẫu chọn dưới đây.
+        </p>
+        {field(
+          'Mẫu mô tả chức năng (US–AC)',
+          templates.length ? 'Agent viết bắt chước cấu trúc và cách viết của mẫu; reviewer soát theo mẫu.' : 'Chưa có mẫu nào — tải lên ở Code review trước.',
+          <select value={c.specTemplateId} onChange={(e) => set('specTemplateId', e.target.value)} className={INPUT + ' max-w-md'}>
+            <option value="">Không dùng mẫu (chỉ theo hướng dẫn US–AC chung)</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>,
+        )}
+        <TemplatePages pages={config.templatePages} repos={repos} onChanged={onSaved} />
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>

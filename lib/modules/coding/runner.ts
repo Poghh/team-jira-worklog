@@ -135,8 +135,8 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
       } else {
         // Read-only: the branches as they are on origin now, nothing created.
         workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, scope.base)
-        if (mode === 'doc') for (const t of templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
-        if (mode === 'analyze' || mode === 'lessons') {
+        if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
+        if (mode === 'analyze' || mode === 'lessons' || (mode === 'doc' && isSpec(task))) {
           // Every repo of the work, and the reference clones, readable side by side.
           for (const fr of featureRepos(feature)) {
             const r = getRepo(fr.repoId)
@@ -208,10 +208,26 @@ export function modeOf(task: { mode: string }, feature: { kind: string }): TaskM
 /** Code review's document templates for the repos of this work (TDD iOS Lite, TDD SDK…); all of them when none is tied to these repos. */
 export function templatesFor(feature: Parameters<typeof featureRepos>[0], onlyRepo = ''): DocTemplate[] {
   const ids = new Set(onlyRepo ? [onlyRepo] : featureRepos(feature).map((r) => r.repoId))
+  const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && ids.has(p.repoId)))
+  if (pages.length) return [...pages, ...getTemplates().filter((t) => t.repoIds.some((id) => ids.has(id)))]
   const all = getTemplates()
   const mine = all.filter((t) => t.repoIds.some((id) => ids.has(id)))
   return mine.length ? mine : all
 }
+
+/** The template the functional description (US–AC) follows, chosen in Coding's config. */
+export function specTemplates(): DocTemplate[] {
+  const cfg = getCodingConfig()
+  const t = cfg.specTemplateId ? getTemplates().find((x) => x.id === cfg.specTemplateId) : undefined
+  return [...(t ? [t] : []), ...pageTemplates(cfg.templatePages.filter((p) => p.kind === 'spec'))]
+}
+
+/** Confluence pages chosen as templates, as templates the prompts list (their saved markdown). */
+function pageTemplates(pages: ReturnType<typeof getCodingConfig>['templatePages']): DocTemplate[] {
+  return pages.map((p) => ({ id: `page-${p.pageId}`, name: `${p.title} (Confluence)`, note: '', files: [{ name: path.basename(p.file), role: 'other', path: p.file }], repoIds: p.repoId ? [p.repoId] : [] }) as DocTemplate)
+}
+
+const isSpec = (task: { docKind?: string }) => task.docKind === 'spec'
 
 function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
   const own = cfg.repoTests[repoId]
@@ -251,12 +267,16 @@ async function firstPrompt(
     mode === 'code'
       ? `- Bạn đang ở worktree của task (thư mục hiện tại) — repo **${repoName}**, nhánh \`${task.branch}\` tách từ \`${base}\`. Task này chỉ sửa repo này.`
       : `- Bạn đang ở bản sao CHỈ ĐỌC của repo **${repoName}**, nhánh \`${base}\` (origin, mới nhất). Không sửa file nào.`
-  const repos = (mode === 'analyze' || mode === 'lessons') && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
+  const repos = (mode === 'analyze' || mode === 'lessons' || (mode === 'doc' && isSpec(task))) && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
-  const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '') : []
+  const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
     `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
-    mode === 'doc' ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.` : '',
+    mode === 'doc' && isSpec(task)
+      ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho cả việc, mọi nền tảng. Bản nháp hiện tại (nếu có) ở \`docs/spec.md\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
+      : mode === 'doc'
+        ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó (và \`docs/spec.md\` — mô tả chức năng đã duyệt — nếu có). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
+        : '',
     '',
     `- Việc: ${feature.jiraKey} · ${feature.title} (loại: ${isItemKind(feature.kind) ? feature.kind : 'feature'})`,
     `- Thư mục dùng chung: ${feature.folder || '(chưa có)'} — tài liệu tham khảo ở \`docs/refs/\` (trang Confluence đã lưu, thông tin người dùng bổ sung).`,
@@ -266,15 +286,15 @@ async function firstPrompt(
     repos,
     refs.length ? ['- Code nền tảng khác để tham khảo (chỉ đọc):', ...refs.map((r) => `  - **${r!.name}**: ${r!.path}${r!.note ? ` — ${r!.note}` : ''}`)].join('\n') : '',
     templates.length
-      ? ['- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
+      ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
-    `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
+    `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
     '',
     task.note ? `## Người dùng mô tả\n\n${task.note}\n` : '',
     ...tickets.map((t) => `## Ticket Jira\n\n${t}\n`),
     queued.length ? `## Người dùng nhắn thêm\n\n${queued.map((q) => q.body).join('\n\n')}\n` : '',
-    `Làm theo \`stages/${stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
+    `Làm theo \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -394,11 +414,13 @@ export async function startReview(taskId: number): Promise<Started> {
     const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
     const result = parseAgentResult(task.result ? JSON.parse(task.result) : null)
     const isDoc = modeOf(task, feature) === 'doc'
-    const templates = isDoc ? templatesFor(feature, scope.repo?.id ?? '') : []
+    const templates = isDoc ? (isSpec(task) ? specTemplates() : templatesFor(feature, scope.repo?.id ?? '')) : []
     const docPrompt = [
-      `# Review tài liệu TDD — ${task.title} (vòng ${round})`,
+      `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
       '',
-      `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
+      isSpec(task)
+        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho cả việc. Code ở thư mục hiện tại chỉ để đối chiếu hành vi hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (QC viết test case được), có case lỗi / biên / quyền / offline; không lẫn chi tiết kỹ thuật; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs.`
+        : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
@@ -533,7 +555,8 @@ async function saveReport(feature: NonNullable<ReturnType<typeof getFeature>>, t
 }
 
 /** The document's path on this machine (shared folder), for the task's repo. */
-export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, task: Pick<NonNullable<ReturnType<typeof getTaskRow>>, 'repoId' | 'baseRef'>): string {
+export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, task: Pick<NonNullable<ReturnType<typeof getTaskRow>>, 'repoId' | 'baseRef' | 'docKind'>): string {
+  if (task.docKind === 'spec') return path.join(feature.folder, 'docs', 'spec.md')
   const name = taskScope(task, feature).repo?.name ?? 'repo'
   return path.join(feature.folder, docFileFor(name))
 }

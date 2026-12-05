@@ -451,6 +451,8 @@ function open() {
   ensureColumn(sqlite, "coding_features", "repos", "repos TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(sqlite, "coding_features", "ref_repos", "ref_repos TEXT NOT NULL DEFAULT '[]'");
   ensureColumn(sqlite, "coding_features", "sources", "sources TEXT NOT NULL DEFAULT '[]'");
+  // The guided steps: analysis approved, steps skipped with a reason (JSON FeatureSteps).
+  ensureColumn(sqlite, "coding_features", "steps", "steps TEXT NOT NULL DEFAULT '{}'");
   ensureColumn(sqlite, "coding_tasks", "repo_id", "repo_id TEXT NOT NULL DEFAULT ''");
   // code | analyze | investigate
   ensureColumn(sqlite, "coding_tasks", "mode", "mode TEXT NOT NULL DEFAULT 'code'");
@@ -458,6 +460,8 @@ function open() {
   ensureColumn(sqlite, "coding_tasks", "publish", "publish TEXT NOT NULL DEFAULT ''");
   // A QA bug fixed inside the work: the agent follows the bug-fix stage (reproducing test first).
   ensureColumn(sqlite, "coding_tasks", "bug", "bug INTEGER NOT NULL DEFAULT 0");
+  // Document tasks: 'tdd' (one per repo) or 'spec' (the work's functional description, US–AC).
+  ensureColumn(sqlite, "coding_tasks", "doc_kind", "doc_kind TEXT NOT NULL DEFAULT 'tdd'");
   return drizzle(sqlite, { schema });
 }
 

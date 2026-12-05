@@ -1,0 +1,47 @@
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { getCodingConfig } from '@/lib/modules/coding/config'
+import { folderExists } from '@/lib/modules/coding/drive'
+import { slugify } from '@/lib/modules/coding/model'
+import { getFeature } from '@/lib/modules/coding/store'
+import { isModuleEnabled } from '@/lib/modules/state'
+
+export const runtime = 'nodejs'
+
+const ALLOWED = /\.(pdf|md|txt|png|jpe?g)$/i
+const MAX = 25 * 1024 * 1024
+
+/**
+ * Files the user attaches to a work item (spec PDF, screenshots, notes),
+ * saved as their own files into the shared folder's docs/refs/ — the agents
+ * of this work, and the other members', read them from there. A route
+ * handler because files are bigger than a server action may carry.
+ */
+export async function POST(request: Request) {
+  if (!isModuleEnabled('coding')) return Response.json({ ok: false, message: 'Module Coding đang tắt.' }, { status: 403 })
+  const form = await request.formData()
+  const f = getFeature(Number(form.get('featureId')))
+  const cfg = getCodingConfig()
+  if (!f?.folder || !(await folderExists(f.folder))) return Response.json({ ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }, { status: 400 })
+  if (!cfg.member) return Response.json({ ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }, { status: 400 })
+  const files = form.getAll('files').filter((x): x is File => x instanceof File && x.size > 0)
+  if (!files.length) return Response.json({ ok: false, message: 'Chưa chọn file nào.' }, { status: 400 })
+  const bad = files.find((x) => !ALLOWED.test(x.name) || x.size > MAX)
+  if (bad) return Response.json({ ok: false, message: `"${bad.name}": chỉ nhận PDF, Markdown, text, PNG, JPG, tối đa 25 MB.` }, { status: 400 })
+  const dir = path.join(f.folder, 'docs', 'refs')
+  await fs.mkdir(dir, { recursive: true })
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const saved: string[] = []
+  for (const file of files) {
+    const ext = path.extname(file.name).toLowerCase()
+    const base = slugify(path.basename(file.name, ext), 50) || 'file'
+    let name = `${stamp}-${cfg.member}-${base}${ext}`
+    for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${stamp}-${cfg.member}-${base}-${i}${ext}`
+    await fs.writeFile(path.join(dir, name), Buffer.from(await file.arrayBuffer()))
+    saved.push(`docs/refs/${name}`)
+  }
+  return Response.json({ ok: true, message: `Đã lưu ${saved.length} file vào docs/refs/.`, files: saved })
+}

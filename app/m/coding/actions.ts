@@ -14,10 +14,10 @@ import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig } from '@/lib/modules/coding/config'
-import { type FolderFile, createFeatureFolder, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
+import { type FolderFile, countRefs, createFeatureFolder, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { type DocPublish, type FeatureRepo, type ItemKind, KIND_DIR, parsePublish, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { type DocPublish, type FeatureRepo, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
@@ -46,6 +46,8 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
   if (worktreeRoot.startsWith(process.cwd())) return { ok: false, message: 'Thư mục worktree không được nằm trong thư mục app (agent sẽ đọc nhầm CLAUDE.md của app).' }
   setCodingConfig({
     ...input,
+    // Template pages are managed by their own actions; the form's copy may be stale.
+    templatePages: getCodingConfig().templatePages,
     driveRoot,
     worktreeRoot,
     member: memberSlug(input.member),
@@ -145,6 +147,51 @@ export async function createFeatureAction(input: { kind: ItemKind; key: string; 
   return { ok: true, message: '', id }
 }
 
+const TEMPLATE_DIR = path.join(process.cwd(), 'data', 'coding', 'templates')
+
+/** A Confluence page as a document template (read only): saved as markdown on this machine, listed in Coding's config. */
+export async function addTemplatePageAction(input: { kind: 'spec' | 'tdd'; repoId: string; url: string }): Promise<Result> {
+  if (!on()) return OFF
+  if (input.kind === 'tdd' && !getRepo(input.repoId)) return { ok: false, message: 'Chọn repo cho mẫu TDD.' }
+  try {
+    const info = await resolvePageLink(input.url.trim())
+    const scratch = 950_000_000 + Number(info.pageId.slice(-6))
+    const docs = await fetchPages(scratch, [{ url: info.url, pageId: info.pageId, title: info.title, children: false, role: 'other', templateId: '' } as ConfluenceRef])
+    const doc = docs[0]
+    if (!doc) return { ok: false, message: 'Không đọc được trang.' }
+    await fs.mkdir(TEMPLATE_DIR, { recursive: true })
+    const filesDir = path.join(path.dirname(doc.path), `${info.pageId}-files`)
+    const outFiles = path.join(TEMPLATE_DIR, `confluence-${info.pageId}-files`)
+    const md = (await fs.readFile(doc.path, 'utf8')).split(`${filesDir}/`).join(`${outFiles}/`)
+    const file = path.join(TEMPLATE_DIR, `confluence-${info.pageId}.md`)
+    await fs.writeFile(file, md)
+    if (await folderExists(filesDir)) await fs.cp(filesDir, outFiles, { recursive: true })
+    await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
+    const cfg = getCodingConfig()
+    const page = { kind: input.kind, repoId: input.kind === 'tdd' ? input.repoId : '', url: info.url, pageId: info.pageId, title: info.title, file, savedAt: new Date().toISOString() }
+    const others = cfg.templatePages.filter((p) => !(p.pageId === info.pageId && p.kind === page.kind && p.repoId === page.repoId))
+    setCodingConfig({ ...cfg, templatePages: [...others, page] })
+    revalidatePath('/m/coding')
+    return { ok: true, message: `Đã lưu mẫu "${info.title}".` }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+export async function removeTemplatePageAction(input: { kind: 'spec' | 'tdd'; repoId: string; pageId: string }): Promise<Result> {
+  if (!on()) return OFF
+  const cfg = getCodingConfig()
+  const left = cfg.templatePages.filter((p) => !(p.pageId === input.pageId && p.kind === input.kind && p.repoId === input.repoId))
+  setCodingConfig({ ...cfg, templatePages: left })
+  // The saved copy goes too, unless the same page is still a template for something else.
+  if (!left.some((p) => p.pageId === input.pageId)) {
+    await fs.rm(path.join(TEMPLATE_DIR, `confluence-${input.pageId}.md`), { force: true })
+    await fs.rm(path.join(TEMPLATE_DIR, `confluence-${input.pageId}-files`), { recursive: true, force: true })
+  }
+  revalidatePath('/m/coding')
+  return { ok: true, message: 'Đã bỏ mẫu.' }
+}
+
 /** A Confluence page the user points at, saved as markdown into the shared folder (docs/refs/) so every member's agent reads the same copy. GET only. */
 export async function addSourceAction(featureId: number, url: string): Promise<Result> {
   if (!on()) return OFF
@@ -204,9 +251,24 @@ export async function docTaskAction(featureId: number, repoId: string): Promise<
   const repo = fr ? getRepo(fr.repoId) : undefined
   if (!f || !fr || !repo) return { ok: false, message: 'Không thấy repo của việc này.' }
   ensureCodingTicker()
-  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.repoId === fr.repoId)
+  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind !== 'spec' && t.repoId === fr.repoId)
   if (existing) return { ok: true, message: '', taskId: existing.id }
   const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `TDD ${repo.name}`, mode: 'doc', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+/** The functional description (US–AC) of the whole work: one document task, started now. */
+export async function specTaskAction(featureId: number): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec')
+  if (existing) return { ok: true, message: '', taskId: existing.id }
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Mô tả chức năng (US–AC)', mode: 'doc', docKind: 'spec', repoId: fr.repoId, baseRef: fr.baseRef })
   const r = await talkToAgent(id, '')
   revalidatePath(`/m/coding/${f.id}`)
   return { ...r, taskId: id }
@@ -356,6 +418,84 @@ export async function pullPageAction(taskId: number): Promise<Result> {
     t.id,
     `Trang TDD trên Confluence đã được ${page.editedBy || 'người khác'} sửa (bản ${page.version}). Bản trên Confluence đã lưu ở docs/refs/confluence-${view.publish.pageId}.md — đọc, gộp các chỉnh sửa đó vào tài liệu (giữ chỉnh sửa của họ trừ khi sai), rồi trả lại toàn bộ tài liệu.`,
   )
+}
+
+/* ── guided steps: approve, skip with a reason ─────────────────────────── */
+
+async function decisionFile(f: NonNullable<ReturnType<typeof getFeature>>, slug: string, text: string) {
+  const cfg = getCodingConfig()
+  if (!f.folder || !cfg.member || !(await folderExists(f.folder))) return
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const head = ['---', `owner: ${cfg.member}`, 'type: decision', `feature: ${f.jiraKey}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  await fs.mkdir(path.join(f.folder, 'decisions'), { recursive: true })
+  await fs.writeFile(path.join(f.folder, 'decisions', `${stamp}-${cfg.member}-${slug}.md`), `${head}${text}\n`).catch(() => {})
+}
+
+/** The user read the analysis and agrees with it: the next steps go by it. */
+export async function approveAnalysisAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const a = listTasks(f.id).find((t) => t.mode === 'analyze')
+  if (!a || a.state !== 'reported') return { ok: false, message: 'Chưa có bản phân tích xong để duyệt.' }
+  const steps = parseSteps(f.steps)
+  const by = getCodingConfig().member
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, approvedAnalysis: { at: new Date().toISOString(), by } }) })
+  await decisionFile(f, 'duyet-ban-phan-tich', `# Duyệt bản phân tích yêu cầu\n\n${by} đã đọc và duyệt docs/analysis.md — TDD và chia task làm theo bản này.`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã duyệt bản phân tích.' }
+}
+
+/** Soft lock: a step skipped on purpose, with the reason kept as a decision in the shared folder. */
+export async function skipStepAction(featureId: number, step: StepId, reason: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (!SKIPPABLE.includes(step)) return { ok: false, message: 'Bước này không bỏ qua được.' }
+  const why = reason.trim()
+  if (why.length < 5) return { ok: false, message: 'Ghi lý do bỏ qua (vài chữ).' }
+  const steps = parseSteps(f.steps)
+  const by = getCodingConfig().member
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, skipped: { ...(steps.skipped ?? {}), [step]: { reason: why, at: new Date().toISOString(), by } } }) })
+  await decisionFile(f, `bo-qua-${step}`, `# Bỏ qua bước "${STEP_LABEL[step]}"\n\n${why}`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã bỏ qua bước ${STEP_LABEL[step]}.` }
+}
+
+export async function unskipStepAction(featureId: number, step: StepId): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const skipped = { ...(steps.skipped ?? {}) }
+  delete skipped[step]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, skipped }) })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã mở lại bước.' }
+}
+
+/** A bug's investigation inside a fix-bug / hotfix item: read-only, before any branch is cut. */
+export async function investigateTaskAction(featureId: number, note: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Điều tra bug', note: note.trim(), mode: 'investigate', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+/** Files in docs/refs/ for the "Mô tả & tài liệu" step. */
+export async function refsAction(featureId: number): Promise<Result & { files?: Array<{ rel: string; size: number; mtime: number }> }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: true, message: '', files: [] }
+  const all = await listFolder(f.folder)
+  return { ok: true, message: '', files: all.filter((x) => x.rel.startsWith('docs/refs/')).map((x) => ({ rel: x.rel, size: x.size, mtime: x.mtime })) }
 }
 
 /* ── step 8: comments on the task's PR (Copilot, teammates) ─────────────── */
@@ -564,6 +704,8 @@ export async function analyzeAction(featureId: number): Promise<Result & { taskI
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
+  // Nothing to analyse but a ticket title: ask for the documents first.
+  if (!(await countRefs(f.folder))) return { ok: false, message: 'Chưa có tài liệu: thêm link Confluence hoặc ghi yêu cầu ở khung “Tài liệu & thông tin” trước.' }
   ensureCodingTicker()
   const existing = listTasks(f.id).find((t) => t.mode === 'analyze')
   const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Phân tích yêu cầu', mode: 'analyze', repoId: featureRepos(f)[0]?.repoId ?? f.repoId, baseRef: featureRepos(f)[0]?.baseRef ?? f.baseRef })

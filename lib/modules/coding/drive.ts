@@ -101,3 +101,13 @@ export async function writeStatus(
   await fs.mkdir(path.join(dir, 'status'), { recursive: true })
   await fs.writeFile(path.join(dir, 'status', `${member}.md`), body)
 }
+
+/** Documents the user gave this work: Confluence pages saved and notes in docs/refs/. */
+export async function countRefs(dir: string): Promise<number> {
+  if (!dir) return 0
+  try {
+    return (await fs.readdir(path.join(dir, 'docs', 'refs'))).filter((n) => /\.(md|pdf|txt)$/i.test(n)).length
+  } catch {
+    return 0
+  }
+}

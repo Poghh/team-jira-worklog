@@ -43,7 +43,8 @@ export function ConfirmDialog({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !busy && onClose()
     window.addEventListener('keydown', onKey)
-    box.current?.focus()
+    // Keep focus on a field inside the dialog that took it (autoFocus); otherwise the dialog itself.
+    if (!box.current?.contains(document.activeElement)) box.current?.focus()
     return () => window.removeEventListener('keydown', onKey)
   }, [busy, onClose])
 

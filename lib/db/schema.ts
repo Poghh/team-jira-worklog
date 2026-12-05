@@ -351,6 +351,8 @@ export const reviewItems = sqliteTable(
     templateId: text("template_id").notNull().default(""),
     /** JSON: Confluence pages (doc reviews) re-fetched by every round. */
     sources: text("sources").notNull().default("[]"),
+  /** JSON FeatureSteps: analysis approved, steps skipped (with the user's reason). */
+  steps: text("steps").notNull().default("{}"),
     /** JSON {keys, auto}: Jira tickets a PR review reads; '' = none pasted, auto-detect on. */
     jira: text("jira").notNull().default(""),
     /** JSON [{prNumber, url, at}]: PRs this review followed before (member closed one, reopened as another). */
@@ -534,6 +536,8 @@ export const codingFeatures = sqliteTable("coding_features", {
   refRepos: text("ref_repos").notNull().default("[]"),
   /** JSON [{url, pageId, title, file}]: Confluence pages saved into the shared folder. */
   sources: text("sources").notNull().default("[]"),
+  /** JSON FeatureSteps: analysis approved, steps skipped (with the user's reason). */
+  steps: text("steps").notNull().default("{}"),
   createdAt: integer("created_at").notNull().default(now),
   updatedAt: integer("updated_at").notNull().default(now),
 });
@@ -554,6 +558,8 @@ export const codingTasks = sqliteTable(
     publish: text("publish").notNull().default(""),
     /** A QA bug fixed inside the work (bug-fix stage: reproducing test first). */
     bug: integer("bug", { mode: "boolean" }).notNull().default(false),
+    /** Document tasks: 'tdd' (per repo) | 'spec' (functional description of the whole work, US–AC). */
+    docKind: text("doc_kind").notNull().default("tdd"),
     /** What the user wants beyond the ticket. */
     note: text("note").notNull().default(""),
     branch: text("branch").notNull().default(""),

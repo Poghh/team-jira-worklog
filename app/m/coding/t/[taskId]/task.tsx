@@ -450,7 +450,7 @@ function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { i
   )
 }
 
-function AnalysisCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
+export function AnalysisCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
   const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
   return (
     <div className="flex flex-col gap-4">
@@ -473,7 +473,7 @@ function AnalysisCard({ result: r, feature }: { result: AgentResult; feature: { 
           <p className="text-[12px] text-ink-3">Mỗi task một repo. Bấm “Tạo task này” để mở form task đã điền sẵn — vẫn qua hộp xác nhận tên nhánh.</p>
           {r.tasks.map((t, i) => {
             const repoId = repoOf(t.repo)
-            const q = new URLSearchParams({ add: '1', repo: repoId, key: t.key, title: t.title, note: t.note })
+            const q = new URLSearchParams({ step: 'tasks', add: '1', repo: repoId, key: t.key, title: t.title, note: t.note })
             return (
               <div key={i} className="flex flex-wrap items-start gap-3 border-t border-line pt-2 first:border-t-0 first:pt-0">
                 <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">{i + 1}</span>

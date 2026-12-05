@@ -527,3 +527,118 @@ Mỗi file chỉ một người ghi (owner trong tên file hoặc trong phần �
 - \`docs/spec.md\`, \`docs/tdd.md\` — chỉ người giữ ghi; người khác góp ý ở \`docs/review-<spec|tdd>-<member>-<YYYYMMDD>.md\`
 `
 }
+
+/* ── the guided steps of a work item ────────────────────────────────────── */
+
+export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'tasks' | 'env' | 'release' | 'report'
+
+export const STEP_LABEL: Record<StepId, string> = {
+  describe: 'Mô tả & tài liệu',
+  analyze: 'Phân tích',
+  investigate: 'Điều tra',
+  spec: 'Mô tả chức năng',
+  tdd: 'Tài liệu TDD',
+  tasks: 'Task & code',
+  env: 'Lên môi trường',
+  release: 'Release',
+  report: 'Báo cáo điều tra',
+}
+
+/** Which steps each kind of work goes through, in order. */
+export const STEPS_OF: Record<ItemKind, StepId[]> = {
+  feature: ['describe', 'analyze', 'spec', 'tdd', 'tasks', 'env', 'release'],
+  bugfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
+  hotfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
+  improve: ['describe', 'tasks', 'env', 'release'],
+  investigate: ['describe', 'report'],
+}
+
+/** Steps the user may skip (with a reason) — the soft lock. */
+export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'env']
+
+export interface FeatureSteps {
+  approvedAnalysis?: { at: string; by: string }
+  skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
+}
+
+export function parseSteps(raw: string): FeatureSteps {
+  try {
+    const v = JSON.parse(raw)
+    return v && typeof v === 'object' && !Array.isArray(v) ? (v as FeatureSteps) : {}
+  } catch {
+    return {}
+  }
+}
+
+export type StepStatus = 'done' | 'skipped' | 'active' | 'waiting' | 'todo'
+
+/**
+ * Where each step stands, from what the work already has. `waiting` = the
+ * user has something to do there (approve, answer, publish). Pure: the page
+ * computes it on the server, tests can pin it.
+ */
+export function stepStatuses(input: {
+  kind: ItemKind
+  status: string
+  refs: number
+  steps: FeatureSteps
+  repos: string[]
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec' }>
+}): Record<StepId, StepStatus> {
+  const out = {} as Record<StepId, StepStatus>
+  const skipped = input.steps.skipped ?? {}
+  const code = input.tasks.filter((t) => t.mode === 'code')
+  const busy = (ts: typeof input.tasks) => ts.some((t) => t.state === 'running' || t.state === 'reviewing')
+  const waits = (ts: typeof input.tasks) => ts.some((t) => t.state === 'question' || t.state === 'ready' || t.state === 'committed' || t.state === 'pushed')
+  for (const id of STEPS_OF[input.kind]) {
+    if (skipped[id]) {
+      out[id] = 'skipped'
+      continue
+    }
+    switch (id) {
+      case 'describe':
+        out[id] = input.refs > 0 ? 'done' : 'waiting'
+        break
+      case 'analyze': {
+        const a = input.tasks.filter((t) => t.mode === 'analyze')
+        out[id] = input.steps.approvedAnalysis ? 'done' : busy(a) ? 'active' : a.some((t) => t.state === 'reported' || t.state === 'question') ? 'waiting' : 'todo'
+        break
+      }
+      case 'investigate':
+      case 'report': {
+        const inv = input.tasks.filter((t) => t.mode === 'investigate')
+        out[id] = inv.some((t) => t.state === 'reported') ? 'done' : busy(inv) ? 'active' : inv.some((t) => t.state === 'question') ? 'waiting' : 'todo'
+        break
+      }
+      case 'spec': {
+        const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
+        out[id] = docs.some((d) => d.published) ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        break
+      }
+      case 'tdd': {
+        const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
+        const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
+        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        break
+      }
+      case 'tasks':
+        out[id] = code.length && code.every((t) => t.state === 'merged') ? 'done' : busy(code) ? 'active' : waits(code) ? 'waiting' : code.length ? 'active' : 'todo'
+        break
+      case 'env':
+        out[id] = input.status === 'released' ? 'done' : 'todo'
+        break
+      case 'release':
+        out[id] = input.status === 'released' ? 'done' : 'todo'
+        break
+    }
+  }
+  return out
+}
+
+/** What still blocks a step: the earlier steps neither done nor skipped. */
+export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, StepStatus>): StepId[] {
+  const order = STEPS_OF[kind]
+  // Environments and release only need the code: the steps before "tasks" do not hold them back again.
+  const need = order.slice(0, order.indexOf(step)).filter((s) => !(step === 'release' && s === 'env'))
+  return need.filter((s) => status[s] !== 'done' && status[s] !== 'skipped')
+}

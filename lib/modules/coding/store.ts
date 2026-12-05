@@ -22,6 +22,7 @@ export interface TaskView {
   mode: TaskMode
   publish: DocPublish | null
   bug: boolean
+  docKind: 'tdd' | 'spec'
   note: string
   branch: string
   baseRef: string
@@ -46,6 +47,7 @@ export function toTask(r: TaskRow): TaskView {
     mode: isTaskMode(r.mode) ? r.mode : 'code',
     publish: parsePublish(r.publish),
     bug: r.bug,
+    docKind: r.docKind === 'spec' ? 'spec' : 'tdd',
     note: r.note,
     branch: r.branch,
     baseRef: r.baseRef,

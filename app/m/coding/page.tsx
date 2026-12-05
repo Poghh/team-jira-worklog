@@ -1,7 +1,7 @@
 import { connection } from 'next/server'
 
 import { checkClaude } from '@/lib/modules/code-review/claude'
-import { getReviewConfig } from '@/lib/modules/code-review/config'
+import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { getCodingConfig } from '@/lib/modules/coding/config'
 import { isItemKind } from '@/lib/modules/coding/model'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
@@ -27,6 +27,7 @@ export default async function CodingPage({ searchParams }: { searchParams: Promi
         claude={await checkClaude()}
         config={getCodingConfig()}
         repos={repos}
+        templates={getTemplates().map((t) => ({ id: t.id, name: t.name }))}
         features={features.map((f) => ({
           id: f.id,
           kind: isItemKind(f.kind) ? f.kind : 'feature',

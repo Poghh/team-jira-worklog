@@ -38,6 +38,22 @@ export interface CodingConfig {
   repoTests: Record<string, { scheme: string; testArgs: string; command?: string }>
   /** After the agent finishes a task, a read-only reviewer checks the change and the agent fixes it — up to this many rounds (0 = off). */
   reviewRounds: number
+  /** Code review template (Cấu hình → Mẫu tài liệu) the functional description (US–AC) follows; '' = none. */
+  specTemplateId: string
+  /** Confluence pages used as templates, saved as markdown under data/coding/templates/. */
+  templatePages: TemplatePage[]
+}
+
+export interface TemplatePage {
+  /** spec = functional description (US–AC); tdd = TDD of `repoId`. */
+  kind: 'spec' | 'tdd'
+  repoId: string
+  url: string
+  pageId: string
+  title: string
+  /** Absolute path of the saved markdown. */
+  file: string
+  savedAt: string
 }
 
 export interface RefRepo {
@@ -61,6 +77,8 @@ export const DEFAULTS: CodingConfig = {
   refRepos: [],
   repoTests: {},
   reviewRounds: 2,
+  specTemplateId: '',
+  templatePages: [],
 }
 
 export function getCodingConfig(): CodingConfig {
