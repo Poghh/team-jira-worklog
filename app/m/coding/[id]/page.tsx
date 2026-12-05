@@ -1,0 +1,32 @@
+import { notFound } from 'next/navigation'
+import { connection } from 'next/server'
+
+import { getReviewConfig } from '@/lib/modules/code-review/config'
+import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
+import { featureRepos, featureSources, isItemKind } from '@/lib/modules/coding/model'
+import { syncTaskPr } from '@/lib/modules/coding/pr'
+import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
+import { ModuleGate } from '@/lib/modules/gate'
+import { isModuleEnabled } from '@/lib/modules/state'
+
+import { FeatureView } from './feature'
+
+export default async function FeaturePage({ params }: { params: Promise<{ id: string }> }) {
+  await connection()
+  if (!isModuleEnabled('coding')) return <ModuleGate id="coding">{null}</ModuleGate>
+  ensureCodingTicker()
+  await codingTick()
+  const f = getFeature(Number((await params).id))
+  if (!f) notFound()
+  const repo = getReviewConfig().repos.find((r) => r.id === f.repoId)
+  // PRs into the feature branch: merged ones unlock the next task branch.
+  await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPr(t.id)))
+  return (
+    <ModuleGate id="coding">
+      <FeatureView
+        feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, cost: featureCost(f.id) }}
+        tasks={listTasks(f.id)}
+      />
+    </ModuleGate>
+  )
+}

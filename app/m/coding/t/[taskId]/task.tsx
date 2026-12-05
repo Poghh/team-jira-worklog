@@ -1,0 +1,1250 @@
+'use client'
+
+import Link from 'next/link'
+import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
+
+import { cleanCommitMessage } from '@/lib/modules/coding/guard'
+import { type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
+import type { TurnView } from '@/lib/modules/coding/runner'
+import type { TaskView } from '@/lib/modules/coding/store'
+
+import { Ago, BACK_BTN, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
+import { type ChangesView, branchPlanAction, changesAction, commitAction, docAction, saveLessonsAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { ConfirmDialog } from '../../confirm'
+import { StatePill } from '../../home'
+
+type Data = { task: TaskView | null; turns: TurnView[] }
+
+export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
+  const [data, setData] = useState<Data>(initial)
+  /** Analysis and investigation read only: no branch, no commit. */
+  const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons'
+  const analyzing = initial.task?.mode === 'analyze'
+  const documenting = initial.task?.mode === 'doc'
+  const lessoning = initial.task?.mode === 'lessons'
+  /** Starting the agent creates the branch: confirmed in a dialog first. `text` = a message waiting on it. */
+  const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const chatBox = useRef<HTMLTextAreaElement>(null)
+  const t = data.task
+  const running = t?.state === 'running' || t?.state === 'reviewing' || data.turns.some((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
+
+  const load = useCallback(async () => setData(await turnsAction(initial.task?.id ?? 0)), [initial.task?.id])
+  // An investigation creates no branch: "Thêm & cho agent điều tra" starts it straight away.
+  const started = useRef(false)
+  useEffect(() => {
+    if (!autoStart || !investigating || started.current || initial.task?.state !== 'new') return
+    started.current = true
+    void talkAction(initial.task.id, '').then(async (r) => {
+      if (!r.ok) setMsg(r.message)
+      await load()
+    })
+  }, [autoStart, investigating, initial.task, load])
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(() => void load(), 2500)
+    return () => clearInterval(id)
+  }, [running, load])
+
+  if (!t) return <div className={CARD}>Không thấy task.</div>
+
+  const act = (fn: () => Promise<{ ok: boolean; message: string }>) =>
+    start(async () => {
+      const r = await fn()
+      setMsg(r.message)
+      await load()
+    })
+
+  const lastAgent = [...data.turns].reverse().find((x) => x.role === 'agent' || x.role === 'review')
+  const lastReview = [...data.turns].reverse().find((x) => x.role === 'review' && x.state === 'done')?.review ?? null
+  const result = t.result
+
+  return (
+    <div className="flex flex-col gap-4">
+      <header className="flex flex-col gap-2.5 border-b border-line pb-4">
+        <Link href={`/m/coding/${feature.id}`} className={BACK_BTN}>
+          ← {feature.jiraKey} {feature.title}
+        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[21px] font-semibold tracking-tight">
+            <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+          </h1>
+          <StatePill s={t.state} mode={t.mode} />
+          <div className="ml-auto flex flex-wrap gap-2">
+            <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
+              Mở trong Terminal
+            </button>
+            <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'xcode'))}>
+              Mở trong Xcode
+            </button>
+            {running ? (
+              <button type="button" className={BTN_LG + ' border-crit/50 text-crit'} disabled={busy} onClick={() => act(() => stopAction(t.id))}>
+                Dừng
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={BTN_LG_PRI}
+                disabled={busy}
+                onClick={() =>
+                  act(async () => {
+                    const r = await talkAction(t.id, '')
+                    if (r.needsBranch) setBranchAsk({ text: '' })
+                    return r.needsBranch ? { ok: true, message: '' } : r
+                  })
+                }
+              >
+                {lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Cho agent viết tiếp') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
+              </button>
+            )}
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
+          <span>{KIND_LABEL[feature.kind]}</span>
+          {feature.repos.length > 0 && !analyzing && <span>{feature.repos.find((r) => r.repoId === t.repoId)?.name ?? feature.repos[0].name}</span>}
+          {documenting ? <span>tài liệu TDD · chỉ đọc code</span> : analyzing ? <span>chỉ đọc · mọi repo của việc này</span> : investigating ? <span className="font-mono">chỉ đọc origin/{t.baseRef}</span> : <span className="font-mono">{t.branch}</span>}
+          {!investigating && <span className="font-mono">← {t.baseRef}</span>}
+          {t.worktree && <span className="font-mono">{t.worktree}</span>}
+          <span>Chi phí ${t.costUsd.toFixed(2)}</span>
+        </div>
+        {msg && <div className="text-[12.5px] text-ink-2">{msg}</div>}
+      </header>
+
+      <div className="flex flex-wrap items-start gap-4">
+        <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
+          {documenting && running && lastAgent && <Activity turn={lastAgent} />}
+          {documenting ? (
+            <DocPanel task={t} review={lastReview} onChanged={load} />
+          ) : running && lastAgent ? (
+            <Activity turn={lastAgent} />
+          ) : result && lessoning ? (
+            <LessonsCard result={result} feature={feature} />
+          ) : result && analyzing ? (
+            <AnalysisCard result={result} feature={feature} />
+          ) : result && investigating ? (
+            <ReportCard result={result} feature={feature} task={t} />
+          ) : result ? (
+            <ResultCard result={result} />
+          ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
+            <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
+          ) : (
+            <div className={CARD + ' text-[13px] text-ink-2'}>
+              {analyzing
+                ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
+                : investigating
+                ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
+                : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
+            </div>
+          )}
+
+          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
+          {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+          {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+
+          {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
+            <Approve task={t} review={lastReview} onDone={load} onAskFix={() => chatBox.current?.focus()} />
+          )}
+        </div>
+
+        <Chat task={t} turns={data.turns} running={running} box={chatBox} onSent={load} onNeedsBranch={(text) => setBranchAsk({ text })} />
+      </div>
+
+      {branchAsk && (
+        <BranchConfirm
+          taskId={t.id}
+          text={branchAsk.text}
+          onClose={() => setBranchAsk(null)}
+          onStarted={async (m) => {
+            setBranchAsk(null)
+            setMsg(m)
+            await load()
+          }}
+        />
+      )}
+    </div>
+  )
+}
+
+/* ── what the agent is doing ────────────────────────────────────────────── */
+
+function Activity({ turn }: { turn: TurnView }) {
+  return (
+    <section aria-labelledby="act-h" className={CARD + ' flex flex-col gap-2'}>
+      <div className="flex items-center gap-2">
+        <h2 id="act-h" className="text-[14px] font-semibold">
+          {turn.role === 'review' ? 'Reviewer đang soát thay đổi' : 'Agent đang làm gì'}
+        </h2>
+        <span className="flex items-center gap-1.5 text-[12px] text-accent-ink">
+          <span className="size-1.5 animate-pulse rounded-full bg-accent" />
+          cập nhật trực tiếp · bắt đầu <Ago epoch={turn.createdAt} />
+        </span>
+      </div>
+      {turn.activity.length === 0 ? (
+        <div className="text-[12.5px] text-ink-3">Đang chuẩn bị worktree / khởi động agent…</div>
+      ) : (
+        <ol className="flex max-h-[520px] flex-col gap-1 overflow-y-auto font-mono text-[12px]">
+          {turn.activity.map((a, i) => (
+            <li key={i} className={a.kind === 'error' ? 'text-crit' : a.kind === 'text' ? 'whitespace-pre-wrap font-sans text-[12.5px] text-ink' : 'text-ink-2'}>
+              {a.text}
+            </li>
+          ))}
+        </ol>
+      )}
+    </section>
+  )
+}
+
+function ResultCard({ result: r }: { result: AgentResult }) {
+  return (
+    <section aria-labelledby="res-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="res-h" className="text-[14px] font-semibold">
+          Agent báo lại
+        </h2>
+        {r.tests && (
+          <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (r.tests.failed ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good')}>
+            test {r.tests.passed}/{r.tests.passed + r.tests.failed} qua
+          </span>
+        )}
+      </div>
+      <Markdown text={r.summary} doc />
+      {r.tests?.note && <div className="text-[12.5px] text-ink-2">{r.tests.note}</div>}
+      {r.tests?.command && <div className="truncate font-mono text-[11.5px] text-ink-3">$ {r.tests.command}</div>}
+    </section>
+  )
+}
+
+function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: ReviewResult | null; onChanged: () => Promise<void> }) {
+  const [doc, setDoc] = useState<DocView | null>(null)
+  const [err, setErr] = useState('')
+  const [mode, setMode] = useState<'update' | 'create'>('update')
+  const [url, setUrl] = useState('')
+  /** create: the new page's title · update: only when the user wants to rename the page. */
+  const [newTitle, setNewTitle] = useState('')
+  const [rename, setRename] = useState('')
+  const title = mode === 'create' ? newTitle : rename
+  const [plan, setPlan] = useState<PublishPlan | null>(null)
+  const [takeOver, setTakeOver] = useState(false)
+  const [planErr, setPlanErr] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+
+  const load = useCallback(async () => {
+    const r = await docAction(t.id)
+    if (r.ok && r.doc) {
+      setDoc(r.doc)
+      setErr('')
+      if (r.doc.publish?.url) setUrl((u) => u || r.doc!.publish!.url)
+      else setMode((m) => (m === 'update' && !url ? 'create' : m))
+      setNewTitle((x) => x || r.doc!.title)
+    } else setErr(r.message)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.id])
+  useEffect(() => {
+    void load()
+  }, [load, t.updatedAt, t.state])
+
+  const check = () =>
+    start(async () => {
+      setPlanErr('')
+      setTakeOver(false)
+      const r = await publishPlanAction(t.id, { mode, url, title })
+      if (r.ok && r.plan) setPlan(r.plan)
+      else setMsg(r.message)
+    })
+  const publish = () =>
+    start(async () => {
+      const r = await publishAction(t.id, plan!, takeOver)
+      if (!r.ok) return setPlanErr(r.message)
+      setPlan(null)
+      setMsg(r.message)
+      await load()
+      await onChanged()
+    })
+  const pull = () =>
+    start(async () => {
+      const r = await pullPageAction(t.id)
+      setPlan(null)
+      setMsg(r.ok ? 'Đã kéo bản trên Confluence về docs/refs/ — agent đang gộp vào tài liệu.' : r.message)
+      await onChanged()
+    })
+
+  if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
+  if (!doc) return <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang đọc tài liệu…</div>
+  const fixes = review ? mustFix(review).length : 0
+
+  return (
+    <div className="flex flex-col gap-4">
+      <section aria-labelledby="doc-h" className={CARD + ' flex flex-col gap-2.5'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="doc-h" className="text-[14px] font-semibold">
+            {doc.title}
+          </h2>
+          {doc.text ? (
+            doc.published ? (
+              <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">Đã đăng bản này</span>
+            ) : doc.reviewed ? (
+              <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">✓ Review sạch — chờ bạn duyệt đăng</span>
+            ) : (
+              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
+            )
+          ) : (
+            <span className="text-[12px] text-ink-3">chưa có bản nháp</span>
+          )}
+          <div className="ml-auto flex gap-2">
+            <button type="button" className={BTN} disabled={busy || !doc.text || t.state === 'running' || t.state === 'reviewing'} onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onChanged() })}>
+              Review lại
+            </button>
+            <CopyButton text={doc.text} label="Copy markdown" />
+          </div>
+        </div>
+        <div className="font-mono text-[11.5px] text-ink-3">{doc.file}</div>
+        {doc.text ? <Markdown text={doc.text} doc /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
+      </section>
+
+      {review && review.findings.length > 0 && (
+        <details className={CARD + ' text-[12.5px]'} open={fixes > 0}>
+          <summary className="cursor-pointer font-medium">Kết quả review tài liệu gần nhất · {review.findings.length} điểm</summary>
+          <ReviewList review={review} />
+        </details>
+      )}
+
+      {doc.text && (
+        <section aria-labelledby="pub-h" className={CARD + ' flex flex-col gap-2.5'}>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 id="pub-h" className="text-[14px] font-semibold">
+              Đăng lên Confluence
+            </h2>
+            {doc.publish?.url && (
+              <a href={doc.publish.url} target="_blank" rel="noreferrer" className="text-[12.5px] text-accent-ink hover:underline">
+                Trang hiện tại (bản {doc.publish.version}) ↗
+              </a>
+            )}
+          </div>
+          <p className="text-[12px] text-ink-3">Chỉ đăng khi bản hiện tại đã review sạch. Trước khi ghi, app đọc trang trên Confluence: ai đó sửa sau lần đăng trước thì KHÔNG ghi đè, chỉ báo và cho kéo bản đó về để agent gộp.</p>
+          <div className="flex flex-wrap gap-2">
+            <button type="button" aria-pressed={mode === 'update'} onClick={() => setMode('update')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'update' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+              Cập nhật trang có sẵn
+            </button>
+            <button type="button" aria-pressed={mode === 'create'} onClick={() => setMode('create')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'create' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+              Tạo trang con mới
+            </button>
+          </div>
+          <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={mode === 'update' ? 'Link trang TDD trên Confluence' : 'Link trang cha (trang mới nằm dưới trang này)'} className={INPUT} aria-label="Link Confluence" />
+          {mode === 'create' ? (
+            <input value={newTitle} onChange={(e) => setNewTitle(e.target.value)} placeholder="Tiêu đề trang mới" className={INPUT} aria-label="Tiêu đề trang mới" />
+          ) : (
+            <input value={rename} onChange={(e) => setRename(e.target.value)} placeholder="Giữ tiêu đề hiện tại của trang (điền nếu muốn đổi tên)" className={INPUT} aria-label="Đổi tên trang" />
+          )}
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || doc.published} onClick={check}>
+              Kiểm tra trang &amp; đăng…
+            </button>
+            {!doc.reviewed && <span className="text-[12px] text-warn">Cần review sạch bản hiện tại trước.</span>}
+            {doc.published && <span className="text-[12px] text-ink-3">Không có gì mới để đăng.</span>}
+            {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+          </div>
+        </section>
+      )}
+
+      {plan &&
+        (plan.conflict ? (
+          <ConfirmDialog
+            title="Trang đã có người sửa — không ghi đè"
+            intro="Trang trên Confluence đã được sửa sau lần app đăng trước. Ghi đè sẽ làm mất chỉnh sửa đó, nên app không đăng."
+            rows={[
+              { label: 'Trang', value: plan.title },
+              { label: 'Bản hiện tại', value: `${plan.version} — ${plan.editedBy || '?'} sửa lúc ${plan.editedAt ? new Date(plan.editedAt).toLocaleString('vi-VN') : '?'}` },
+              { label: 'App đăng lần trước', value: `bản ${doc.publish?.version ?? '?'}` },
+            ]}
+            notes={['Kéo bản trên Confluence về: app lưu vào docs/refs/ và nhờ agent gộp các chỉnh sửa đó vào TDD; sau đó review lại rồi mới đăng được.']}
+            error={planErr}
+            busy={busy}
+            actions={[{ label: 'Kéo bản Confluence về để gộp', primary: true, onClick: pull }]}
+            onClose={() => setPlan(null)}
+          />
+        ) : (
+          <ConfirmDialog
+            title={plan.mode === 'create' ? 'Xác nhận tạo trang Confluence' : 'Xác nhận cập nhật trang Confluence'}
+            rows={[
+              { label: 'Việc', value: plan.mode === 'create' ? 'Tạo trang mới' : 'Thay nội dung trang' },
+              { label: 'Tiêu đề', value: plan.title },
+              { label: plan.mode === 'create' ? 'Trang cha' : 'Trang', value: plan.url, mono: true },
+              ...(plan.mode === 'update' ? [{ label: 'Bản hiện tại', value: `${plan.version} — ${plan.editedBy || '?'} sửa lúc ${plan.editedAt ? new Date(plan.editedAt).toLocaleString('vi-VN') : '?'}` }] : []),
+              { label: 'Nội dung', value: `${doc.text.length.toLocaleString('vi-VN')} ký tự, đã review sạch` },
+            ]}
+            notes={[plan.mode === 'update' ? 'Nếu trang bị sửa trong lúc bạn xác nhận, Confluence từ chối và app không ghi đè.' : 'Trang mới tạo dưới trang cha trên.']}
+            warnings={[
+              plan.takeOver ? 'App chưa từng đăng vào trang này: nội dung hiện có của trang sẽ bị THAY toàn bộ bằng TDD này (vẫn xem lại được trong lịch sử trang).' : '',
+              plan.mode === 'update' && plan.currentTitle && plan.title !== plan.currentTitle ? `Đổi tên trang: “${plan.currentTitle}” → “${plan.title}”.` : '',
+            ].filter(Boolean)}
+            error={planErr}
+            busy={busy}
+            actions={[{ label: plan.mode === 'create' ? 'Tạo trang' : 'Cập nhật trang', primary: true, onClick: publish, disabled: plan.takeOver && !takeOver }]}
+            onClose={() => setPlan(null)}
+          >
+            {plan.takeOver && (
+              <label className="flex items-center gap-2 text-[12.5px]">
+                <input type="checkbox" checked={takeOver} onChange={(e) => setTakeOver(e.target.checked)} />
+                Tôi đã xem trang, đồng ý thay nội dung hiện có
+              </label>
+            )}
+          </ConfirmDialog>
+        ))}
+    </div>
+  )
+}
+
+function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
+  const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
+  const [pick, setPick] = useState<Set<number>>(new Set(r.lessons.map((_, i) => i)))
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  return (
+    <section aria-labelledby="les-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <h2 id="les-h" className="text-[14px] font-semibold">
+        Bài học rút ra
+      </h2>
+      <div className="font-medium">{r.summary}</div>
+      <p className="text-[12px] text-ink-3">Chọn bài học muốn giữ: lưu vào “bài học” của repo bên Code review — các lần review PR và tự review sau đọc chúng.</p>
+      {r.lessons.map((l, i) => (
+        <label key={i} className="flex items-start gap-2 text-[12.5px]">
+          <input
+            type="checkbox"
+            className="mt-1"
+            checked={pick.has(i)}
+            onChange={() =>
+              setPick((x) => {
+                const n = new Set(x)
+                if (n.has(i)) n.delete(i)
+                else n.add(i)
+                return n
+              })
+            }
+          />
+          <span>
+            <span className="font-medium">{l.text}</span> <span className="text-ink-3">· {l.repo}{repoOf(l.repo) ? '' : ' (không khớp repo)'}</span>
+            {l.why && <span className="block text-ink-3">{l.why}</span>}
+          </span>
+        </label>
+      ))}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || pick.size === 0}
+          onClick={() =>
+            start(async () => {
+              const items = r.lessons.filter((_, i) => pick.has(i)).map((l) => ({ repoId: repoOf(l.repo), text: l.text, why: l.why }))
+              const res = await saveLessonsAction(feature.id, items)
+              setMsg(res.message)
+            })
+          }
+        >
+          Lưu {pick.size} bài học
+        </button>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+    </section>
+  )
+}
+
+function AnalysisCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
+  const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
+  return (
+    <div className="flex flex-col gap-4">
+      <section aria-labelledby="an-h" className={CARD + ' flex flex-col gap-2.5'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="an-h" className="text-[14px] font-semibold">
+            Bản phân tích yêu cầu
+          </h2>
+          <span className="text-[12px] text-ink-3">đã lưu docs/analysis.md trong thư mục chung — sửa tay ở đó nếu cần</span>
+          <CopyButton text={r.analysis || r.summary} label="Copy" className="ml-auto" />
+        </div>
+        <div className="font-medium">{r.summary}</div>
+        {r.analysis && <Markdown text={r.analysis} doc />}
+      </section>
+      {r.tasks.length > 0 && (
+        <section aria-labelledby="plan-h" className={CARD + ' flex flex-col gap-2'}>
+          <h2 id="plan-h" className="text-[14px] font-semibold">
+            Đề xuất chia task (theo thứ tự)
+          </h2>
+          <p className="text-[12px] text-ink-3">Mỗi task một repo. Bấm “Tạo task này” để mở form task đã điền sẵn — vẫn qua hộp xác nhận tên nhánh.</p>
+          {r.tasks.map((t, i) => {
+            const repoId = repoOf(t.repo)
+            const q = new URLSearchParams({ add: '1', repo: repoId, key: t.key, title: t.title, note: t.note })
+            return (
+              <div key={i} className="flex flex-wrap items-start gap-3 border-t border-line pt-2 first:border-t-0 first:pt-0">
+                <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">{i + 1}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">
+                    {t.key && <span className="font-mono font-normal text-ink-3">{t.key} </span>}
+                    {t.title} <span className="text-[12px] font-normal text-ink-3">· {t.repo}{repoId ? '' : ' (không khớp repo nào của việc này)'}</span>
+                  </div>
+                  <div className="whitespace-pre-wrap text-[12.5px] text-ink-2">{t.note}</div>
+                </div>
+                <Link href={`/m/coding/${feature.id}?${q}`} className={BTN}>
+                  Tạo task này
+                </Link>
+              </div>
+            )
+          })}
+        </section>
+      )}
+    </div>
+  )
+}
+
+function ReportCard({ result: r, feature, task }: { result: AgentResult; feature: { jiraKey: string; title: string }; task: TaskView }) {
+  const bug = new URLSearchParams({ view: 'new', kind: 'bugfix', key: task.jiraKey || feature.jiraKey, title: task.title || feature.title })
+  return (
+    <div className="flex flex-col gap-4">
+      <section aria-labelledby="rep-h" className={CARD + ' flex flex-col gap-2.5'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="rep-h" className="text-[14px] font-semibold">
+            Báo cáo điều tra
+          </h2>
+          <span className="text-[12px] text-ink-3">đã lưu vào investigations/ trong thư mục chung</span>
+          <div className="ml-auto flex gap-2">
+            <CopyButton text={r.report || r.summary} label="Copy báo cáo" />
+            <Link href={`/m/coding?${bug}`} className={BTN_PRI}>
+              Chuyển thành fix bug
+            </Link>
+          </div>
+        </div>
+        <div className="font-medium">{r.summary}</div>
+        {r.report && <Markdown text={r.report} doc />}
+      </section>
+      {r.jira && (
+        <section aria-labelledby="jira-h" className={CARD + ' flex flex-col gap-2'}>
+          <div className="flex items-center gap-2">
+            <h2 id="jira-h" className="text-[14px] font-semibold">
+              Để copy lên ticket Jira
+            </h2>
+            <span className="text-[12px] text-ink-3">app không ghi lên Jira — bạn tự dán vào comment</span>
+            <CopyButton text={r.jira} label="Copy markdown" className="ml-auto" />
+          </div>
+          <pre className="max-h-[420px] overflow-auto whitespace-pre-wrap rounded-md bg-ground p-3 font-mono text-[12px] leading-relaxed">{r.jira}</pre>
+        </section>
+      )}
+    </div>
+  )
+}
+
+/* ── talking to the agent ───────────────────────────────────────────────── */
+
+function Chat({
+  task: t,
+  turns,
+  running,
+  box,
+  onSent,
+  onNeedsBranch,
+}: {
+  task: TaskView
+  turns: TurnView[]
+  running: boolean
+  box: React.RefObject<HTMLTextAreaElement | null>
+  onSent: () => Promise<void>
+  onNeedsBranch: (text: string) => void
+}) {
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const end = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: 'nearest' })
+  }, [turns.length])
+
+  const send = (body: string) =>
+    start(async () => {
+      const r = await talkAction(t.id, body)
+      if (r.needsBranch) {
+        onNeedsBranch(body)
+        setText('')
+        return
+      }
+      setMsg(r.ok ? (r.message === 'Agent bắt đầu làm.' ? '' : r.message) : r.message)
+      if (r.ok) setText('')
+      await onSent()
+    })
+
+  const question = t.state === 'question' ? t.result : null
+
+  return (
+    <section aria-labelledby="chat-h" className={CARD + ' flex max-w-[480px] flex-[1_1_380px] flex-col gap-3'}>
+      <div>
+        <h2 id="chat-h" className="text-[14px] font-semibold">
+          Trao đổi với agent
+        </h2>
+        <p className="text-[12px] text-ink-3">Agent đọc tin nhắn khi xong bước đang làm. Cần nói ngay thì bấm Dừng rồi nhắn.</p>
+      </div>
+      <div className="flex max-h-[560px] flex-col gap-2 overflow-y-auto">
+        {turns.length === 0 && <span className="text-[12.5px] text-ink-3">Chưa có trao đổi.</span>}
+        {turns.map((m) =>
+          m.role === 'user' ? (
+            <div key={m.id} className="ml-8 rounded-[10px] bg-accent-soft px-3 py-2 text-[12.5px]">
+              <div className="mb-0.5 text-[11px] text-accent-ink">
+                Bạn · <Ago epoch={m.createdAt} />
+                {m.state === 'queued' ? ' · chờ agent đọc' : ''}
+              </div>
+              <div className="whitespace-pre-wrap">{m.body}</div>
+            </div>
+          ) : m.role === 'review' ? (
+            <div key={m.id} className="mr-8 rounded-[10px] border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
+              <div className="mb-0.5 text-[11px] text-blue-ink">
+                Reviewer · <Ago epoch={m.createdAt} />
+                {m.costUsd ? ` · $${m.costUsd.toFixed(2)}` : ''}
+              </div>
+              {m.state === 'running' ? <span className="animate-pulse text-ink-2">Đang soát thay đổi…</span> : m.state === 'done' ? <div>{m.body}</div> : <span className="text-crit">{m.message || 'Không có kết quả.'}</span>}
+              {m.review && m.review.findings.length > 0 && (
+                <details className="mt-1">
+                  <summary className="cursor-pointer text-[12px] text-ink-2">Xem {m.review.findings.length} điểm</summary>
+                  <ReviewList review={m.review} />
+                </details>
+              )}
+            </div>
+          ) : m.role === 'app' ? (
+            <div key={m.id} className="rounded-[10px] border border-line px-3 py-2 text-[12px] text-ink-2">
+              <div className="mb-0.5 text-[11px] text-ink-3">App · <Ago epoch={m.createdAt} /></div>
+              <div className="whitespace-pre-wrap font-mono">{m.body}</div>
+            </div>
+          ) : (
+            <div key={m.id} className="mr-8 rounded-[10px] bg-surface-2 px-3 py-2 text-[12.5px]">
+              <div className="mb-0.5 text-[11px] text-ink-3">
+                Agent · <Ago epoch={m.createdAt} />
+                {m.costUsd ? ` · $${m.costUsd.toFixed(2)}` : ''}
+              </div>
+              {m.state === 'running' ? (
+                <span className="animate-pulse text-ink-2">Đang làm…</span>
+              ) : m.state === 'done' ? (
+                <>
+                  <div className="whitespace-pre-wrap">{m.body}</div>
+                  {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
+                </>
+              ) : (
+                <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+              )}
+            </div>
+          ),
+        )}
+        <div ref={end} />
+      </div>
+
+      {question && question.options.length > 0 && (
+        <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+          <span className="text-[12px] font-semibold text-warn">Chọn nhanh câu trả lời</span>
+          <div className="flex flex-wrap gap-1.5">
+            {question.options.map((o) => (
+              <button key={o} type="button" className={BTN} disabled={busy} onClick={() => send(o)}>
+                {o}
+              </button>
+            ))}
+          </div>
+          <span className="text-[11.5px] text-ink-3">Agent sẽ ghi câu trả lời thành một quyết định trong thư mục chung.</span>
+        </div>
+      )}
+
+      <label className="flex flex-col gap-1">
+        <span className="text-[12px] text-ink-2">{question ? 'Trả lời agent' : 'Nhắn cho agent'}</span>
+        <textarea
+          ref={box}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) {
+              e.preventDefault()
+              send(text)
+            }
+          }}
+          rows={3}
+          className={INPUT}
+          placeholder={running ? 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại…' : 'Vd: đổi chữ banner, thêm test cho iPad, sửa theo comment review…'}
+        />
+      </label>
+      <div className="flex items-center gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => send(text)}>
+          Gửi
+        </button>
+        <span className="text-[11.5px] text-ink-3">⌘ + Enter</span>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+    </section>
+  )
+}
+
+/* ── the PR into the feature branch ─────────────────────────────────────── */
+
+function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: string; base: string; onChanged: () => Promise<void> }) {
+  const [info, setInfo] = useState<Awaited<ReturnType<typeof prAction>> | null>(null)
+  const [busy, start] = useTransition()
+  const check = useCallback(
+    () =>
+      start(async () => {
+        const r = await prAction(taskId)
+        setInfo(r)
+        await onChanged()
+      }),
+    [taskId, onChanged],
+  )
+  useEffect(() => {
+    void prAction(taskId).then(setInfo)
+  }, [taskId])
+  const pr = info?.pr
+  return (
+    <section aria-labelledby="pr-h" className={CARD + ' flex flex-col gap-2.5 ' + (state === 'merged' ? '' : 'border-warn/40')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="pr-h" className="text-[14px] font-semibold">
+          PR vào <span className="font-mono">{base}</span>
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={check}>
+          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại trên GitHub'}
+        </button>
+      </div>
+      {!info ? (
+        <span className="text-[12.5px] text-ink-3">Đang đọc GitHub…</span>
+      ) : pr?.merged ? (
+        <span className="text-[12.5px] text-good">
+          ✓ PR <a href={pr.url} target="_blank" rel="noreferrer" className="underline">#{pr.number}</a> đã merge — có thể tách nhánh task tiếp theo.
+        </span>
+      ) : pr && pr.state === 'open' ? (
+        <span className="text-[12.5px]">
+          PR <a href={pr.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink underline">#{pr.number}</a> đang mở — chờ review đủ và merge. Task sau chỉ tách nhánh được khi PR này merge xong.
+        </span>
+      ) : (
+        <>
+          <span className="text-[12.5px]">
+            Chưa có PR{pr ? ` (PR #${pr.number} đã đóng mà không merge)` : ''}. Soạn tiêu đề và mô tả theo quy tắc rồi bấm tạo trên GitHub — app không tự tạo PR.
+          </span>
+          <div className="flex flex-wrap gap-2">
+            {info.compose && (
+              <a href={info.compose} className={BTN_PRI}>
+                Soạn PR (Code review)
+              </a>
+            )}
+            {info.compare && (
+              <a href={info.compare} target="_blank" rel="noreferrer" className={BTN}>
+                Mở trang so sánh trên GitHub ↗
+              </a>
+            )}
+          </div>
+        </>
+      )}
+      {info?.message && <span className="text-[12px] text-crit">{info.message}</span>}
+    </section>
+  )
+}
+
+/* ── step 8: comments on the PR ─────────────────────────────────────────── */
+
+function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
+  const [threads, setThreads] = useState<PrThread[] | null>(null)
+  const [prNo, setPrNo] = useState<number | null>(null)
+  const [pick, setPick] = useState<Set<number>>(new Set())
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => {
+    const r = await prCommentsAction(taskId)
+    if (!r.ok) return setMsg(r.message)
+    setPrNo(r.pr?.number ?? null)
+    setThreads(r.threads ?? [])
+    setPick(new Set((r.threads ?? []).filter((x) => !x.answered).map((x) => x.commentId)))
+  }, [taskId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (threads === null) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
+  if (prNo === null || threads.length === 0) return null
+  return (
+    <section aria-labelledby="prc-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <div className="flex items-center gap-2">
+        <h2 id="prc-h" className="text-[14px] font-semibold">
+          Comment chưa resolve trên PR #{prNo} · {threads.length}
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      <p className="text-[12px] text-ink-3">Chọn comment nhờ agent xử lý: đúng thì sửa code (rồi bạn duyệt commit & push như thường), sai thì không sửa — mỗi comment agent soạn sẵn câu trả lời, bạn bấm mới gửi.</p>
+      <div className="flex flex-col gap-2">
+        {threads.map((th) => (
+          <label key={th.commentId} className="flex items-start gap-2 text-[12.5px]">
+            <input
+              type="checkbox"
+              className="mt-1"
+              checked={pick.has(th.commentId)}
+              onChange={() =>
+                setPick((x) => {
+                  const n = new Set(x)
+                  if (n.has(th.commentId)) n.delete(th.commentId)
+                  else n.add(th.commentId)
+                  return n
+                })
+              }
+            />
+            <span className="min-w-0 flex-1">
+              <span className="font-medium">{th.author}</span>
+              {th.path && (
+                <span className="font-mono text-[11.5px] text-ink-3">
+                  {' '}
+                  · {th.path}
+                  {th.line ? `:${th.line}` : ''}
+                </span>
+              )}
+              {th.answered && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3">đã trả lời</span>}
+              <a href={th.url} target="_blank" rel="noreferrer" className="ml-1 text-[11.5px] text-accent-ink">
+                ↗
+              </a>
+              <span className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-2" style={{ display: "-webkit-box" }}>{th.body}</span>
+            </span>
+          </label>
+        ))}
+      </div>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || pick.size === 0}
+          onClick={() =>
+            start(async () => {
+              const r = await fixCommentsAction(taskId, [...pick])
+              setMsg(r.message)
+              await onStarted()
+            })
+          }
+        >
+          Nhờ agent xử lý {pick.size} comment
+        </button>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+    </section>
+  )
+}
+
+function RepliesPanel({ taskId, replies }: { taskId: number; replies: AgentResult['replies'] }) {
+  const [text, setText] = useState<Record<number, string>>(() => Object.fromEntries(replies.map((r) => [r.commentId, r.reply])))
+  const [sent, setSent] = useState<Record<number, string>>({})
+  const [ask, setAsk] = useState<number | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: 'Cần hỏi lại' } as const
+  return (
+    <section aria-labelledby="rep2-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <h2 id="rep2-h" className="text-[14px] font-semibold">
+        Trả lời comment PR (agent soạn)
+      </h2>
+      <p className="text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm.</p>
+      {replies.map((r) => (
+        <div key={r.commentId} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0">
+          <div className="text-[12px] text-ink-3">
+            comment {r.commentId} · <span className="font-medium text-ink-2">{LABEL[r.action]}</span>
+          </div>
+          <textarea value={text[r.commentId] ?? ''} onChange={(e) => setText((x) => ({ ...x, [r.commentId]: e.target.value }))} rows={3} className={INPUT} disabled={Boolean(sent[r.commentId])} />
+          <div className="flex items-center gap-2">
+            {sent[r.commentId] ? (
+              <a href={sent[r.commentId]} target="_blank" rel="noreferrer" className="text-[12px] text-good">
+                ✓ Đã gửi ↗
+              </a>
+            ) : (
+              <button type="button" className={BTN} disabled={busy || !(text[r.commentId] ?? '').trim()} onClick={() => (setErr(''), setAsk(r.commentId))}>
+                Gửi lên PR…
+              </button>
+            )}
+            <CopyButton text={text[r.commentId] ?? ''} />
+          </div>
+        </div>
+      ))}
+      {ask !== null && (
+        <ConfirmDialog
+          title="Gửi câu trả lời lên PR"
+          rows={[
+            { label: 'Comment', value: String(ask) },
+            { label: 'Nội dung', value: text[ask] ?? '' },
+          ]}
+          notes={['Đăng bằng tài khoản GitHub của bạn, trong thread của comment đó.']}
+          error={err}
+          busy={busy}
+          actions={[
+            {
+              label: 'Gửi',
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const r = await sendReplyAction(taskId, ask, text[ask] ?? '')
+                  if (!r.ok) return setErr(r.message)
+                  setSent((x) => ({ ...x, [ask]: r.url ?? '' }))
+                  setAsk(null)
+                }),
+            },
+          ]}
+          onClose={() => setAsk(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+/* ── confirm: creating the branch ───────────────────────────────────────── */
+
+type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string }> }
+
+function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; text: string; onClose: () => void; onStarted: (msg: string) => Promise<void> }) {
+  const [plan, setPlan] = useState<BranchPlan | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void branchPlanAction(taskId).then((r) => (r.ok && r.plan ? setPlan(r.plan) : setErr(r.message)))
+  }, [taskId])
+
+  const go = () =>
+    start(async () => {
+      const r = await talkAction(taskId, text, true)
+      if (r.ok) await onStarted(r.message)
+      else setErr(r.message)
+    })
+
+  if (!plan)
+    return (
+      <ConfirmDialog
+        title="Xác nhận tạo nhánh"
+        intro={err ? undefined : 'Đang lấy nhánh mới nhất từ origin…'}
+        rows={[]}
+        error={err}
+        actions={[]}
+        onClose={onClose}
+      />
+    )
+  const what =
+    plan.where === 'new'
+      ? `Tạo nhánh MỚI trên máy, tách từ origin/${plan.base} (vừa fetch, mới nhất)`
+      : plan.where === 'local'
+        ? 'Dùng lại nhánh đã có trên máy (không tạo mới)'
+        : `Nhánh đã có trên origin (có thể của member khác) — tạo nhánh trên máy theo origin/${plan.branch}`
+  if (plan.blockers.length && plan.where === 'new')
+    return (
+      <ConfirmDialog
+        title="Chưa tách nhánh mới được"
+        intro={`Quy tắc: làm xong từng cụm thì PR vào ${plan.base}, review ok và merge rồi mới tách nhánh task tiếp. Các task sau chưa merge:`}
+        rows={plan.blockers.map((b) => ({ label: b.jiraKey || `Task ${b.id}`, value: `${b.title} — ${b.label}` }))}
+        notes={['Mở từng task để push / tạo PR; PR merge xong thì quay lại đây.']}
+        actions={[]}
+        onClose={onClose}
+      />
+    )
+  return (
+    <ConfirmDialog
+      title="Xác nhận tạo nhánh cho agent"
+      intro="Agent chạy lần đầu cần một nhánh và một worktree riêng. Xem kỹ tên nhánh trước khi tạo."
+      rows={[
+        { label: 'Nhánh', value: plan.branch, mono: true },
+        { label: 'Việc sẽ làm', value: what },
+        { label: 'Tách từ', value: plan.where === 'remote' ? `origin/${plan.branch}` : `origin/${plan.base}`, mono: true },
+        { label: 'Worktree', value: plan.worktree, mono: true },
+        ...(text ? [{ label: 'Tin nhắn kèm', value: text }] : []),
+      ]}
+      notes={['Nhánh chỉ có trên máy bạn — chưa push. Push chỉ xảy ra khi bạn duyệt ở bước commit.']}
+      warnings={[plan.ruleNote, plan.where === 'remote' ? 'Nhánh này đã có trên origin: nếu là của người khác, đổi tên nhánh task thay vì làm chung.' : ''].filter(Boolean)}
+      error={err}
+      busy={busy}
+      actions={[{ label: plan.where === 'local' ? 'Dùng nhánh này & cho agent làm' : 'Tạo nhánh & cho agent làm', primary: true, onClick: go }]}
+      onClose={onClose}
+    />
+  )
+}
+
+/* ── approve commit & push ──────────────────────────────────────────────── */
+
+function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review: ReviewResult | null; onDone: () => Promise<void>; onAskFix: () => void }) {
+  const [c, setC] = useState<ChangesView | null>(null)
+  const [err, setErr] = useState('')
+  const [groups, setGroups] = useState<Array<{ message: string; files: string[] }>>([])
+  const [ticks, setTicks] = useState<Set<number>>(new Set())
+  const [secretsOk, setSecretsOk] = useState(false)
+  const [confirm, setConfirm] = useState<'' | 'commit' | 'push' | 'pushOnly'>('')
+  const [confirmErr, setConfirmErr] = useState('')
+  const [msg, setMsg] = useState('')
+  const [showDiff, setShowDiff] = useState(false)
+  const [busy, start] = useTransition()
+
+  const load = useCallback(async () => {
+    const r = await changesAction(t.id)
+    if (!r.ok || !r.changes) return setErr(r.message)
+    setErr('')
+    setC(r.changes)
+    const changed = new Set(r.changes.files.map((f) => f.path))
+    const proposed = (t.result?.commits ?? []).map((g) => ({ message: cleanCommitMessage(g.message), files: g.files.filter((f) => changed.has(f)) })).filter((g) => g.files.length)
+    const covered = new Set(proposed.flatMap((g) => g.files))
+    const rest = r.changes.files.map((f) => f.path).filter((f) => !covered.has(f))
+    if (rest.length) {
+      if (proposed.length) proposed[proposed.length - 1].files.push(...rest)
+      else proposed.push({ message: '', files: rest })
+    }
+    setGroups(proposed)
+  }, [t.id, t.result])
+  useEffect(() => {
+    void load()
+  }, [load])
+
+  const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
+  const selftest = t.result?.selftest ?? []
+  const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
+
+  const moveFile = (file: string, to: number) =>
+    setGroups((gs) => {
+      const next = gs.map((g) => ({ ...g, files: g.files.filter((f) => f !== file) }))
+      if (to >= next.length) next.push({ message: '', files: [file] })
+      else if (to >= 0) next[to].files.push(file)
+      return next.filter((g) => g.files.length || g.message)
+    })
+
+  const run = (kind: 'commit' | 'push' | 'pushOnly') =>
+    start(async () => {
+      const r = kind === 'pushOnly' ? await pushAction(t.id) : await commitAction(t.id, groups.filter((g) => g.files.length), kind === 'push', secretsOk)
+      if (!r.ok) return setConfirmErr(r.message)
+      setConfirm('')
+      setMsg(r.message)
+      await load()
+      await onDone()
+    })
+
+  if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
+  if (!c) return <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang đọc thay đổi trong worktree…</div>
+
+  const hasChanges = c.files.length > 0
+  const ready = groups.every((g) => !g.files.length || g.message.trim()) && groups.some((g) => g.files.length) && (!c.secrets.length || secretsOk) && c.branchOk
+
+  return (
+    <section aria-labelledby="ap-h" className="flex flex-col gap-3">
+      <div className="flex items-center gap-2">
+        <h2 id="ap-h" className="text-[15px] font-semibold">
+          {hasChanges ? 'Duyệt commit' : 'Chưa có thay đổi để commit'}
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+        <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
+        <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
+        <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
+        <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />
+        <Check
+          ok={review ? mustFix(review).length === 0 : null}
+          title="Tự review"
+          note={review ? (mustFix(review).length ? `còn ${mustFix(review).length} điểm cần sửa` : `ổn${review.findings.length ? ` · ${review.findings.length} góp ý nhỏ` : ''}`) : 'chưa review'}
+        />
+      </div>
+      {review && review.findings.length > 0 && (
+        <details className={CARD + ' text-[12.5px]'} open={mustFix(review).length > 0}>
+          <summary className="cursor-pointer font-medium">Kết quả tự review gần nhất · {review.findings.length} điểm</summary>
+          <ReviewList review={review} />
+        </details>
+      )}
+      <div className="flex justify-end">
+        <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onDone() })}>
+          Tự review lại
+        </button>
+      </div>
+
+      {c.secrets.length > 0 && (
+        <div className="flex flex-col gap-1 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
+          {c.secrets.map((s, i) => (
+            <span key={i}>
+              <span className="font-mono">{s.file}</span> — {s.kind}: <span className="font-mono text-ink-2">{s.line}</span>
+            </span>
+          ))}
+          <label className="mt-1 flex items-center gap-2">
+            <input type="checkbox" checked={secretsOk} onChange={(e) => setSecretsOk(e.target.checked)} />
+            Tôi đã kiểm tra, đây không phải bí mật thật (dữ liệu test…)
+          </label>
+        </div>
+      )}
+
+      {hasChanges &&
+        groups.map((g, gi) => (
+          <div key={gi} className={CARD + ' flex flex-col gap-2'}>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-ink-2">Commit {gi + 1} · message (sửa được)</span>
+              <textarea
+                value={g.message}
+                rows={Math.min(5, Math.max(1, g.message.split('\n').length))}
+                onChange={(e) => setGroups((gs) => gs.map((x, i) => (i === gi ? { ...x, message: e.target.value } : x)))}
+                className={INPUT + ' font-mono text-[12.5px]'}
+              />
+            </label>
+            <div className="flex flex-col gap-1 font-mono text-[12px]">
+              {g.files.map((f) => {
+                const m = fileMeta.get(f)
+                return (
+                  <div key={f} className="flex flex-wrap items-center gap-2">
+                    <span className="w-4 text-ink-3">{m?.kind}</span>
+                    <span className="min-w-0 flex-1 truncate">{f}</span>
+                    {m && (
+                      <span>
+                        <span className="text-good">+{m.added}</span> <span className="text-crit">−{m.removed}</span>
+                      </span>
+                    )}
+                    <select aria-label={`Chuyển ${f}`} value={gi} onChange={(e) => moveFile(f, Number(e.target.value))} className="rounded border border-line bg-ground px-1 py-0.5 font-sans text-[11.5px]">
+                      {groups.map((_, i) => (
+                        <option key={i} value={i}>
+                          commit {i + 1}
+                        </option>
+                      ))}
+                      <option value={groups.length}>commit mới</option>
+                      <option value={-1}>chưa commit</option>
+                    </select>
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        ))}
+
+      {hasChanges && groups.flatMap((g) => g.files).length < c.files.length && (
+        <div className="text-[12px] text-ink-3">{c.files.length - groups.flatMap((g) => g.files).length} file để lại, chưa commit.</div>
+      )}
+
+      {hasChanges && (
+        <div className={CARD + ' flex flex-col gap-2'}>
+          <button type="button" className="self-start text-[12.5px] font-medium text-accent-ink" onClick={() => setShowDiff((v) => !v)}>
+            {showDiff ? 'Ẩn diff' : `Xem diff (${c.files.length} file)`}
+          </button>
+          {showDiff && (
+            <pre className="max-h-[560px] overflow-auto rounded-md bg-ground p-3 font-mono text-[11.5px] leading-relaxed">
+              {c.diff.split('\n').map((l, i) => (
+                <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'text-good' : l.startsWith('-') && !l.startsWith('---') ? 'text-crit' : l.startsWith('@@') ? 'text-ink-3' : l.startsWith('diff ') ? 'mt-2 font-semibold text-ink' : 'text-ink-2'}>
+                  {l || ' '}
+                </div>
+              ))}
+              {c.diffCut && <div className="text-warn">… diff quá dài, đã cắt — mở trong Xcode / Terminal để xem đủ.</div>}
+            </pre>
+          )}
+        </div>
+      )}
+
+      {selftest.length > 0 && (
+        <div className={CARD + ' flex flex-col gap-2'}>
+          <h3 className="text-[13.5px] font-semibold">Tự test trên máy</h3>
+          {selftest.map((s, i) => (
+            <label key={i} className="flex items-start gap-2 text-[12.5px]">
+              <input
+                type="checkbox"
+                className="mt-0.5"
+                checked={ticks.has(i)}
+                onChange={() =>
+                  setTicks((x) => {
+                    const n = new Set(x)
+                    if (n.has(i)) n.delete(i)
+                    else n.add(i)
+                    return n
+                  })
+                }
+              />
+              <span>{s}</span>
+            </label>
+          ))}
+        </div>
+      )}
+
+      <div className="sticky bottom-0 z-10 flex flex-wrap items-center gap-2.5 rounded-t-[10px] border border-b-0 border-line-strong bg-surface/95 px-4 py-3 backdrop-blur">
+        <span className="text-[12px] text-ink-3">
+          Tác giả: <span className="text-ink">{c.author.name || '(chưa đặt user.name)'}</span> {c.author.email ? `<${c.author.email}>` : ''} · không co-author
+          {c.unpushed.length > 0 ? ` · ${c.unpushed.length} commit chưa push` : ''}
+        </span>
+        {selftest.length > 0 && ticks.size < selftest.length && hasChanges && <span className="text-[12px] text-warn">Còn {selftest.length - ticks.size} mục tự test chưa tick.</span>}
+        <div className="ml-auto flex flex-wrap gap-2">
+          <button type="button" className={BTN} onClick={onAskFix}>
+            Yêu cầu agent sửa…
+          </button>
+          {hasChanges ? (
+            <>
+              <button type="button" className={BTN} disabled={busy || !ready} onClick={() => (setConfirmErr(''), setConfirm('commit'))}>
+                Duyệt commit…
+              </button>
+              <button type="button" className={BTN_PRI} disabled={busy || !ready} onClick={() => (setConfirmErr(''), setConfirm('push'))}>
+                Duyệt commit &amp; push…
+              </button>
+            </>
+          ) : (
+            c.unpushed.length > 0 && (
+              <button type="button" className={BTN_PRI} disabled={busy || !c.branchOk} onClick={() => (setConfirmErr(''), setConfirm('pushOnly'))}>
+                Push {c.unpushed.length} commit…
+              </button>
+            )
+          )}
+        </div>
+        {msg && <div className="w-full text-[12.5px] text-ink-2">{msg}</div>}
+        {!hasChanges && c.unpushed.length > 0 && (
+          <div className="w-full font-mono text-[11.5px] text-ink-3">
+            {c.unpushed.map((u) => (
+              <div key={u}>{u}</div>
+            ))}
+          </div>
+        )}
+      </div>
+      {confirm && (
+        <ConfirmDialog
+          title={confirm === 'pushOnly' ? 'Xác nhận push' : confirm === 'push' ? 'Xác nhận commit & push' : 'Xác nhận commit'}
+          intro={confirm === 'pushOnly' ? 'App sẽ push các commit dưới đây lên origin.' : 'App sẽ chạy git đúng như dưới đây, trong worktree của task.'}
+          rows={[
+            { label: 'Nhánh', value: c.branch, mono: true },
+            { label: 'Tác giả', value: `${c.author.name || '(chưa đặt user.name)'}${c.author.email ? ` <${c.author.email}>` : ''} — không co-author` },
+            ...(confirm === 'pushOnly'
+              ? [{ label: 'Commit', value: c.unpushed.join('\n'), mono: true }]
+              : groups
+                  .filter((g) => g.files.length)
+                  .map((g, i) => ({ label: `Commit ${i + 1}`, value: `${cleanCommitMessage(g.message)}\n\n${g.files.map((f) => `  ${f}`).join('\n')}`, mono: true }))),
+            ...(confirm !== 'commit' ? [{ label: 'Push', value: `origin ${c.branch} (không force)`, mono: true }] : []),
+          ]}
+          notes={[
+            confirm === 'commit' ? 'Chưa push — push sau bằng nút “Push”.' : '',
+            confirm !== 'pushOnly' && c.files.length > groups.flatMap((g) => g.files).length ? `${c.files.length - groups.flatMap((g) => g.files).length} file để lại, không commit.` : '',
+          ].filter(Boolean)}
+          warnings={[
+            confirm !== 'pushOnly' && selftest.length > ticks.size ? `Còn ${selftest.length - ticks.size} mục tự test chưa tick.` : '',
+            confirm !== 'pushOnly' && testsOk === false ? 'Agent báo còn test lỗi.' : '',
+            confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
+            confirm !== 'pushOnly' && !review ? 'Thay đổi này chưa qua tự review.' : '',
+            confirm !== 'pushOnly' && c.secrets.length ? 'Có dòng nghi là token / key — bạn đã xác nhận không phải bí mật thật.' : '',
+          ].filter(Boolean)}
+          error={confirmErr}
+          busy={busy}
+          actions={[{ label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm) }]}
+          onClose={() => setConfirm('')}
+        />
+      )}
+    </section>
+  )
+}
+
+const SEV_TONE = { blocker: 'text-crit', major: 'text-orange', minor: 'text-blue-ink', nit: 'text-ink-3' } as const
+
+function ReviewList({ review }: { review: ReviewResult }) {
+  return (
+    <ol className="mt-2 flex flex-col gap-2">
+      {review.findings.map((f, i) => (
+        <li key={i} className="flex flex-col gap-0.5">
+          <span>
+            <span className={'font-semibold ' + SEV_TONE[f.severity]}>{REVIEW_SEVERITY_LABEL[f.severity]}</span>
+            {f.file && <span className="font-mono text-[11.5px] text-ink-3"> · {f.file}{f.line ? `:${f.line}` : ''}</span>} — <span className="font-medium">{f.title}</span>
+          </span>
+          <span className="whitespace-pre-wrap text-ink-2">{f.comment}</span>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+function Check({ ok, title, note, warnOnly }: { ok: boolean | null; title: string; note: string; warnOnly?: boolean }) {
+  const tone = ok === true ? 'text-good' : ok === null || warnOnly ? 'text-warn' : 'text-crit'
+  return (
+    <div className={'rounded-[9px] border bg-surface px-3 py-2 ' + (ok === true ? 'border-line' : 'border-warn/40')}>
+      <div className={'text-[12.5px] font-semibold ' + tone}>
+        {ok === true ? '✓' : '!'} {title}
+      </div>
+      <div className="text-[11.5px] text-ink-3">{note}</div>
+    </div>
+  )
+}

@@ -15,7 +15,8 @@ import { type CopilotVerdict, type DocFile, type FindingView, type Stance, clean
 import { getDiscussion, listPullComments, viewerLogin } from './github'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
 import { cleanupLinks, linkDirs, restoreLinks } from './links'
-import { CHAT_SCHEMA, chatPrompt, commentsBlock, copilotCheckMessage, debateMessage } from './prompts'
+import { type FixerEntry, FIXER_STATUS_LABEL, checkFixerEntry, fixerTurnText, parseFixerMd } from './fixer-md'
+import { CHAT_SCHEMA, chatPrompt, commentsBlock, copilotCheckMessage, debateMessage, fixerBatchMessage } from './prompts'
 import {
   type MessageRow,
   debateMessages,
@@ -220,6 +221,47 @@ export async function checkCopilot(roundId: number): Promise<{ ok: boolean; mess
 }
 
 /**
+ * Self review: the markdown the agent fixing the code sent back. Each filled
+ * frame lands in its finding's thread; "đã sửa" waits there for the next
+ * round to verify, the rest go to Claude review in one turn. `only` = the ids
+ * the reviewer kept in the preview.
+ */
+export async function sendFixerReply(roundId: number, md: string, only: number[]): Promise<{ ok: boolean; message: string }> {
+  const round = getRound(roundId)
+  const item = round ? getItem(round.itemId) : undefined
+  if (!round || !item) return { ok: false, message: 'Không thấy vòng review này.' }
+  if (!item.selfReview) return { ok: false, message: 'Chỉ dùng cho hồ sơ tự review.' }
+  if (round.state !== 'done') return { ok: false, message: 'Chỉ nhận phản hồi cho vòng review đã xong.' }
+  if (listMessages(roundId).some((m) => m.state === 'running')) return { ok: false, message: 'Claude đang trả lời tin trước — đợi chút.' }
+
+  const reply = parseFixerMd(md)
+  const findings = new Map(listFindings(roundId).map((f) => [f.id, f]))
+  const keep = new Set(only)
+  const usable: FixerEntry[] = reply.entries.filter((e) => keep.has(e.id) && !checkFixerEntry(e, findings.get(e.id)).errors.length)
+  if (!usable.length) return { ok: false, message: 'Không có phản hồi hợp lệ nào để gửi.' }
+
+  const all = listItemFindings(item.id)
+  const ask: Parameters<typeof fixerBatchMessage>[0] = []
+  for (const e of usable) {
+    const f = findings.get(e.id)!
+    const history = debateMessages(findingChain(f, all)).map((m) => ({ role: m.role, body: m.body }))
+    insertMessage({ roundId, role: 'user', body: fixerTurnText(e), state: 'done', findingId: e.id })
+    if (e.status !== 'fixed') ask.push({ f, status: e.status as 'partly' | 'wontfix' | 'question', commits: e.commits, note: e.note, history })
+  }
+  const fixed = usable.length - ask.length
+  if (!ask.length) {
+    return { ok: true, message: `Đã ghi ${fixed} finding "đã sửa" — push code rồi bấm "Review tiếp" để Claude kiểm tra.` }
+  }
+  const count = (s: FixerEntry['status']) => usable.filter((e) => e.status === s).length
+  const tally = (['fixed', 'partly', 'wontfix', 'question'] as const)
+    .map((s) => (count(s) ? `${count(s)} ${FIXER_STATUS_LABEL[s].toLowerCase()}` : ''))
+    .filter(Boolean)
+    .join(', ')
+  const r = await sendChat(roundId, `Phản hồi từ agent sửa code: ${usable.length} finding (${tally}). Claude review trả lời ${ask.length} điểm.`, 0, fixerBatchMessage(ask, reply.general))
+  return r.ok ? { ok: true, message: `Đã ghi ${usable.length} phản hồi — Claude review đang trả lời ${ask.length} điểm.` } : r
+}
+
+/**
  * `findingId`: a rebuttal on that finding of the round, pasted from the Claude
  * session fixing the code — stored in the finding's thread, and the turn is
  * asked to concede or hold rather than answer a free question.
@@ -355,7 +397,7 @@ export async function reapChats() {
 async function finalize(m: MessageRow) {
   const log = await readLog(m.logPath)
   const result = lastResult(log)
-  const out = result?.structured_output as { reply?: string; stance?: string; changes?: ChatChanges; copilot?: unknown } | undefined
+  const out = result?.structured_output as { reply?: string; stance?: string; changes?: ChatChanges; copilot?: unknown; rebuttals?: Array<{ id: number; stance?: string; reply?: string }> } | undefined
   if (!result || result.is_error || !out?.reply) {
     const why = result?.errors?.join(' ') || result?.result || strayLines(log) || 'claude dừng mà không trả lời.'
     // A session that cannot be resumed will never resume: forget it, so the
@@ -363,9 +405,32 @@ async function finalize(m: MessageRow) {
     if (/no conversation found|session/i.test(why)) updateRound(m.roundId, { sessionId: '' })
     finishMessage(m.id, 'failed', { message: `Claude không trả lời được: ${String(why).slice(0, 400)} — gửi lại thử.` })
   } else {
+    // A batch from the agent fixing the code: each answer goes to its
+    // finding's thread with that finding's edits, so each is applied there.
+    let changes = out.changes
+    if (!m.findingId && Array.isArray(out.rebuttals) && out.rebuttals.length) {
+      const ids = new Set(listFindings(m.roundId).map((f) => f.id))
+      const answered = new Set<number>()
+      for (const r of out.rebuttals) {
+        if (!ids.has(r.id) || answered.has(r.id) || !r.reply?.trim()) continue
+        answered.add(r.id)
+        const update = (changes?.update ?? []).filter((u) => u.id === r.id)
+        insertMessage({
+          roundId: m.roundId,
+          role: 'assistant',
+          state: 'done',
+          findingId: r.id,
+          body: r.reply.trim(),
+          stance: isStance(r.stance) ? r.stance : '',
+          changes: update.length ? JSON.stringify({ update }) : '',
+        })
+      }
+      changes = changes && { ...changes, update: (changes.update ?? []).filter((u) => !answered.has(u.id)) }
+      if (changes && !changes.update?.length && !changes.add?.length) changes = undefined
+    }
     finishMessage(m.id, 'done', {
       body: out.reply.trim(),
-      changes: out.changes ? JSON.stringify(out.changes) : '',
+      changes: changes ? JSON.stringify(changes) : '',
       stance: m.findingId && isStance(out.stance) ? out.stance : '',
       copilot: (() => {
         const v = parseCopilotVerdicts(out.copilot)

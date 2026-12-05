@@ -68,6 +68,7 @@ import { MoveLink, MovePrBar, SelfReviewBar } from './move'
 import { CfAccessNote, CfProvider, FindingConfluence, SendAllConfluence } from './confluence'
 import { AskClaude, type ChatHandle, ChatPanel, ChatShortcut, useRoundChat } from './chat'
 import { Debate } from './debate'
+import { FixerBar } from './fixer'
 import { CarryoverCard } from './carryover'
 import { CommitsTab } from './commits'
 import { CodeTab } from './diff'
@@ -1395,6 +1396,9 @@ function DoneRound({
     <AskClaude.Provider value={canRun ? askText : null}>
       {section === 'findings' && (
         <>
+          {item.selfReview && item.kind === 'pr' && isLatest && (
+            <FixerBar item={item} round={round} findings={findings} chat={roundChat} canRun={canRun} onChanged={onChanged} />
+          )}
           {(round.round > 1 && item.kind === 'pr') || !isLatest ? (
             <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
               {round.round > 1 && item.kind === 'pr' && (

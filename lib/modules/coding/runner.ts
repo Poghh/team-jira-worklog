@@ -1,0 +1,621 @@
+import 'server-only'
+
+import { spawn } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { findAccount, withAccount } from '../code-review/accounts'
+import { checkClaude } from '../code-review/claude'
+import { getRepo, getReviewConfig, getTemplates } from '../code-review/config'
+import type { DocTemplate } from '../code-review/model'
+import { LESSONS_IN_PROMPT, listLessons } from '../code-review/lessons'
+import { ticketMarkdown } from '../code-review/jira'
+import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
+import { getCodingConfig, memberSlug } from './config'
+import { folderExists, writeStatus } from './drive'
+import { unmergedTasks } from './pr'
+import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
+import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { taskScope } from './scope'
+import { docHash, stripFrontMatter } from './doc-storage'
+import {
+  type MessageRow,
+  featureCost,
+  finishMessage,
+  getFeature,
+  getTaskRow,
+  insertMessage,
+  listMessages,
+  listTasks,
+  patchTask,
+  queuedMessages,
+  runningAgents,
+  updateMessage,
+} from './store'
+
+/**
+ * One agent per task, run as `claude -p` in the task's worktree under the same
+ * supervisor as Code review's rounds (it outlives requests and dev-server
+ * reloads). The first turn gets the whole brief; later turns resume the
+ * session with what the user said. A turn ends with an AgentResult: done
+ * (ready for the user to approve a commit), a question, or blocked.
+ */
+
+const LOG_DIR = path.join(process.cwd(), 'data', 'coding', 'logs')
+const SUPERVISOR = path.join(process.cwd(), 'lib/modules/code-review/supervise.mjs')
+const KIT = path.join(process.cwd(), 'coding-kit')
+
+const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number> }
+const preparing = (g.__codingPreparing ??= new Set())
+/** This copy of the module: after a hot reload the timer must call the new code, not the old closure. */
+const OWNER = Symbol('coding-runner')
+
+export function ensureCodingTicker() {
+  if (g.__codingTimerOwner === OWNER && g.__codingTimer) return
+  if (g.__codingTimer) clearInterval(g.__codingTimer)
+  g.__codingTimerOwner = OWNER
+  g.__codingTimer = setInterval(() => void codingTick(), 4000)
+  g.__codingTimer.unref?.()
+}
+
+export async function codingTick() {
+  if (g.__codingTicking) return
+  g.__codingTicking = true
+  try {
+    await reap()
+  } catch (err) {
+    console.error('[coding] tick', err)
+  } finally {
+    g.__codingTicking = false
+  }
+}
+
+type Started = { ok: boolean; message: string; needsBranch?: boolean }
+
+/**
+ * The user's message to the task's agent (or none: start / continue). While
+ * the agent is busy the message waits and goes with the next turn. The first
+ * turn creates the branch and its worktree — only once the user confirmed
+ * that (`branchConfirmed`).
+ */
+export async function talkToAgent(taskId: number, text: string, branchConfirmed = false): Promise<Started> {
+  const task = getTaskRow(taskId)
+  if (!task) return { ok: false, message: 'Không thấy task.' }
+  const owner = getFeature(task.featureId)
+  const investigating = owner ? modeOf(task, owner) !== 'code' : false
+  if (!investigating && !(task.worktree && (await folderExists(task.worktree)))) {
+    if (!branchConfirmed) return { ok: false, needsBranch: true, message: 'Cần xác nhận tạo nhánh và worktree trước khi agent chạy.' }
+    // The user's rule: the previous chunk is PR'd into the feature branch and merged before a new task branch is cut.
+    const waiting = await unmergedTasks(task.featureId, task.id)
+    if (waiting.length) {
+      return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
+    }
+  }
+  const body = text.trim()
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || preparing.has(taskId)) {
+    if (!body) return { ok: false, message: 'Agent đang chạy rồi.' }
+    insertMessage({ taskId, role: 'user', body, state: 'queued' })
+    return { ok: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
+  }
+  if (body) insertMessage({ taskId, role: 'user', body, state: 'queued' })
+  return startTurn(taskId)
+}
+
+async function startTurn(taskId: number, extra = ''): Promise<Started> {
+  const task = getTaskRow(taskId)
+  const feature = task ? getFeature(task.featureId) : undefined
+  if (!task || !feature) return { ok: false, message: 'Không thấy task.' }
+  const cfg = getCodingConfig()
+  const scope = taskScope(task, feature)
+  const repo = scope.repo
+  if (!repo) return { ok: false, message: 'Repo của task không còn trong Cấu hình Code review.' }
+  if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình Coding.' }
+  if (featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
+  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — đợi một agent xong hoặc tăng số agent trong Cấu hình.` }
+  const claude = await checkClaude()
+  if (!claude.ok) return { ok: false, message: claude.problem }
+
+  preparing.add(taskId)
+  const queued = queuedMessages(taskId)
+  const replyId = insertMessage({ taskId, role: 'agent', state: 'running', bootAt: await bootTime() })
+  for (const q of queued) updateMessage(q.id, { state: 'done' })
+  patchTask(taskId, { state: 'running' })
+
+  // Worktrees + spawn after the response: a first fetch / checkout can take minutes.
+  void (async () => {
+    try {
+      const mode = modeOf(task, feature)
+      const readOnly = mode !== 'code'
+      const addDirs = [feature.folder, KIT].filter(Boolean)
+      let workdir: string
+      const others: Array<{ name: string; dir: string; base: string }> = []
+      if (mode === 'code') {
+        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base)
+      } else {
+        // Read-only: the branches as they are on origin now, nothing created.
+        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, scope.base)
+        if (mode === 'doc') for (const t of templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
+        if (mode === 'analyze' || mode === 'lessons') {
+          // Every repo of the work, and the reference clones, readable side by side.
+          for (const fr of featureRepos(feature)) {
+            const r = getRepo(fr.repoId)
+            if (!r || r.id === repo.id) continue
+            const dir = await ensureDetachedWorktree(r.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${r.id}`, fr.baseRef)
+            others.push({ name: r.name, dir, base: fr.baseRef })
+            addDirs.push(dir)
+          }
+          for (const id of featureRefRepos(feature)) {
+            const rr = cfg.refRepos.find((x) => x.id === id)
+            if (rr?.path && (await folderExists(rr.path))) addDirs.push(rr.path)
+          }
+          for (const t of templatesFor(feature)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
+        }
+      }
+      if (workdir !== task.worktree) patchTask(taskId, { worktree: workdir })
+
+      const reviewCfg = getReviewConfig()
+      const accountGone = Boolean(reviewCfg.claudeAccount) && !findAccount(reviewCfg.claudeAccount)
+      const resume = task.sessionId
+      const prompt = resume ? followUpPrompt(queued, extra) : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${extra ? `\n\n${extra}` : ''}`
+
+      await fs.mkdir(LOG_DIR, { recursive: true })
+      const logPath = path.join(LOG_DIR, `t${taskId}-m${replyId}.jsonl`)
+      await fs.writeFile(logPath, '')
+      await fs.rm(`${logPath}.status`, { force: true })
+      const args = [
+        '-p',
+        prompt,
+        ...(resume ? ['--resume', resume] : []),
+        '--output-format',
+        'stream-json',
+        '--verbose',
+        '--json-schema',
+        JSON.stringify(mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : AGENT_SCHEMA),
+        '--allowedTools',
+        (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
+        '--disallowedTools',
+        (readOnly ? INVESTIGATE_DISALLOWED_TOOLS : AGENT_DISALLOWED_TOOLS).join(','),
+        ...AGENT_FLAGS,
+        ...(cfg.model || reviewCfg.model ? ['--model', cfg.model || reviewCfg.model] : []),
+        ...(cfg.effort ? ['--effort', cfg.effort] : []),
+        ...addDirs.flatMap((d) => ['--add-dir', d]),
+      ]
+      const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
+        cwd: workdir,
+        detached: true,
+        stdio: 'ignore',
+        env: withAccount(agentEnv(process.env), accountGone ? '' : reviewCfg.claudeAccount),
+      })
+      child.unref()
+      updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir })
+    } catch (err) {
+      finishMessage(replyId, 'failed', { message: `Không chuẩn bị được: ${gitSays(err)}` })
+      patchTask(taskId, { state: 'failed' })
+    } finally {
+      preparing.delete(taskId)
+    }
+  })()
+  return { ok: true, message: 'Agent bắt đầu làm.' }
+}
+
+/** What a task does: an investigation item's tasks investigate; otherwise the task's own mode. */
+export function modeOf(task: { mode: string }, feature: { kind: string }): TaskMode {
+  if (feature.kind === 'investigate') return 'investigate'
+  return isTaskMode(task.mode) ? task.mode : 'code'
+}
+
+/** Code review's document templates for the repos of this work (TDD iOS Lite, TDD SDK…); all of them when none is tied to these repos. */
+export function templatesFor(feature: Parameters<typeof featureRepos>[0], onlyRepo = ''): DocTemplate[] {
+  const ids = new Set(onlyRepo ? [onlyRepo] : featureRepos(feature).map((r) => r.repoId))
+  const all = getTemplates()
+  const mine = all.filter((t) => t.repoIds.some((id) => ids.has(id)))
+  return mine.length ? mine : all
+}
+
+function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
+  const own = cfg.repoTests[repoId]
+  if (own?.command) return own.command
+  const scheme = own?.scheme || cfg.scheme
+  if (!scheme) return ''
+  const extra = own?.testArgs || cfg.testArgs
+  const derived = path.join(path.dirname(workdir), `.derived-${path.basename(workdir)}`)
+  return `xcodebuild test -scheme '${scheme}' -destination '${cfg.destination}' -derivedDataPath '${derived}'${extra ? ` ${extra}` : ''}`
+}
+
+async function firstPrompt(
+  task: NonNullable<ReturnType<typeof getTaskRow>>,
+  feature: NonNullable<ReturnType<typeof getFeature>>,
+  cfg: ReturnType<typeof getCodingConfig>,
+  workdir: string,
+  queued: MessageRow[],
+  mode: TaskMode,
+  repoName: string,
+  base: string,
+  others: Array<{ name: string; dir: string; base: string }>,
+): Promise<string> {
+  const keys = [...new Set([task.jiraKey, mode === 'analyze' ? feature.jiraKey : ''].filter(Boolean))]
+  const tickets: string[] = []
+  for (const k of keys) {
+    try {
+      const t = await ticketMarkdown(k)
+      tickets.push(t.markdown.length > 15_000 ? `${t.markdown.slice(0, 15_000)}\n…` : t.markdown)
+    } catch (err) {
+      tickets.push(`(Không đọc được ticket ${k}: ${(err as Error).message})`)
+    }
+  }
+  const now = new Date()
+  const stamp = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')} ${String(now.getHours()).padStart(2, '0')}:${String(now.getMinutes()).padStart(2, '0')}`
+  const test = mode === 'analyze' ? '' : testCommand(cfg, workdir, task.repoId || featureRepos(feature)[0]?.repoId || '')
+  const where =
+    mode === 'code'
+      ? `- Bạn đang ở worktree của task (thư mục hiện tại) — repo **${repoName}**, nhánh \`${task.branch}\` tách từ \`${base}\`. Task này chỉ sửa repo này.`
+      : `- Bạn đang ở bản sao CHỈ ĐỌC của repo **${repoName}**, nhánh \`${base}\` (origin, mới nhất). Không sửa file nào.`
+  const repos = (mode === 'analyze' || mode === 'lessons') && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
+  const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
+  const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '') : []
+  return [
+    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
+    mode === 'doc' ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.` : '',
+    '',
+    `- Việc: ${feature.jiraKey} · ${feature.title} (loại: ${isItemKind(feature.kind) ? feature.kind : 'feature'})`,
+    `- Thư mục dùng chung: ${feature.folder || '(chưa có)'} — tài liệu tham khảo ở \`docs/refs/\` (trang Confluence đã lưu, thông tin người dùng bổ sung).`,
+    `- Member (tên dùng khi ghi file vào thư mục dùng chung): ${memberSlug(cfg.member)}`,
+    `- Bây giờ: ${stamp}`,
+    where,
+    repos,
+    refs.length ? ['- Code nền tảng khác để tham khảo (chỉ đọc):', ...refs.map((r) => `  - **${r!.name}**: ${r!.path}${r!.note ? ` — ${r!.note}` : ''}`)].join('\n') : '',
+    templates.length
+      ? ['- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
+      : '',
+    mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
+    `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
+    '',
+    task.note ? `## Người dùng mô tả\n\n${task.note}\n` : '',
+    ...tickets.map((t) => `## Ticket Jira\n\n${t}\n`),
+    queued.length ? `## Người dùng nhắn thêm\n\n${queued.map((q) => q.body).join('\n\n')}\n` : '',
+    `Làm theo \`stages/${stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+function stageFile(mode: TaskMode, kind: string, bug = false): string {
+  if (mode === 'lessons') return 'lessons.md'
+  if (mode === 'doc') return 'doc.md'
+  if (mode === 'analyze') return 'analyze.md'
+  if (mode === 'investigate') return 'investigate.md'
+  return bug || kind === 'bugfix' || kind === 'hotfix' ? 'bugfix.md' : 'code.md'
+}
+
+function followUpPrompt(queued: MessageRow[], extra = ''): string {
+  const said = queued.map((q) => q.body.trim()).filter(Boolean)
+  return [
+    said.length ? `Người dùng nhắn:\n"""\n${said.join('\n\n')}\n"""` : extra ? '' : 'Người dùng bảo làm tiếp.',
+    extra,
+    '',
+    'Tiếp tục theo hướng dẫn công đoạn đã đọc (đọc lại thư mục dùng chung nếu cần — member khác có thể vừa ghi quyết định mới). Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời thành một file quyết định trong `decisions/` rồi làm tiếp. Kết thúc lượt bằng kết quả theo schema (khi code: `commits` phải phủ TOÀN BỘ thay đổi chưa commit hiện có trong worktree; khi điều tra: `report` và `jira` viết lại đầy đủ; khi phân tích: `analysis` và `tasks` viết lại đầy đủ). Thư mục `docs/refs/` có thể vừa có tài liệu / thông tin mới.',
+  ].join('\n')
+}
+
+/* ── reaping ────────────────────────────────────────────────────────────── */
+
+async function reap() {
+  const boot = await bootTime()
+  for (const m of runningAgents()) {
+    if (!m.pid) {
+      if (!preparing.has(m.taskId) && Date.now() / 1000 - m.createdAt > 900) {
+        finishMessage(m.id, 'lost', { message: 'Không khởi động được — chạy lại.' })
+        patchTask(m.taskId, { state: 'failed' })
+      }
+      continue
+    }
+    if (boot && m.bootAt && m.createdAt < boot) {
+      finishMessage(m.id, 'lost', { message: 'Máy đã khởi động lại giữa chừng — chạy lại.' })
+      patchTask(m.taskId, { state: 'stopped' })
+      continue
+    }
+    if (pidAlive(m.pid)) continue
+    await finalize(m)
+  }
+}
+
+async function finalize(m: MessageRow) {
+  if (m.role === 'review') return finalizeReview(m)
+  const log = await readLog(m.logPath)
+  const res = lastResult(log)
+  const out = parseAgentResult(res?.structured_output)
+  const cost = res?.total_cost_usd ?? 0
+  const task = getTaskRow(m.taskId)
+  if (!task) return
+  if (res?.session_id) patchTask(task.id, { sessionId: res.session_id })
+  if (!res || res.is_error || !out) {
+    const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả kết quả.'
+    if (/no conversation found/i.test(String(why))) patchTask(task.id, { sessionId: '' })
+    if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: 'failed', costUsd: task.costUsd + cost })
+    return
+  }
+  if (!finishMessage(m.id, 'done', { body: out.summary, result: JSON.stringify(out), costUsd: cost })) return
+  // Files the agent asked to delete, inside its worktree only.
+  for (const rel of out.remove) {
+    const full = path.resolve(task.worktree, rel)
+    if (task.worktree && full.startsWith(task.worktree + path.sep)) await fs.rm(full, { force: true }).catch(() => {})
+  }
+  const feature = getFeature(task.featureId)
+  const mode = feature ? modeOf(task, feature) : 'code'
+  if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
+  if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
+  if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
+  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
+  patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
+  await refreshStatus(task.featureId)
+  // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
+  if (queuedMessages(task.id).length && state !== 'question') {
+    await startTurn(task.id)
+    return
+  }
+  // Code ready: a fresh, read-only reviewer looks at the change before the user does.
+  if (state === 'ready' && (mode === 'code' || mode === 'doc') && reviewsSinceUser(task.id) < getCodingConfig().reviewRounds) await startReview(task.id)
+}
+
+/* ── self review ↔ fix ──────────────────────────────────────────────────── */
+
+/** Review turns since the user last said something or approved a commit — the loop's round count. */
+function reviewsSinceUser(taskId: number): number {
+  let n = 0
+  for (const m of [...listMessages(taskId)].reverse()) {
+    if (m.role === 'user' || m.role === 'app') break
+    if (m.role === 'review' && m.state === 'done') n++
+  }
+  return n
+}
+
+/**
+ * A separate Claude session, read-only, reviews the task's uncommitted change
+ * with the same rules Code review uses for this repo (global rules, repo
+ * rules, saved lessons). It is not the coding session, so it does not grade
+ * its own work.
+ */
+export async function startReview(taskId: number): Promise<Started> {
+  const task = getTaskRow(taskId)
+  const feature = task ? getFeature(task.featureId) : undefined
+  if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
+  const cfg = getCodingConfig()
+  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent.` }
+  const claude = await checkClaude()
+  if (!claude.ok) return { ok: false, message: claude.problem }
+  const scope = taskScope(task, feature)
+  const reviewCfg = getReviewConfig()
+  const round = reviewsSinceUser(taskId) + 1
+  const replyId = insertMessage({ taskId, role: 'review', state: 'running', bootAt: await bootTime() })
+  patchTask(taskId, { state: 'reviewing' })
+  try {
+    const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
+    const result = parseAgentResult(task.result ? JSON.parse(task.result) : null)
+    const isDoc = modeOf(task, feature) === 'doc'
+    const templates = isDoc ? templatesFor(feature, scope.repo?.id ?? '') : []
+    const docPrompt = [
+      `# Review tài liệu TDD — ${task.title} (vòng ${round})`,
+      '',
+      `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
+      `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
+      templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
+      reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
+      '',
+      'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
+      'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
+    ]
+      .filter(Boolean)
+      .join('\n')
+    const prompt = isDoc ? docPrompt : [
+      `# Tự review task ${task.jiraKey} · ${task.title} (vòng ${round})`,
+      '',
+      `Bạn là reviewer khó tính của team. Thư mục hiện tại là worktree của task — repo **${scope.repo?.name ?? ''}**, nhánh \`${task.branch}\` tách từ \`${scope.base}\`. Thay đổi CHƯA commit: xem bằng \`git status\` và \`git diff HEAD\` (file mới thì đọc trực tiếp). Mỗi lần gọi Bash một lệnh.`,
+      'Bạn chỉ đọc, không sửa gì. Chỉ nêu vấn đề nằm trong phần thay đổi (hoặc do thay đổi gây ra) — không bắt lỗi code cũ không liên quan.',
+      '',
+      `Mục tiêu task: ${task.note || task.title}`,
+      result?.summary ? `Agent code báo: ${result.summary}` : '',
+      result?.tests ? `Agent báo test: ${result.tests.passed} qua, ${result.tests.failed} lỗi (${result.tests.command})` : '',
+      '',
+      `Quy tắc team: ${KIT}/team/ (đọc git-rules.md, conventions.md). Thư mục dùng chung của việc: ${feature.folder} (decisions/ là điều đã chốt — đừng nêu ngược lại).`,
+      reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
+      scope.repo?.rules ? `## Quy tắc review của repo ${scope.repo.name}\n${scope.repo.rules}` : '',
+      lessons.length ? `## Bài học từ các lần review trước của repo này\n${lessons.join('\n')}` : '',
+      '',
+      'Mức độ: blocker = sai logic / crash / mất dữ liệu / lỗ bảo mật; major = sai yêu cầu, thiếu xử lý case quan trọng, thiếu test cho hành vi mới; minor = chất lượng code; nit = vặt. `verdict` = "fix" khi có blocker hoặc major. Mỗi finding nói rõ vì sao và sửa thế nào.',
+        ]
+          .filter(Boolean)
+          .join('\n')
+    await fs.mkdir(LOG_DIR, { recursive: true })
+    const logPath = path.join(LOG_DIR, `t${taskId}-r${replyId}.jsonl`)
+    await fs.writeFile(logPath, '')
+    await fs.rm(`${logPath}.status`, { force: true })
+    const accountGone = Boolean(reviewCfg.claudeAccount) && !findAccount(reviewCfg.claudeAccount)
+    // The text this review looks at: a clean review of exactly this text unlocks publishing.
+    if (isDoc) {
+      const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
+      updateMessage(replyId, { body: `hash:${docHash(stripFrontMatter(text))}` })
+    }
+    const args = [
+      '-p',
+      prompt,
+      '--output-format',
+      'stream-json',
+      '--verbose',
+      '--json-schema',
+      JSON.stringify(REVIEW_SCHEMA),
+      '--allowedTools',
+      INVESTIGATE_ALLOWED_TOOLS.join(','),
+      '--disallowedTools',
+      INVESTIGATE_DISALLOWED_TOOLS.join(','),
+      ...AGENT_FLAGS,
+      ...(reviewCfg.model ? ['--model', reviewCfg.model] : []),
+      ...(reviewCfg.effort ? ['--effort', reviewCfg.effort] : []),
+      ...[feature.folder, KIT, ...templates.flatMap((t) => t.files.map((f) => path.dirname(f.path)))].filter((d, i, a) => d && a.indexOf(d) === i).flatMap((d) => ['--add-dir', d]),
+    ]
+    const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
+      cwd: task.worktree,
+      detached: true,
+      stdio: 'ignore',
+      env: withAccount(agentEnv(process.env), accountGone ? '' : reviewCfg.claudeAccount),
+    })
+    child.unref()
+    updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir: task.worktree })
+    return { ok: true, message: 'Đang tự review.' }
+  } catch (err) {
+    finishMessage(replyId, 'failed', { message: (err as Error).message })
+    patchTask(taskId, { state: 'ready' })
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+async function finalizeReview(m: MessageRow) {
+  const log = await readLog(m.logPath)
+  const res = lastResult(log)
+  const out = parseReviewResult(res?.structured_output)
+  const cost = res?.total_cost_usd ?? 0
+  const task = getTaskRow(m.taskId)
+  if (!task) return
+  if (!res || res.is_error || !out) {
+    const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'reviewer dừng mà không trả kết quả.'
+    if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
+    return
+  }
+  const fix = mustFix(out)
+  const reviewedHash = /^hash:(\w+)$/.exec(m.body)?.[1] ?? ''
+  const feature = getFeature(task.featureId)
+  const isDoc = feature ? modeOf(task, feature) === 'doc' : false
+  if (isDoc && !fix.length && reviewedHash) {
+    const prev = parsePublish(task.publish)
+    patchTask(task.id, { publish: JSON.stringify({ pageId: '', url: '', title: '', version: 0, hash: '', at: '', ...prev, reviewedHash }) })
+  }
+  const body = fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''} — ${out.summary}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''} — ${out.summary}`
+  if (!finishMessage(m.id, 'done', { body, result: JSON.stringify(out), costUsd: cost })) return
+  patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
+  // The user wrote meanwhile: their words go first.
+  if (queuedMessages(task.id).length) {
+    await startTurn(task.id)
+    return
+  }
+  if (!fix.length) return
+  const cfg = getCodingConfig()
+  // The last allowed review stops the loop: what is left goes to the user.
+  if (reviewsSinceUser(task.id) >= cfg.reviewRounds) return
+  const list = fix
+    .map((f, i) => `${i + 1}. [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : '(chung)'} — ${f.title}\n   ${f.comment.replace(/\n/g, '\n   ')}`)
+    .join('\n')
+  if (isDoc) {
+    await startTurn(
+      task.id,
+      `Reviewer tài liệu (một phiên Claude khác, chỉ đọc) nêu các điểm cần sửa trong TDD:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.`,
+    )
+    return
+  }
+  await startTurn(
+    task.id,
+    `Reviewer (một phiên Claude khác, chỉ đọc) vừa review thay đổi chưa commit của bạn và nêu các điểm cần sửa:\n\n${list}\n\nSửa những điểm bạn đồng ý (kèm test nếu là hành vi), chạy lại test. Điểm nào bạn KHÔNG đồng ý thì không sửa, giải thích ngắn có dẫn chứng (file:dòng) trong summary. Kết thúc như thường lệ: commits phủ toàn bộ thay đổi chưa commit.`,
+  )
+}
+
+/** The investigation report, as this member's own file in the shared folder. */
+async function saveReport(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, report: string) {
+  const cfg = getCodingConfig()
+  if (!feature.folder || !cfg.member || !(await folderExists(feature.folder))) return
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const member = memberSlug(cfg.member)
+  const key = task.jiraKey || feature.jiraKey
+  const head = ['---', `owner: ${member}`, 'type: investigation', `feature: ${feature.jiraKey}`, `ticket: ${key}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, `branch: ${task.baseRef || feature.baseRef}`, '---', ''].join('\n')
+  await fs.mkdir(path.join(feature.folder, 'investigations'), { recursive: true })
+  await fs.writeFile(path.join(feature.folder, 'investigations', `${stamp}-${member}-${key}.md`), `${head}${report}\n`)
+}
+
+/** The document's path on this machine (shared folder), for the task's repo. */
+export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, task: Pick<NonNullable<ReturnType<typeof getTaskRow>>, 'repoId' | 'baseRef'>): string {
+  const name = taskScope(task, feature).repo?.name ?? 'repo'
+  return path.join(feature.folder, docFileFor(name))
+}
+
+/** The TDD draft as this member's write of docs/tdd-<repo>.md; the page title rides in the front matter. */
+async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, doc: string, title: string) {
+  const cfg = getCodingConfig()
+  if (!feature.folder || !(await folderExists(feature.folder))) return
+  const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: tdd', `feature: ${feature.jiraKey}`, `title: ${(title || task.title).replace(/\n/g, ' ')}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  const file = docPath(feature, task)
+  await fs.mkdir(path.dirname(file), { recursive: true })
+  await fs.writeFile(file, `${head}${doc}\n`)
+}
+
+/** docs/analysis.md in the shared folder — the latest analysis, with who wrote it. */
+async function saveAnalysis(feature: NonNullable<ReturnType<typeof getFeature>>, analysis: string) {
+  const cfg = getCodingConfig()
+  if (!feature.folder || !(await folderExists(feature.folder))) return
+  const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: analysis', `feature: ${feature.jiraKey}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  await fs.mkdir(path.join(feature.folder, 'docs'), { recursive: true })
+  await fs.writeFile(path.join(feature.folder, 'docs', 'analysis.md'), `${head}${analysis}\n`)
+}
+
+/** status/<member>.md in the feature folder, from this machine's tasks. */
+export async function refreshStatus(featureId: number) {
+  const f = getFeature(featureId)
+  const cfg = getCodingConfig()
+  if (!f?.folder || !cfg.member) return
+  await writeStatus(
+    f.folder,
+    memberSlug(cfg.member),
+    f.jiraKey,
+    listTasks(featureId).map((t) => ({ jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, summary: t.result?.summary ?? '' })),
+  ).catch((err) => console.error('[coding] status', err))
+}
+
+export async function stopAgent(taskId: number) {
+  for (const m of listMessages(taskId).filter((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')) {
+    if (m.pid) {
+      try {
+        process.kill(-m.pid, 'SIGTERM')
+      } catch {}
+    }
+    finishMessage(m.id, 'cancelled', { message: 'Bạn đã dừng agent.' })
+  }
+  patchTask(taskId, { state: 'stopped' })
+}
+
+export interface TurnView {
+  id: number
+  role: 'user' | 'agent' | 'app' | 'review'
+  /** A self-review turn's findings. */
+  review: ReviewResult | null
+  body: string
+  state: string
+  message: string
+  result: AgentResult | null
+  costUsd: number
+  createdAt: number
+  activity: LogLine[]
+}
+
+export async function listTurns(taskId: number): Promise<TurnView[]> {
+  const rows = listMessages(taskId)
+  return Promise.all(
+    rows.map(async (m) => {
+      let result: AgentResult | null = null
+      try {
+        result = m.result ? parseAgentResult(JSON.parse(m.result)) : null
+      } catch {}
+      return {
+        id: m.id,
+        role: (m.role === 'agent' || m.role === 'app' || m.role === 'review' ? m.role : 'user') as TurnView['role'],
+        body: m.body,
+        state: m.state,
+        message: m.message,
+        result,
+        costUsd: m.costUsd,
+        createdAt: m.createdAt,
+        review: m.role === 'review' && m.result ? (() => { try { return parseReviewResult(JSON.parse(m.result)) } catch { return null } })() : null,
+        activity: (m.role === 'agent' || m.role === 'review') && m.logPath ? parseLog(await readLog(m.logPath), m.workdir, m.state === 'running' ? 60 : 200) : [],
+      }
+    }),
+  )
+}

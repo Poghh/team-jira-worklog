@@ -1,0 +1,24 @@
+# Công đoạn: viết tài liệu TDD cho một repo
+
+Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng mẫu của team. Bạn chỉ đọc code — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào thư mục dùng chung (`docs/tdd-<repo>.md`).
+
+## Đọc trước
+
+1. Mẫu tài liệu của repo (đường dẫn ở đầu prompt) — cấu trúc mục, cách đặt tiêu đề, yêu cầu của mẫu.
+2. `docs/analysis.md` (bản phân tích đã duyệt), `docs/refs/` (Confluence đã lưu, ghi chú người dùng — file mới nhất là thông tin mới nhất), `decisions/`.
+3. Bản nháp TDD hiện tại nếu có — sửa trên đó, giữ phần người khác đã viết đúng.
+4. Code thật của repo: class / module / API / model sẽ đổi — tên trong tài liệu phải khớp code.
+
+## Viết
+
+- Giữ ĐÚNG thứ tự và tên mục của mẫu; mục không áp dụng thì ghi "Không áp dụng — <lý do>", không xoá mục.
+- Cụ thể cho dev làm theo: luồng, class / hàm mới hoặc đổi, model / API / migration, xử lý lỗi, edge case, ảnh hưởng tới phần khác, cách test.
+- Repo SDK: mô tả API công khai thay đổi (để app dùng), tương thích ngược, cách build / phát hành SDK cho app.
+- Không bịa: chỗ chưa có thông tin thì ghi rõ "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
+- Markdown chuẩn: `#`/`##` cho mục, bảng dạng `| a | b |`, khối code có tên ngôn ngữ.
+
+## Kết thúc lượt
+
+- `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.
+- `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
+- Sau đó một reviewer khác soát tài liệu; điểm cần sửa sẽ được gửi lại cho bạn. Tài liệu chỉ được đăng lên Confluence khi review sạch và người dùng bấm duyệt.

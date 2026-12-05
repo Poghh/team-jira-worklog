@@ -1,0 +1,721 @@
+'use client'
+
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useEffect, useState, useTransition } from 'react'
+
+import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
+import type { CodingConfig } from '@/lib/modules/coding/config'
+import { type ItemKind, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import type { TaskView } from '@/lib/modules/coding/store'
+
+import { Ago, BACK_BTN, BranchPicker, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
+import { branchesAction, createFeatureAction, driveFoldersAction, saveCodingConfigAction, ticketAction } from './actions'
+import { ConfirmDialog } from './confirm'
+
+export interface FeatureSummary {
+  id: number
+  kind: ItemKind
+  status: string
+  jiraKey: string
+  title: string
+  repo: string
+  baseRef: string
+  updatedAt: number
+  cost: number
+}
+
+export const STATE_TONE: Record<TaskState, string> = {
+  new: 'bg-surface-2 text-ink-2',
+  running: 'bg-accent-soft text-accent-ink',
+  reviewing: 'bg-accent-soft text-accent-ink',
+  question: 'bg-warn-soft text-warn font-semibold',
+  ready: 'bg-accent-soft text-accent-ink font-semibold',
+  failed: 'bg-crit-soft text-crit',
+  stopped: 'bg-surface-2 text-ink-2',
+  committed: 'bg-blue-soft text-blue-ink',
+  pushed: 'bg-warn-soft text-warn font-semibold',
+  pr: 'bg-blue-soft text-blue-ink',
+  merged: 'bg-good-soft text-good',
+  reported: 'bg-good-soft text-good',
+}
+
+export function StatePill({ s, mode }: { s: TaskState; mode?: string }) {
+  return (
+    <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
+      {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
+      {mode === 'doc' && s === 'ready' ? 'Chờ duyệt đăng' : TASK_STATE_LABEL[s]}
+    </span>
+  )
+}
+
+/** What waits on the user: an answer, a commit to approve, a push. */
+export const WAITING: TaskState[] = ['question', 'ready', 'committed', 'pushed']
+
+export function CodingHome({
+  claude,
+  config,
+  repos,
+  features,
+  tasks,
+  view,
+}: {
+  claude: ClaudeCheck
+  config: CodingConfig
+  repos: Array<{ id: string; name: string }>
+  features: FeatureSummary[]
+  tasks: TaskView[]
+  view: string
+}) {
+  const router = useRouter()
+  const [tab, setTab] = useState<'list' | 'new' | 'config'>(view === 'config' ? 'config' : view === 'new' ? 'new' : 'list')
+  const go = (t: typeof tab) => {
+    setTab(t)
+    window.history.pushState(null, '', t === 'list' ? '/m/coding' : `/m/coding?view=${t}`)
+  }
+  useEffect(() => {
+    const onPop = () => {
+      const v = new URLSearchParams(window.location.search).get('view')
+      setTab(v === 'config' ? 'config' : v === 'new' ? 'new' : 'list')
+    }
+    window.addEventListener('popstate', onPop)
+    return () => window.removeEventListener('popstate', onPop)
+  }, [])
+
+  const running = tasks.some((t) => t.state === 'running')
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => router.refresh(), 5000)
+    return () => clearInterval(t)
+  }, [running, router])
+
+  const [show, setShow] = useState<'active' | 'released'>('active')
+  const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
+  const needsConfig = !config.driveRoot || !config.member || !repos.length
+  const waiting = tasks.filter((t) => WAITING.includes(t.state))
+  const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
+
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <header className="flex flex-wrap items-end justify-between gap-3">
+        <div className="flex flex-col gap-1">
+          {tab !== 'list' && (
+            <button type="button" className={BACK_BTN + ' mb-2'} onClick={() => go('list')}>
+              ← Danh sách việc
+            </button>
+          )}
+          <div className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Module · agent làm, bạn duyệt</div>
+          <h1 className="text-[22px] font-semibold tracking-tight">{tab === 'config' ? 'Cấu hình Coding' : tab === 'new' ? 'Việc mới' : 'Coding'}</h1>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className={'text-[12px] ' + (claude.ok ? 'text-ink-3' : 'text-crit')}>{claude.ok ? `Claude sẵn sàng${running ? ` · ${tasks.filter((t) => t.state === 'running').length} agent đang chạy` : ''}` : claude.problem}</span>
+          <button type="button" className={BTN_LG} onClick={() => go('config')}>
+            Cấu hình
+          </button>
+          <button type="button" className={BTN_LG_PRI} disabled={needsConfig} onClick={() => go('new')}>
+            + Việc mới
+          </button>
+        </div>
+      </header>
+
+      {needsConfig && tab !== 'config' && (
+        <div className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px] text-ink">
+          {!repos.length ? 'Chưa có repo nào — thêm clone repo trong Cấu hình của module Code review trước. ' : ''}
+          {!config.driveRoot || !config.member ? 'Chọn thư mục Google Drive và tên member trong ' : ''}
+          {(!config.driveRoot || !config.member) && (
+            <button type="button" className="font-semibold underline" onClick={() => go('config')}>
+              Cấu hình
+            </button>
+          )}
+        </div>
+      )}
+
+      {tab === 'config' && <ConfigForm config={config} repos={repos} onSaved={() => router.refresh()} />}
+      {tab === 'new' && <NewFeature repos={repos} config={config} onCreated={(id) => router.push(`/m/coding/${id}`)} />}
+
+      {tab === 'list' && (
+        <>
+          {waiting.length > 0 && (
+            <section aria-labelledby="wait-h" className="overflow-hidden rounded-[9px] border border-warn/40 bg-surface">
+              <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+                <h2 id="wait-h" className="text-[14px] font-semibold">
+                  Chờ bạn
+                </h2>
+                <span className="text-[12px] text-ink-3">{waiting.length} việc · agent đang dừng chờ</span>
+              </div>
+              {waiting.map((t) => {
+                const f = features.find((x) => x.id === t.featureId)
+                return (
+                  <div key={t.id} className="grid grid-cols-[150px_minmax(0,1fr)_auto] items-center gap-3.5 border-t border-line px-4 py-2.5 first:border-t-0">
+                    <StatePill s={t.state} />
+                    <div className="min-w-0">
+                      <div className="truncate font-medium">
+                        <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                      </div>
+                      <div className="truncate text-[12px] text-ink-3">
+                        {f ? `${f.jiraKey} · ${f.title}` : ''}
+                        {t.state === 'question' && t.result?.question ? ` — “${t.result.question}”` : ''}
+                      </div>
+                    </div>
+                    <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
+                      {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'pushed' ? 'Tạo PR' : 'Push'}
+                    </Link>
+                  </div>
+                )
+              })}
+            </section>
+          )}
+
+          <div className="flex gap-2">
+            {(['active', 'released'] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                aria-pressed={show === k}
+                onClick={() => setShow(k)}
+                className={'h-[30px] rounded-full border px-3 text-[12.5px] ' + (show === k ? 'border-accent bg-accent-soft font-semibold text-accent-ink' : 'border-line text-ink-2')}
+              >
+                {k === 'active' ? 'Đang làm' : 'Đã release'} {features.filter((f) => (k === 'released' ? f.status === 'released' : f.status !== 'released')).length}
+              </button>
+            ))}
+          </div>
+          <section aria-label="Feature" className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+            {shown.length === 0 && show === 'released' ? (
+              <div className="p-5 text-[13px] text-ink-2">Chưa có việc nào đã release.</div>
+            ) : shown.length === 0 ? (
+              <div className="p-5 text-[13px] text-ink-2">Chưa có việc nào. Bấm “+ Việc mới” để tạo feature, fix bug, improve hay điều tra bug — hoặc tham gia việc member khác đã chia sẻ trên Drive.</div>
+            ) : (
+              <div className="min-w-[880px]">
+                <div className="grid grid-cols-[minmax(300px,1fr)_260px_200px] gap-4 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
+                  <span>Việc</span>
+                  <span>Task</span>
+                  <span>Đang diễn ra</span>
+                </div>
+                {shown.map((f) => {
+                  const ts = byFeature(f.id)
+                  const done = ts.filter((t) => t.state === 'merged').length
+                  const live = ts.find((t) => t.state === 'running')
+                  const wait = ts.filter((t) => WAITING.includes(t.state)).length
+                  return (
+                    <div key={f.id} className="grid grid-cols-[minmax(300px,1fr)_260px_200px] items-center gap-4 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2/40">
+                      <div className="flex min-w-0 flex-col gap-1">
+                        <Link href={`/m/coding/${f.id}`} className="truncate text-[14px] font-semibold hover:text-accent-ink">
+                          <span className="mr-1.5 rounded bg-surface-2 px-1.5 py-[1px] align-middle text-[11px] font-medium text-ink-2">{KIND_LABEL[f.kind]}</span>
+                          <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
+                        </Link>
+                        <span className="truncate text-[12px] text-ink-3">
+                          {f.repo} · <span className="font-mono">{f.baseRef}</span> · ${f.cost.toFixed(2)}
+                        </span>
+                      </div>
+                      <div className="flex flex-col gap-1.5">
+                        <div className="flex gap-[3px]">
+                          {ts.length === 0 ? (
+                            <span className="text-[12px] text-ink-3">chưa có task</span>
+                          ) : (
+                            ts.map((t) => (
+                              <span
+                                key={t.id}
+                                title={`${t.jiraKey} · ${TASK_STATE_LABEL[t.state]}`}
+                                className={
+                                  'h-1.5 flex-1 rounded-full ' +
+                                  (t.state === 'merged' ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : WAITING.includes(t.state) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
+                                }
+                              />
+                            ))
+                          )}
+                        </div>
+                        {ts.length > 0 && (
+                          <span className="text-[12px] text-ink-2">
+                            {f.kind === 'investigate' ? `${ts.filter((t) => t.state === 'reported').length}/${ts.length} báo cáo` : `${done}/${ts.length} task đã merge`}
+                          </span>
+                        )}
+                      </div>
+                      <div className="flex flex-col gap-0.5 text-[12.5px]">
+                        {live ? (
+                          <span className="flex items-center gap-1.5 text-accent-ink">
+                            <span className="size-1.5 animate-pulse rounded-full bg-accent" />
+                            Agent đang làm {live.jiraKey}
+                          </span>
+                        ) : (
+                          <span className="text-ink-3">
+                            Cập nhật <Ago epoch={f.updatedAt} />
+                          </span>
+                        )}
+                        {wait > 0 && <span className="text-[12px] text-warn">{wait} việc chờ bạn</span>}
+                      </div>
+                    </div>
+                  )
+                })}
+              </div>
+            )}
+          </section>
+        </>
+      )}
+    </div>
+  )
+}
+
+/* ── new feature ────────────────────────────────────────────────────────── */
+
+function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; name: string }>; config: CodingConfig; onCreated: (id: number) => void }) {
+  const [kind, setKind] = useState<ItemKind>('feature')
+  const [mode, setMode] = useState<'new' | 'join'>('new')
+  const [key, setKey] = useState('')
+  const [title, setTitle] = useState('')
+  // Opened from an investigation ("Chuyển thành fix bug"): ?kind=bugfix&key=…&title=…
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const k = q.get('kind')
+    if (isItemKind(k)) setKind(k)
+    if (q.get('key')) setKey(q.get('key') ?? '')
+    if (q.get('title')) setTitle(q.get('title') ?? '')
+  }, [])
+  const [ticketMsg, setTicketMsg] = useState('')
+  /** Every repo the work touches (iOS Lite = ios-lite + sdk…), each with its parent branch. */
+  const [rows, setRows] = useState<RepoChoice[]>(repos[0] ? [{ id: 1, repoId: repos[0].id, base: '', touched: false, ok: false }] : [])
+  const [refs, setRefs] = useState<Set<string>>(new Set())
+  const [folders, setFolders] = useState<string[] | null>(null)
+  const [folder, setFolder] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const rule = parentRule(kind)
+
+  useEffect(() => {
+    if (mode !== 'join') return
+    setFolders(null)
+    void driveFoldersAction(kind).then((r) => (r.ok ? setFolders(r.folders ?? []) : setMsg(r.message)))
+  }, [mode, kind])
+
+  const readTicket = () =>
+    start(async () => {
+      const r = await ticketAction(key)
+      setTicketMsg(r.ok ? '' : r.message)
+      if (r.ok && r.summary && !title) setTitle(r.summary)
+    })
+
+  const pickFolder = (name: string) => {
+    setFolder(name)
+    const m = /^([A-Z][A-Z0-9]+-\d+)/.exec(name)
+    if (m) setKey(m[1])
+  }
+
+  const [ask, setAsk] = useState(false)
+  const create = () =>
+    start(async () => {
+      const r = await createFeatureAction({
+        kind,
+        key,
+        title,
+        repos: rows.map((x) => ({ repoId: x.repoId, baseRef: kind === 'improve' ? 'master' : x.base })),
+        refRepos: [...refs],
+        folderName: mode === 'join' ? folder : undefined,
+      })
+      if (r.ok && r.id) onCreated(r.id)
+      else setMsg(r.message)
+    })
+
+  const folderName = mode === 'join' ? folder : key ? featureFolderName(key.toUpperCase(), title || key) : ''
+  const allOk = rows.length > 0 && rows.every((x) => x.ok)
+  const step = (n: number) => (mode === 'join' ? n + 1 : n)
+  const update = (id: number, patch: Partial<RepoChoice>) => setRows((rs) => rs.map((x) => (x.id === id ? { ...x, ...patch } : x)))
+
+  return (
+    <div className="flex flex-col gap-3.5">
+      <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Loại việc">
+        {(Object.keys(KIND_LABEL) as ItemKind[]).map((k) => (
+          <button
+            key={k}
+            type="button"
+            role="radio"
+            aria-checked={kind === k}
+            onClick={() => {
+              setKind(k)
+              setRows((rs) => rs.map((x) => ({ ...x, touched: false })))
+            }}
+            className={'h-[32px] rounded-full border px-3.5 text-[12.5px] ' + (kind === k ? 'border-accent bg-accent-soft font-semibold text-accent-ink' : 'border-line text-ink-2 hover:border-line-strong')}
+          >
+            {KIND_LABEL[k]}
+          </button>
+        ))}
+      </div>
+      <p className="-mt-1 text-[12.5px] text-ink-2">{KIND_HELP[kind]}</p>
+
+      <div className="flex gap-2">
+        <button type="button" aria-pressed={mode === 'new'} onClick={() => setMode('new')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'new' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+          Tạo mới
+        </button>
+        <button type="button" aria-pressed={mode === 'join'} onClick={() => setMode('join')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'join' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+          Tham gia việc có sẵn trên Drive
+        </button>
+      </div>
+
+      {mode === 'join' && (
+        <Step n={1} title="Thư mục trên Drive">
+          <p className="text-[12.5px] text-ink-2">
+            Member khác chia sẻ thư mục cho bạn → mở link → “Add shortcut to Drive” vào{' '}
+            <span className="font-mono">
+              {config.driveRoot || '(chưa chọn)'}/{KIND_DIR[kind]}
+            </span>{' '}
+            → chọn ở đây.
+          </p>
+          <select value={folder} onChange={(e) => pickFolder(e.target.value)} className={INPUT} aria-label="Thư mục">
+            <option value="">{folders === null ? 'Đang đọc thư mục…' : folders.length ? '— chọn thư mục —' : 'Không có thư mục nào'}</option>
+            {(folders ?? []).map((f) => (
+              <option key={f} value={f}>
+                {f}
+              </option>
+            ))}
+          </select>
+        </Step>
+      )}
+
+      <Step n={step(1)} title="Ticket Jira">
+        <div className="flex flex-wrap gap-2">
+          <input value={key} onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={() => key && readTicket()} placeholder="VT-2451" className={INPUT + ' w-40 font-mono'} aria-label="Mã ticket" />
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên (đọc từ Jira)" className={INPUT + ' min-w-0 flex-1'} aria-label="Tên" />
+          <button type="button" className={BTN} disabled={busy || !key} onClick={readTicket}>
+            Đọc từ Jira
+          </button>
+        </div>
+        {ticketMsg && <div className="text-[12px] text-crit">{ticketMsg}</div>}
+      </Step>
+
+      <Step
+        n={step(2)}
+        title={kind === 'investigate' ? 'Repo và nhánh để đọc code' : kind === 'improve' ? 'Repo' : 'Repo và nhánh cha'}
+        hint={kind === 'investigate' || kind === 'improve' ? undefined : 'Mỗi repo một nhánh cha (vd iOS Lite = ios-lite + sdk, thêm ios-classic nếu Classic cũng làm). Task sau này chỉ làm trong một repo.'}
+      >
+        {rows.map((x) => (
+          <RepoRow
+            key={x.id}
+            kind={kind}
+            repos={repos}
+            ticketKey={key}
+            title={title}
+            value={x}
+            onChange={(patch) => update(x.id, patch)}
+            onRemove={rows.length > 1 ? () => setRows((rs) => rs.filter((y) => y.id !== x.id)) : undefined}
+          />
+        ))}
+        {repos.length > rows.length && (
+          <button
+            type="button"
+            className={BTN + ' self-start'}
+            onClick={() => setRows((rs) => [...rs, { id: Math.max(0, ...rs.map((y) => y.id)) + 1, repoId: repos.find((r) => !rs.some((y) => y.repoId === r.id))?.id ?? repos[0].id, base: '', touched: false, ok: false }])}
+          >
+            + Thêm repo
+          </button>
+        )}
+        <p className="text-[12px] text-ink-3">{KIND_BRANCH_NOTE[kind]}</p>
+      </Step>
+
+      {(kind === 'feature' || kind === 'investigate') && (
+        <Step n={step(3)} title="Code nền tảng khác để tham khảo" optional hint="Clone web / desktop… khai báo trong Cấu hình. Chỉ bước phân tích đọc, không bao giờ sửa.">
+          {config.refRepos.length === 0 ? (
+            <span className="text-[12.5px] text-ink-3">Chưa khai báo repo tham khảo nào.</span>
+          ) : (
+            <div className="flex flex-wrap gap-3">
+              {config.refRepos.map((r) => (
+                <label key={r.id} className="flex items-center gap-2 text-[12.5px]">
+                  <input
+                    type="checkbox"
+                    checked={refs.has(r.id)}
+                    onChange={() =>
+                      setRefs((x) => {
+                        const n = new Set(x)
+                        if (n.has(r.id)) n.delete(r.id)
+                        else n.add(r.id)
+                        return n
+                      })
+                    }
+                  />
+                  {r.name}
+                </label>
+              ))}
+            </div>
+          )}
+        </Step>
+      )}
+
+      <div className="flex flex-wrap items-center gap-3">
+        <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder)} onClick={() => (setMsg(''), setAsk(true))}>
+          {mode === 'join' ? 'Tham gia' : `Tạo ${KIND_LABEL[kind].toLowerCase()}`}
+        </button>
+        {folderName && (
+          <span className="text-[12px] text-ink-3">
+            Thư mục:{' '}
+            <span className="font-mono">
+              {KIND_DIR[kind]}/{folderName}
+            </span>
+          </span>
+        )}
+        {msg && !ask && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+      {ask && (
+        <ConfirmDialog
+          title={mode === 'join' ? 'Xác nhận tham gia' : `Xác nhận tạo ${KIND_LABEL[kind].toLowerCase()}`}
+          rows={[
+            { label: 'Loại', value: KIND_LABEL[kind] },
+            { label: 'Ticket', value: `${key} · ${title || key}` },
+            ...rows.map((x) => ({
+              label: repos.find((r) => r.id === x.repoId)?.name ?? x.repoId,
+              value: kind === 'improve' ? 'task tách từ master → PR vào ctalk/develop' : kind === 'investigate' ? `đọc ${x.base}` : `nhánh cha ${x.base} → PR của task vào ${prTarget(kind, x.base)}`,
+              mono: true,
+            })),
+            ...(refs.size ? [{ label: 'Tham khảo', value: config.refRepos.filter((r) => refs.has(r.id)).map((r) => r.name).join(', ') }] : []),
+            { label: 'Thư mục Drive', value: `${config.driveRoot}/${KIND_DIR[kind]}/${folderName}`, mono: true },
+          ]}
+          notes={[
+            mode === 'join'
+              ? 'Dùng thư mục có sẵn; app chỉ thêm các thư mục con còn thiếu, không sửa file nào của người khác.'
+              : 'App tạo thư mục này trên Drive (đồng bộ cho người được chia sẻ) với các thư mục con và _feature.md; nếu đã có _feature.md thì giữ nguyên.',
+            'Chưa tạo nhánh git nào ở bước này.',
+          ]}
+          error={msg}
+          busy={busy}
+          actions={[{ label: mode === 'join' ? 'Tham gia' : 'Tạo', primary: true, onClick: create }]}
+          onClose={() => setAsk(false)}
+        />
+      )}
+    </div>
+  )
+}
+
+interface RepoChoice {
+  id: number
+  repoId: string
+  base: string
+  touched: boolean
+  /** The parent is valid and on origin (or not needed). */
+  ok: boolean
+}
+
+/** One repo of the work: its parent branch, checked against origin, with the commands to create it when it is missing. */
+function RepoRow({
+  kind,
+  repos,
+  ticketKey,
+  title,
+  value: x,
+  onChange,
+  onRemove,
+}: {
+  kind: ItemKind
+  repos: Array<{ id: string; name: string }>
+  ticketKey: string
+  title: string
+  value: RepoChoice
+  onChange: (patch: Partial<RepoChoice>) => void
+  onRemove?: () => void
+}) {
+  const rule = parentRule(kind)
+  const [branches, setBranches] = useState<string[]>([])
+  const [loadedFor, setLoadedFor] = useState('')
+  const [reload, setReload] = useState(0)
+  useEffect(() => {
+    let live = true
+    setLoadedFor('')
+    void branchesAction(x.repoId).then((r) => {
+      if (!live) return
+      setBranches(r.branches ?? [])
+      setLoadedFor(x.repoId)
+    })
+    return () => {
+      live = false
+    }
+  }, [x.repoId, reload])
+  // The parent branch the rules name for this ticket, until the user picks another.
+  useEffect(() => {
+    if (!x.touched) onChange({ base: ticketKey || !rule.userCreates ? rule.suggest(ticketKey, title) : '' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind, ticketKey, title, x.touched])
+  const loaded = loadedFor === x.repoId
+  const base = kind === 'improve' ? 'master' : x.base
+  const exists = loaded && branches.includes(base)
+  const ok = rule.matches(base) && exists
+  useEffect(() => {
+    if (ok !== x.ok) onChange({ ok })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [ok])
+  const options = kind === 'investigate' ? branches : branches.filter((b) => rule.matches(b))
+
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-line px-2.5 py-2">
+      <div className="grid gap-2 sm:grid-cols-[220px_minmax(0,1fr)_auto]">
+        <select value={x.repoId} onChange={(e) => onChange({ repoId: e.target.value, touched: false })} className={INPUT} aria-label="Repo">
+          {repos.map((r) => (
+            <option key={r.id} value={r.id}>
+              {r.name}
+            </option>
+          ))}
+        </select>
+        {kind === 'improve' ? (
+          <span className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 text-[12.5px]">
+            Tách thẳng từ <span className="font-mono">master</span>, PR vào <span className="font-mono">ctalk/develop</span>
+          </span>
+        ) : (
+          <BranchPicker value={x.base} onChange={(v) => onChange({ base: v, touched: true })} options={loaded ? options : []} loading={!loaded} placeholder={rule.hint} ariaLabel="Nhánh cha" />
+        )}
+        {onRemove ? (
+          <button type="button" className={BTN} onClick={onRemove}>
+            Bỏ
+          </button>
+        ) : (
+          <span />
+        )}
+      </div>
+      {base && (
+        <div className="flex flex-col gap-1.5 text-[12.5px]">
+          {!rule.matches(base) ? (
+            <span className="text-crit">Nhánh cha phải dạng {rule.hint}.</span>
+          ) : !loaded ? (
+            <span className="text-ink-3">Đang kiểm tra trên origin…</span>
+          ) : exists ? (
+            <span className="text-good">✓ {base} có trên origin.</span>
+          ) : rule.userCreates ? (
+            <>
+              <span className="text-warn">Chưa có trên origin — module không tạo nhánh này. Bạn tạo và push (trong repo này) bằng lệnh dưới, rồi bấm Kiểm tra lại:</span>
+              <pre className="rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{createParentCommands(base)}</pre>
+              <div className="flex gap-2">
+                <CopyButton text={createParentCommands(base)} label="Copy lệnh" />
+                <button type="button" className={BTN} onClick={() => setReload((n) => n + 1)}>
+                  Kiểm tra lại
+                </button>
+              </div>
+            </>
+          ) : (
+            <span className="text-crit">Không thấy {base} trên origin.</span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+const KIND_HELP: Record<ItemKind, string> = {
+  feature: 'Nhiều task, làm lần lượt: mỗi task PR vào nhánh feature, merge xong mới tách task tiếp.',
+  bugfix: 'Bạn tạo nhánh ctalk/bugfix/<MÃ>; agent tách ctalk/task từ đó, viết test tái hiện lỗi rồi sửa.',
+  hotfix: 'Bạn tạo nhánh ctalk/hotfix/<MÃ>; agent tách ctalk/task từ đó để sửa.',
+  improve: 'Không cần nhánh cha: agent tạo ctalk/task/<MÃ> từ master, PR vào ctalk/develop.',
+  investigate: 'Agent chỉ đọc code (không sửa, không tạo nhánh) rồi viết báo cáo vào thư mục chung + khung markdown để bạn copy lên Jira.',
+}
+
+const KIND_BRANCH_NOTE: Record<ItemKind, string> = {
+  feature: 'Bạn tự tạo nhánh ctalk/feature/*. Task tách ctalk/task/* từ đây và PR vào lại đây.',
+  bugfix: 'Bạn tự tạo nhánh ctalk/bugfix/<MÃ> từ master. Task tách ctalk/task/* từ đây và PR vào lại đây.',
+  hotfix: 'Bạn tự tạo nhánh ctalk/hotfix/<MÃ> từ master. Task tách ctalk/task/* từ đây và PR vào lại đây.',
+  improve: 'Mỗi task một nhánh ctalk/task/<MÃ> từ master mới nhất.',
+  investigate: 'Agent đọc nhánh này như đang có trên origin (bản mới nhất), chỉ đọc.',
+}
+
+/* ── config ─────────────────────────────────────────────────────────────── */
+
+function ConfigForm({ config, repos, onSaved }: { config: CodingConfig; repos: Array<{ id: string; name: string }>; onSaved: () => void }) {
+  const [c, setC] = useState(config)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const set = <K extends keyof CodingConfig>(k: K, v: CodingConfig[K]) => setC((x) => ({ ...x, [k]: v }))
+  const save = () =>
+    start(async () => {
+      const r = await saveCodingConfigAction(c)
+      setMsg(r.message)
+      if (r.ok) onSaved()
+    })
+  const field = (label: string, hint: string, el: React.ReactNode) => (
+    <label className="flex flex-col gap-1">
+      <span className="text-[12.5px] font-medium">{label}</span>
+      {el}
+      {hint && <span className="text-[11.5px] text-ink-3">{hint}</span>}
+    </label>
+  )
+  return (
+    <div className="flex flex-col gap-3.5">
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Ngữ cảnh dùng chung</h2>
+        {field(
+          'Thư mục Google Drive chứa các feature',
+          'Đường dẫn trên máy của Google Drive for desktop, vd ~/Library/CloudStorage/GoogleDrive-…/My Drive/CTALK Features. Nên bật “Available offline”.',
+          <input value={c.driveRoot} onChange={(e) => set('driveRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />,
+        )}
+        {field('Tên member của bạn', 'Dùng trong tên file: status/<member>.md, journal/…-<member>.md. Chữ thường, không dấu — nên dùng tên GitHub.', <input value={c.member} onChange={(e) => set('member', e.target.value)} className={INPUT + ' w-60'} />)}
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Build &amp; test</h2>
+        <div className="grid gap-3 sm:grid-cols-2">
+          {field('Scheme test', 'Scheme xcodebuild dùng để chạy unit test.', <input value={c.scheme} onChange={(e) => set('scheme', e.target.value)} className={INPUT} />)}
+          {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 16', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+        </div>
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Lệnh test riêng từng repo</h2>
+        <p className="text-[12px] text-ink-3">Repo lấy từ Cấu hình Code review. Trống = dùng scheme mặc định ở trên. Repo không phải Xcode (SDK Rust) thì điền cả lệnh, vd <span className="font-mono">cargo test -p matrix-sdk</span>.</p>
+        {repos.map((r) => {
+          const v = c.repoTests[r.id] ?? { scheme: '', testArgs: '', command: '' }
+          const put = (patch: Partial<typeof v>) => set('repoTests', { ...c.repoTests, [r.id]: { ...v, ...patch } })
+          return (
+            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_1fr_1fr_1.4fr]">
+              <span className="pb-1.5 text-[12.5px] font-medium">{r.name}</span>
+              {field('Scheme', '', <input value={v.scheme} onChange={(e) => put({ scheme: e.target.value })} className={INPUT} />)}
+              {field('Tham số thêm', '', <input value={v.testArgs} onChange={(e) => put({ testArgs: e.target.value })} className={INPUT + ' font-mono text-[12px]'} />)}
+              {field('Hoặc cả lệnh', '', <input value={v.command ?? ''} onChange={(e) => put({ command: e.target.value })} placeholder="cargo test …" className={INPUT + ' font-mono text-[12px]'} />)}
+            </div>
+          )
+        })}
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Repo tham khảo (chỉ đọc)</h2>
+        <p className="text-[12px] text-ink-3">Clone code nền tảng khác (web, desktop…) về máy rồi khai báo ở đây. Chỉ bước phân tích yêu cầu đọc, không bao giờ tạo nhánh hay sửa.</p>
+        {c.refRepos.map((r, i) => (
+          <div key={r.id || i} className="grid items-end gap-2 sm:grid-cols-[160px_1.6fr_1fr_auto]">
+            {field('Tên', '', <input value={r.name} onChange={(e) => set('refRepos', c.refRepos.map((x, j) => (j === i ? { ...x, name: e.target.value } : x)))} className={INPUT} placeholder="Web" />)}
+            {field('Đường dẫn clone', '', <input value={r.path} onChange={(e) => set('refRepos', c.refRepos.map((x, j) => (j === i ? { ...x, path: e.target.value } : x)))} className={INPUT + ' font-mono text-[12px]'} placeholder="~/Work/…/web" />)}
+            {field('Ghi chú', '', <input value={r.note} onChange={(e) => set('refRepos', c.refRepos.map((x, j) => (j === i ? { ...x, note: e.target.value } : x)))} className={INPUT} placeholder="React, thư mục src/chat" />)}
+            <button type="button" className={BTN + ' mb-0.5'} onClick={() => set('refRepos', c.refRepos.filter((_, j) => j !== i))}>
+              Bỏ
+            </button>
+          </div>
+        ))}
+        <button type="button" className={BTN + ' self-start'} onClick={() => set('refRepos', [...c.refRepos, { id: '', name: '', path: '', note: '' }])}>
+          + Thêm repo tham khảo
+        </button>
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Agent</h2>
+        <div className="grid gap-3 sm:grid-cols-5">
+          {field('Chi phí tối đa / feature (USD)', '', <input type="number" min={1} value={c.maxCostUsd} onChange={(e) => set('maxCostUsd', Number(e.target.value))} className={INPUT} />)}
+          {field('Agent chạy cùng lúc', '1–4', <input type="number" min={1} max={4} value={c.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} className={INPUT} />)}
+          {field('Vòng tự review ↔ sửa', '0 = tắt; tối đa 5', <input type="number" min={0} max={5} value={c.reviewRounds} onChange={(e) => set('reviewRounds', Number(e.target.value))} className={INPUT} />)}
+          {field('Model', 'Trống = như Code review', <input value={c.model} onChange={(e) => set('model', e.target.value)} className={INPUT} />)}
+          {field(
+            'Effort',
+            'Trống = mặc định',
+            <select value={c.effort} onChange={(e) => set('effort', e.target.value)} className={INPUT}>
+              <option value="">Mặc định</option>
+              {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
+                <option key={x} value={x}>
+                  {x}
+                </option>
+              ))}
+            </select>,
+          )}
+        </div>
+        <p className="text-[12px] text-ink-3">
+          Agent được: đọc code, sửa file trong worktree của task, chạy xcodebuild, ghi file của mình vào thư mục Drive. Agent KHÔNG được commit, push, đổi nhánh — app làm sau khi bạn duyệt. Tài khoản Claude dùng chung với Code review.
+        </p>
+      </section>
+
+      <div className="flex items-center gap-3">
+        <button type="button" className={BTN_LG_PRI} disabled={busy} onClick={save}>
+          Lưu cấu hình
+        </button>
+        {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
+      </div>
+    </div>
+  )
+}

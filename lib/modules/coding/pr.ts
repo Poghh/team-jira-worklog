@@ -1,0 +1,55 @@
+import 'server-only'
+
+import { pullsForHead } from '../code-review/github'
+import { UNMERGED } from './model'
+import { taskScope } from './scope'
+import { getFeature, getTaskRow, listTasks, patchTask } from './store'
+
+/**
+ * Where a task's PR into its feature branch stands, read from GitHub (GET
+ * only). The user's rule: each chunk of work goes through a PR into
+ * ctalk/feature/*, reviewed and merged, before the next task branch is cut.
+ */
+export interface TaskPr {
+  number: number
+  url: string
+  title: string
+  state: 'open' | 'closed'
+  merged: boolean
+}
+
+export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; error: string }> {
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  const repo = scope?.repo
+  if (!t || !f || !scope || !repo?.githubRepo) return { pr: null, error: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  try {
+    const prs = await pullsForHead(repo.githubRepo, t.branch, scope.target)
+    const pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
+    if (pr?.merged && t.state !== 'merged') patchTask(t.id, { state: 'merged' })
+    else if (pr?.state === 'open' && t.state === 'pushed') patchTask(t.id, { state: 'pr' })
+    return { pr, error: '' }
+  } catch (err) {
+    return { pr: null, error: (err as Error).message }
+  }
+}
+
+/** The other tasks of the feature whose branch was cut and is not merged yet — each one blocks cutting a new branch. */
+export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string }>> {
+  const out: Array<{ id: number; jiraKey: string; title: string; label: string }> = []
+  // Only work that stacks on a parent branch waits on the previous task; improve tasks split from master independently.
+  const kind = getFeature(featureId)?.kind
+  if (kind === 'improve' || kind === 'investigate') return out
+  for (const t of listTasks(featureId)) {
+    if (t.id === exceptTaskId || t.mode !== 'code') continue
+    const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
+    if (!cut) continue
+    if (t.state === 'pushed' || t.state === 'pr' || t.state === 'committed') {
+      const { pr } = await syncTaskPr(t.id)
+      if (pr?.merged) continue
+      out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label: pr?.state === 'open' ? `PR #${pr.number} chưa merge` : t.state === 'committed' ? 'chưa push, chưa có PR' : 'chưa có PR' })
+    } else out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label: 'đang làm, chưa PR' })
+  }
+  return out
+}

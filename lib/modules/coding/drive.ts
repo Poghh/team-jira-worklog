@@ -1,0 +1,103 @@
+import 'server-only'
+
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { FOLDER_DIRS, TASK_STATE_LABEL, type TaskState, featureTemplate, folderIssue } from './model'
+
+/**
+ * The feature's shared folder (Google Drive for desktop). The app writes only
+ * what this machine's member owns: the folder skeleton when it creates the
+ * feature, and `status/<member>.md`. Reading never changes anything.
+ */
+
+export async function folderExists(dir: string): Promise<boolean> {
+  try {
+    return (await fs.stat(dir)).isDirectory()
+  } catch {
+    return false
+  }
+}
+
+/** A new feature's folder: the sub-folders and `_feature.md`; an existing `_feature.md` is never overwritten. */
+export async function createFeatureFolder(dir: string, input: Parameters<typeof featureTemplate>[0]) {
+  await fs.mkdir(dir, { recursive: true })
+  for (const d of FOLDER_DIRS) await fs.mkdir(path.join(dir, d), { recursive: true })
+  const file = path.join(dir, '_feature.md')
+  try {
+    await fs.writeFile(file, featureTemplate(input), { flag: 'wx' })
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
+  }
+}
+
+export interface FolderFile {
+  rel: string
+  size: number
+  mtime: number
+  issue: string
+}
+
+/** Every file in the folder (two levels), with what breaks the naming rules. */
+export async function listFolder(dir: string): Promise<FolderFile[]> {
+  const out: FolderFile[] = []
+  const walk = async (sub: string, depth: number) => {
+    let entries: import('node:fs').Dirent[]
+    try {
+      entries = await fs.readdir(path.join(dir, sub), { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      if (e.name.startsWith('.')) continue
+      const rel = sub ? `${sub}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        if (depth < 2) await walk(rel, depth + 1)
+        continue
+      }
+      const st = await fs.stat(path.join(dir, rel)).catch(() => null)
+      if (!st) continue
+      out.push({ rel, size: st.size, mtime: Math.floor(st.mtimeMs / 1000), issue: folderIssue(rel) })
+    }
+  }
+  await walk('', 0)
+  return out.sort((a, b) => a.rel.localeCompare(b.rel))
+}
+
+/** The newest change in the folder — a few seconds ago means Drive may still be syncing. */
+export function lastChange(files: FolderFile[]): number {
+  return files.reduce((m, f) => Math.max(m, f.mtime), 0)
+}
+
+export async function readText(dir: string, rel: string, max = 4000): Promise<string> {
+  const full = path.join(dir, rel)
+  if (!full.startsWith(dir)) return ''
+  const text = await fs.readFile(full, 'utf8').catch(() => '')
+  return text.length > max ? `${text.slice(0, max)}\n…` : text
+}
+
+/** The member's own status file, rewritten from the tasks this machine runs. */
+export async function writeStatus(
+  dir: string,
+  member: string,
+  feature: string,
+  tasks: Array<{ jiraKey: string; title: string; branch: string; state: TaskState; summary: string }>,
+) {
+  if (!member || !(await folderExists(dir))) return
+  const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
+  const body = [
+    '---',
+    `owner: ${member}`,
+    'type: status',
+    `feature: ${feature}`,
+    `updated: ${stamp}`,
+    '---',
+    '',
+    `# ${member} đang làm`,
+    '',
+    ...tasks.map((t) => `- **${t.jiraKey}** ${t.title} — ${TASK_STATE_LABEL[t.state]} · nhánh \`${t.branch}\`${t.summary ? `\n  ${t.summary.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`),
+    '',
+  ].join('\n')
+  await fs.mkdir(path.join(dir, 'status'), { recursive: true })
+  await fs.writeFile(path.join(dir, 'status', `${member}.md`), body)
+}

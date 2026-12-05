@@ -6,7 +6,7 @@
  * both read it directly). Adding a module is adding an entry plus its route
  * under `app/m/<id>/`; nav, Settings and the route guard all derive from here.
  */
-export type ModuleId = 'progress' | 'ios-publish' | 'releases' | 'sdk-release' | 'code-review'
+export type ModuleId = 'progress' | 'ios-publish' | 'releases' | 'sdk-release' | 'code-review' | 'coding'
 
 export interface ModuleManifest {
   id: ModuleId
@@ -76,6 +76,17 @@ export const MODULES: ModuleManifest[] = [
     status: 'ready',
     tables: ['review_items', 'review_rounds', 'review_findings'],
     configHint: 'cần Claude Code CLI đã đăng nhập · clone repo',
+  },
+  {
+    id: 'coding',
+    name: 'Coding',
+    icon: '🛠',
+    description:
+      'Agent Claude Code làm task của một feature trong worktree riêng: đọc ngữ cảnh dùng chung (thư mục Google Drive), viết test trước, code, chạy xcodebuild test; bạn trao đổi với agent khi cần. Agent không tự commit hay push — bạn duyệt rồi app mới commit (tên bạn, không co-author) và push.',
+    nav: { href: '/m/coding', label: 'Coding' },
+    status: 'ready',
+    tables: ['coding_features', 'coding_tasks', 'coding_messages'],
+    configHint: 'cần Code review đã có repo · thư mục Google Drive',
   },
 ]
 

@@ -295,6 +295,56 @@ CREATE TABLE IF NOT EXISTS review_lessons (
   updated_at   INTEGER NOT NULL DEFAULT (strftime('%s','now'))
 );
 CREATE INDEX IF NOT EXISTS review_lessons_repo_idx ON review_lessons (repo_id);
+
+-- Coding: a feature (Jira key) and its tasks, each coded by an agent in its own worktree.
+CREATE TABLE IF NOT EXISTS coding_features (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  jira_key   TEXT NOT NULL,
+  title      TEXT NOT NULL DEFAULT '',
+  repo_id    TEXT NOT NULL DEFAULT '',
+  base_ref   TEXT NOT NULL DEFAULT '',
+  folder     TEXT NOT NULL DEFAULT '',
+  status     TEXT NOT NULL DEFAULT 'active',
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+
+CREATE TABLE IF NOT EXISTS coding_tasks (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  feature_id INTEGER NOT NULL,
+  jira_key   TEXT NOT NULL DEFAULT '',
+  title      TEXT NOT NULL DEFAULT '',
+  note       TEXT NOT NULL DEFAULT '',
+  branch     TEXT NOT NULL DEFAULT '',
+  base_ref   TEXT NOT NULL DEFAULT '',
+  worktree   TEXT NOT NULL DEFAULT '',
+  state      TEXT NOT NULL DEFAULT 'new',
+  session_id TEXT NOT NULL DEFAULT '',
+  result     TEXT NOT NULL DEFAULT '',
+  cost_usd   REAL NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  updated_at INTEGER NOT NULL DEFAULT (strftime('%s','now'))
+);
+CREATE INDEX IF NOT EXISTS coding_tasks_feature_idx ON coding_tasks (feature_id);
+
+-- One turn with a task's agent: what the user said, or one agent run (with its log).
+CREATE TABLE IF NOT EXISTS coding_messages (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    INTEGER NOT NULL,
+  role       TEXT NOT NULL DEFAULT 'user',
+  body       TEXT NOT NULL DEFAULT '',
+  state      TEXT NOT NULL DEFAULT 'done',
+  result     TEXT NOT NULL DEFAULT '',
+  pid        INTEGER NOT NULL DEFAULT 0,
+  workdir    TEXT NOT NULL DEFAULT '',
+  log_path   TEXT NOT NULL DEFAULT '',
+  message    TEXT NOT NULL DEFAULT '',
+  cost_usd   REAL NOT NULL DEFAULT 0,
+  boot_at    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  ended_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS coding_messages_task_idx ON coding_messages (task_id);
 `;
 
 /**
@@ -395,6 +445,19 @@ function open() {
   ensureColumn(sqlite, "review_messages", "finding_id", "finding_id INTEGER NOT NULL DEFAULT 0");
   ensureColumn(sqlite, "review_messages", "stance", "stance TEXT NOT NULL DEFAULT ''");
   ensureColumn(sqlite, "review_messages", "copilot", "copilot TEXT NOT NULL DEFAULT ''");
+  // Coding: what the item is — feature | bugfix | hotfix | improve | investigate.
+  ensureColumn(sqlite, "coding_features", "kind", "kind TEXT NOT NULL DEFAULT 'feature'");
+  // A feature over several repos (iOS Lite = ios-lite + sdk, Classic…): [{repoId, baseRef}]; reference repos; Confluence pages; notes from the user.
+  ensureColumn(sqlite, "coding_features", "repos", "repos TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(sqlite, "coding_features", "ref_repos", "ref_repos TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(sqlite, "coding_features", "sources", "sources TEXT NOT NULL DEFAULT '[]'");
+  ensureColumn(sqlite, "coding_tasks", "repo_id", "repo_id TEXT NOT NULL DEFAULT ''");
+  // code | analyze | investigate
+  ensureColumn(sqlite, "coding_tasks", "mode", "mode TEXT NOT NULL DEFAULT 'code'");
+  // A document task: where it was published on Confluence, and what was reviewed / published (JSON DocPublish).
+  ensureColumn(sqlite, "coding_tasks", "publish", "publish TEXT NOT NULL DEFAULT ''");
+  // A QA bug fixed inside the work: the agent follows the bug-fix stage (reproducing test first).
+  ensureColumn(sqlite, "coding_tasks", "bug", "bug INTEGER NOT NULL DEFAULT 0");
   return drizzle(sqlite, { schema });
 }
 

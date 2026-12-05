@@ -1,0 +1,529 @@
+/**
+ * Shapes and pure helpers of the Coding module — no server imports, so client
+ * components and tests use the same code.
+ */
+
+export type TaskState = 'new' | 'running' | 'reviewing' | 'question' | 'ready' | 'failed' | 'stopped' | 'committed' | 'pushed' | 'pr' | 'merged' | 'reported'
+
+export const TASK_STATE_LABEL: Record<TaskState, string> = {
+  new: 'Chưa chạy',
+  running: 'Agent đang làm',
+  reviewing: 'Đang tự review',
+  question: 'Agent hỏi bạn',
+  ready: 'Chờ duyệt commit',
+  failed: 'Lỗi',
+  stopped: 'Đã dừng',
+  committed: 'Đã commit (chưa push)',
+  pushed: 'Đã push — cần tạo PR',
+  pr: 'PR đang review',
+  merged: 'Đã merge vào nhánh cha',
+  reported: 'Đã có báo cáo',
+}
+
+/* ── kinds of work ───────────────────────────────────────────────────────── */
+
+export type ItemKind = 'feature' | 'bugfix' | 'hotfix' | 'improve' | 'investigate'
+
+export const KIND_LABEL: Record<ItemKind, string> = {
+  feature: 'Feature',
+  bugfix: 'Fix bug',
+  hotfix: 'Hotfix',
+  improve: 'Improve',
+  investigate: 'Điều tra bug',
+}
+
+export const isItemKind = (v: unknown): v is ItemKind => typeof v === 'string' && v in KIND_LABEL
+
+/** The shared root is grouped by kind: Features/VT-…, Bugs/VT-… */
+export const KIND_DIR: Record<ItemKind, string> = {
+  feature: 'Features',
+  bugfix: 'Bugs',
+  hotfix: 'Hotfixes',
+  improve: 'Improves',
+  investigate: 'Investigations',
+}
+
+/** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons'
+
+/** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
+export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
+
+/** Where a document was published, and which versions were reviewed / published. */
+export interface DocPublish {
+  pageId: string
+  url: string
+  title: string
+  /** Confluence version this app last wrote (or saw when it took the page over). */
+  version: number
+  /** docHash of the text last published. */
+  hash: string
+  /** docHash of the text the last clean review looked at. */
+  reviewedHash: string
+  at: string
+}
+
+export function parsePublish(raw: string): DocPublish | null {
+  try {
+    const v = JSON.parse(raw)
+    return v && typeof v === 'object' ? (v as DocPublish) : null
+  } catch {
+    return null
+  }
+}
+
+/** One repo the work touches, with its parent branch there (each repo has its own ctalk/feature/* …). */
+export interface FeatureRepo {
+  repoId: string
+  baseRef: string
+}
+
+/** A Confluence page the user pointed at, saved as markdown into the shared folder (docs/refs/). */
+export interface SourceRef {
+  url: string
+  pageId: string
+  title: string
+  /** Path inside the shared folder, e.g. docs/refs/confluence-451480597.md */
+  file: string
+}
+
+function parseJson<T>(raw: string, fallback: T): T {
+  try {
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? (v as T) : fallback
+  } catch {
+    return fallback
+  }
+}
+
+export function featureRepos(f: { repos: string; repoId: string; baseRef: string }): FeatureRepo[] {
+  const list = parseJson<FeatureRepo[]>(f.repos, []).filter((r) => r && typeof r.repoId === 'string' && typeof r.baseRef === 'string')
+  return list.length ? list : f.repoId ? [{ repoId: f.repoId, baseRef: f.baseRef }] : []
+}
+
+export const featureRefRepos = (f: { refRepos: string }) => parseJson<string[]>(f.refRepos, []).filter((x) => typeof x === 'string')
+export const featureSources = (f: { sources: string }) => parseJson<SourceRef[]>(f.sources, []).filter((x) => x && typeof x.file === 'string')
+
+/**
+ * The branch a kind of work hangs from. Feature / bugfix / hotfix branches the
+ * user creates (the module only ever creates ctalk/task/*); improve tasks split
+ * straight from master; an investigation reads any branch and creates none.
+ */
+export function parentRule(kind: ItemKind): { userCreates: boolean; hint: string; matches: (ref: string) => boolean; suggest: (key: string, title: string) => string } {
+  const key = '[A-Z][A-Z0-9]+-\\d+'
+  switch (kind) {
+    case 'feature':
+      return { userCreates: true, hint: 'ctalk/feature/<MÃ>_<mo-ta-ngan>', matches: (r) => new RegExp(`^ctalk/feature/${key}(_[A-Za-z0-9._-]+)?$`).test(r), suggest: (k, t) => `ctalk/feature/${k}${slugify(t, 30) ? `_${slugify(t, 30)}` : ''}` }
+    case 'bugfix':
+      return { userCreates: true, hint: 'ctalk/bugfix/<MÃ>', matches: (r) => new RegExp(`^ctalk/bugfix/${key}$`).test(r), suggest: (k) => `ctalk/bugfix/${k}` }
+    case 'hotfix':
+      return { userCreates: true, hint: 'ctalk/hotfix/<MÃ>', matches: (r) => new RegExp(`^ctalk/hotfix/${key}$`).test(r), suggest: (k) => `ctalk/hotfix/${k}` }
+    case 'improve':
+      return { userCreates: false, hint: 'master', matches: (r) => r === 'master', suggest: () => 'master' }
+    case 'investigate':
+      return { userCreates: false, hint: 'nhánh bất kỳ để đọc code (thường là master)', matches: (r) => Boolean(r) && !r.includes('..'), suggest: () => 'master' }
+  }
+}
+
+/** Where a task's PR goes: back into its parent; improve (split from master) goes to ctalk/develop. */
+export function prTarget(kind: ItemKind, base: string): string {
+  return kind === 'improve' ? 'ctalk/develop' : base
+}
+
+/** Commands the user runs to create the parent branch the rules want (the module never creates it). */
+export function createParentCommands(branch: string): string {
+  // Feature, bugfix and hotfix branches all split from the latest master (rules v6).
+  return ['git fetch origin', `git checkout -b ${branch} origin/master`, `git push -u origin ${branch}`].join('\n')
+}
+
+/** What an agent run ends with — the JSON schema below, parsed. */
+export interface AgentResult {
+  /** done = code + tests ready for review; question = needs the user; blocked = cannot go on. */
+  status: 'done' | 'question' | 'blocked'
+  summary: string
+  question: string
+  options: string[]
+  tests: { command: string; passed: number; failed: number; note: string } | null
+  commits: Array<{ message: string; files: string[] }>
+  /** Files the agent wants gone (it cannot delete); the app removes them in the worktree. */
+  remove: string[]
+  selftest: string[]
+  /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
+  report: string
+  jira: string
+  /** Analysis only: the document, and the tasks it proposes (one repo each, in order). */
+  analysis: string
+  tasks: Array<{ repo: string; key: string; title: string; note: string }>
+  /** Document only: the whole document (markdown) and its page title. */
+  doc: string
+  docTitle: string
+  /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
+  replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
+  /** Lessons mode: what the next reviews of each repo should catch. */
+  lessons: Array<{ repo: string; text: string; why: string }>
+}
+
+export const AGENT_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = code và test xong, chờ người duyệt · question = cần người trả lời mới làm tiếp · blocked = không làm tiếp được (nói rõ vì sao trong summary).' },
+    summary: { type: 'string', description: 'Tiếng Việt, ngắn: đã làm gì ở lượt này, vì sao, còn gì chưa làm.' },
+    question: { type: 'string', description: 'Chỉ khi status = question: một câu hỏi rõ ràng, nêu chỗ mâu thuẫn / thiếu.' },
+    options: { type: 'array', items: { type: 'string' }, description: 'Chỉ khi status = question: 2-4 phương án trả lời ngắn để người bấm chọn.' },
+    tests: {
+      type: 'object',
+      description: 'Lần chạy test cuối cùng trong lượt này.',
+      properties: { command: { type: 'string' }, passed: { type: 'integer' }, failed: { type: 'integer' }, note: { type: 'string', description: 'Test lỗi là test nào, hoặc vì sao không chạy được.' } },
+      required: ['command', 'passed', 'failed'],
+    },
+    commits: {
+      type: 'array',
+      description: 'Khi status = done: các commit đề xuất cho TOÀN BỘ thay đổi chưa commit trong worktree, mỗi file thuộc đúng một commit.',
+      items: {
+        type: 'object',
+        properties: {
+          message: { type: 'string', description: 'Đúng format team: dòng đầu "<type>(<scope>): <mô tả tiếng Anh>" ≤ 72 ký tự, không chấm cuối; scope là module; có mã task thì 1 dòng trống rồi "Ref: <MÃ-TASK>". KHÔNG có Co-Authored-By, Signed-off-by hay nhắc tới AI.' },
+          files: { type: 'array', items: { type: 'string' }, description: 'Đường dẫn tương đối từ gốc repo.' },
+        },
+        required: ['message', 'files'],
+      },
+    },
+    remove: { type: 'array', items: { type: 'string' }, description: 'File cần xoá (đường dẫn tương đối) — bạn không có quyền xoá, app sẽ xoá giúp.' },
+    replies: {
+      type: 'array',
+      description: 'Chỉ khi được nhờ xử lý comment trên PR: một mục cho MỖI comment được nêu.',
+      items: {
+        type: 'object',
+        properties: {
+          comment_id: { type: 'integer', description: 'id comment đúng như trong danh sách.' },
+          action: { type: 'string', enum: ['fixed', 'wontfix', 'question'], description: 'fixed = đã sửa · wontfix = không sửa (comment sai / không áp dụng) · question = cần người review trả lời.' },
+          reply: { type: 'string', description: 'Câu trả lời để đăng trong thread đó, hoàn chỉnh, ngắn gọn; ngôn ngữ theo hướng dẫn.' },
+        },
+        required: ['comment_id', 'action', 'reply'],
+      },
+    },
+    selftest: { type: 'array', items: { type: 'string' }, description: 'Khi status = done: 2-6 bước người dùng tự test trên máy / simulator để xác nhận, cụ thể theo màn hình.' },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+export function parseAgentResult(raw: unknown): AgentResult | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const status = r.status === 'question' || r.status === 'blocked' ? r.status : r.status === 'done' ? 'done' : null
+  if (!status) return null
+  const strs = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [])
+  const t = r.tests as Record<string, unknown> | undefined
+  return {
+    status,
+    summary: String(r.summary ?? '').trim(),
+    question: String(r.question ?? '').trim(),
+    options: strs(r.options).slice(0, 4),
+    tests: t && typeof t === 'object' ? { command: String(t.command ?? ''), passed: Number(t.passed) || 0, failed: Number(t.failed) || 0, note: String(t.note ?? '') } : null,
+    commits: Array.isArray(r.commits)
+      ? (r.commits as Array<Record<string, unknown>>)
+          .map((c) => ({ message: String(c?.message ?? '').trim(), files: strs(c?.files) }))
+          .filter((c) => c.message && c.files.length)
+      : [],
+    remove: strs(r.remove),
+    selftest: strs(r.selftest).slice(0, 8),
+    report: String(r.report ?? '').trim(),
+    jira: String(r.jira ?? '').trim(),
+    analysis: String(r.analysis ?? '').trim(),
+    doc: String(r.doc ?? '').trim(),
+    docTitle: String(r.doc_title ?? '').trim(),
+    replies: Array.isArray(r.replies)
+      ? (r.replies as Array<Record<string, unknown>>)
+          .map((x) => ({
+            commentId: Number(x?.comment_id) || 0,
+            action: (x?.action === 'wontfix' || x?.action === 'question' ? x.action : 'fixed') as 'fixed' | 'wontfix' | 'question',
+            reply: String(x?.reply ?? '').trim(),
+          }))
+          .filter((x) => x.commentId && x.reply)
+      : [],
+    lessons: Array.isArray(r.lessons)
+      ? (r.lessons as Array<Record<string, unknown>>).map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim(), why: String(x?.why ?? '').trim() })).filter((x) => x.text).slice(0, 20)
+      : [],
+    tasks: Array.isArray(r.tasks)
+      ? (r.tasks as Array<Record<string, unknown>>)
+          .map((t) => ({ repo: String(t?.repo ?? '').trim(), key: String(t?.key ?? '').trim().toUpperCase(), title: String(t?.title ?? '').trim(), note: String(t?.note ?? '').trim() }))
+          .filter((t) => t.title)
+          .slice(0, 20)
+      : [],
+  }
+}
+
+/* ── self review of a task's uncommitted change ─────────────────────────── */
+
+export type ReviewSeverity = 'blocker' | 'major' | 'minor' | 'nit'
+export const REVIEW_SEVERITY_LABEL: Record<ReviewSeverity, string> = { blocker: 'Chặn merge', major: 'Quan trọng', minor: 'Nhỏ', nit: 'Góp ý vặt' }
+
+export interface ReviewFinding {
+  severity: ReviewSeverity
+  file: string
+  line: number
+  title: string
+  comment: string
+}
+
+export interface ReviewResult {
+  /** ok = nothing that must be fixed; fix = findings the coding agent should address. */
+  verdict: 'ok' | 'fix'
+  summary: string
+  findings: ReviewFinding[]
+}
+
+export const REVIEW_SCHEMA = {
+  type: 'object',
+  properties: {
+    verdict: { type: 'string', enum: ['ok', 'fix'], description: 'ok = không có gì phải sửa trước khi commit · fix = có điểm blocker / major cần sửa.' },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: nhận xét chung về thay đổi.' },
+    findings: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          severity: { type: 'string', enum: ['blocker', 'major', 'minor', 'nit'] },
+          file: { type: 'string', description: 'Đường dẫn tương đối từ gốc repo; trống nếu là nhận xét chung.' },
+          line: { type: 'integer', description: 'Dòng trong file hiện tại (sau thay đổi); 0 nếu không gắn dòng.' },
+          title: { type: 'string' },
+          comment: { type: 'string', description: 'Vấn đề, vì sao, kịch bản lỗi, cách sửa — tiếng Việt, cụ thể.' },
+        },
+        required: ['severity', 'title', 'comment'],
+      },
+    },
+  },
+  required: ['verdict', 'summary', 'findings'],
+  additionalProperties: false,
+} as const
+
+const SEVS: ReviewSeverity[] = ['blocker', 'major', 'minor', 'nit']
+
+export function parseReviewResult(raw: unknown): ReviewResult | null {
+  if (!raw || typeof raw !== 'object') return null
+  const r = raw as Record<string, unknown>
+  const findings = Array.isArray(r.findings)
+    ? (r.findings as Array<Record<string, unknown>>)
+        .map((f) => ({
+          severity: (SEVS.includes(f?.severity as ReviewSeverity) ? f.severity : 'minor') as ReviewSeverity,
+          file: String(f?.file ?? '').trim(),
+          line: Number(f?.line) || 0,
+          title: String(f?.title ?? '').trim(),
+          comment: String(f?.comment ?? '').trim(),
+        }))
+        .filter((f) => f.title)
+    : []
+  return { verdict: r.verdict === 'fix' ? 'fix' : 'ok', summary: String(r.summary ?? '').trim(), findings }
+}
+
+/** What the coding agent must address: blockers and majors (minor / nit are left to the user). */
+export const mustFix = (r: ReviewResult) => r.findings.filter((f) => f.severity === 'blocker' || f.severity === 'major')
+
+/** Writing a document (TDD) for one repo: read-only on code; the text comes back here and the app saves it. */
+export const DOC_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = tài liệu viết xong · question = cần người cung cấp / quyết định thêm · blocked = không viết được.' },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: lượt này viết / sửa gì.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
+    doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa.' },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+/** Closing a work item: what its reviews, decisions and journals teach the next reviews. Read-only. */
+export const LESSONS_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'] },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: việc này đã làm gì, điều đáng nhớ nhất.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    lessons: {
+      type: 'array',
+      description: 'Bài học tổng quát để các lần review / code sau của repo tự bắt được — không kể lại chuyện của feature này.',
+      items: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string', description: 'Tên repo đúng như danh sách.' },
+          text: { type: 'string', description: 'Một câu, dạng quy tắc kiểm tra được ("Khi … thì phải …").' },
+          why: { type: 'string', description: 'Lấy từ đâu: finding / comment / bug nào.' },
+        },
+        required: ['repo', 'text'],
+      },
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+/** Requirement analysis: read-only over every repo of the work + references; ends with a document and a task plan. */
+export const ANALYZE_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = bản phân tích xong · question = cần người cung cấp thêm trước khi phân tích tiếp · blocked = không làm được.' },
+    summary: { type: 'string', description: 'Tiếng Việt, 2-4 câu: yêu cầu là gì, mỗi nền tảng cần làm gì.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    analysis: {
+      type: 'string',
+      description:
+        'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ cho PO / khách · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro · Các mục TDD cần viết theo mẫu.',
+    },
+    tasks: {
+      type: 'array',
+      description: 'Đề xuất chia task theo thứ tự làm: mỗi task đúng MỘT repo (task SDK đứng trước task app dùng nó).',
+      items: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string', description: 'Tên repo đúng như trong danh sách repo làm việc.' },
+          key: { type: 'string', description: 'Mã Jira của task con nếu đã có; trống nếu chưa.' },
+          title: { type: 'string', description: 'Tên task ngắn, tiếng Việt.' },
+          note: { type: 'string', description: 'Phạm vi task: làm gì, file / module chính, điều kiện xong.' },
+        },
+        required: ['repo', 'title', 'note'],
+      },
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+/** An investigation turn: read-only, ends with a report instead of commits. */
+export const INVESTIGATE_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = báo cáo xong · question = cần người trả lời / cung cấp thêm (log, bước tái hiện) · blocked = không điều tra tiếp được.' },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: kết luận chính.' },
+    question: { type: 'string', description: 'Chỉ khi status = question.' },
+    options: { type: 'array', items: { type: 'string' } },
+    report: {
+      type: 'string',
+      description: 'Báo cáo điều tra (markdown tiếng Việt) để lưu vào thư mục dùng chung: Hiện tượng · Cách tái hiện · Nguyên nhân (file:dòng, luồng chạy) · Phạm vi ảnh hưởng · Cách sửa đề xuất (các phương án, rủi ro) · Cách kiểm tra sau khi sửa · Điều chưa chắc.',
+    },
+    jira: {
+      type: 'string',
+      description: 'Khung markdown ngắn để người dùng tự copy vào comment ticket Jira: nguyên nhân, phạm vi, hướng sửa, cách kiểm tra — viết cho PO/QC đọc được, không dán code dài.',
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+/** Text as a file / branch name part: no accents, lower case, a-z 0-9 "-". */
+export function slugify(text: string, max = 40): string {
+  return text
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .replace(/đ/gi, 'd')
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, max)
+    .replace(/-+$/, '')
+}
+
+/** The folder of a feature inside the shared root: VT-2451-simplify-security-key. */
+/** A feature's own branch (kept for callers that only deal with features). */
+export const isFeatureBranch = (ref: string) => parentRule('feature').matches(ref)
+
+/** Task states whose branch exists and is not merged into the feature yet. */
+export const UNMERGED: TaskState[] = ['running', 'reviewing', 'question', 'ready', 'failed', 'stopped', 'committed', 'pushed', 'pr']
+
+export function featureFolderName(key: string, title: string): string {
+  const s = slugify(title, 40)
+  return s ? `${key}-${s}` : key
+}
+
+/**
+ * A task branch by the team's rules (v6): a sub-task with its own key is
+ * <team>/task/<KEY>; without one, <team>/task/<PARENT-KEY>_<desc>. The team
+ * comes from the base branch (ctalk/feature/… → ctalk).
+ */
+export function suggestBranch(base: string, key: string, title: string, parentKey = ''): string {
+  // Only ctalk/task/* may be committed to (the user's rule), whatever the base's team.
+  const team = 'ctalk'
+  const parent = /([A-Z][A-Z0-9]+-\d+)/.exec(base)?.[1] ?? parentKey
+  // A task with its own key; the parent's own key (a bug fixed in one task) needs a description to differ.
+  if (key && key !== parent) return `${team}/task/${key}`
+  const s = slugify(title, 40)
+  return `${team}/task/${parent}${s ? `_${s}` : ''}`
+}
+
+/* ── The shared folder: one writer per file ─────────────────────────────── */
+
+export const FOLDER_DIRS = ['docs', 'docs/refs', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
+
+const NAME_RULES: Array<[RegExp, string]> = [
+  [/^_feature\.md$/, ''],
+  [/^README\.md$/, ''],
+  [/^docs\/(spec|tdd|analysis)\.md$/, ''],
+  [/^docs\/tdd-[a-z0-9-]+\.md$/, ''],
+  [/^docs\/refs\/[^/]+\.(md|pdf|png|jpe?g|txt)$/i, ''],
+  [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
+  [/^status\/[a-z0-9-]+\.md$/, ''],
+  [/^tasks\/[A-Z][A-Z0-9]+-\d+\.md$/, ''],
+  [/^decisions\/\d{8}-\d{4}-[a-z0-9-]+-[a-z0-9-]+\.md$/, ''],
+  [/^memory\/[a-z0-9-]+-[a-z0-9-]+\.md$/, ''],
+  [/^journal\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+(-\d+)?\.md$/, ''],
+  [/^handoff\/\d{8}-[a-z0-9-]+-to-[a-z0-9-]+\.md$/, ''],
+  [/^investigations\/\d{8}-\d{4}-[a-z0-9-]+-[A-Z][A-Z0-9]+-\d+\.md$/, ''],
+]
+
+/** Why a file in the shared folder breaks the naming rules; '' when it is fine. */
+export function folderIssue(rel: string): string {
+  const base = rel.split('/').pop() ?? rel
+  if (/ \(\d+\)\.|conflict/i.test(base)) return 'bản trùng do Drive tạo khi 2 người ghi cùng lúc — chọn bản đúng rồi xoá bản kia'
+  if (/\.(gdoc|gsheet|gslides)$/i.test(base)) return 'file Google Docs — agent không đọc được, lưu lại dạng .md'
+  if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/')) return 'không phải file .md'
+  if (NAME_RULES.some(([re]) => re.test(rel))) return ''
+  return 'sai quy ước đặt tên'
+}
+
+export function featureTemplate(input: { key: string; title: string; url: string; repo: string; base: string; owner: string; today: string }): string {
+  return `---
+owner: ${input.owner}
+type: feature
+feature: ${input.key}
+created: ${input.today}
+---
+
+# ${input.key} · ${input.title}
+
+- Jira: ${input.url || input.key}
+- Repo: ${input.repo}
+- Nhánh gốc của feature: \`${input.base}\`
+- Chủ feature: ${input.owner}
+- Người giữ đặc tả (docs/spec.md): ${input.owner}
+- Người giữ TDD (docs/tdd.md): ${input.owner}
+
+## Mục tiêu
+
+<!-- Feature giải quyết việc gì cho người dùng. -->
+
+## Phạm vi
+
+<!-- Làm gì / KHÔNG làm gì trong feature này. -->
+
+## Member
+
+- ${input.owner}
+
+## Quy ước thư mục này
+
+Mỗi file chỉ một người ghi (owner trong tên file hoặc trong phần đầu file). Không sửa, đổi tên hay xoá file của người khác.
+
+- \`status/<member>.md\` — mỗi người một file: đang làm gì, nhánh nào, bước tiếp theo, đang vướng gì
+- \`tasks/<KEY>.md\` — người được giao task ghi
+- \`decisions/<YYYYMMDD-HHmm>-<member>-<slug>.md\` — mỗi quyết định một file, không sửa; muốn đổi thì tạo file mới ghi "thay cho …"
+- \`memory/<member>-<slug>.md\` — mỗi điều cần nhớ một file
+- \`journal/<YYYY-MM-DD>-<member>.md\` — nhật ký phiên; trong ngày có phiên nữa thì thêm -2, -3
+- \`handoff/<YYYYMMDD>-<from>-to-<to>.md\` — bàn giao
+- \`docs/spec.md\`, \`docs/tdd.md\` — chỉ người giữ ghi; người khác góp ý ở \`docs/review-<spec|tdd>-<member>-<YYYYMMDD>.md\`
+`
+}
