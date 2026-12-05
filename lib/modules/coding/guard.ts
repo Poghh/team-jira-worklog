@@ -251,6 +251,12 @@ export function assertCodingConfluence(method: string, pathname: string, approve
     if (!approved.create) throw new ForbiddenAction('Chặn tạo trang Confluence — chỉ khi bạn xác nhận.')
     return
   }
+  // The document's own images, attached to the page being published (create-or-update by file name).
+  const att = /^\/wiki\/rest\/api\/content\/(\d+)\/child\/attachment$/.exec(bare)
+  if (method === 'PUT' && att) {
+    if (!approved.update || approved.update !== att[1]) throw new ForbiddenAction('Chặn đính kèm file — chỉ vào trang bạn vừa xác nhận đăng.')
+    return
+  }
   const put = /^\/wiki\/api\/v2\/pages\/(\d+)$/.exec(bare)
   if (method === 'PUT' && put) {
     if (!approved.update || approved.update !== put[1]) throw new ForbiddenAction('Chặn sửa trang Confluence — chỉ trang bạn vừa xác nhận.')

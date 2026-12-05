@@ -14,18 +14,18 @@ import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig } from '@/lib/modules/coding/config'
-import { type FolderFile, countRefs, createFeatureFolder, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
+import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { type DocPublish, type FeatureRepo, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { type DocPublish, docImages, slugify, type FeatureRepo, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
-import { createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
-import { docHash, markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
+import { attachFile, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
+import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
-import { type TurnView, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, toTask } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -53,6 +53,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     member: memberSlug(input.member),
     maxCostUsd: Math.max(1, Number(input.maxCostUsd) || 20),
     concurrency: Math.min(4, Math.max(1, Math.round(Number(input.concurrency) || 2))),
+    specLang: input.specLang === 'en' ? 'en' : 'vi',
     reviewRounds: Number.isFinite(Number(input.reviewRounds)) ? Math.min(5, Math.max(0, Math.round(Number(input.reviewRounds)))) : 2,
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
@@ -294,7 +295,7 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   const raw = await fs.readFile(file, 'utf8').catch(() => '')
   const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() || t.title
   const text = stripFrontMatter(raw).trim()
-  const hash = text ? docHash(text) : ''
+  const hash = text ? await docFingerprint(f.folder, text) : ''
   const publish = parsePublish(t.publish)
   return { t, f, view: { file, title, text, hash, reviewed: Boolean(hash && publish?.reviewedHash === hash), published: Boolean(hash && publish?.hash === hash), publish } }
 }
@@ -382,16 +383,35 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   if (view.published) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
   const storage = markdownToStorageDoc(view.text)
   try {
+    // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
+    const images = await Promise.all(
+      docImages(view.text).map(async (im) => {
+        const full = path.join(f.folder, 'docs', im.rel)
+        if (!full.startsWith(path.join(f.folder, 'docs') + path.sep)) return null
+        const bytes = await fs.readFile(full).catch(() => null)
+        return bytes ? { name: path.basename(im.rel), bytes, type: im.rel.endsWith('.svg') ? 'image/svg+xml' : im.rel.endsWith('.png') ? 'image/png' : 'image/jpeg' } : null
+      }),
+    )
+    const missing = docImages(view.text).filter((_, i) => !images[i])
+    if (missing.length) return { ok: false, message: `Tài liệu chèn ảnh chưa có trong thư mục: ${missing.map((m) => m.rel).join(', ')}.` }
+    const attach = async (pageId: string) => {
+      for (const im of images) if (im) await attachFile(pageId, im.name, im.bytes, im.type)
+    }
     let page
     if (plan.mode === 'create') {
       page = await createPage({ spaceId: plan.spaceId, parentId: plan.parentId, title: plan.title, storage })
+      await attach(page.id)
+      page = await pageState(page.id)
     } else {
       const now = await pageState(plan.pageId)
       if (now.version !== plan.version) return { ok: false, message: `Trang vừa được ${now.editedBy || 'người khác'} sửa (bản ${now.version}) sau khi bạn xem — không ghi đè. Xem lại rồi thử lại.` }
       const mine = view.publish?.pageId === plan.pageId
       if (mine && now.version !== view.publish!.version) return { ok: false, message: `Trang đã được ${now.editedBy || 'người khác'} sửa sau lần đăng trước — không ghi đè. Kéo bản trên Confluence về để agent gộp vào trước.` }
       if (!mine && !takeOverConfirmed) return { ok: false, message: 'Trang này chưa từng được app đăng — cần xác nhận thay nội dung hiện có.' }
-      page = await updatePage({ pageId: plan.pageId, title: plan.title, storage, expected: now.version, message: `TDD cập nhật từ jira-logwork (${f.jiraKey})` })
+      await attach(plan.pageId)
+      // Attaching may itself bump the page's version: the body update goes on top of what this app just did.
+      const after = images.length ? await pageState(plan.pageId) : now
+      page = await updatePage({ pageId: plan.pageId, title: plan.title, storage, expected: after.version, message: `Tài liệu cập nhật từ jira-logwork (${f.jiraKey})` })
     }
     const pub: DocPublish = { pageId: page.id, url: page.url, title: page.title, version: page.version, hash: view.hash, reviewedHash: view.hash, at: new Date().toISOString() }
     patchTask(t.id, { publish: JSON.stringify(pub) })
@@ -487,6 +507,59 @@ export async function investigateTaskAction(featureId: number, note: string): Pr
   const r = await talkToAgent(id, '')
   revalidatePath(`/m/coding/${f.id}`)
   return { ...r, taskId: id }
+}
+
+/** A task that codes UI only, to screenshot it for the functional description: ctalk/task/<KEY>_ui-mockup in that repo. */
+export async function uiMockupTaskAction(featureId: number, repoId: string, note: string): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) ?? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy repo của việc này.' }
+  if (!note.trim()) return { ok: false, message: 'Mô tả màn / trạng thái cần mockup.' }
+  const tasks = listTasks(f.id)
+  let branch = `ctalk/task/${f.jiraKey}_ui-mockup`
+  for (let i = 2; tasks.some((t) => t.branch === branch && t.repoId === fr.repoId); i++) branch = `ctalk/task/${f.jiraKey}_ui-mockup-${i}`
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Code UI mockup', note: note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: 'code', uiMockup: true })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '', id }
+}
+
+/** Screenshots a UI-mockup task left in its worktree, moved into docs/mockups/ now. */
+export async function collectMockupsAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  const n = await collectMockups(f, t)
+  return { ok: true, message: n ? `Đã lấy ${n} ảnh vào docs/mockups/.` : 'Không có ảnh mới trong .mockups/ của worktree.' }
+}
+
+/** Illustrations of the work's documents: docs/mockups/. */
+export async function mockupsAction(featureId: number): Promise<Result & { files?: string[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: true, message: '', files: [] }
+  const names = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
+  return { ok: true, message: '', files: names.filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort() }
+}
+
+/** The screen the booted iOS simulator shows now, saved as docs/mockups/<name>.png. */
+export async function simScreenshotAction(featureId: number, name: string): Promise<Result & { file?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
+  const base = slugify(name, 60) || 'man-hinh'
+  const dir = path.join(f.folder, 'docs', 'mockups')
+  await fs.mkdir(dir, { recursive: true })
+  let file = `${base}.png`
+  for (let i = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); i++) file = `${base}-${i}.png`
+  try {
+    await run('xcrun', ['simctl', 'io', 'booted', 'screenshot', '--type=png', path.join(dir, file)], { timeout: 30_000 })
+    return { ok: true, message: `Đã chụp → docs/mockups/${file}`, file }
+  } catch (err) {
+    const e = err as { stderr?: string; message?: string }
+    return { ok: false, message: /No devices are booted/i.test(e.stderr ?? '') ? 'Chưa có simulator nào đang chạy — mở app trên simulator, tới đúng màn rồi chụp.' : (e.stderr || e.message || 'Không chụp được.').slice(0, 300) }
+  }
 }
 
 /** Files in docs/refs/ for the "Mô tả & tài liệu" step. */

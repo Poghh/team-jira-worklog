@@ -9,7 +9,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, commitAction, docAction, saveLessonsAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { StatePill } from '../../home'
 
@@ -139,6 +139,15 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           )}
 
           {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
+          {t.uiMockup && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
+              <span>Task UI mockup: ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt — dùng ở bước Mô tả chức năng.</span>
+              <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
+                Lấy ảnh lại
+              </button>
+            </div>
+          )}
+          {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
           {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
           {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
@@ -300,8 +309,10 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
           </div>
         </div>
         <div className="font-mono text-[11.5px] text-ink-3">{doc.file}</div>
-        {doc.text ? <Markdown text={doc.text} doc /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
+        {doc.text ? <Markdown text={doc.text} doc imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
+
+      <MockupsPanel featureId={t.featureId} onChanged={load} />
 
       {review && review.findings.length > 0 && (
         <details className={CARD + ' text-[12.5px]'} open={fixes > 0}>
@@ -446,6 +457,88 @@ function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { i
         </button>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
+    </section>
+  )
+}
+
+/** Illustrations for the document: screenshots from the simulator, uploaded images, the agent's wireframes. */
+function MockupsPanel({ featureId, onChanged }: { featureId: number; onChanged: () => Promise<void> }) {
+  const [files, setFiles] = useState<string[] | null>(null)
+  const [name, setName] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const input = useRef<HTMLInputElement>(null)
+  const load = useCallback(async () => setFiles((await mockupsAction(featureId)).files ?? []), [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const upload = (list: FileList | File[]) =>
+    start(async () => {
+      const form = new FormData()
+      form.set('featureId', String(featureId))
+      form.set('dir', 'mockups')
+      for (const x of Array.from(list)) form.append('files', x)
+      const r = (await fetch('/api/coding/upload', { method: 'POST', body: form }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Không gửi được file.' }))) as { ok: boolean; message: string }
+      setMsg(r.message)
+      await load()
+      await onChanged()
+    })
+  return (
+    <section
+      aria-labelledby="mk-h"
+      className={CARD + ' flex flex-col gap-2.5'}
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        upload(e.dataTransfer.files)
+      }}
+    >
+      <h2 id="mk-h" className="text-[14px] font-semibold">
+        Hình minh hoạ · docs/mockups/
+      </h2>
+      <p className="text-[12px] text-ink-3">
+        Mở app trên simulator, tới đúng màn rồi bấm “Chụp màn simulator”; hoặc kéo thả ảnh vào đây. Sau đó nhắn agent, vd “chèn ảnh folder-edit.png vào US-2”. Không có ảnh thì agent tự vẽ wireframe SVG dựa trên UI đang có. Ảnh được đính kèm vào trang khi bạn đăng Confluence.
+      </p>
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Tên ảnh, vd folder-edit-filter" className={INPUT + ' w-64'} aria-label="Tên ảnh" />
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy}
+          onClick={() =>
+            start(async () => {
+              const r = await simScreenshotAction(featureId, name || 'man-hinh')
+              setMsg(r.message)
+              if (r.ok) setName('')
+              await load()
+              await onChanged()
+            })
+          }
+        >
+          Chụp màn simulator
+        </button>
+        <button type="button" className={BTN} disabled={busy} onClick={() => input.current?.click()}>
+          Tải ảnh lên
+        </button>
+        <input ref={input} type="file" multiple accept=".png,.jpg,.jpeg,.svg" className="hidden" onChange={(e) => e.target.files && upload(e.target.files)} />
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+      {files && files.length > 0 && (
+        <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
+          {files.map((f) => (
+            <figure key={f} className="flex flex-col gap-1">
+              {/* eslint-disable-next-line @next/next/no-img-element */}
+              <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
+              <figcaption className="flex items-center gap-1 text-[11px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-ink-3" title={f}>
+                  {f}
+                </span>
+                <CopyButton text={`![${f.replace(/\.[a-z]+$/, '')}](mockups/${f})`} label="Chèn" />
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
     </section>
   )
 }

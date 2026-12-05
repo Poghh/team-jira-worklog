@@ -117,3 +117,15 @@ export async function updatePage(input: { pageId: string; title: string; storage
   )
   return pageState(input.pageId)
 }
+
+/** Confirmed with the page's publish: one image of the document, attached (or replaced by file name). */
+export async function attachFile(pageId: string, filename: string, bytes: Buffer, contentType: string): Promise<void> {
+  const s = site()
+  const url = new URL(`/wiki/rest/api/content/${encodeURIComponent(pageId)}/child/attachment`, s.origin)
+  assertCodingConfluence('PUT', url.pathname, { update: pageId })
+  const form = new FormData()
+  form.append('file', new Blob([new Uint8Array(bytes)], { type: contentType }), filename)
+  form.append('minorEdit', 'true')
+  const res = await fetch(url, { method: 'PUT', headers: { Authorization: s.auth, 'X-Atlassian-Token': 'no-check' }, body: form, redirect: 'error', cache: 'no-store' })
+  if (!res.ok) throw new DocPublishError(`Không đính kèm được "${filename}" (Confluence ${res.status}).`, res.status)
+}

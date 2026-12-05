@@ -42,7 +42,8 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   const kind = getFeature(featureId)?.kind
   if (kind === 'improve' || kind === 'investigate') return out
   for (const t of listTasks(featureId)) {
-    if (t.id === exceptTaskId || t.mode !== 'code') continue
+    // A UI-mockup task is not part of the merge order: it neither waits nor blocks.
+    if (t.id === exceptTaskId || t.mode !== 'code' || t.uiMockup) continue
     const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
     if (!cut) continue
     if (t.state === 'pushed' || t.state === 'pr' || t.state === 'committed') {

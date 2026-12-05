@@ -462,6 +462,8 @@ function open() {
   ensureColumn(sqlite, "coding_tasks", "bug", "bug INTEGER NOT NULL DEFAULT 0");
   // Document tasks: 'tdd' (one per repo) or 'spec' (the work's functional description, US–AC).
   ensureColumn(sqlite, "coding_tasks", "doc_kind", "doc_kind TEXT NOT NULL DEFAULT 'tdd'");
+  // A task that codes UI only to screenshot it for the functional description.
+  ensureColumn(sqlite, "coding_tasks", "ui_mockup", "ui_mockup INTEGER NOT NULL DEFAULT 0");
   return drizzle(sqlite, { schema });
 }
 

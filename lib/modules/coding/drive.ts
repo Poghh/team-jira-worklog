@@ -3,7 +3,8 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { FOLDER_DIRS, TASK_STATE_LABEL, type TaskState, featureTemplate, folderIssue } from './model'
+import { docHash } from './doc-storage'
+import { FOLDER_DIRS, TASK_STATE_LABEL, type TaskState, docImages, featureTemplate, folderIssue } from './model'
 
 /**
  * The feature's shared folder (Google Drive for desktop). The app writes only
@@ -110,4 +111,17 @@ export async function countRefs(dir: string): Promise<number> {
   } catch {
     return 0
   }
+}
+
+/**
+ * A document's fingerprint: its text plus the images it embeds (size and
+ * time), so a re-taken screenshot counts as a change to review and publish.
+ */
+export async function docFingerprint(folder: string, text: string): Promise<string> {
+  const parts = [text]
+  for (const im of docImages(text)) {
+    const st = await fs.stat(path.join(folder, 'docs', im.rel)).catch(() => null)
+    parts.push(`${im.rel}:${st ? `${st.size}:${Math.floor(st.mtimeMs)}` : 'missing'}`)
+  }
+  return docHash(parts.join('\n'))
 }

@@ -25,11 +25,13 @@ export async function POST(request: Request) {
   const cfg = getCodingConfig()
   if (!f?.folder || !(await folderExists(f.folder))) return Response.json({ ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }, { status: 400 })
   if (!cfg.member) return Response.json({ ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }, { status: 400 })
+  // dir=mockups: illustrations of the functional description (images only), named after the file.
+  const mockups = form.get('dir') === 'mockups'
   const files = form.getAll('files').filter((x): x is File => x instanceof File && x.size > 0)
   if (!files.length) return Response.json({ ok: false, message: 'Chưa chọn file nào.' }, { status: 400 })
-  const bad = files.find((x) => !ALLOWED.test(x.name) || x.size > MAX)
-  if (bad) return Response.json({ ok: false, message: `"${bad.name}": chỉ nhận PDF, Markdown, text, PNG, JPG, tối đa 25 MB.` }, { status: 400 })
-  const dir = path.join(f.folder, 'docs', 'refs')
+  const bad = files.find((x) => !(mockups ? /\.(png|jpe?g|svg)$/i : ALLOWED).test(x.name) || x.size > MAX)
+  if (bad) return Response.json({ ok: false, message: `"${bad.name}": ${mockups ? 'hình minh hoạ chỉ nhận PNG, JPG, SVG' : 'chỉ nhận PDF, Markdown, text, PNG, JPG'}, tối đa 25 MB.` }, { status: 400 })
+  const dir = path.join(f.folder, 'docs', mockups ? 'mockups' : 'refs')
   await fs.mkdir(dir, { recursive: true })
   const d = new Date()
   const p2 = (n: number) => String(n).padStart(2, '0')
@@ -38,10 +40,11 @@ export async function POST(request: Request) {
   for (const file of files) {
     const ext = path.extname(file.name).toLowerCase()
     const base = slugify(path.basename(file.name, ext), 50) || 'file'
-    let name = `${stamp}-${cfg.member}-${base}${ext}`
-    for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${stamp}-${cfg.member}-${base}-${i}${ext}`
+    const stem = mockups ? base : `${stamp}-${cfg.member}-${base}`
+    let name = `${stem}${ext}`
+    for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${stem}-${i}${ext}`
     await fs.writeFile(path.join(dir, name), Buffer.from(await file.arrayBuffer()))
-    saved.push(`docs/refs/${name}`)
+    saved.push(`docs/${mockups ? 'mockups' : 'refs'}/${name}`)
   }
-  return Response.json({ ok: true, message: `Đã lưu ${saved.length} file vào docs/refs/.`, files: saved })
+  return Response.json({ ok: true, message: `Đã lưu ${saved.length} file vào docs/${mockups ? 'mockups' : 'refs'}/.`, files: saved })
 }

@@ -6,6 +6,7 @@
  */
 import { docHash, markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import { ForbiddenAction, assertCodingConfluence } from '@/lib/modules/coding/guard'
+import { cleanSvg, docImages } from '@/lib/modules/coding/model'
 
 let n = 0
 let bad = 0
@@ -44,6 +45,14 @@ eq(blocked('PUT', '/wiki/api/v2/pages/123'), true, 'update without approval')
 eq(blocked('DELETE', '/wiki/api/v2/pages/123', { update: '123' }), true, 'delete never')
 eq(blocked('POST', '/wiki/api/v2/footer-comments', { create: true }), true, 'no comments from here')
 eq(blocked('POST', '/rest/api/3/issue', { create: true }), true, 'not confluence')
+eq(blocked('PUT', '/wiki/rest/api/content/123/child/attachment', { update: '123' }), false, 'attach to the confirmed page')
+eq(blocked('PUT', '/wiki/rest/api/content/124/child/attachment', { update: '123' }), true, 'attach to another page')
+eq(blocked('DELETE', '/wiki/rest/api/content/123/child/attachment/att1', { update: '123' }), true, 'never delete attachments')
+
+eq(markdownToStorageDoc('![Màn sửa folder](mockups/folder-edit.svg)'), '<p><ac:image ac:alt="Màn sửa folder" ac:width="420"><ri:attachment ri:filename="folder-edit.svg" /></ac:image></p>', 'image → attachment')
+eq(markdownToStorageDoc('![x](https://evil.example/a.png)'), '<p>!<a href="https://evil.example/a.png">x</a></p>', 'outside image stays a link')
+eq(docImages('a ![A](mockups/a.png) b ![B](refs/b.jpg) ![A](mockups/a.png) ![C](../c.png)'), [{ alt: 'A', rel: 'mockups/a.png' }, { alt: 'B', rel: 'refs/b.jpg' }], 'images of the document')
+eq(cleanSvg('<svg onload="x()"><script>alert(1)</script><a href="https://e.x">l</a><use href="#ok"/><rect style="fill:url(https://e.x)"/></svg>'), '<svg><a>l</a><use href="#ok"/><rect style="fill:none"/></svg>', 'svg sanitized')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding doc: ${n} ok`)
 if (bad) process.exit(1)

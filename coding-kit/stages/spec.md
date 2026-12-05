@@ -9,6 +9,19 @@ Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho cả việc �
 3. Bản nháp hiện tại nếu có — sửa trên đó, giữ phần đã đúng.
 4. Code hiện có (chỉ để biết hành vi hiện tại, nói đúng "hiện tại thế nào / sau khi làm thế nào").
 
+## Người đọc và câu chữ
+
+Người đọc là **khách hàng và QC**, không phải dev:
+- Viết theo hành vi người dùng thấy và làm: màn hình nào, bấm gì, thấy gì, khi nào báo lỗi.
+- KHÔNG dùng từ ngữ code: tên class / hàm / biến / API / enum / flag, "nil", "callback", "state", "request", "cache", "thread"… và KHÔNG mô tả logic bên trong code ("gọi API X rồi cập nhật Y").
+- Thuật ngữ tiếng Anh quen thuộc với người dùng / ngành thì giữ nguyên, không dịch gượng: folder, filter, chat, group, push notification, badge, toggle…
+- Ngôn ngữ của tài liệu theo đầu prompt (tiếng Việt hoặc tiếng Anh).
+
+## Hình minh hoạ
+
+- `docs/mockups/` có ảnh người dùng đưa vào (chụp simulator, Figma…): xem từng ảnh (Read), chèn đúng chỗ bằng `![mô tả ngắn](mockups/<tên file>)`.
+- Chưa có ảnh cho một màn quan trọng: tự vẽ **wireframe SVG** dựa trên UI đang có (đọc code màn hình + ảnh có sẵn để giữ bố cục, thứ tự, chữ hiện tại) — trả trong `mockups` (tên file a-z 0-9 -, app thêm .svg) và chèn `![…](mockups/<tên>.svg)`. Wireframe chỉ khung, chữ, nút — không màu mè, không script, không ảnh ngoài. Ảnh người dùng đưa vào luôn ưu tiên hơn wireframe.
+
 ## Viết
 
 - Mỗi **User Story**: `US-<số>: <tên ngắn>` — "Là <vai trò>, tôi muốn <hành động> để <giá trị>."

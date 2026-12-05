@@ -158,6 +158,8 @@ export interface AgentResult {
   /** Document only: the whole document (markdown) and its page title. */
   doc: string
   docTitle: string
+  /** Document only: wireframes the agent drew (SVG), saved under docs/mockups/. */
+  mockups: Array<{ name: string; title: string; svg: string }>
   /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
   replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
   /** Lessons mode: what the next reviews of each repo should catch. */
@@ -234,6 +236,12 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     analysis: String(r.analysis ?? '').trim(),
     doc: String(r.doc ?? '').trim(),
     docTitle: String(r.doc_title ?? '').trim(),
+    mockups: Array.isArray(r.mockups)
+      ? (r.mockups as Array<Record<string, unknown>>)
+          .map((m) => ({ name: slugify(String(m?.name ?? ''), 60), title: String(m?.title ?? '').trim(), svg: String(m?.svg ?? '').trim() }))
+          .filter((m) => m.name && m.svg.startsWith('<svg'))
+          .slice(0, 12)
+      : [],
     replies: Array.isArray(r.replies)
       ? (r.replies as Array<Record<string, unknown>>)
           .map((x) => ({
@@ -330,7 +338,20 @@ export const DOC_SCHEMA = {
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
     doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
-    doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa.' },
+    doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
+    mockups: {
+      type: 'array',
+      description: 'Chỉ khi cần hình minh hoạ mà docs/mockups/ chưa có: wireframe bạn tự vẽ dạng SVG (chỉ hình, chữ, khung — không script, không ảnh ngoài).',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tên file không dấu, a-z 0-9 -, ví dụ "folder-edit-filter" (app thêm .svg).' },
+          title: { type: 'string', description: 'Màn / trạng thái minh hoạ.' },
+          svg: { type: 'string', description: 'Toàn bộ mã SVG, khung 390x844 kiểu iPhone (hoặc kích thước hợp lý).' },
+        },
+        required: ['name', 'svg'],
+      },
+    },
   },
   required: ['status', 'summary'],
   additionalProperties: false,
@@ -457,7 +478,7 @@ export function suggestBranch(base: string, key: string, title: string, parentKe
 
 /* ── The shared folder: one writer per file ─────────────────────────────── */
 
-export const FOLDER_DIRS = ['docs', 'docs/refs', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
+export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
 
 const NAME_RULES: Array<[RegExp, string]> = [
   [/^_feature\.md$/, ''],
@@ -465,6 +486,7 @@ const NAME_RULES: Array<[RegExp, string]> = [
   [/^docs\/(spec|tdd|analysis)\.md$/, ''],
   [/^docs\/tdd-[a-z0-9-]+\.md$/, ''],
   [/^docs\/refs\/[^/]+\.(md|pdf|png|jpe?g|txt)$/i, ''],
+  [/^docs\/mockups\/[^/]+\.(png|jpe?g|svg)$/i, ''],
   [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
   [/^status\/[a-z0-9-]+\.md$/, ''],
   [/^tasks\/[A-Z][A-Z0-9]+-\d+\.md$/, ''],
@@ -480,7 +502,7 @@ export function folderIssue(rel: string): string {
   const base = rel.split('/').pop() ?? rel
   if (/ \(\d+\)\.|conflict/i.test(base)) return 'bản trùng do Drive tạo khi 2 người ghi cùng lúc — chọn bản đúng rồi xoá bản kia'
   if (/\.(gdoc|gsheet|gslides)$/i.test(base)) return 'file Google Docs — agent không đọc được, lưu lại dạng .md'
-  if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/')) return 'không phải file .md'
+  if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/') && !rel.startsWith('docs/mockups/')) return 'không phải file .md'
   if (NAME_RULES.some(([re]) => re.test(rel))) return ''
   return 'sai quy ước đặt tên'
 }
@@ -641,4 +663,24 @@ export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, 
   // Environments and release only need the code: the steps before "tasks" do not hold them back again.
   const need = order.slice(0, order.indexOf(step)).filter((s) => !(step === 'release' && s === 'env'))
   return need.filter((s) => status[s] !== 'done' && status[s] !== 'skipped')
+}
+
+/**
+ * An SVG the agent drew, made safe to store, preview and attach: no scripts,
+ * no event handlers, no external references, no foreignObject.
+ */
+export function cleanSvg(svg: string): string {
+  return svg
+    .replace(/<script[\s\S]*?<\/script>/gi, '')
+    .replace(/<foreignObject[\s\S]*?<\/foreignObject>/gi, '')
+    .replace(/\son[a-z]+\s*=\s*("[^"]*"|'[^']*')/gi, '')
+    .replace(/\s(xlink:)?href\s*=\s*("(?!#)[^"]*"|'(?!#)[^']*')/gi, '')
+    .replace(/url\(\s*['"]?(?!#)[^)]*\)/gi, 'none')
+}
+
+/** Images a document embeds from its own folder: ![alt](mockups/x.png) or (refs/…) — relative to docs/. */
+export function docImages(md: string): Array<{ alt: string; rel: string }> {
+  const out: Array<{ alt: string; rel: string }> = []
+  for (const m of md.matchAll(/!\[([^\]]*)\]\(((?:mockups|refs)\/[^)\s]+\.(?:png|jpe?g|svg))\)/gi)) if (!out.some((x) => x.rel === m[2])) out.push({ alt: m[1], rel: m[2] })
+  return out
 }

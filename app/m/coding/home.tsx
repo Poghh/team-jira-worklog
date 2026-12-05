@@ -734,6 +734,14 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
             ))}
           </select>,
         )}
+        {field(
+          'Ngôn ngữ tài liệu mô tả chức năng',
+          'Khách hàng và QC đọc tài liệu này: viết theo hành vi người dùng thấy, không dùng từ ngữ code; thuật ngữ tiếng Anh quen thuộc thì giữ.',
+          <select value={c.specLang} onChange={(e) => set('specLang', e.target.value === 'en' ? 'en' : 'vi')} className={INPUT + ' max-w-xs'}>
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">Tiếng Anh</option>
+          </select>,
+        )}
         <TemplatePages pages={config.templatePages} repos={repos} onChanged={onSaved} />
       </section>
 

@@ -662,8 +662,18 @@ function Inline({ text }: { text: string }) {
  * written, line breaks kept. Not a full markdown renderer: comments are plain
  * text with code in them, and are posted to GitHub as they are.
  */
-export function Markdown({ text, doc }: { text: string; /** A document (analysis, report): headings and bullet lists drawn too. */ doc?: boolean }) {
-  const Body = doc ? DocProse : Prose
+export function Markdown({
+  text,
+  doc,
+  imageBase,
+}: {
+  text: string
+  /** A document (analysis, report): headings and bullet lists drawn too. */
+  doc?: boolean
+  /** Documents with images: `![alt](rel)` lines are drawn from `${imageBase}${rel}`. */
+  imageBase?: string
+}) {
+  const Body = doc ? (p: { text: string }) => <DocProse text={p.text} imageBase={imageBase} /> : Prose
   const out: React.ReactNode[] = []
   let rest = text
   let key = 0
@@ -687,7 +697,7 @@ export function Markdown({ text, doc }: { text: string; /** A document (analysis
 const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
 const cellsOf = (l: string) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
 
-function DocProse({ text }: { text: string }) {
+function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
   // Tables first: a header line followed by a |---| rule, then its rows.
   const lines = text.replace(/^\n+|\n+$/g, '').split('\n')
   const blocks: Array<{ table: string[][] } | { line: string }> = []
@@ -729,14 +739,24 @@ function DocProse({ text }: { text: string }) {
             </table>
           </div>
         ) : (
-          <DocLine key={i} line={b.line} />
+          <DocLine key={i} line={b.line} imageBase={imageBase} />
         ),
       )}
     </div>
   )
 }
 
-function DocLine({ line }: { line: string }) {
+function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
+  const img = imageBase ? /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line) : null
+  if (img) {
+    return (
+      <figure className="my-1.5 flex flex-col items-start gap-1">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[520px] max-w-[320px] rounded-md border border-line bg-white" />
+        {img[1] && <figcaption className="text-[11.5px] text-ink-3">{img[1]}</figcaption>}
+      </figure>
+    )
+  }
   const h = /^(#{1,4})\s+(.*)$/.exec(line)
   if (h) {
     const size = h[1].length <= 2 ? 'text-[14.5px] mt-2' : 'text-[13.5px] mt-1.5'

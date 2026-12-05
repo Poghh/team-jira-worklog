@@ -23,6 +23,7 @@ export interface TaskView {
   publish: DocPublish | null
   bug: boolean
   docKind: 'tdd' | 'spec'
+  uiMockup: boolean
   note: string
   branch: string
   baseRef: string
@@ -48,6 +49,7 @@ export function toTask(r: TaskRow): TaskView {
     publish: parsePublish(r.publish),
     bug: r.bug,
     docKind: r.docKind === 'spec' ? 'spec' : 'tdd',
+    uiMockup: r.uiMockup,
     note: r.note,
     branch: r.branch,
     baseRef: r.baseRef,

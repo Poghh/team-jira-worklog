@@ -40,6 +40,8 @@ export interface CodingConfig {
   reviewRounds: number
   /** Code review template (Cấu hình → Mẫu tài liệu) the functional description (US–AC) follows; '' = none. */
   specTemplateId: string
+  /** Language of the functional description (customers and QC read it). */
+  specLang: 'vi' | 'en'
   /** Confluence pages used as templates, saved as markdown under data/coding/templates/. */
   templatePages: TemplatePage[]
 }
@@ -78,6 +80,7 @@ export const DEFAULTS: CodingConfig = {
   repoTests: {},
   reviewRounds: 2,
   specTemplateId: '',
+  specLang: 'vi',
   templatePages: [],
 }
 

@@ -12,13 +12,13 @@ import { LESSONS_IN_PROMPT, listLessons } from '../code-review/lessons'
 import { ticketMarkdown } from '../code-review/jira'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug } from './config'
-import { folderExists, writeStatus } from './drive'
+import { docFingerprint, folderExists, writeStatus } from './drive'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
-import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, cleanSvg, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
-import { docHash, stripFrontMatter } from './doc-storage'
+import { stripFrontMatter } from './doc-storage'
 import {
   type MessageRow,
   featureCost,
@@ -87,7 +87,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   if (!investigating && !(task.worktree && (await folderExists(task.worktree)))) {
     if (!branchConfirmed) return { ok: false, needsBranch: true, message: 'Cần xác nhận tạo nhánh và worktree trước khi agent chạy.' }
     // The user's rule: the previous chunk is PR'd into the feature branch and merged before a new task branch is cut.
-    const waiting = await unmergedTasks(task.featureId, task.id)
+    const waiting = task.uiMockup ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
@@ -271,9 +271,9 @@ async function firstPrompt(
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
   const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
-    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
+    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
     mode === 'doc' && isSpec(task)
-      ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho cả việc, mọi nền tảng. Bản nháp hiện tại (nếu có) ở \`docs/spec.md\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
+      ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho cả việc, mọi nền tảng — khách hàng và QC đọc. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`docs/spec.md\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Hình minh hoạ: \`docs/mockups/\` (ảnh chụp người dùng đưa vào — xem bằng Read; chưa có thì tự vẽ wireframe SVG trong \`mockups\`). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
       : mode === 'doc'
         ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó (và \`docs/spec.md\` — mô tả chức năng đã duyệt — nếu có). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
         : '',
@@ -289,12 +289,12 @@ async function firstPrompt(
       ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
-    `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
+    `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
     '',
     task.note ? `## Người dùng mô tả\n\n${task.note}\n` : '',
     ...tickets.map((t) => `## Ticket Jira\n\n${t}\n`),
     queued.length ? `## Người dùng nhắn thêm\n\n${queued.map((q) => q.body).join('\n\n')}\n` : '',
-    `Làm theo \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
+    `Làm theo \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
   ]
     .filter(Boolean)
     .join('\n')
@@ -365,6 +365,7 @@ async function finalize(m: MessageRow) {
   const mode = feature ? modeOf(task, feature) : 'code'
   if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
+  if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
@@ -375,7 +376,8 @@ async function finalize(m: MessageRow) {
     return
   }
   // Code ready: a fresh, read-only reviewer looks at the change before the user does.
-  if (state === 'ready' && (mode === 'code' || mode === 'doc') && reviewsSinceUser(task.id) < getCodingConfig().reviewRounds) await startReview(task.id)
+  if (task.uiMockup && feature) await collectMockups(feature, task).catch((err) => console.error('[coding] collect mockups', err))
+  if (state === 'ready' && !task.uiMockup && (mode === 'code' || mode === 'doc') && reviewsSinceUser(task.id) < getCodingConfig().reviewRounds) await startReview(task.id)
 }
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
@@ -419,7 +421,7 @@ export async function startReview(taskId: number): Promise<Started> {
       `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
       '',
       isSpec(task)
-        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho cả việc. Code ở thư mục hiện tại chỉ để đối chiếu hành vi hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (QC viết test case được), có case lỗi / biên / quyền / offline; không lẫn chi tiết kỹ thuật; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs.`
+        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho cả việc. Code ở thư mục hiện tại chỉ để đối chiếu hành vi hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (QC viết test case được), có case lỗi / biên / quyền / offline; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới.`
         : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
@@ -457,7 +459,7 @@ export async function startReview(taskId: number): Promise<Started> {
     // The text this review looks at: a clean review of exactly this text unlocks publishing.
     if (isDoc) {
       const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
-      updateMessage(replyId, { body: `hash:${docHash(stripFrontMatter(text))}` })
+      updateMessage(replyId, { body: `hash:${await docFingerprint(feature.folder, stripFrontMatter(text).trim())}` })
     }
     const args = [
       '-p',
@@ -561,11 +563,37 @@ export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, tas
   return path.join(feature.folder, docFileFor(name))
 }
 
+/**
+ * A UI-mockup task's screenshots (.mockups/ at the worktree root, written by
+ * its snapshot test) moved into the shared folder's docs/mockups/, so the
+ * functional description can use them; the worktree keeps no trace of them.
+ */
+export async function collectMockups(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>): Promise<number> {
+  if (!task.worktree || !feature.folder || !(await folderExists(feature.folder))) return 0
+  const src = path.join(task.worktree, '.mockups')
+  const names = (await fs.readdir(src).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n))
+  if (!names.length) return 0
+  const dst = path.join(feature.folder, 'docs', 'mockups')
+  await fs.mkdir(dst, { recursive: true })
+  for (const n of names) await fs.copyFile(path.join(src, n), path.join(dst, n))
+  await fs.rm(src, { recursive: true, force: true })
+  insertMessage({ taskId: task.id, role: 'app', body: `Đã lấy ${names.length} ảnh mockup vào docs/mockups/: ${names.join(', ')}`, state: 'done' })
+  return names.length
+}
+
+/** Wireframes the agent drew, cleaned of anything active, as docs/mockups/<name>.svg. */
+async function saveMockups(feature: NonNullable<ReturnType<typeof getFeature>>, mockups: AgentResult['mockups']) {
+  if (!feature.folder || !(await folderExists(feature.folder))) return
+  const dir = path.join(feature.folder, 'docs', 'mockups')
+  await fs.mkdir(dir, { recursive: true })
+  for (const m of mockups) await fs.writeFile(path.join(dir, `${m.name}.svg`), cleanSvg(m.svg))
+}
+
 /** The TDD draft as this member's write of docs/tdd-<repo>.md; the page title rides in the front matter. */
 async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, doc: string, title: string) {
   const cfg = getCodingConfig()
   if (!feature.folder || !(await folderExists(feature.folder))) return
-  const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: tdd', `feature: ${feature.jiraKey}`, `title: ${(title || task.title).replace(/\n/g, ' ')}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  const head = ['---', `owner: ${memberSlug(cfg.member)}`, `type: ${task.docKind === 'spec' ? 'spec' : 'tdd'}`, `feature: ${feature.jiraKey}`, `title: ${(title || task.title).replace(/\n/g, ' ')}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
   const file = docPath(feature, task)
   await fs.mkdir(path.dirname(file), { recursive: true })
   await fs.writeFile(file, `${head}${doc}\n`)

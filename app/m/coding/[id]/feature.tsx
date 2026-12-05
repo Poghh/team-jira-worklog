@@ -9,7 +9,7 @@ import { type FeatureSteps, type ItemKind, KIND_LABEL, SKIPPABLE, STEP_LABEL, ST
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type FolderView, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -306,6 +306,7 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
               <div className="min-w-0">
                 <Link href={`/m/coding/t/${t.id}`} className="block truncate font-medium hover:text-accent-ink">
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
+                  {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
                   <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
                 </Link>
                 <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
@@ -682,6 +683,7 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
       <p className="text-[12.5px] text-ink-2">
         Mỗi User Story dạng “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;”, kèm các Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code hiện có và mẫu (Cấu hình Coding → Mẫu mô tả chức năng; mẫu tải lên ở Code review → Cấu hình → Mẫu tài liệu).
       </p>
+      <UiMockupForm feature={f} tasks={tasks} />
       {t ? (
         <div className="flex flex-wrap items-center gap-2">
           <StatePill s={t.state} mode={t.mode} />
@@ -714,6 +716,76 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
         </div>
       )}
     </section>
+  )
+}
+
+/** Code the UI first on its own task branch, screenshot it, use the images in the functional description. */
+function UiMockupForm({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
+  const [note, setNote] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const existing = tasks.filter((t) => t.uiMockup)
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-medium">Ảnh minh hoạ</span>
+        <span className="text-[12px] text-ink-3">Code UI trước vào source (task riêng) rồi chụp ảnh thật — hoặc để agent viết tài liệu tự vẽ wireframe nếu chưa code UI được.</span>
+        {!open && (
+          <button type="button" className={BTN + ' ml-auto'} onClick={() => setOpen(true)}>
+            Code UI mockup (task riêng)…
+          </button>
+        )}
+      </div>
+      {existing.map((t) => (
+        <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
+          <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
+          <StatePill s={t.state} mode={t.mode} />
+          <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
+            Mở
+          </Link>
+        </div>
+      ))}
+      {open && (
+        <div className="flex flex-col gap-2">
+          {f.repos.length > 1 && (
+            <select value={repoId} onChange={(e) => setRepoId(e.target.value)} className={INPUT + ' max-w-xs'} aria-label="Repo">
+              {f.repos.map((r) => (
+                <option key={r.repoId} value={r.repoId}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={INPUT} placeholder="Màn / trạng thái cần ảnh, vd: màn Chỉnh sửa thư mục có mục Loại phòng chat — trạng thái mặc định, đã chọn 2 loại, loại bị chặn vì đã ở Ngoại trừ" aria-label="Mô tả mockup" />
+          <p className="text-[11.5px] text-ink-3">
+            Agent code UI theo đúng UI đang có với dữ liệu mẫu (không đụng logic), viết test chụp ảnh → app tự lấy ảnh vào docs/mockups/. Nhánh <span className="font-mono">ctalk/task/{f.jiraKey}_ui-mockup</span> — bạn quyết định giữ (commit) hay bỏ; không chặn thứ tự merge các task khác.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy || !note.trim()}
+              onClick={() =>
+                start(async () => {
+                  const r = await uiMockupTaskAction(f.id, repoId, note)
+                  if (r.id) router.push(`/m/coding/t/${r.id}?start=1`)
+                  else setMsg(r.message)
+                })
+              }
+            >
+              Tạo task &amp; sang bước tạo nhánh
+            </button>
+            <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
+              Huỷ
+            </button>
+            {msg && <span className="text-[12px] text-crit">{msg}</span>}
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

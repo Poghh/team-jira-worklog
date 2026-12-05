@@ -560,6 +560,8 @@ export const codingTasks = sqliteTable(
     bug: integer("bug", { mode: "boolean" }).notNull().default(false),
     /** Document tasks: 'tdd' (per repo) | 'spec' (functional description of the whole work, US–AC). */
     docKind: text("doc_kind").notNull().default("tdd"),
+    /** Codes UI only, to screenshot it for the functional description (not part of the merge order). */
+    uiMockup: integer("ui_mockup", { mode: "boolean" }).notNull().default(false),
     /** What the user wants beyond the ticket. */
     note: text("note").notNull().default(""),
     branch: text("branch").notNull().default(""),
