@@ -1,0 +1,115 @@
+import 'server-only'
+
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { getReviewConfig } from '../code-review/config'
+import { getCodingConfig, memberSlug } from './config'
+import { folderExists } from './drive'
+import { featureRepos, parseSteps } from './model'
+import type { SectionReview } from './sections'
+import { getFeature, listMessages, listTasks } from './store'
+import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
+
+type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
+
+const repoName = (id: string) => getReviewConfig().repos.find((r) => r.id === id)?.name ?? id
+export const localRepoId = (name: string) => getReviewConfig().repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.id ?? ''
+
+/** A doc task's document as the team names it: its path in the shared folder. */
+export function sharedDocKey(feature: { folder: string }, file: string): string {
+  return path.relative(feature.folder, file).split(path.sep).join('/')
+}
+
+/**
+ * This member's picture of the work → status/<member>.json, beside the
+ * human-readable status/<member>.md. Only this machine writes it.
+ */
+export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow, t: ReturnType<typeof listTasks>[number]) => string) {
+  const f = getFeature(featureId)
+  const cfg = getCodingConfig()
+  if (!f?.folder || !cfg.member || !(await folderExists(f.folder))) return
+  const me = memberSlug(cfg.member)
+  const steps = parseSteps(f.steps)
+  const tasks = listTasks(f.id)
+  // Local doc reviews are keyed by task id; the team keys them by the document's path.
+  const reviews: TeamFile['reviews'] = {}
+  for (const [key, set] of Object.entries(steps.sectionReviews ?? {})) {
+    if (key === 'analysis') reviews.analysis = set
+    const m = /^doc:(\d+)$/.exec(key)
+    const t = m ? tasks.find((x) => x.id === Number(m[1])) : undefined
+    if (t) reviews[sharedDocKey(f, docPathOf(f, t))] = set
+  }
+  const body: TeamFile = {
+    version: TEAM_VERSION,
+    member: me,
+    feature: f.jiraKey,
+    kind: f.kind,
+    title: f.title,
+    updatedAt: new Date().toISOString(),
+    repos: featureRepos(f).map((r) => ({ name: repoName(r.repoId), baseRef: r.baseRef })),
+    approvedAnalysis: steps.approvedAnalysis,
+    skipped: steps.skipped as TeamFile['skipped'],
+    reviews,
+    tasks: tasks
+      .filter((t) => t.mode !== 'impact')
+      .map(
+        (t): TeamTask => ({
+          id: t.id,
+          mode: t.mode,
+          docKind: t.docKind,
+          uiMockup: t.uiMockup,
+          bug: t.bug,
+          repo: repoName(t.repoId),
+          jiraKey: t.jiraKey,
+          title: t.title,
+          note: t.note,
+          branch: t.branch,
+          baseRef: t.baseRef,
+          state: t.state,
+          summary: t.result?.summary ?? '',
+          doc: t.mode === 'doc' ? sharedDocKey(f, docPathOf(f, t)) : '',
+          published: Boolean(t.publish?.pageId && t.publish.hash),
+          costUsd: t.costUsd,
+          updatedAt: t.updatedAt,
+          fromTeam: t.fromTeam,
+          recent: listMessages(t.id)
+            .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
+            .slice(-6)
+            .map((m) => ({ role: m.role, text: (m.body || m.message).replace(/\s+/g, ' ').slice(0, 600), at: m.createdAt })),
+        }),
+      ),
+  }
+  await fs.mkdir(path.join(f.folder, 'status'), { recursive: true })
+  const file = path.join(f.folder, 'status', `${me}.json`)
+  // Write then rename: Drive never syncs a half-written file.
+  await fs.writeFile(`${file}.tmp`, JSON.stringify(body, null, 2))
+  await fs.rename(`${file}.tmp`, file)
+}
+
+/** Teammates' files for this work (not this member's own). */
+export async function readTeam(folder: string): Promise<TeamFile[]> {
+  if (!folder) return []
+  const me = memberSlug(getCodingConfig().member)
+  let names: string[] = []
+  try {
+    names = (await fs.readdir(path.join(folder, 'status'))).filter((n) => n.endsWith('.json'))
+  } catch {
+    return []
+  }
+  const out: TeamFile[] = []
+  for (const n of names) {
+    const t = parseTeamFile(await fs.readFile(path.join(folder, 'status', n), 'utf8').catch(() => ''))
+    if (t && t.member !== me && `${t.member}.json` === n) out.push(t)
+  }
+  return out
+}
+
+/** A document's part reviews: this machine's and every teammate's, the latest per part. */
+export async function reviewsFor(f: FeatureRow, localKey: string, sharedKey: string): Promise<Record<string, SectionReview>> {
+  const mine = parseSteps(f.steps).sectionReviews?.[localKey]
+  const team = await readTeam(f.folder)
+  return mergeReviews(mine, ...team.map((t) => t.reviews[sharedKey]))
+}
+
+

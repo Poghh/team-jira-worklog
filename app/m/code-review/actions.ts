@@ -4,7 +4,7 @@ import { revalidatePath } from 'next/cache'
 
 import { type Updates, forgetReplies, previousUpdates, rememberUpdates } from '@/lib/modules/code-review/updates-cache'
 
-import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sendChat } from '@/lib/modules/code-review/chat'
+import { type ChatMessage, applyChanges, cancelChat, checkCopilot, listChat, sendChat, sendFixerReply } from '@/lib/modules/code-review/chat'
 import { type ClaudeCheck, checkClaude } from '@/lib/modules/code-review/claude'
 import type { WorkBranch } from '@/lib/modules/code-review/model'
 import { findAccount } from '@/lib/modules/code-review/accounts'
@@ -1386,6 +1386,26 @@ export async function sendChatAction(roundId: number, text: string, findingId = 
   if (!enabled()) return OFF
   ensureTicker()
   return sendChat(roundId, text, findingId)
+}
+
+/** Self review: the markdown the agent fixing the code filled in. */
+export async function fixerReplyAction(roundId: number, md: string, only: number[]): Promise<Result> {
+  if (!enabled()) return OFF
+  ensureTicker()
+  return sendFixerReply(roundId, md, only)
+}
+
+/** Every proposal still waiting in these turns, applied one by one. */
+export async function applyManyAction(messageIds: number[]): Promise<Result> {
+  if (!enabled()) return OFF
+  let done = 0
+  const errors: string[] = []
+  for (const id of messageIds) {
+    const r = await applyChanges(id)
+    if (r.ok) done++
+    else errors.push(r.message)
+  }
+  return { ok: done > 0, message: `Đã áp dụng ${done} đề xuất${errors.length ? ` · ${errors.length} lỗi: ${errors[0]}` : ''}.` }
 }
 
 export async function checkCopilotAction(roundId: number): Promise<Result> {

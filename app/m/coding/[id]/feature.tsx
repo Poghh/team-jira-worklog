@@ -1,0 +1,1767 @@
+'use client'
+
+import Link from 'next/link'
+import { useRouter } from 'next/navigation'
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
+
+import { isTaskBranch } from '@/lib/modules/coding/guard'
+import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import type { TaskView } from '@/lib/modules/coding/store'
+
+import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
+import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { ConfirmDialog } from '../confirm'
+import { KIND_TONE, StatePill, WAITING } from '../home'
+import { AnalysisCard } from '../t/[taskId]/task'
+import { DocSections } from '../sections'
+import { HistoryPanel } from './changes'
+import { PendingChangesBanner } from '../pending-changes'
+import type { TeamTask } from '@/lib/modules/coding/team-model'
+
+export interface FeatureInfo {
+  id: number
+  kind: ItemKind
+  status: string
+  repos: Array<{ repoId: string; baseRef: string; name: string }>
+  sources: SourceRef[]
+  jiraKey: string
+  title: string
+  repo: string
+  repoId: string
+  baseRef: string
+  folder: string
+  cost: number
+  /** Documents in docs/refs/ (Confluence pages saved, notes). */
+  refs: number
+}
+
+export type TeamTaskView = TeamTask & { member: string; repoId: string }
+
+export function FeatureView({
+  feature: f,
+  tasks,
+  teamTasks = [],
+  changesPending = 0,
+  steps,
+  status,
+}: {
+  feature: FeatureInfo
+  tasks: TaskView[]
+  teamTasks?: TeamTaskView[]
+  /** Items of change requests not applied yet. */
+  changesPending?: number
+  steps: FeatureSteps
+  status: Record<StepId, StepStatus>
+}) {
+  const router = useRouter()
+  const [side, setSide] = useState<'history' | null>(null)
+  // ?side=history: opened from elsewhere.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('side') === 'history') setSide('history')
+  }, [])
+  const order = STEPS_OF[f.kind]
+  // The step that needs the user first; ?step= keeps the one they chose.
+  const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  const [step, setStepState] = useState<StepId>(firstOpen)
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('step') as StepId | null
+    if (q && order.includes(q)) setStepState(q)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const setStep = (x: StepId) => {
+    setStepState(x)
+    const q = new URLSearchParams(window.location.search)
+    q.set('step', x)
+    q.delete('add')
+    window.history.replaceState(null, '', `${window.location.pathname}?${q}`)
+  }
+  const running = tasks.some((t) => t.state === 'running' || t.state === 'reviewing')
+  useEffect(() => {
+    if (!running) return
+    const t = setInterval(() => router.refresh(), 5000)
+    return () => clearInterval(t)
+  }, [running, router])
+
+  const blockers = blockersOf(f.kind, step, status)
+  const idx = order.indexOf(step)
+  const next = order[idx + 1]
+
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <header className="flex flex-col gap-2.5 border-b border-line pb-4">
+        <Link href="/m/coding" className={BACK_BTN}>
+          ← Danh sách việc
+        </Link>
+        <div className="flex flex-wrap items-center gap-3">
+          <h1 className="text-[22px] font-semibold tracking-tight">
+            <span className={'mr-2 rounded px-1.5 py-[1px] align-middle text-[12px] font-semibold ' + KIND_TONE[f.kind]}>{KIND_LABEL[f.kind]}</span>
+            <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
+          </h1>
+          <div className="ml-auto flex flex-wrap gap-2">
+            <Link href={`/m/coding/${f.id}/changes`} className={BTN_LG + ' inline-flex items-center'}>
+              Thay đổi yêu cầu
+              {changesPending > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] font-semibold text-warn">{changesPending} mục chờ</span>}
+            </Link>
+            <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
+              Lịch sử
+            </button>
+            <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
+              Mở thư mục Drive
+            </button>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
+          {f.repos.map((r) => (
+            <span key={r.repoId}>
+              {r.name} <span className="font-mono">{f.kind === 'investigate' ? `· đọc ${r.baseRef}` : f.kind === 'improve' ? '· master → ctalk/develop' : `· ${r.baseRef}`}</span>
+            </span>
+          ))}
+          <span>Chi phí ${f.cost.toFixed(2)}</span>
+          {f.status === 'released' && <span className="text-good">Đã release</span>}
+        </div>
+      </header>
+
+      {/* Change requests in the air: on the document steps, those touching that document; elsewhere, all of them. */}
+      <PendingChangesBanner featureId={f.id} doc={step === 'analyze' ? { kind: 'analysis' } : step === 'spec' ? { kind: 'spec' } : step === 'tdd' ? { kind: 'tdd' } : undefined} />
+      {side === 'history' && <HistoryPanel featureId={f.id} />}
+
+      <div className="flex flex-wrap items-start gap-[18px]">
+        <nav aria-label="Các bước" className="flex w-full flex-col gap-1 sm:w-[220px] sm:shrink-0">
+          {order.map((x, i) => {
+            const st = status[x]
+            const locked = blockersOf(f.kind, x, status).length > 0
+            return (
+              <button
+                key={x}
+                type="button"
+                aria-current={step === x ? 'step' : undefined}
+                onClick={() => setStep(x)}
+                className={
+                  'flex items-center gap-2.5 rounded-md px-2.5 py-2 text-left text-[13px] ' +
+                  (step === x ? 'bg-accent-soft font-semibold text-accent-ink' : 'text-ink-2 hover:bg-surface-2')
+                }
+              >
+                <span
+                  className={
+                    'flex size-6 shrink-0 items-center justify-center rounded-full text-[11.5px] font-semibold ' +
+                    (st === 'done' ? 'bg-good-soft text-good' : st === 'skipped' ? 'bg-surface-2 text-ink-3' : st === 'waiting' ? 'bg-warn-soft text-warn' : st === 'active' ? 'bg-accent-soft text-accent-ink' : 'bg-surface-2 text-ink-3')
+                  }
+                >
+                  {st === 'done' ? '✓' : st === 'skipped' ? '–' : locked ? '🔒' : i + 1}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate">{STEP_LABEL[x]}</span>
+                  <span className="block text-[11px] font-normal text-ink-3">
+                    {st === 'done' ? 'xong' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
+                  </span>
+                </span>
+              </button>
+            )
+          })}
+        </nav>
+
+        <div className="flex min-w-0 flex-[999_1_560px] flex-col gap-3.5">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[17px] font-semibold">
+              {idx + 1}. {STEP_LABEL[step]}
+            </h2>
+            {SKIPPABLE.includes(step) && status[step] !== 'skipped' && status[step] !== 'done' && blockers.length === 0 && <SkipButton featureId={f.id} step={step} />}
+          </div>
+          <p className="-mt-2 text-[12.5px] text-ink-3">{STEP_HINT[step]}</p>
+
+          <SyncBanner feature={f} />
+
+          {status[step] === 'skipped' && (
+            <SkippedBanner featureId={f.id} step={step} info={steps.skipped?.[step]} />
+          )}
+
+          {blockers.length > 0 ? (
+            <div className="flex flex-col gap-2 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-3 text-[13px]">
+              <span className="font-semibold">Chưa tới bước này — các bước trước chưa xong:</span>
+              {blockers.map((b) => (
+                <div key={b} className="flex flex-wrap items-center gap-2">
+                  <span>
+                    • <b>{STEP_LABEL[b]}</b> — {STEP_TODO[b]}
+                  </span>
+                  <button type="button" className={BTN} onClick={() => setStep(b)}>
+                    Tới bước này
+                  </button>
+                  {SKIPPABLE.includes(b) && <SkipButton featureId={f.id} step={b} />}
+                </div>
+              ))}
+            </div>
+          ) : (
+            <>
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} />
+              <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
+            </>
+          )}
+
+          {next && (status[step] === 'done' || status[step] === 'skipped') && (
+            <div className="flex justify-end">
+              <button type="button" className={BTN_PRI} onClick={() => setStep(next)}>
+                Sang bước {idx + 2}: {STEP_LABEL[next]} →
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+const STEP_HINT: Record<StepId, string> = {
+  describe: 'Mô tả yêu cầu, đính kèm tài liệu liên quan (link Confluence, file PDF / ảnh / md). Mọi agent của việc này đọc từ đây.',
+  analyze: 'Agent đọc tài liệu + ticket + code mọi repo, viết bản phân tích và đề xuất chia task. Đọc kỹ, trả lời câu hỏi chưa rõ, rồi duyệt.',
+  investigate: 'Agent đọc code (chỉ đọc) và log / bước tái hiện bạn dán để tìm nguyên nhân trước khi sửa. Bug đã rõ nguyên nhân thì bỏ qua.',
+  jira: 'Agent chia việc thành task cha / subtask (ít mà đủ — làm với AI code nhanh), point và prefix theo quy tắc trong jira-logwork. Bạn xem lại và tạo ở màn Tạo hàng loạt của Task board — chưa bấm tạo thì Jira chưa có gì.',
+  spec: 'Mô tả chức năng cho TỪNG app (iOS Lite, iOS Classic…), dạng User Story – Acceptance Criteria, bám UI của từng app, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
+  tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
+  tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit & push → PR vào nhánh cha. Task trước merge xong mới tách task sau.',
+  env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
+  release: 'Rút bài học cho các lần review sau, đánh dấu đã release, dọn worktree.',
+  report: 'Mô tả hiện tượng ở bước 1, agent đọc code và viết báo cáo + khung markdown để bạn copy lên Jira.',
+}
+
+const STEP_TODO: Record<StepId, string> = {
+  describe: 'thêm ít nhất một tài liệu (mô tả, link Confluence hoặc file)',
+  analyze: 'chạy phân tích và bấm “Duyệt bản phân tích”',
+  investigate: 'chạy điều tra tới khi có báo cáo',
+  spec: 'đăng mô tả chức năng của mọi app lên Confluence',
+  jira: 'tạo các task / subtask trên Jira',
+  tdd: 'đăng TDD của mọi repo lên Confluence',
+  tasks: 'mọi task merge vào nhánh cha',
+  env: 'đưa code lên các môi trường',
+  release: 'đánh dấu đã release',
+  report: 'có báo cáo điều tra',
+}
+
+/** Master moved on past the work's branches: what the team's rules say to do (rebase / merge / wait), and a scan of what the new code means here. */
+function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
+  const router = useRouter()
+  const [rows, setRows] = useState<SyncRow[] | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const [checking, setChecking] = useState(false)
+  // A plain request, not a server action: it takes seconds and must not hold up navigation.
+  const load = useCallback(
+    async (fresh = false) => {
+      setChecking(true)
+      try {
+        const r = (await (await fetch(`/api/coding/sync?featureId=${f.id}${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' })).json()) as { rows?: SyncRow[] }
+        setRows(r.rows ?? [])
+      } catch {
+        // Offline / server restarting: no banner rather than a wrong one.
+      } finally {
+        setChecking(false)
+      }
+    },
+    [f.id],
+  )
+  useEffect(() => {
+    void load()
+  }, [load])
+  const todo = (rows ?? []).filter((r) => r.advice.action !== 'none')
+  if (!todo.length) return null
+  const repoId = (name: string) => f.repos.find((r) => r.name === name)?.repoId ?? ''
+  return (
+    <section aria-labelledby="sync-h" className="flex flex-col gap-2.5 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-3">
+      <div className="flex items-center gap-2">
+        <h3 id="sync-h" className="text-[13.5px] font-semibold">
+          Có code mới cần đồng bộ (quy tắc Git v6 §2)
+        </h3>
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={checking} onClick={() => void load(true)}>
+          {checking ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+        </button>
+      </div>
+      {todo.map((r) => (
+        <div key={`${r.repo}-${r.branch}`} className="flex flex-col gap-1.5 border-t border-warn/20 pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{r.repo}</span>
+            <span className="font-mono text-[11.5px] text-ink-2">{r.branch}</span>
+            <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.advice.action === 'wait' ? 'bg-surface-2 text-ink-2' : 'bg-crit-soft text-crit')}>
+              {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
+            </span>
+            {r.level === 'parent' && (
+              <button
+                type="button"
+                className={BTN + ' ml-auto'}
+                disabled={busy}
+                title="Agent chỉ đọc: code mới trên master có đụng tới chỗ việc này đang làm không, cần xử lý thêm gì"
+                onClick={() =>
+                  start(async () => {
+                    const res = await impactAction(f.id, repoId(r.repo))
+                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                    else setMsg(res.message)
+                  })
+                }
+              >
+                Quét ảnh hưởng của code mới
+              </button>
+            )}
+          </div>
+          <span className="text-ink">{r.advice.text}</span>
+          {r.advice.commands && (
+            <div className="flex items-start gap-2">
+              <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{r.advice.commands}</pre>
+              <CopyButton text={r.advice.commands} label="Copy lệnh" />
+            </div>
+          )}
+        </div>
+      ))}
+      <span className="text-[11.5px] text-ink-2">App không tự rebase / merge hay push force — bạn chạy lệnh trong repo (hoặc “Mở trong Terminal” ở màn task). Sau khi sync nên quét ảnh hưởng để biết có phải sửa thêm gì không.</span>
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </section>
+  )
+}
+
+function SkipButton({ featureId, step }: { featureId: number; step: StepId }) {
+  const router = useRouter()
+  const [ask, setAsk] = useState(false)
+  const [reason, setReason] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  return (
+    <>
+      <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => (setErr(''), setAsk(true))}>
+        Bỏ qua bước {STEP_LABEL[step].toLowerCase()}…
+      </button>
+      {ask && (
+        <ConfirmDialog
+          title={`Bỏ qua bước "${STEP_LABEL[step]}"`}
+          intro="Ghi lý do — lưu thành một quyết định trong thư mục chung để member khác (và agent) biết vì sao bỏ qua."
+          rows={[]}
+          error={err}
+          busy={busy}
+          actions={[
+            {
+              label: 'Bỏ qua',
+              primary: true,
+              disabled: reason.trim().length < 5,
+              onClick: () =>
+                start(async () => {
+                  const r = await skipStepAction(featureId, step, reason)
+                  if (!r.ok) return setErr(r.message)
+                  setAsk(false)
+                  router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => setAsk(false)}
+        >
+          <textarea value={reason} onChange={(e) => setReason(e.target.value)} rows={3} className={INPUT} placeholder="Vd: feature nhỏ, PO đồng ý không cần TDD" aria-label="Lý do bỏ qua" autoFocus />
+        </ConfirmDialog>
+      )}
+    </>
+  )
+}
+
+function SkippedBanner({ featureId, step, info }: { featureId: number; step: StepId; info?: { reason: string; at: string; by: string } }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2 px-3 py-2 text-[12.5px]">
+      <span>
+        Đã bỏ qua{info?.by ? ` bởi ${info.by}` : ''}
+        {info?.reason ? `: “${info.reason}”` : ''}
+      </span>
+      <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={busy} onClick={() => start(async () => { await unskipStepAction(featureId, step); router.refresh() })}>
+        Làm lại bước này
+      </button>
+    </div>
+  )
+}
+
+function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void }) {
+  const router = useRouter()
+  const unmerged = tasks.filter((t) => t.mode === 'code' && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
+  switch (step) {
+    case 'describe':
+      return <DescribeStep feature={f} />
+    case 'analyze':
+      return <AnalyzeStep feature={f} tasks={tasks} approved={steps.approvedAnalysis} onApproved={() => goTo(STEPS_OF[f.kind][STEPS_OF[f.kind].indexOf('analyze') + 1] ?? 'tasks')} />
+    case 'investigate':
+    case 'report':
+      return <InvestigateStep feature={f} tasks={tasks} />
+    case 'spec':
+      return <SpecPanel feature={f} tasks={tasks} />
+    case 'jira':
+      return <JiraStep feature={f} tasks={tasks} />
+    case 'tdd':
+      return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
+    case 'tasks':
+      return (
+        <>
+          <AddTask feature={f} unmerged={unmerged} onAdded={(id, start) => (start ? router.push(`/m/coding/t/${id}?start=1`) : router.refresh())} />
+          <TaskTable feature={f} tasks={tasks.filter((t) => t.mode === 'code')} />
+        </>
+      )
+    case 'env':
+      return <EnvPanel feature={f} />
+    case 'release':
+      return <ReleasePanel feature={f} tasks={tasks} />
+  }
+}
+
+/** Which teammates' tasks each step shows. */
+const TEAM_STEP: Partial<Record<StepId, (t: TeamTaskView) => boolean>> = {
+  analyze: (t) => t.mode === 'analyze',
+  investigate: (t) => t.mode === 'investigate',
+  report: (t) => t.mode === 'investigate',
+  spec: (t) => t.mode === 'doc' && t.docKind === 'spec',
+  tdd: (t) => t.mode === 'doc' && t.docKind !== 'spec',
+  jira: (t) => t.mode === 'plan',
+  tasks: (t) => t.mode === 'code',
+  release: (t) => t.mode === 'lessons',
+}
+
+/**
+ * Teammates' tasks on this work, from their status files in the shared
+ * folder: read only here. "Nhận làm tiếp" makes one this machine's (same
+ * branch / document), e.g. when its owner is away.
+ */
+function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTaskView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [ask, setAsk] = useState<TeamTaskView | null>(null)
+  if (!tasks.length) return null
+  return (
+    <section aria-labelledby="team-h" className={CARD + ' flex flex-col gap-2'}>
+      <h3 id="team-h" className="text-[13.5px] font-semibold">
+        Member khác đang làm · {tasks.length}
+      </h3>
+      <p className="text-[12px] text-ink-3">Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Chỉ xem — agent, commit, push chạy trên máy người làm.</p>
+      {tasks.map((t) => (
+        <div key={`${t.member}-${t.id}`} className="flex flex-col gap-1 border-t border-line pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{t.member}</span>
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {t.jiraKey && <span className="font-mono font-normal text-ink-3">{t.jiraKey} </span>}
+              {t.title}
+            </span>
+            <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} />
+            {t.updatedAt > 0 && <Ago epoch={t.updatedAt} />}
+            {t.state !== 'merged' && (
+              <button type="button" className={BTN} disabled={busy || !t.repoId} title={t.repoId ? '' : `Máy này chưa có repo "${t.repo}"`} onClick={() => setAsk(t)}>
+                Nhận làm tiếp
+              </button>
+            )}
+          </div>
+          <div className="truncate font-mono text-[11.5px] text-ink-3">
+            {t.repo}
+            {t.branch ? ` · ${t.branch}` : ''}
+            {t.doc ? ` · ${t.doc}` : ''}
+          </div>
+          {t.summary && <div className="line-clamp-3 text-ink-2">{t.summary}</div>}
+        </div>
+      ))}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      {ask && (
+        <ConfirmDialog
+          title="Nhận làm tiếp task của member khác"
+          rows={[
+            { label: 'Của', value: ask.member },
+            { label: 'Task', value: `${ask.jiraKey ? `${ask.jiraKey} ` : ''}${ask.title}` },
+            { label: 'Repo', value: ask.repo },
+            ...(ask.branch ? [{ label: 'Nhánh', value: ask.branch, mono: true }] : []),
+            ...(ask.doc ? [{ label: 'Tài liệu', value: ask.doc, mono: true }] : []),
+          ]}
+          notes={[
+            'Máy này tạo task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của họ để agent đọc. Phiên Claude không chuyển máy được — agent mới bắt đầu từ code đã push / tài liệu hiện có.',
+            ask.mode === 'code' ? 'Chỉ code đã push mới có ở đây — nhờ họ commit & push phần đang làm trước.' : '',
+          ].filter(Boolean)}
+          warnings={[`Báo ${ask.member} dừng agent của task này để hai máy không cùng sửa một nhánh / tài liệu.`]}
+          busy={busy}
+          actions={[
+            {
+              label: 'Nhận làm tiếp',
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const r = await takeOverAction(f.id, ask.member, ask.id)
+                  setMsg(r.message)
+                  setAsk(null)
+                  if (r.ok && r.id) router.push(`/m/coding/t/${r.id}`)
+                  else router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => setAsk(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  return (
+    <section aria-label="Task" className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+      {tasks.length === 0 ? (
+        <div className="p-5 text-[13px] text-ink-2">{f.kind === 'investigate' ? 'Chưa có lượt điều tra.' : 'Chưa có task.'}</div>
+      ) : (
+        <div className="min-w-[720px]">
+          <div className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] gap-3.5 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
+            <span>Task · nhánh</span>
+            <span>Trạng thái</span>
+            <span>Kiểm tra</span>
+            <span />
+          </div>
+          {tasks.map((t) => (
+            <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
+              <div className="min-w-0">
+                <Link href={`/m/coding/t/${t.id}`} className="block truncate font-medium hover:text-accent-ink">
+                  {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
+                  {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
+                  <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                </Link>
+                <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
+                  {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
+                </div>
+              </div>
+              <StatePill s={t.state} mode={t.mode} />
+              <span className="text-[12px] text-ink-2">
+                {t.result?.tests ? `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}` : '—'}
+                {t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ''}
+              </span>
+              <Link href={`/m/coding/t/${t.id}`} className={WAITING.includes(t.state) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
+                {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
+              </Link>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  )
+}
+
+function DescribeStep({ feature: f }: { feature: FeatureInfo }) {
+  const router = useRouter()
+  const [files, setFiles] = useState<Array<{ rel: string; size: number; mtime: number }> | null>(null)
+  const [uploading, setUploading] = useState(false)
+  const [msg, setMsg] = useState('')
+  const input = useRef<HTMLInputElement>(null)
+  const load = useCallback(async () => {
+    const r = await refsAction(f.id)
+    setFiles(r.files ?? [])
+  }, [f.id])
+  useEffect(() => {
+    void load()
+  }, [load, f.refs])
+  const upload = async (list: FileList | File[]) => {
+    const arr = Array.from(list)
+    if (!arr.length) return
+    setUploading(true)
+    const form = new FormData()
+    form.set('featureId', String(f.id))
+    for (const x of arr) form.append('files', x)
+    const r = (await fetch('/api/coding/upload', { method: 'POST', body: form }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Không gửi được file.' }))) as { ok: boolean; message: string }
+    setUploading(false)
+    setMsg(r.message)
+    if (r.ok) {
+      await load()
+      router.refresh()
+    }
+  }
+  return (
+    <>
+      <SourcesPanel feature={f} />
+      <section
+        aria-labelledby="att-h"
+        className={CARD + ' flex flex-col gap-2.5'}
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          void upload(e.dataTransfer.files)
+        }}
+      >
+        <h3 id="att-h" className="text-[14px] font-semibold">
+          File đính kèm
+        </h3>
+        <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-2">
+          <span>Kéo thả PDF, Markdown, text, ảnh PNG / JPG vào đây (tối đa 25 MB mỗi file)</span>
+          <button type="button" className={BTN} disabled={uploading} onClick={() => input.current?.click()}>
+            {uploading ? 'Đang lưu…' : 'Chọn file'}
+          </button>
+          <input ref={input} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
+        </div>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+        <div className="flex flex-col gap-1">
+          <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Đã có trong docs/refs/ · {files?.length ?? 0}</span>
+          {files === null ? (
+            <span className="text-[12.5px] text-ink-3">Đang đọc…</span>
+          ) : files.length === 0 ? (
+            <span className="text-[12.5px] text-ink-3">Chưa có tài liệu nào.</span>
+          ) : (
+            files.map((x) => (
+              <span key={x.rel} className="flex items-center gap-2 text-[12.5px]">
+                <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{x.rel.slice(10)}</span>
+                <span className="text-[11.5px] text-ink-3">{x.size > 1024 * 1024 ? `${(x.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(x.size / 1024))} KB`}</span>
+              </span>
+            ))
+          )}
+        </div>
+      </section>
+      <ContextPanel featureId={f.id} folder={f.folder} />
+    </>
+  )
+}
+
+function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: FeatureInfo; tasks: TaskView[]; approved?: { at: string; by: string }; onApproved: () => void }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const a = tasks.find((t) => t.mode === 'analyze')
+  const [left, setLeft] = useState<number | null>(null)
+  const agentBusy = a?.state === 'running'
+  // Follow the agent while it rewrites a part (the task list comes from the server).
+  useEffect(() => {
+    if (!agentBusy) return
+    const t = setInterval(() => router.refresh(), 6000)
+    return () => clearInterval(t)
+  }, [agentBusy, router])
+  const run = () =>
+    start(async () => {
+      const r = await analyzeAction(f.id)
+      setMsg(r.ok ? '' : r.message)
+      router.refresh()
+    })
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {!a ? (
+          <button type="button" className={BTN_PRI} disabled={busy || f.refs === 0} onClick={run}>
+            Cho agent phân tích
+          </button>
+        ) : (
+          <>
+            <Link href={`/m/coding/t/${a.id}`} className={BTN}>
+              {a.state === 'running' ? 'Xem agent đang phân tích' : 'Mở trang phân tích (trao đổi với agent)'}
+            </Link>
+            {a.state !== 'running' && (
+              <button type="button" className={BTN} disabled={busy} onClick={run} title="Đọc lại docs/refs/ (có thể có thông tin mới) và viết lại cả bản phân tích — phần nào chữ không đổi vẫn giữ trạng thái duyệt">
+                Phân tích lại
+              </button>
+            )}
+            {a.state === 'reported' &&
+              (approved ? (
+                <span className={'text-[12.5px] ' + (left ? 'text-warn' : 'text-good')}>
+                  ✓ Đã duyệt{approved.by ? ` bởi ${approved.by}` : ''}
+                  {left ? ` — sau đó ${left} phần đã đổi / chưa duyệt lại` : ''}
+                </span>
+              ) : (
+                <button
+                  type="button"
+                  className={BTN_PRI}
+                  disabled={busy || left !== 0}
+                  title={left ? `Còn ${left} phần chưa duyệt` : ''}
+                  onClick={() =>
+                    start(async () => {
+                      const r = await approveAnalysisAction(f.id)
+                      setMsg(r.message)
+                      if (r.ok) {
+                        router.refresh()
+                        onApproved()
+                      }
+                    })
+                  }
+                >
+                  {left ? `Duyệt bản phân tích (còn ${left} phần)` : 'Duyệt bản phân tích'}
+                </button>
+              ))}
+            <StatePill s={a.state} mode={a.mode} />
+          </>
+        )}
+        {f.refs === 0 && !a && <span className="text-[12px] text-warn">Chưa có tài liệu — thêm ở bước 1 trước.</span>}
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+      {a?.state === 'question' && a.result?.question && (
+        <div className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          Agent hỏi: {a.result.question} —{' '}
+          <Link href={`/m/coding/t/${a.id}`} className="font-semibold underline">
+            trả lời
+          </Link>{' '}
+          hoặc bổ sung ở bước 1 rồi phân tích lại.
+        </div>
+      )}
+      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} />} />}
+    </>
+  )
+}
+
+function InvestigateStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [note, setNote] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const list = tasks.filter((t) => t.mode === 'investigate')
+  const latest = [...list].reverse().find((t) => t.state === 'reported')
+  return (
+    <>
+      <section className={CARD + ' flex flex-col gap-2'}>
+        <label className="flex flex-col gap-1">
+          <span className="text-[12.5px] font-medium">{list.length ? 'Điều tra thêm' : 'Điều tra'} — hiện tượng, log, bước tái hiện, thiết bị / phiên bản (tài liệu ở bước 1 agent cũng đọc)</span>
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={5} className={INPUT} placeholder="Dán log crash, mô tả QC, bước tái hiện…" />
+        </label>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            className={BTN_PRI}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = f.kind === 'investigate' ? await addTaskAction({ featureId: f.id, repoId: f.repos[0]?.repoId ?? '', key: f.jiraKey, title: 'Điều tra', note, branch: '' }).then(async (x) => (x.id ? { ...(await talkAction(x.id, '')), taskId: x.id } : x)) : await investigateTaskAction(f.id, note)
+                if ('taskId' in r && r.taskId) router.push(`/m/coding/t/${r.taskId}`)
+                else setMsg(r.message)
+              })
+            }
+          >
+            Cho agent điều tra
+          </button>
+          {msg && <span className="text-[12px] text-crit">{msg}</span>}
+        </div>
+      </section>
+      {latest?.result && (
+        <section className={CARD + ' flex flex-col gap-1.5'}>
+          <div className="flex items-center gap-2">
+            <h3 className="text-[14px] font-semibold">Kết luận gần nhất</h3>
+            <Link href={`/m/coding/t/${latest.id}`} className={BTN + ' ml-auto'}>
+              Xem báo cáo đầy đủ
+            </Link>
+          </div>
+          <Markdown text={latest.result.summary} doc />
+        </section>
+      )}
+      <TaskTable feature={f} tasks={list} />
+    </>
+  )
+}
+
+/** Prefill from "Tạo task này" in an analysis: ?add=1&repo=…&key=…&title=…&note=… */
+function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void }) {
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    if (q.get('add') !== '1') return
+    if (q.get('key')) set.key(q.get('key') ?? '')
+    if (q.get('title')) set.title(q.get('title') ?? '')
+    if (q.get('note')) set.note(q.get('note') ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+}
+
+const ENV_LABEL: Record<string, string> = { 'ctalk/develop': 'ctalk/develop', develop: 'Develop', staging: 'Staging', master: 'Production' }
+
+function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
+  const [rows, setRows] = useState<EnvRow[] | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(
+    () =>
+      start(async () => {
+        const r = await envAction(f.id)
+        if (r.ok) setRows(r.rows ?? [])
+        else setMsg(r.message)
+      }),
+    [f.id],
+  )
+  useEffect(() => {
+    load()
+  }, [load])
+  return (
+    <section aria-labelledby="env-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <div className="flex items-center gap-2">
+        <h2 id="env-h" className="text-[14px] font-semibold">
+          Lên môi trường
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={load}>
+          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+        </button>
+      </div>
+      <p className="text-[12px] text-ink-3">
+        {f.kind === 'improve' ? 'Mỗi task đã PR thẳng vào ctalk/develop.' : `Task merge hết vào nhánh cha → PR nhánh cha vào ${f.kind === 'hotfix' ? 'staging' : 'ctalk/develop'} (Soạn PR theo quy tắc, bạn tạo & merge trên GitHub).`} Dấu ✓ = code đã có ở môi trường đó.
+      </p>
+      {rows === null ? (
+        <span className="text-[12.5px] text-ink-3">{msg || 'Đang đọc nhánh…'}</span>
+      ) : (
+        rows.map((r) => (
+          <div key={r.repoId} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0 text-[12.5px]">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="font-medium">{r.repo}</span>
+              {r.pr ? (
+                <a href={r.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
+                  PR #{r.pr.number} → {r.target} · {r.pr.merged ? 'đã merge' : r.pr.state === 'open' ? 'đang mở' : 'đã đóng'}
+                </a>
+              ) : (
+                r.compose && (
+                  <a href={r.compose} className={BTN}>
+                    Soạn PR → {r.target}
+                  </a>
+                )
+              )}
+            </div>
+            <div className="flex flex-wrap gap-1.5">
+              {r.envs.map((e) => (
+                <span key={e.branch} className={'rounded-full px-2 py-[1px] text-[11.5px] ' + (e.has ? 'bg-good-soft text-good' : e.has === null ? 'bg-surface-2 text-ink-3' : 'bg-surface-2 text-ink-2')}>
+                  {e.has ? '✓ ' : ''}
+                  {ENV_LABEL[e.branch] ?? e.branch}
+                </span>
+              ))}
+            </div>
+          </div>
+        ))
+      )}
+    </section>
+  )
+}
+
+function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [ask, setAsk] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const lessons = tasks.find((t) => t.mode === 'lessons')
+  const open = tasks.filter((t) => t.mode === 'code' && t.state !== 'merged')
+  return (
+    <section aria-labelledby="rel-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <h2 id="rel-h" className="text-[14px] font-semibold">
+        {f.status === 'released' ? 'Đã release' : 'Release & đóng việc'}
+      </h2>
+      <p className="text-[12px] text-ink-3">Release thật làm ở module Releases / iOS publish. Ở đây: rút bài học cho các lần review sau, đánh dấu xong và dọn worktree. Thư mục Drive giữ lại — xoá tay khi bản release đã ổn định (khoảng 2 tuần không có bug mới).</p>
+      <div className="flex flex-wrap gap-2">
+        {lessons ? (
+          <Link href={`/m/coding/t/${lessons.id}`} className={BTN}>
+            Bài học rút ra
+          </Link>
+        ) : (
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await lessonsAction(f.id)
+                if (r.taskId) router.push(`/m/coding/t/${r.taskId}`)
+                else setMsg(r.message)
+              })
+            }
+          >
+            Rút bài học
+          </button>
+        )}
+        {f.status === 'released' ? (
+          <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reopenAction(f.id); setMsg(r.message); router.refresh() })}>
+            Mở lại việc
+          </button>
+        ) : (
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => (setMsg(''), setAsk(true))}>
+            Đánh dấu đã release…
+          </button>
+        )}
+      </div>
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      {ask && (
+        <ConfirmDialog
+          title="Đánh dấu đã release"
+          rows={[
+            { label: 'Việc', value: `${f.jiraKey} · ${f.title}` },
+            { label: 'Worktree', value: `Xoá worktree của ${tasks.filter((t) => t.worktree).length} task (nhánh git giữ nguyên; worktree còn thay đổi chưa commit thì giữ lại)` },
+            { label: 'Thư mục Drive', value: 'Giữ nguyên — xoá tay sau khi ổn định' },
+          ]}
+          warnings={[open.length ? `Còn ${open.length} task chưa merge: ${open.map((t) => t.jiraKey || t.title).join(', ')}.` : '', lessons ? '' : 'Chưa rút bài học.'].filter(Boolean)}
+          busy={busy}
+          actions={[
+            {
+              label: 'Đánh dấu đã release',
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const r = await releaseAction(f.id)
+                  setAsk(false)
+                  setMsg(r.message)
+                  router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => setAsk(false)}
+        />
+      )}
+    </section>
+  )
+}
+
+function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[] } | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const plan = tasks.find((t) => t.mode === 'plan')
+  const load = useCallback(async () => {
+    const r = await jiraBatchAction(f.id)
+    setData({ batchId: r.batchId, rows: r.rows ?? [] })
+  }, [f.id])
+  useEffect(() => {
+    void load()
+  }, [load, plan?.state, plan?.updatedAt])
+  const run = () =>
+    start(async () => {
+      const r = await jiraPlanAction(f.id)
+      setMsg(r.ok ? '' : r.message)
+      router.refresh()
+    })
+  const repoId = (name: string) => f.repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.repoId ?? f.repos.find((r) => name.toLowerCase().includes(r.name.toLowerCase()))?.repoId ?? ''
+  const created = data?.rows.some((r) => r.key) ?? false
+  const subtasks = data?.rows.filter((r) => !r.parent) ?? []
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {!plan ? (
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={run}>
+            Nhờ agent chia task Jira
+          </button>
+        ) : plan.state === 'running' ? (
+          <Link href={`/m/coding/t/${plan.id}`} className={BTN}>
+            Xem agent đang chia task
+          </Link>
+        ) : (
+          <>
+            {data?.batchId && (
+              <Link href={`/new/batch?id=${data.batchId}`} className={BTN_PRI}>
+                {created ? 'Mở lô trên Task board' : 'Xem lại & tạo trên Jira (Task board) →'}
+              </Link>
+            )}
+            <button type="button" className={BTN} disabled={busy} onClick={run} title={created ? 'Đã có task được tạo — bản chia mới thành một lô mới' : 'Viết lại bản chia (lô cũ chưa tạo gì sẽ được thay)'}>
+              Chia lại
+            </button>
+            <Link href={`/m/coding/t/${plan.id}`} className={BTN_GHOST}>
+              Trao đổi với agent
+            </Link>
+          </>
+        )}
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+      {plan?.state === 'question' && plan.result?.question && (
+        <div className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          Agent hỏi: {plan.result.question} —{' '}
+          <Link href={`/m/coding/t/${plan.id}`} className="font-semibold underline">
+            trả lời
+          </Link>
+        </div>
+      )}
+      {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
+      {data && data.rows.length > 0 && (
+        <section className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+          <div className="min-w-[640px]">
+            {data.rows.map((r) =>
+              r.parent ? (
+                <div key={r.id} className="border-t border-line bg-surface-2/60 px-4 py-2 text-[13px] font-semibold first:border-t-0">
+                  {r.existingKey ? (
+                    <>
+                      Gắn vào <span className="font-mono">{r.existingKey}</span>
+                    </>
+                  ) : (
+                    r.title
+                  )}
+                  {r.key && (
+                    <a href={r.url ?? '#'} target="_blank" rel="noreferrer" className="ml-2 font-mono text-[12px] font-normal text-accent-ink">
+                      {r.key} ↗
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <div key={r.id} className={'grid grid-cols-[minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                  <span className="min-w-0 truncate pl-3" title={r.description}>
+                    {r.title}
+                  </span>
+                  <span className="text-ink-3">{r.points != null ? `${r.points} pt` : '—'}</span>
+                  <span className="truncate text-ink-3">{r.repo || '—'}</span>
+                  {r.key ? (
+                    // A full load: the page reads ?step= and ?add= when it opens.
+                    <a
+                      href={`/m/coding/${f.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoId(r.repo), key: r.key, title: r.title, note: r.description })}`}
+                      className={BTN + ' text-center'}
+                    >
+                      Tạo task code
+                    </a>
+                  ) : (
+                    <span className="text-[11.5px] text-ink-3">chưa tạo trên Jira</span>
+                  )}
+                </div>
+              ),
+            )}
+          </div>
+        </section>
+      )}
+      {created && subtasks.some((r) => r.key) && <p className="text-[12px] text-ink-3">Subtask đã có mã Jira: bấm “Tạo task code” để mở form task (bước Task & code) điền sẵn mã, tên, repo.</p>}
+    </>
+  )
+}
+
+/**
+ * Where a document goes on Confluence, set any time (before it is written,
+ * too): a page to update, or the parent of a new page. Publishing still waits
+ * for a clean review, every part approved, and the confirm dialog.
+ */
+function DocTarget({ task: t }: { task: TaskView }) {
+  const router = useRouter()
+  const pub = t.publish
+  const target = pub?.target
+  const [edit, setEdit] = useState(false)
+  const [mode, setMode] = useState<'update' | 'create'>(target?.mode ?? 'update')
+  const [url, setUrl] = useState(target?.url ?? '')
+  const [title, setTitle] = useState(target?.newTitle ?? '')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (pub?.pageId && pub.url && !edit) {
+    return (
+      <div className="flex w-full items-center gap-2 pl-1 text-[12px] text-ink-3">
+        <span>Confluence:</span>
+        <a href={pub.url} target="_blank" rel="noreferrer" className="truncate text-accent-ink hover:underline">
+          {pub.title} (bản {pub.version}) ↗
+        </a>
+      </div>
+    )
+  }
+  if (!edit) {
+    return (
+      <div className="flex w-full flex-wrap items-center gap-2 pl-1 text-[12px] text-ink-3">
+        <span>Đăng lên:</span>
+        {target ? (
+          <a href={target.url} target="_blank" rel="noreferrer" className="truncate text-accent-ink hover:underline">
+            {target.mode === 'update' ? `cập nhật “${target.pageTitle}”` : `trang con mới${target.newTitle ? ` “${target.newTitle}”` : ''} dưới “${target.pageTitle}”`} ↗
+          </a>
+        ) : (
+          <span>chưa chọn trang Confluence</span>
+        )}
+        <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setEdit(true)}>
+          {target ? 'Đổi' : 'Chọn trang…'}
+        </button>
+        {msg && <span className="text-ink-2">{msg}</span>}
+      </div>
+    )
+  }
+  return (
+    <div className="flex w-full flex-col gap-1.5 rounded-md border border-line px-2.5 py-2 text-[12.5px]">
+      <div className="flex gap-2">
+        {(['update', 'create'] as const).map((m) => (
+          <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)} className={'h-[26px] rounded-full border px-2.5 text-[12px] ' + (mode === m ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+            {m === 'update' ? 'Cập nhật trang có sẵn' : 'Tạo trang con mới'}
+          </button>
+        ))}
+      </div>
+      <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={mode === 'update' ? 'Link trang Confluence sẽ cập nhật' : 'Link trang cha (trang mới nằm dưới trang này)'} className={INPUT + ' text-[12.5px]'} aria-label="Link Confluence" />
+      {mode === 'create' && <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tiêu đề trang mới (trống = theo tiêu đề tài liệu)" className={INPUT + ' text-[12.5px]'} aria-label="Tiêu đề trang mới" />}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || !url.trim()}
+          onClick={() =>
+            start(async () => {
+              const r = await setDocTargetAction(t.id, { mode, url, newTitle: title })
+              setMsg(r.message)
+              if (r.ok) {
+                setEdit(false)
+                router.refresh()
+              }
+            })
+          }
+        >
+          Lưu
+        </button>
+        {target && (
+          <button
+            type="button"
+            className={BTN_GHOST}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await setDocTargetAction(t.id, { mode, url: '' })
+                setMsg(r.message)
+                setEdit(false)
+                router.refresh()
+              })
+            }
+          >
+            Bỏ trang đích
+          </button>
+        )}
+        <button type="button" className={BTN_GHOST} onClick={() => setEdit(false)}>
+          Huỷ
+        </button>
+        <span className="text-[11.5px] text-ink-3">Chỉ ghi lại trang đích — đăng thật ở màn tài liệu, sau khi review sạch, duyệt đủ phần và xác nhận.</span>
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * What the functional description is written after, right where it is
+ * written: Confluence pages as templates, a Code review template, the
+ * language. The same settings as Cấu hình → Mẫu tài liệu (for every work).
+ */
+function SpecTemplateBox() {
+  const [data, setData] = useState<Awaited<ReturnType<typeof specTemplatesAction>> | null>(null)
+  const [url, setUrl] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => setData(await specTemplatesAction()), [])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (!data?.ok) return null
+  const pages = data.pages ?? []
+  const templates = data.templates ?? []
+  const none = !pages.length && !data.templateId
+  return (
+    <section aria-labelledby="spec-tpl-h" className={'flex flex-col gap-2 rounded-md border px-3 py-2.5 ' + (none ? 'border-warn/40 bg-warn-soft' : 'border-line bg-surface-2')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="spec-tpl-h" className="text-[13px] font-semibold">
+          Mẫu &amp; cách viết
+        </h3>
+        <span className="text-[12px] text-ink-3">dùng cho mọi việc — agent viết bắt chước cấu trúc, cách viết; reviewer soát theo mẫu</span>
+      </div>
+      {none && <span className="text-[12px]">Chưa có mẫu nào: agent chỉ viết theo hướng dẫn US–AC chung. Dán link một trang mô tả chức năng có sẵn trên Confluence để agent viết theo.</span>}
+      {pages.map((p) => (
+        <div key={p.pageId} className="flex items-center gap-2 text-[12.5px]">
+          <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-medium text-blue-ink">Confluence</span>
+          <a href={p.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:text-accent-ink hover:underline">
+            {p.title} ↗
+          </a>
+          <button
+            type="button"
+            className={BTN_GHOST + ' text-[12px]'}
+            disabled={busy}
+            title="Tải lại trang (khi trang mẫu trên Confluence vừa được sửa)"
+            onClick={() =>
+              start(async () => {
+                const r = await addTemplatePageAction({ kind: 'spec', repoId: '', url: p.url })
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            Tải lại
+          </button>
+          <button
+            type="button"
+            className={BTN_GHOST + ' text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await removeTemplatePageAction({ kind: 'spec', repoId: '', pageId: p.pageId })
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            Bỏ
+          </button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Link trang Confluence làm mẫu (mô tả chức năng có sẵn)" className={INPUT + ' min-w-[260px] flex-1 text-[12.5px]'} aria-label="Link trang mẫu" />
+        <button
+          type="button"
+          className={BTN}
+          disabled={busy || !url.trim()}
+          onClick={() =>
+            start(async () => {
+              const r = await addTemplatePageAction({ kind: 'spec', repoId: '', url })
+              setMsg(r.message)
+              if (r.ok) setUrl('')
+              await load()
+            })
+          }
+        >
+          {busy ? 'Đang tải trang…' : 'Thêm mẫu'}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <label className="flex items-center gap-1.5">
+          <span className="whitespace-nowrap text-ink-3">Mẫu Code review</span>
+          <select
+            value={data.templateId ?? ''}
+            disabled={busy}
+            onChange={(e) =>
+              start(async () => {
+                const r = await setSpecTemplateAction({ templateId: e.target.value })
+                setMsg(r.message)
+                await load()
+              })
+            }
+            className={INPUT + ' max-w-[260px] py-1 text-[12.5px]'}
+          >
+            <option value="">Không dùng</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span className="whitespace-nowrap text-ink-3">Ngôn ngữ</span>
+          <select
+            value={data.lang ?? 'vi'}
+            disabled={busy}
+            onChange={(e) =>
+              start(async () => {
+                const r = await setSpecTemplateAction({ lang: e.target.value as 'vi' | 'en' })
+                setMsg(r.message)
+                await load()
+              })
+            }
+            className={INPUT + ' py-1 text-[12.5px]'}
+          >
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+      <span className="text-[11.5px] text-ink-3">Tài liệu tham khảo riêng của việc này (đặc tả khách, thiết kế web…) thêm ở bước 1 “Mô tả &amp; tài liệu”. Bản đã viết thì góp ý theo từng phần để sửa cách viết.</span>
+    </section>
+  )
+}
+
+function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [preset, setPreset] = useState<{ repoId: string; note: string; at: number } | null>(null)
+  const apps = f.repos.filter((r) => !isLibraryRepo(r.name))
+  return (
+    <section className={CARD + ' flex flex-col gap-2.5'}>
+      <p className="text-[12.5px] text-ink-2">
+        Mỗi app một tài liệu (UI hai app có thể khác nhau — mỗi tài liệu bám thiết kế của app đó). User Story “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;” kèm Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code và ảnh màn hình của đúng app, và mẫu bên dưới. Repo thư viện (SDK) không có mô tả chức năng riêng.
+      </p>
+      <SpecTemplateBox />
+      <h3 className="mt-1 text-[13px] font-semibold">1. Tài liệu (chữ trước)</h3>
+      {apps.map((r) => {
+        const t = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
+        return (
+          <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+            {t ? (
+              <>
+                <StatePill s={t.state} mode={t.mode} />
+                {t.publish?.url && (
+                  <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
+                    Confluence ↗
+                  </a>
+                )}
+                <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
+                  Mở tài liệu
+                </Link>
+              </>
+            ) : (
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const res = await specTaskAction(f.id, r.repoId)
+                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                    else setMsg(res.message)
+                  })
+                }
+              >
+                Viết mô tả chức năng
+              </button>
+            )}
+            {t && <DocTarget task={t} />}
+          </div>
+        )
+      })}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      <h3 className="mt-2 text-[13px] font-semibold">2. Màn hình cần thiết kế / chỉnh sửa &amp; mockup</h3>
+      <ScreensPanel feature={f} tasks={tasks} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      <UiMockupForm feature={f} tasks={tasks} preset={preset} />
+    </section>
+  )
+}
+
+/**
+ * The screens to design or change, per app: from the app's functional
+ * description once written (the agent refines them there), else from the
+ * analysis. Each one: ask the description's agent for design options, or
+ * code a UI mockup for it.
+ */
+function ScreensPanel({ feature: f, tasks, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; onMockup: (repoId: string, note: string) => void }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const analysis = tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []
+  const apps = f.repos.filter((r) => !isLibraryRepo(r.name))
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const rows = apps.map((r) => {
+    const spec = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
+    const fromSpec = spec?.result?.screens ?? []
+    return { app: r, spec, source: fromSpec.length ? 'spec' : 'analysis', screens: fromSpec.length ? fromSpec : analysis.filter((x) => same(x.app, r.name) || (apps.length === 1 && !x.app)) }
+  })
+  if (rows.every((x) => !x.screens.length)) {
+    return (
+      <p className="rounded-md border border-line bg-surface-2 px-3 py-2 text-[12.5px] text-ink-2">
+        Chưa có danh sách màn hình. Viết mô tả chức năng trước — agent liệt kê các màn cần thiết kế mới / chỉnh sửa của từng app, rồi làm mockup từng màn ở đây. (Bản phân tích từ nay cũng liệt kê màn; bản cũ chưa có.)
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2.5">
+      {rows.map(({ app, spec, source, screens }) => (
+        <div key={app.repoId} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2.5">
+          <div className="flex items-center gap-2 text-[12.5px]">
+            <span className="font-semibold">{app.name}</span>
+            <span className="text-ink-3">{screens.length ? `${screens.length} màn · theo ${source === 'spec' ? 'mô tả chức năng' : 'bản phân tích (mô tả chức năng sẽ chỉnh lại)'}` : 'chưa có'}</span>
+          </div>
+          {screens.map((sc, i) => {
+            const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
+            return (
+              <div key={i} className="flex flex-wrap items-start gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
+                <span className={'mt-0.5 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{sc.name}</div>
+                  <div className="text-ink-2">{sc.what}</div>
+                  {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
+                  {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    className={BTN}
+                    disabled={busy || !spec || spec.state === 'running'}
+                    title={spec ? 'Agent mô tả chức năng xin ảnh màn hiện có (nếu cần) rồi vẽ 1–3 phương án để bạn chốt' : 'Viết mô tả chức năng của app này trước'}
+                    onClick={() =>
+                      start(async () => {
+                        const r = await talkAction(spec!.id, `Đề xuất design cho màn «${sc.name}»:\n${brief}`)
+                        if (r.ok) router.push(`/m/coding/t/${spec!.id}`)
+                        else setMsg(r.message)
+                      })
+                    }
+                  >
+                    Đề xuất design
+                  </button>
+                  <button type="button" className={BTN} disabled={busy} title="Code UI thật cho màn này trên task riêng rồi chụp ảnh" onClick={() => onMockup(app.repoId, brief)}>
+                    Code UI mockup
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ))}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </div>
+  )
+}
+
+/** Code the UI first on its own task branch, screenshot it, use the images in the functional description. */
+function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tasks: TaskView[]; preset?: { repoId: string; note: string; at: number } | null }) {
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [repoId, setRepoId] = useState((f.repos.find((r) => !isLibraryRepo(r.name)) ?? f.repos[0])?.repoId ?? '')
+  const [note, setNote] = useState('')
+  const formRef = useRef<HTMLDivElement>(null)
+  // A screen's "Code UI mockup": open the form filled for that screen.
+  useEffect(() => {
+    if (!preset) return
+    setRepoId(preset.repoId)
+    setNote(preset.note)
+    setOpen(true)
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50)
+  }, [preset])
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const existing = tasks.filter((t) => t.uiMockup)
+  return (
+    <div ref={formRef} className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-medium">Ảnh minh hoạ</span>
+        <span className="text-[12px] text-ink-3">Code UI trước vào source (task riêng) rồi chụp ảnh thật — hoặc để agent viết tài liệu tự vẽ wireframe nếu chưa code UI được.</span>
+        {!open && (
+          <button type="button" className={BTN + ' ml-auto'} onClick={() => setOpen(true)}>
+            Code UI mockup (task riêng)…
+          </button>
+        )}
+      </div>
+      {existing.map((t) => (
+        <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
+          <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
+          <StatePill s={t.state} mode={t.mode} />
+          <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
+            Mở
+          </Link>
+        </div>
+      ))}
+      {open && (
+        <div className="flex flex-col gap-2">
+          {f.repos.length > 1 && (
+            <select value={repoId} onChange={(e) => setRepoId(e.target.value)} className={INPUT + ' max-w-xs'} aria-label="Repo">
+              {f.repos.map((r) => (
+                <option key={r.repoId} value={r.repoId}>
+                  {r.name}
+                </option>
+              ))}
+            </select>
+          )}
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={INPUT} placeholder="Màn / trạng thái cần ảnh, vd: màn Chỉnh sửa thư mục có mục Loại phòng chat — trạng thái mặc định, đã chọn 2 loại, loại bị chặn vì đã ở Ngoại trừ" aria-label="Mô tả mockup" />
+          <p className="text-[11.5px] text-ink-3">
+            Agent code UI theo đúng UI đang có với dữ liệu mẫu (không đụng logic), viết test chụp ảnh → app tự lấy ảnh vào docs/mockups/. Nhánh <span className="font-mono">ctalk/task/{f.jiraKey}_ui-mockup</span> — bạn quyết định giữ (commit) hay bỏ; không chặn thứ tự merge các task khác.
+          </p>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy || !note.trim()}
+              onClick={() =>
+                start(async () => {
+                  const r = await uiMockupTaskAction(f.id, repoId, note)
+                  if (r.id) router.push(`/m/coding/t/${r.id}?start=1`)
+                  else setMsg(r.message)
+                })
+              }
+            >
+              Tạo task &amp; sang bước tạo nhánh
+            </button>
+            <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
+              Huỷ
+            </button>
+            {msg && <span className="text-[12px] text-crit">{msg}</span>}
+          </div>
+        </div>
+      )}
+    </div>
+  )
+}
+
+function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  return (
+    <section aria-labelledby="docs-h" className={CARD + ' flex flex-col gap-2'}>
+      <h2 id="docs-h" className="text-[14px] font-semibold">
+        Tài liệu TDD
+      </h2>
+      <p className="text-[12px] text-ink-3">Mỗi repo một TDD theo mẫu của Code review. Agent viết → tự review → bạn duyệt mới đăng Confluence.</p>
+      {f.repos.map((r) => {
+        const t = tasks.find((x) => x.mode === 'doc' && x.repoId === r.repoId)
+        return (
+          <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+            {t ? (
+              <>
+                <StatePill s={t.state} mode={t.mode} />
+                {t.publish?.url && (
+                  <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
+                    Confluence ↗
+                  </a>
+                )}
+                <Link href={`/m/coding/t/${t.id}`} className={BTN}>
+                  Mở
+                </Link>
+              </>
+            ) : (
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const res = await docTaskAction(f.id, r.repoId)
+                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                    else setMsg(res.message)
+                  })
+                }
+              >
+                Viết TDD
+              </button>
+            )}
+            {t && <DocTarget task={t} />}
+          </div>
+        )
+      })}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </section>
+  )
+}
+
+function SourcesPanel({ feature: f }: { feature: FeatureInfo }) {
+  const router = useRouter()
+  const [url, setUrl] = useState('')
+  const [note, setNote] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const run = (fn: () => Promise<{ ok: boolean; message: string }>, clear: () => void) =>
+    start(async () => {
+      const r = await fn()
+      setMsg(r.message)
+      if (r.ok) {
+        clear()
+        router.refresh()
+      }
+    })
+  return (
+    <section aria-labelledby="src-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <h2 id="src-h" className="text-[14px] font-semibold">
+        Tài liệu &amp; thông tin
+      </h2>
+      <p className="text-[12px] text-ink-3">Lưu vào docs/refs/ trong thư mục chung — mọi agent của việc này (và member khác) đọc từ lượt sau.</p>
+      {f.sources.length > 0 && (
+        <ul className="flex flex-col gap-1 text-[12.5px]">
+          {f.sources.map((s) => (
+            <li key={s.pageId} className="flex items-center gap-2">
+              <a href={s.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate text-accent-ink hover:underline">
+                {s.title}
+              </a>
+              <button type="button" className="text-[11.5px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => run(() => addSourceAction(f.id, s.url), () => {})} title="Đọc lại bản mới nhất từ Confluence">
+                Cập nhật
+              </button>
+            </li>
+          ))}
+        </ul>
+      )}
+      <div className="flex gap-2">
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Link trang Confluence" className={INPUT + ' min-w-0 flex-1'} aria-label="Link Confluence" />
+        <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => run(() => addSourceAction(f.id, url), () => setUrl(''))}>
+          Thêm
+        </button>
+      </div>
+      <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={INPUT} placeholder="Thông tin thêm cho agent: yêu cầu khách hàng, quyết định của PO, link Figma (mô tả lại)…" aria-label="Thông tin thêm" />
+      <button type="button" className={BTN + ' self-start'} disabled={busy || !note.trim()} onClick={() => run(() => addNoteAction(f.id, note), () => setNote(''))}>
+        Lưu thông tin
+      </button>
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </section>
+  )
+}
+
+function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unmerged: TaskView[]; onAdded: (id: number, start: boolean) => void }) {
+  const [key, setKey] = useState('')
+  const [title, setTitle] = useState('')
+  const [note, setNote] = useState('')
+  /** A QA bug fixed inside this work: bug-fix stage (reproducing test first). */
+  const [bug, setBug] = useState(false)
+  useAddPrefill({ key: setKey, title: setTitle, note: setNote })
+  const [branch, setBranch] = useState('')
+  const [branchTouched, setBranchTouched] = useState(false)
+  const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('repo')
+    if (q && f.repos.some((r) => r.repoId === q)) setRepoId(q)
+  }, [f.repos])
+  const base = f.repos.find((r) => r.repoId === repoId)?.baseRef ?? f.baseRef
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+
+  useEffect(() => {
+    if (!branchTouched && (key || title)) setBranch(f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title) : suggestBranch(base, key, title, f.jiraKey))
+  }, [key, title, base, branchTouched, f.jiraKey, f.kind])
+
+  const read = () =>
+    start(async () => {
+      const r = await ticketAction(key)
+      if (r.ok && r.summary && !title) setTitle(r.summary)
+      setMsg(r.ok ? '' : r.message)
+    })
+
+  /** Naming the branch is confirmed before the task is saved; creating it is confirmed again when the agent first runs. */
+  const [ask, setAsk] = useState<null | { run: boolean }>(null)
+  const [askErr, setAskErr] = useState('')
+  const add = (run: boolean) =>
+    start(async () => {
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug })
+      if (!r.ok || !r.id) return setAskErr(r.message)
+      setAsk(null)
+      onAdded(r.id, run)
+    })
+  const investigating = f.kind === 'investigate'
+  const ruleBranch = f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title) : suggestBranch(base, key, title, f.jiraKey)
+
+  return (
+    <section className={CARD + ' flex flex-col gap-3'}>
+      <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra mới' : 'Task mới'}</h2>
+      {unmerged.length > 0 && f.kind !== 'improve' && !investigating && (
+        <div className="rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]">
+          Còn {unmerged.length} task chưa merge vào <span className="font-mono">{f.baseRef}</span> ({unmerged.map((t) => t.jiraKey || t.title).join(', ')}). Vẫn thêm task để lên kế hoạch được, nhưng chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.
+        </div>
+      )}
+      {!investigating && (
+        <label className="flex items-center gap-2 text-[12.5px]">
+          <input type="checkbox" checked={bug} onChange={(e) => setBug(e.target.checked)} />
+          Đây là bug QA báo (agent viết test tái hiện lỗi trước rồi mới sửa)
+        </label>
+      )}
+      <div className="flex flex-wrap gap-2">
+        <input value={key} onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={() => key && !title && read()} placeholder="VT-2460" className={INPUT + ' w-36 font-mono'} aria-label="Mã task" />
+        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên task (đọc từ Jira)" className={INPUT + ' min-w-0 flex-1'} aria-label="Tên task" />
+        <button type="button" className={BTN} disabled={busy || !key} onClick={read}>
+          Đọc từ Jira
+        </button>
+      </div>
+      {!investigating && f.repos.length > 1 && (
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] text-ink-2">Repo của task (mỗi task một repo — SDK làm và merge trước, app sau)</span>
+          <select value={repoId} onChange={(e) => setRepoId(e.target.value)} className={INPUT}>
+            {f.repos.map((r) => (
+              <option key={r.repoId} value={r.repoId}>
+                {r.name} · {r.baseRef}
+              </option>
+            ))}
+          </select>
+        </label>
+      )}
+      {!investigating && (
+      <div className="grid gap-2 sm:grid-cols-2">
+        <label className="flex flex-col gap-1">
+          <span className="text-[12px] text-ink-2">Nhánh của task (chỉ {"ctalk/task/<MÃ-TASK>"}, sửa được)</span>
+          <input
+            value={branch}
+            onChange={(e) => {
+              setBranch(e.target.value)
+              setBranchTouched(true)
+            }}
+            className={INPUT + ' font-mono text-[12px]'}
+          />
+        </label>
+        <div className="flex flex-col gap-1">
+          <span className="text-[12px] text-ink-2">Tách từ (cố định) → PR vào</span>
+          <span className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 font-mono text-[12px]">
+            {f.baseRef} → {prTarget(f.kind, f.baseRef)}
+          </span>
+        </div>
+      </div>
+      )}
+      <label className="flex flex-col gap-1">
+        <span className="text-[12px] text-ink-2">{investigating ? 'Hiện tượng, log, bước tái hiện, thiết bị / phiên bản' : 'Dặn agent thêm (không bắt buộc)'}</span>
+        <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={investigating ? 6 : 3} className={INPUT} placeholder={investigating ? 'Dán log crash, mô tả QC, bước tái hiện…' : 'Phạm vi, màn hình liên quan, điều cần tránh…'} />
+      </label>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy || (!investigating && !branch)} onClick={() => (setAskErr(''), setAsk({ run: true }))}>
+          {investigating ? 'Thêm & cho agent điều tra' : 'Thêm & cho agent làm'}
+        </button>
+        <button type="button" className={BTN} disabled={busy || (!investigating && !branch)} onClick={() => (setAskErr(''), setAsk({ run: false }))}>
+          Chỉ thêm
+        </button>
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+      {ask && (
+        <ConfirmDialog
+          title={investigating ? 'Xác nhận lượt điều tra' : 'Xác nhận task và tên nhánh'}
+          intro={investigating ? 'Agent chỉ đọc code (bản mới nhất trên origin), không sửa file, không tạo nhánh.' : 'Tên nhánh được lưu cùng task; nhánh CHƯA được tạo ở bước này.'}
+          rows={
+            investigating
+              ? [
+                  { label: 'Ticket', value: `${key || f.jiraKey} · ${title || '—'}` },
+                  { label: 'Đọc code ở', value: `origin/${f.baseRef}`, mono: true },
+                  { label: 'Báo cáo lưu', value: `investigations/<ngày-giờ>-<member>-${key || f.jiraKey}.md (thư mục chung)`, mono: true },
+                  ...(note ? [{ label: 'Thông tin', value: note }] : []),
+                ]
+              : [
+                  { label: 'Task', value: `${key || '(không có mã)'} · ${title || '—'}` },
+                  { label: 'Repo', value: f.repos.find((r) => r.repoId === repoId)?.name ?? repoId },
+                  { label: 'Tên nhánh', value: branch, mono: true },
+                  { label: 'Theo quy tắc', value: isTaskBranch(branch) ? (branch === ruleBranch ? '✓ ctalk/task/*, đúng quy tắc v6' : `đúng dạng ctalk/task, nhưng quy tắc gợi ý: ${ruleBranch}`) : '✗ chỉ được dùng nhánh ctalk/task/<MÃ-TASK>' },
+                  { label: 'Tách từ', value: base, mono: true },
+                  { label: 'PR vào', value: prTarget(f.kind, base), mono: true },
+                  ...(note ? [{ label: 'Dặn agent', value: note }] : []),
+                ]
+          }
+          notes={
+            investigating
+              ? []
+              : [
+                  ask.run ? 'Bước sau: app hỏi xác nhận lần nữa trước khi tạo nhánh trên máy và cho agent chạy.' : 'Nhánh chỉ được tạo khi bạn cho agent chạy (có hỏi xác nhận).',
+                  f.kind === 'improve' ? '' : `PR của task này vào ${f.baseRef}; merge xong mới tách được task tiếp theo.`,
+                ].filter(Boolean)
+          }
+          warnings={[!investigating && isTaskBranch(branch) && branch !== ruleBranch ? 'Tên nhánh khác gợi ý theo quy tắc — kiểm tra lại trước khi lưu.' : ''].filter(Boolean)}
+          error={askErr}
+          busy={busy}
+          actions={[{ label: investigating ? (ask.run ? 'Lưu & cho agent điều tra' : 'Lưu') : ask.run ? 'Lưu task, sang bước tạo nhánh' : 'Lưu task', primary: true, onClick: () => add(ask.run), disabled: !investigating && !isTaskBranch(branch) }]}
+          onClose={() => setAsk(null)}
+        />
+      )}
+    </section>
+  )
+}
+
+function ContextPanel({ featureId, folder }: { featureId: number; folder: string }) {
+  const [v, setV] = useState<FolderView | null>(null)
+  const [msg, setMsg] = useState('')
+  const load = useCallback(async () => {
+    const r = await folderAction(featureId)
+    if (r.ok && r.folder) setV(r.folder)
+    else setMsg(r.message)
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const issues = v?.files.filter((f) => f.issue) ?? []
+  const recent = v && v.lastChange && Date.now() / 1000 - v.lastChange < 30
+
+  return (
+    <aside aria-labelledby="ctx-h" className={CARD + ' flex flex-col gap-3'}>
+      <div className="flex items-center gap-2">
+        <h2 id="ctx-h" className="text-[14px] font-semibold">
+          Ngữ cảnh chung
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      {!v ? (
+        <div className="text-[12.5px] text-ink-3">{msg || 'Đang đọc thư mục…'}</div>
+      ) : !v.exists ? (
+        <div className="text-[12.5px] text-crit">
+          Không thấy thư mục <span className="font-mono">{folder}</span> trên máy — Drive for desktop đã đồng bộ chưa?
+        </div>
+      ) : (
+        <>
+          <div className={'text-[12px] ' + (recent ? 'text-warn' : 'text-ink-3')}>
+            {v.files.length} file · thay đổi gần nhất <Ago epoch={v.lastChange} />
+            {recent ? ' — Drive có thể đang đồng bộ' : ''}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Member đang làm (status/)</span>
+            {v.statuses.length === 0 ? (
+              <span className="text-[12.5px] text-ink-3">Chưa ai ghi trạng thái.</span>
+            ) : (
+              v.statuses.map((s) => (
+                <div key={s.member} className="rounded-md bg-surface-2 px-2.5 py-1.5 text-[12.5px]">
+                  <div className="mb-0.5 font-semibold">{s.member}</div>
+                  <Markdown text={s.text.replace(/^# .*\n+/, '')} doc />
+                </div>
+              ))
+            )}
+          </div>
+          <div className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Quyết định mới nhất (decisions/)</span>
+            {v.decisions.length === 0 ? (
+              <span className="text-[12.5px] text-ink-3">Chưa có.</span>
+            ) : (
+              v.decisions.map((d) => (
+                <div key={d.rel} className="text-[12.5px]">
+                  <div className="font-mono text-[11px] text-ink-3">{d.rel.slice(10)}</div>
+                  <div className="line-clamp-3 text-ink-2">{d.text}</div>
+                </div>
+              ))
+            )}
+          </div>
+          {issues.length > 0 && (
+            <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2 text-[12px]">
+              <span className="font-semibold text-warn">{issues.length} file cần xem</span>
+              {issues.slice(0, 8).map((i) => (
+                <span key={i.rel}>
+                  <span className="font-mono">{i.rel}</span> — {i.issue}
+                </span>
+              ))}
+            </div>
+          )}
+        </>
+      )}
+    </aside>
+  )
+}

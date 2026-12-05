@@ -1,0 +1,241 @@
+import 'server-only'
+
+import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+import { withRepoLock } from '../code-review/git'
+import { assertCodingGit } from './guard'
+
+const run = promisify(execFile)
+
+/**
+ * Git for the Coding module. Every command passes `assertCodingGit`; commit
+ * and push pass only with the approval the user's click carries.
+ */
+async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string }; okCodes?: number[] } = {}): Promise<string> {
+  assertCodingGit(args, opts.approved)
+  try {
+    const { stdout } = await run('git', ['-C', cwd, ...args], {
+      timeout: opts.timeout ?? 60_000,
+      maxBuffer: 64 * 1024 * 1024,
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+    })
+    return stdout
+  } catch (err) {
+    const e = err as { code?: number; stdout?: string }
+    if (typeof e.code === 'number' && opts.okCodes?.includes(e.code)) return e.stdout ?? ''
+    throw err
+  }
+}
+
+export { gitSays } from '../code-review/git'
+
+export async function fetchOrigin(repoPath: string) {
+  await withRepoLock(repoPath, () => git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], { timeout: 180_000 }))
+}
+
+async function refExists(repoPath: string, ref: string): Promise<boolean> {
+  try {
+    await git(repoPath, ['rev-parse', '--verify', '--quiet', ref])
+    return true
+  } catch {
+    return false
+  }
+}
+
+/**
+ * The task's worktree on its branch: reused when it is there; otherwise made
+ * from the branch (local, or origin's if someone pushed it), or a new branch
+ * from origin/<base>.
+ */
+export async function ensureWorktree(repoPath: string, root: string, name: string, branch: string, base: string): Promise<string> {
+  const dir = path.join(root, name)
+  try {
+    const top = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+    if (top === branch) return fs.realpath(dir)
+    throw new Error(`Thư mục ${dir} đang ở nhánh "${top}", không phải "${branch}" — dời thư mục đó đi rồi chạy lại.`)
+  } catch (err) {
+    if (err instanceof Error && err.message.startsWith('Thư mục')) throw err
+  }
+  await fs.mkdir(root, { recursive: true })
+  await fetchOrigin(repoPath)
+  return withRepoLock(repoPath, async () => {
+    await git(repoPath, ['worktree', 'prune'])
+    if (await refExists(repoPath, `refs/heads/${branch}`)) {
+      await git(repoPath, ['worktree', 'add', dir, branch], { timeout: 300_000 })
+    } else if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) {
+      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${branch}`], { timeout: 300_000 })
+    } else {
+      if (!(await refExists(repoPath, `refs/remotes/origin/${base}`))) throw new Error(`origin không có nhánh "${base}".`)
+      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${base}`], { timeout: 300_000 })
+    }
+    return fs.realpath(dir)
+  })
+}
+
+/** Where the task branch exists already: on this machine, on origin, or nowhere yet. */
+export async function branchWhere(repoPath: string, branch: string): Promise<'local' | 'remote' | 'new'> {
+  if (await refExists(repoPath, `refs/heads/${branch}`)) return 'local'
+  if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) return 'remote'
+  return 'new'
+}
+
+/** A read-only look at a branch for an investigation: a detached worktree at origin/<ref>, moved to the latest each run. */
+export async function ensureDetachedWorktree(repoPath: string, root: string, name: string, ref: string): Promise<string> {
+  const dir = path.join(root, name)
+  await fs.mkdir(root, { recursive: true })
+  await fetchOrigin(repoPath)
+  return withRepoLock(repoPath, async () => {
+    await git(repoPath, ['worktree', 'prune'])
+    if (!(await refExists(repoPath, `refs/remotes/origin/${ref}`))) throw new Error(`origin không có nhánh "${ref}".`)
+    let have = false
+    try {
+      await git(dir, ['rev-parse', '--git-dir'])
+      have = true
+    } catch {}
+    if (have) await git(repoPath, ['worktree', 'remove', dir], { timeout: 60_000 })
+    await git(repoPath, ['worktree', 'add', '--detach', dir, `origin/${ref}`], { timeout: 300_000 })
+    return fs.realpath(dir)
+  })
+}
+
+export async function currentBranch(dir: string): Promise<string> {
+  return (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+}
+
+export async function headSha(dir: string): Promise<string> {
+  return (await git(dir, ['rev-parse', 'HEAD'])).trim()
+}
+
+export interface Change {
+  path: string
+  /** M modified · A added (untracked) · D deleted · R renamed */
+  kind: 'M' | 'A' | 'D' | 'R'
+  added: number
+  removed: number
+}
+
+/** Everything not committed yet in the worktree, untracked files included. */
+export async function changes(dir: string): Promise<Change[]> {
+  const raw = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=all'])
+  const out: Change[] = []
+  const parts = raw.split('\0').filter(Boolean)
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i]
+    const x = p[0]
+    const y = p[1]
+    const file = p.slice(3)
+    if (x === 'R' || y === 'R') {
+      i++ // the origin path follows
+      out.push({ path: file, kind: 'R', added: 0, removed: 0 })
+    } else if (x === '?') out.push({ path: file, kind: 'A', added: 0, removed: 0 })
+    else if (x === 'D' || y === 'D') out.push({ path: file, kind: 'D', added: 0, removed: 0 })
+    else out.push({ path: file, kind: x === 'A' ? 'A' : 'M', added: 0, removed: 0 })
+  }
+  // Line counts: tracked against HEAD; untracked counted from the file.
+  const num = await git(dir, ['diff', '--numstat', '-z', 'HEAD'])
+  const counts = new Map<string, [number, number]>()
+  for (const rec of num.split('\0')) {
+    const m = /^(\d+|-)\t(\d+|-)\t(.+)$/.exec(rec)
+    if (m) counts.set(m[3], [Number(m[1]) || 0, Number(m[2]) || 0])
+  }
+  for (const c of out) {
+    const n = counts.get(c.path)
+    if (n) [c.added, c.removed] = n
+    else if (c.kind === 'A') {
+      const text = await fs.readFile(path.join(dir, c.path), 'utf8').catch(() => '')
+      c.added = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0
+    }
+  }
+  return out
+}
+
+/** The uncommitted diff as text, new files included. */
+export async function diffAll(dir: string, list?: Change[]): Promise<string> {
+  const files = list ?? (await changes(dir))
+  let out = await git(dir, ['diff', '--no-color', '--no-ext-diff', 'HEAD'])
+  for (const c of files.filter((f) => f.kind === 'A')) {
+    out += await git(dir, ['diff', '--no-color', '--no-index', '--', '/dev/null', c.path], { okCodes: [1] })
+  }
+  return out
+}
+
+export async function authorOf(dir: string): Promise<{ name: string; email: string }> {
+  const get = async (k: string) => (await git(dir, ['config', '--get', k]).catch(() => '')).trim()
+  return { name: await get('user.name'), email: await get('user.email') }
+}
+
+/** Approved by the user: stage exactly these files and commit with this message. */
+export async function commitFiles(dir: string, files: string[], message: string): Promise<string> {
+  const msgFile = path.join(os.tmpdir(), `jira-logwork-commit-${process.pid}-${Date.now()}.txt`)
+  await fs.writeFile(msgFile, `${message}\n`)
+  try {
+    // The branch the worktree really is on — the guard refuses anything but ctalk/task/*.
+    const branch = await currentBranch(dir)
+    await git(dir, ['add', '--', ...files], { approved: { commit: branch } })
+    await git(dir, ['commit', '-F', msgFile], { approved: { commit: branch }, timeout: 120_000 })
+  } finally {
+    await fs.rm(msgFile, { force: true })
+  }
+  return headSha(dir)
+}
+
+/** Approved by the user: push the task branch to origin, never forced. */
+export async function pushBranch(dir: string, branch: string): Promise<void> {
+  await git(dir, ['push', '-u', 'origin', `${branch}:refs/heads/${branch}`], { approved: { push: branch }, timeout: 180_000 })
+}
+
+/** Commits on the branch not yet on origin (or not on base, before the first push). */
+export async function unpushed(dir: string, branch: string, base: string): Promise<string[]> {
+  const upstream = (await refExists(dir, `refs/remotes/origin/${branch}`)) ? `origin/${branch}` : `origin/${base}`
+  const out = await git(dir, ['log', '--format=%h %s', `${upstream}..HEAD`])
+  return out.split('\n').filter(Boolean)
+}
+
+/** Whether `a` is already contained in `b` (both refs on this clone): code of a branch reached an environment. */
+export async function contains(repoPath: string, b: string, a: string): Promise<boolean | null> {
+  try {
+    await git(repoPath, ['merge-base', '--is-ancestor', a, b])
+    return true
+  } catch (err) {
+    return (err as { code?: number }).code === 1 ? false : null
+  }
+}
+
+/** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
+export async function aheadCount(repoPath: string, a: string, b: string): Promise<number | null> {
+  try {
+    return Number((await git(repoPath, ['rev-list', '--count', `${a}..${b}`])).trim()) || 0
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Code master has that the branch lacks, by content: files master changed
+ * since they split whose master version differs from the branch's. Commit
+ * counts mislead when history was merged along another path (the same
+ * changes, other commits).
+ */
+export async function newOnMaster(repoPath: string, branchRef: string, masterRef: string): Promise<{ files: string[]; commits: number } | null> {
+  try {
+    const mb = (await git(repoPath, ['merge-base', branchRef, masterRef])).trim()
+    const changed = (await git(repoPath, ['diff', '--name-only', '--no-renames', mb, masterRef])).split('\n').filter(Boolean)
+    if (!changed.length) return { files: [], commits: 0 }
+    const differ = new Set((await git(repoPath, ['diff', '--name-only', '--no-renames', branchRef, masterRef])).split('\n').filter(Boolean))
+    const files = changed.filter((f) => differ.has(f))
+    return { files, commits: files.length ? (await aheadCount(repoPath, branchRef, masterRef)) ?? 0 : 0 }
+  } catch {
+    return null
+  }
+}
+
+export async function removeWorktreeDir(repoPath: string, dir: string) {
+  await withRepoLock(repoPath, async () => {
+    await git(repoPath, ['worktree', 'remove', dir], { timeout: 60_000 })
+    await git(repoPath, ['worktree', 'prune'])
+  })
+}

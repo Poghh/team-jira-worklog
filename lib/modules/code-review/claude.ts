@@ -3,7 +3,7 @@ import 'server-only'
 import { type ClaudeCheck as BaseCheck, probeClaude, resolveClaudeBin } from '@/lib/ai/cli'
 
 import { listClaudeAccounts, withAccount } from './accounts'
-import { getReviewConfig } from './config'
+import { accountFallback, getReviewConfig } from './config'
 
 /**
  * Whether this machine can run a review at all.
@@ -20,6 +20,8 @@ export interface ClaudeCheck extends BaseCheck {
   profile: string
   /** Accounts to pick from, with the email each is signed in as. */
   profiles: Array<{ name: string; label: string; email: string }>
+  /** The chosen account ran out of credit: runs use the default account until then (epoch seconds). */
+  fallback?: { from: string; until: number } | null
 }
 export { resolveClaudeBin }
 
@@ -28,11 +30,12 @@ const g = globalThis as unknown as { __codeReviewClaudeCheck?: ClaudeCheck }
 
 export async function checkClaude(force = false): Promise<ClaudeCheck> {
   const cached = g.__codeReviewClaudeCheck
-  if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return cached
+  // The fallback changes on its own (credit runs out mid-review): always read it fresh.
+  if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return { ...cached, fallback: accountFallback() }
 
   const result = await probe()
   g.__codeReviewClaudeCheck = result
-  return result
+  return { ...result, fallback: accountFallback() }
 }
 
 async function probe(): Promise<ClaudeCheck> {

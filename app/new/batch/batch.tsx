@@ -78,9 +78,13 @@ export function BatchComposer({
   const [name, setName] = useState(batch?.name ?? '')
   const [source, setSource] = useState(batch?.source ?? '')
   const [items, setItems] = useState<BatchItem[]>(batch?.items ?? [])
-  const [settings, setSettings] = useState<BatchSettings>(
-    batch?.settings ?? { epicKey: null, sprintId: currentSprintId, prefixes: sprintPrefix ? [sprintPrefix] : [], assignToMe: true },
-  )
+  const [settings, setSettings] = useState<BatchSettings>(() => {
+    const defaults: BatchSettings = { epicKey: null, sprintId: currentSprintId, prefixes: sprintPrefix ? [sprintPrefix] : [], assignToMe: true }
+    if (!batch) return defaults
+    // A batch the Coding module drafted carries only its epic: this sprint and its prefix as for a new batch.
+    const drafted = batch.source.startsWith('Chia task từ module Coding') && batch.settings.sprintId === null && !batch.settings.prefixes.length && !batch.items.some((i) => i.key)
+    return drafted ? { ...defaults, epicKey: batch.settings.epicKey } : batch.settings
+  })
   const [showSource, setShowSource] = useState(!batch?.items.length)
   const [general, setGeneral] = useState<string[]>([])
   const [check, setCheck] = useState<JiraCheck | null>(null)

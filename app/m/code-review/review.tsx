@@ -477,7 +477,9 @@ function ItemRow({
         ? `${i.headBranch || 'không rõ nhánh'} · phần chưa commit`
         : kind === 'branch'
           ? `→ ${i.baseRef}`
-        : `${i.headRef} → ${i.baseRef}${i.author ? ` · @${i.author}` : ''}`
+          : `${i.headRef} → ${i.baseRef}`
+  // Your own PR / branch / uncommitted work: you fix the findings yourself, nobody to wait for.
+  const mine = i.kind !== 'doc' && (kind === 'branch' || i.kind === 'self' || i.selfReview)
   const extras = [i.latest?.docs.length && i.kind === 'pr' ? `${i.latest.docs.length} tài liệu` : '', i.links.length ? `${i.links.length} PR liên kết` : '']
     .filter(Boolean)
     .join(' · ')
@@ -499,16 +501,27 @@ function ItemRow({
           {kind === 'branch' && i.kind !== 'self' ? i.headRef : i.title}
         </Link>
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-[11.5px] text-ink-3">
-          <span className="max-w-[460px] truncate font-mono" title={sub}>
-            {sub}
-          </span>
-          {extras && <span>· {extras}</span>}
+          {mine ? (
+            <span className="rounded-full bg-epic-soft px-2 py-[1px] font-semibold text-epic-ink" title={i.author ? `@${i.author} — tự review, bạn tự sửa` : 'Tự review, bạn tự sửa'}>
+              {kind === 'branch' ? 'Nhánh của tôi' : 'PR của tôi'}
+            </span>
+          ) : (
+            i.author && (
+              <span className="font-medium text-ink-2" title="Người tạo PR">
+                @{i.author}
+              </span>
+            )
+          )}
           {reason && (
             <span className={'max-w-[360px] truncate rounded-full px-2 py-[1px] ' + REASON_CLS[reason.tone]} title={reason.text}>
               {reason.text}
             </span>
           )}
+          {extras && <span>{extras}</span>}
         </div>
+        <span className="min-w-0 truncate font-mono text-[11.5px] text-ink-3" title={sub}>
+          {sub}
+        </span>
       </div>
       <span className="truncate text-[12.5px] text-ink-2">{repo}</span>
       {st === 'done' ? <SevCounts counts={i.openBySeverity} /> : <span className="text-[12px] text-ink-3">—</span>}
