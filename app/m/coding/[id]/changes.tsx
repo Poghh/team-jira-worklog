@@ -6,8 +6,9 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { ChangeAttachment } from '@/lib/modules/coding/changes'
 
-import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
-import { type ChangeView, type HistoryEvent, applyAllDocItemsAction, applyChangeItemAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction, setChangeItemAction } from '../actions'
+import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
+import { ConfirmDialog } from '../confirm'
+import { type ChangeView, type HistoryEvent, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, applyChangeItemAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction, setChangeItemAction } from '../actions'
 
 const KIND = { doc: 'Tài liệu', update: 'Sửa task', task: 'Việc mới' } as const
 const DOC = { analysis: 'Bản phân tích', spec: 'Mô tả chức năng', tdd: 'TDD', '': '' } as const
@@ -66,7 +67,7 @@ export function ChangesScreen({ feature: f }: { feature: FeatureHead }) {
     <div className="flex flex-col gap-[18px]">
       <Head feature={f} title="Thay đổi yêu cầu" back={{ href: `/m/coding/${f.id}`, label: f.title }} />
       <p className="text-[12.5px] text-ink-2">
-        Yêu cầu đổi sau khi đã phân tích, đang code hay đã code xong: ghi lại thành CR (lưu trong thư mục <span className="font-mono">changes/</span> trên Drive, cả team thấy) → agent chỉ đọc tìm mọi chỗ phải sửa theo → bạn áp từng mục (hoặc tất cả mục tài liệu một lần). Tài liệu chỉ đổi khi áp dụng; sửa theo CR tự thêm một dòng vào “Lịch sử thay đổi”.
+        Yêu cầu đổi sau khi đã phân tích, đang code hay đã code xong: ghi lại thành CR (lưu trong thư mục <span className="font-mono">changes/</span> trên Drive, cả team thấy) → agent chỉ đọc tìm mọi chỗ phải sửa theo → bạn áp từng mục (hoặc tất cả mục tài liệu một lần). Tài liệu chỉ đổi khi áp dụng, và được sửa thẳng theo yêu cầu mới (không ghi lại quyết định cũ hay ngày đổi — lịch sử nằm ở đây và ở màn Lịch sử).
       </p>
       {adding ? (
         <NewChangeForm
@@ -118,10 +119,10 @@ export function ChangeDetailScreen({ feature: f, base }: { feature: FeatureHead;
     void load()
   }, [load])
   useEffect(() => {
-    if (c?.status !== 'scanning') return
+    if (c?.status !== 'scanning' && c?.scan?.state !== 'running') return
     const t = setInterval(() => void load(), 5000)
     return () => clearInterval(t)
-  }, [c?.status, load])
+  }, [c?.status, c?.scan?.state, load])
   return (
     <div className="flex flex-col gap-[18px]">
       <Head feature={f} title={c ? `${c.id} · ${c.title}` : 'Thay đổi yêu cầu'} back={{ href: `/m/coding/${f.id}/changes`, label: 'Danh sách thay đổi yêu cầu' }} />
@@ -221,13 +222,271 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
   )
 }
 
+const THREAD = {
+  draft: { label: 'Nháp — chưa gửi', cls: 'bg-surface-2 text-ink-2' },
+  sent: { label: 'Đã gửi — chờ phản hồi', cls: 'bg-accent-soft text-accent-ink' },
+  answered: { label: 'Đã phản hồi', cls: 'bg-warn-soft text-warn' },
+  agreed: { label: '✓ Đã chốt', cls: 'bg-good-soft text-good' },
+} as const
+
+/**
+ * The talk with other teams (web, desktop, BE, PO…) about the change, one
+ * thread per topic: what went out, what came back, notes — a history to
+ * follow — until every thread is agreed; then the agreements go into the
+ * items in one go.
+ */
+function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeView; reload: () => Promise<void> }) {
+  const threads = c.threads ?? []
+  const [adding, setAdding] = useState(false)
+  const [to, setTo] = useState('')
+  const [topic, setTopic] = useState('')
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const run = (input: Parameters<typeof threadAction>[2], after?: () => void) =>
+    start(async () => {
+      const r = await threadAction(featureId, c.base, input)
+      setMsg(r.message)
+      if (r.ok) after?.()
+      await reload()
+    })
+  const open = threads.filter((t) => t.status !== 'agreed').length
+  /** The change's agent is at work (reading answers, updating items). */
+  const reading = c.scan?.state === 'running' || c.status === 'scanning'
+  /** Threads whose latest answer from the team the agent has not read yet. */
+  const fresh = threads.filter((t) => {
+    const from = t.messages.map((m) => m.from)
+    return t.status !== 'agreed' && from.lastIndexOf('team') > from.lastIndexOf('agent')
+  }).length
+  return (
+    // Stands out while something is still waiting on another team; calm once everything is agreed.
+    <section
+      aria-labelledby={`thr-${c.base}`}
+      className={
+        'flex flex-col gap-2 rounded-[10px] border-2 px-3.5 py-3 ' +
+        (!threads.length ? 'border-line bg-surface' : open ? 'border-blue-ink/50 bg-blue-soft/60 shadow-sm' : 'border-good/40 bg-good-soft/60')
+      }
+    >
+      <div className="flex flex-wrap items-center gap-2">
+        <span aria-hidden className="text-[16px]">
+          💬
+        </span>
+        <h3 id={`thr-${c.base}`} className={'text-[14.5px] font-semibold ' + (threads.length && open ? 'text-blue-ink' : '')}>
+          Trao đổi với các team
+        </h3>
+        {reading && <span className="rounded-full bg-blue-ink px-2 py-[1px] text-[11.5px] font-semibold text-surface">Agent đang đọc…</span>}
+        {threads.length > 0 && (
+          <span className={'rounded-full px-2 py-[1px] text-[11.5px] font-semibold ' + (open ? 'bg-blue-ink text-surface' : 'bg-good text-surface')}>
+            {open ? `${open} chưa chốt` : `Đã chốt ${threads.length}/${threads.length}`}
+          </span>
+        )}
+        <span className="text-[12px] text-ink-3">{threads.length ? `${threads.length - open}/${threads.length} đã chốt` : 'Web / Desktop / BE / PO… — mỗi chủ đề một cuộc trao đổi'}</span>
+        {c.mine && !adding && (
+          <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAdding(true)}>
+            + Chủ đề mới
+          </button>
+        )}
+      </div>
+      {c.mine && threads.length > 0 && (
+        <label className="flex items-start gap-2 text-[12px] text-ink-2">
+          <input
+            type="checkbox"
+            className="mt-[3px]"
+            checked={c.auto !== false}
+            disabled={busy}
+            onChange={(e) =>
+              start(async () => {
+                await setChangeAutoAction(featureId, c.base, e.target.checked)
+                await reload()
+              })
+            }
+          />
+          <span>
+            <b>Tự động:</b> agent quét phản hồi xong, cuộc nào không còn vấn đề thì tự chốt (kèm kết luận, mở lại được); khi mọi cuộc đã chốt thì tự cập nhật danh sách mục và áp dụng vào tài liệu (hoàn tác được). Cuộc còn vấn đề thì agent soạn tin hỏi tiếp để bạn gửi.
+          </span>
+        </label>
+      )}
+      {!threads.length && !adding && <p className="text-[12px] text-ink-3">Chưa có. Nhờ agent (khung chat) soạn tin cho team khác — tin soạn ra thành một cuộc trao đổi ở đây; hoặc tự thêm chủ đề.</p>}
+      {adding && (
+        <div className="flex flex-col gap-1.5 rounded-md bg-surface-2 px-2.5 py-2">
+          <div className="flex gap-2">
+            <input value={to} onChange={(e) => setTo(e.target.value)} placeholder="Gửi ai: Web, BE, PO…" className={INPUT + ' w-[140px] text-[12.5px]'} aria-label="Gửi ai" />
+            <input value={topic} onChange={(e) => setTopic(e.target.value)} placeholder="Chủ đề" className={INPUT + ' flex-1 text-[12.5px]'} aria-label="Chủ đề" />
+          </div>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Tin đã / sẽ gửi" className={INPUT + ' text-[12.5px]'} aria-label="Nội dung" />
+          <div className="flex gap-2">
+            <button type="button" className={BTN_PRI} disabled={busy || !to.trim() || !text.trim()} onClick={() => run({ op: 'new', to, topic, text }, () => { setAdding(false); setTo(''); setTopic(''); setText('') })}>
+              Thêm
+            </button>
+            <button type="button" className={BTN_GHOST} onClick={() => setAdding(false)}>
+              Huỷ
+            </button>
+          </div>
+        </div>
+      )}
+      {c.mine && reading && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-ink/50 bg-blue-soft px-3 py-2 text-[12.5px]">
+          <span className="size-2.5 animate-pulse rounded-full bg-blue-ink" aria-hidden />
+          <span className="min-w-0 flex-1 font-medium text-blue-ink">
+            Agent đang đọc phản hồi{c.auto !== false ? ' — cuộc nào ổn sẽ tự chốt' : ''}… (thường vài phút, màn này tự cập nhật)
+          </span>
+          {c.scan && (
+            <Link href={`/m/coding/t/${c.scan.id}`} className={BTN}>
+              Xem agent đang làm →
+            </Link>
+          )}
+        </div>
+      )}
+      {c.mine && !reading && fresh > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-ink/40 bg-surface px-3 py-2 text-[12.5px]">
+          <span className="min-w-0 flex-1">
+            <b>{fresh} phản hồi mới</b> chưa cho agent đọc. Dán xong hết thì bấm — agent đọc tất cả trong một lượt, nhận xét vào từng cuộc trao đổi (đủ chốt chưa, đề xuất câu kết luận, cần hỏi tiếp gì).
+          </span>
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => run({ op: 'scan' })}>
+            {busy ? 'Đang gửi cho agent…' : `Cho agent quét phản hồi (${fresh})`}
+          </button>
+        </div>
+      )}
+      {threads.map((t) => (
+        <Thread key={t.id} t={t} mine={c.mine} busy={busy} run={run} reading={c.scan?.state === 'running' && ['team', 'note'].includes(t.messages[t.messages.length - 1]?.from ?? '')} />
+      ))}
+      {c.mine && c.scan && threads.length > 0 && (
+        <div className={'flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-[12.5px] ' + (open ? 'bg-surface-2' : 'bg-good-soft')}>
+          <span className="min-w-0 flex-1">{open ? `Còn ${open} cuộc trao đổi chưa chốt — chốt hết rồi cập nhật danh sách mục (hoặc cập nhật luôn, phần chưa chốt giữ là câu hỏi mở).` : 'Các bên đã chốt hết.'}</span>
+          <button
+            type="button"
+            className={open ? BTN : BTN_PRI}
+            disabled={busy || c.status === 'scanning'}
+            onClick={() =>
+              start(async () => {
+                const r = await updateChangeItemsAction(featureId, c.base)
+                setMsg(r.message)
+                await reload()
+              })
+            }
+          >
+            {open ? 'Cập nhật danh sách mục theo trao đổi' : 'Các bên đã chốt hết — cập nhật danh sách mục'}
+          </button>
+        </div>
+      )}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </section>
+  )
+}
+
+function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['threads']>[number]; mine: boolean; busy: boolean; run: (input: Parameters<typeof threadAction>[2], after?: () => void) => void; reading?: boolean }) {
+  const [open, setOpen] = useState(t.status !== 'agreed')
+  const [mode, setMode] = useState<'reply' | 'note' | 'agree' | 'ask' | null>(null)
+  const [text, setText] = useState('')
+  const lastMine = [...t.messages].reverse().find((m) => m.from === 'me')
+  const st = THREAD[t.status]
+  const done = () => {
+    setMode(null)
+    setText('')
+  }
+  return (
+    <div className={'flex flex-col gap-1.5 rounded-md border bg-surface px-2.5 py-2 ' + (t.status === 'answered' ? 'border-warn/50' : t.status === 'draft' ? 'border-line-strong' : 'border-line')}>
+      <button type="button" className="flex items-center gap-2 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+        <span className="text-ink-3">{open ? '▾' : '▸'}</span>
+        <span className="font-mono text-[11.5px] text-ink-3">{t.id}</span>
+        <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{t.to}</span>
+        <span className="min-w-0 flex-1 truncate text-[13px] font-medium">{t.topic}</span>
+        <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + st.cls}>{st.label}</span>
+      </button>
+      {!open && t.outcome && <div className="pl-6 text-[12px] text-good">Chốt{t.byAgent ? ' (agent)' : ''}: {t.outcome}</div>}
+      {open && (
+        <div className="flex flex-col gap-1.5 pl-6">
+          {t.messages.map((m, i) => (
+            <div key={i} className={'flex flex-col gap-0.5 rounded-[10px] px-3 py-2 text-[12.5px] ' + (m.from === 'me' ? 'mr-10 bg-accent-soft' : m.from === 'team' ? 'ml-10 bg-surface-2' : m.from === 'agent' ? 'border border-blue-ink/30 bg-blue-soft' : 'border border-dashed border-line text-ink-2')}>
+              <div className="flex items-center gap-2 text-[11px] text-ink-3">
+                <span className="font-semibold">{m.from === 'me' ? `Mình → ${t.to}${m.agent ? ' (agent soạn)' : ''}` : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}</span>
+                <span>{new Date(m.at).toLocaleString('vi-VN', { day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+                {m.from === 'me' && <CopyButton text={m.text} label="Copy" className="ml-auto" />}
+              </div>
+              <div className="whitespace-pre-wrap">{m.text}</div>
+            </div>
+          ))}
+          {reading && <div className="rounded-[10px] border border-dashed border-blue-ink/40 px-3 py-2 text-[12.5px] italic text-blue-ink">Agent đang đọc phản hồi…</div>}
+          {t.outcome && (
+            <div className="rounded-md bg-good-soft px-3 py-1.5 text-[12.5px] text-good">
+              Đã chốt{t.byAgent ? ' (agent chốt — xem lại, sai thì “Mở lại”)' : ''}: {t.outcome}
+            </div>
+          )}
+          {mine && (
+            <>
+              <div className="flex flex-wrap gap-1.5">
+                {t.status === 'draft' && lastMine && (
+                  <button type="button" className={BTN_PRI} disabled={busy} onClick={() => run({ op: 'sent', thread: t.id })}>
+                    Đã gửi
+                  </button>
+                )}
+                {t.status !== 'agreed' && (
+                  <>
+                    <button type="button" className={mode === 'reply' ? BTN_PRI : BTN} onClick={() => setMode(mode === 'reply' ? null : 'reply')}>
+                      Dán phản hồi của {t.to}
+                    </button>
+                    <button type="button" className={mode === 'ask' ? BTN_PRI : BTN} title="Agent đọc lại cả cuộc trao đổi (vd phản hồi đã dán trước đây): nghĩa là gì, đủ chốt chưa; cần hỏi tiếp thì soạn tin vào đây" onClick={() => setMode(mode === 'ask' ? null : 'ask')}>
+                      {t.status === 'answered' ? 'Cho agent quét lại phản hồi' : 'Hỏi agent'}
+                    </button>
+                    <button type="button" className={mode === 'agree' ? BTN_PRI : BTN} onClick={() => setMode(mode === 'agree' ? null : 'agree')}>
+                      Chốt…
+                    </button>
+                  </>
+                )}
+                <button type="button" className={BTN_GHOST} onClick={() => setMode(mode === 'note' ? null : 'note')}>
+                  Ghi chú
+                </button>
+                {t.status === 'agreed' && (
+                  <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => run({ op: 'reopen', thread: t.id })}>
+                    Mở lại
+                  </button>
+                )}
+              </div>
+              {mode && (
+                <div className="flex flex-col gap-1.5">
+                  <textarea
+                    value={text}
+                    onChange={(e) => setText(e.target.value)}
+                    rows={mode === 'agree' ? 2 : 3}
+                    autoFocus
+                    className={INPUT + ' text-[12.5px]'}
+                    placeholder={mode === 'reply' ? `Dán nguyên câu trả lời của ${t.to}` : mode === 'agree' ? 'Kết luận đã chốt, vd: BE nhận 2 key mới, mảng cũ vẫn reject giá trị mới; deploy trước 12/12' : mode === 'ask' ? 'Hỏi agent (trống = "phản hồi này nghĩa là gì, đủ chốt chưa, cần hỏi tiếp gì")' : 'Ghi chú của mình'}
+                  />
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      className={BTN_PRI}
+                      disabled={busy || (mode !== 'ask' && !text.trim())}
+                      onClick={() =>
+                        run(mode === 'agree' ? { op: 'agree', thread: t.id, outcome: text } : mode === 'ask' ? { op: 'ask', thread: t.id, text } : { op: mode, thread: t.id, text }, done)
+                      }
+                    >
+                      {mode === 'reply' ? 'Lưu phản hồi' : mode === 'agree' ? 'Chốt' : mode === 'ask' ? 'Gửi cho agent' : 'Lưu'}
+                    </button>
+                    <button type="button" className={BTN_GHOST} onClick={done}>
+                      Huỷ
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: number; c: ChangeView; reload: () => Promise<void>; defaultOpen?: boolean; detail?: boolean }) {
   const router = useRouter()
   const [open, setOpen] = useState(defaultOpen || c.items.some((i) => i.state === 'todo') || c.status === 'scanning')
   const [msg, setMsg] = useState('')
   const [skip, setSkip] = useState<{ n: number; why: string } | null>(null)
+  const [undoAsk, setUndoAsk] = useState(false)
   const [busy, start] = useTransition()
   const done = c.items.filter((i) => i.state !== 'todo').length
+  /** Talks with other teams not agreed yet: document items wait for them. */
+  const waiting = (c.threads ?? []).filter((t) => t.status !== 'agreed').length
   return (
     <div className="flex flex-col gap-2 rounded-md border border-line-strong px-3 py-2.5">
       <button type="button" className="flex items-center gap-2 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
@@ -274,15 +533,19 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
               </div>
             </details>
           )}
+          <TeamThreads featureId={featureId} c={c} reload={reload} />
           {c.mine && c.items.some((i) => i.kind === 'doc' && i.state === 'todo') && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">
+            <div className={'flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-line bg-surface-2' : 'border-accent/40 bg-accent-soft')}>
               <span className="min-w-0 flex-1">
-                {c.items.filter((i) => i.kind === 'doc' && i.state === 'todo').length} mục sửa tài liệu chưa áp dụng — tài liệu chỉ đổi khi áp dụng. Áp tất cả: mỗi tài liệu một lượt agent sửa đúng các phần đó (phần đã đổi sẽ cần duyệt lại).
+                {c.items.filter((i) => i.kind === 'doc' && i.state === 'todo').length} mục sửa tài liệu chưa áp dụng — tài liệu chỉ đổi khi áp dụng.{' '}
+                {waiting
+                  ? `Còn ${waiting} cuộc trao đổi với team chưa chốt: chốt hết rồi "cập nhật danh sách mục" trước, để tài liệu sửa theo đúng điều đã chốt.`
+                  : 'Áp tất cả: mỗi tài liệu một lượt agent sửa đúng các phần đó (phần đã đổi sẽ cần duyệt lại). Lỡ tay thì “Hoàn tác” được.'}
               </span>
               <button
                 type="button"
                 className={BTN_PRI}
-                disabled={busy}
+                disabled={busy || waiting > 0}
                 onClick={() =>
                   start(async () => {
                     const r = await applyAllDocItemsAction(featureId, c.base)
@@ -294,6 +557,42 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                 Áp dụng tất cả mục tài liệu
               </button>
             </div>
+          )}
+          {c.mine && c.undo.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2 text-[12.5px]">
+              <span className="min-w-0 flex-1 text-ink-2">
+                Đã sửa theo {c.id}: {c.undo.map((x) => x.replace(/^docs\//, '')).join(', ')}. Hoàn tác = trả các tài liệu này về như trước {c.id} (bản hiện tại vẫn lưu trong Lịch sử); góp ý khác làm sau đó trên các tài liệu này cũng mất.
+              </span>
+              <button type="button" className={BTN} disabled={busy} onClick={() => setUndoAsk(true)}>
+                Hoàn tác trên tài liệu…
+              </button>
+            </div>
+          )}
+          {undoAsk && (
+            <ConfirmDialog
+              title={`Hoàn tác ${c.id} trên tài liệu`}
+              rows={[
+                { label: 'Tài liệu', value: c.undo.join('\n'), mono: true },
+                { label: 'Trả về', value: `bản ngay trước khi áp dụng ${c.id}` },
+              ]}
+              notes={['Bản hiện tại của mỗi tài liệu được lưu vào docs/history/ (xem ở màn Lịch sử). Góp ý của CR này chưa chạy thì huỷ. Các mục tài liệu chuyển lại "chưa làm" — áp dụng lại được.']}
+              warnings={['Mọi chỉnh sửa khác trên các tài liệu này sau khi áp dụng CR (góp ý theo phần, sửa theo review…) cũng mất.']}
+              busy={busy}
+              actions={[
+                {
+                  label: 'Hoàn tác',
+                  primary: true,
+                  onClick: () =>
+                    start(async () => {
+                      const r = await undoChangeAction(featureId, c.base)
+                      setMsg(r.message)
+                      setUndoAsk(false)
+                      await reload()
+                    }),
+                },
+              ]}
+              onClose={() => setUndoAsk(false)}
+            />
           )}
           {c.items.map((it) => (
             <div key={it.n} className={'flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px] ' + (it.state !== 'todo' ? 'opacity-60' : '')}>
@@ -336,8 +635,8 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                       <button
                         type="button"
                         className={BTN_PRI}
-                        disabled={busy}
-                        title={it.kind === 'doc' ? 'Gửi cho agent của tài liệu như góp ý ở đúng phần (kèm mã CR)' : it.kind === 'update' ? 'Gửi vào chat của task' : 'Mở form task đã điền sẵn'}
+                        disabled={busy || (it.kind === 'doc' && waiting > 0)}
+                        title={it.kind === 'doc' ? (waiting ? 'Chốt hết trao đổi với các team trước' : 'Gửi cho agent của tài liệu như góp ý ở đúng phần') : it.kind === 'update' ? 'Gửi vào chat của task' : 'Mở form task đã điền sẵn'}
                         onClick={() =>
                           start(async () => {
                             const r = await applyChangeItemAction(featureId, c.base, it.n)
@@ -382,6 +681,12 @@ export function ChangeRequestItems({ featureId, taskId }: { featureId: number; t
   useEffect(() => {
     void load()
   }, [load])
+  // Items being updated from the discussion: follow until the agent is done.
+  useEffect(() => {
+    if (c?.status !== 'scanning' && c?.scan?.state !== 'running') return
+    const t = setInterval(() => void load(), 5000)
+    return () => clearInterval(t)
+  }, [c?.status, c?.scan?.state, load])
   if (!c) return null
   return <ChangeCard featureId={featureId} c={c} reload={load} defaultOpen />
 }

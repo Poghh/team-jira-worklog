@@ -15,6 +15,7 @@ import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
+import { PendingChangesBanner } from '../pending-changes'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 
 export interface FeatureInfo {
@@ -120,16 +121,8 @@ export function FeatureView({
         </div>
       </header>
 
-      {changesPending > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-2.5 text-[13px]">
-          <span className="min-w-0 flex-1">
-            Có <b>{changesPending} mục</b> của thay đổi yêu cầu chưa áp dụng — tài liệu (phân tích, mô tả chức năng, TDD) chỉ đổi khi áp dụng.
-          </span>
-          <Link href={`/m/coding/${f.id}/changes`} className={BTN_PRI}>
-            Xem &amp; áp dụng
-          </Link>
-        </div>
-      )}
+      {/* Change requests in the air: on the document steps, those touching that document; elsewhere, all of them. */}
+      <PendingChangesBanner featureId={f.id} doc={step === 'analyze' ? { kind: 'analysis' } : step === 'spec' ? { kind: 'spec' } : step === 'tdd' ? { kind: 'tdd' } : undefined} />
       {side === 'history' && <HistoryPanel featureId={f.id} />}
 
       <div className="flex flex-wrap items-start gap-[18px]">

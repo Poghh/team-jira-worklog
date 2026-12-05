@@ -108,7 +108,7 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
     const nits = findings.length - must.length
     const res = await start(
       t.id,
-      `[Code review — vòng ${done.round}] Module Code review đã review trang Confluence của tài liệu này và nêu ${must.length} điểm cần sửa${nits ? ` (và ${nits} góp ý nhỏ, tuỳ bạn)` : ''}:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`. Đây là sửa theo review, không phải thay đổi yêu cầu — không thêm dòng vào «Lịch sử thay đổi».`,
+      `[Code review — vòng ${done.round}] Module Code review đã review trang Confluence của tài liệu này và nêu ${must.length} điểm cần sửa${nits ? ` (và ${nits} góp ý nhỏ, tuỳ bạn)` : ''}:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.`,
     )
     if (res.ok) savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id } })
     else if (r.blockedRound !== done.id) {

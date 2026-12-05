@@ -30,9 +30,9 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
-import { type ChangeAttachment, type ChangeRequest, listChanges, newChange, saveChange } from '@/lib/modules/coding/changes'
+import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, fixFromReview, pendingReview, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
-import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, toTask } from '@/lib/modules/coding/store'
+import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 const run = promisify(execFile)
@@ -709,6 +709,8 @@ export interface ChangeView extends ChangeRequest {
   mine: boolean
   /** The scan agent's task here (owner's machine), and its state. */
   scan: { id: number; state: string } | null
+  /** Documents this request changed that "Hoàn tác" can put back. */
+  undo: string[]
 }
 
 export async function changeRequestsAction(featureId: number): Promise<Result & { changes?: ChangeView[] }> {
@@ -717,10 +719,13 @@ export async function changeRequestsAction(featureId: number): Promise<Result & 
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const me = memberSlug(getCodingConfig().member)
   const tasks = listTasks(f.id)
-  const changes = (await listChanges(f.folder)).map((c) => {
-    const t = c.owner === me ? tasks.find((x) => x.id === c.taskId) : undefined
-    return { ...c, mine: c.owner === me, scan: t ? { id: t.id, state: t.state } : null }
-  })
+  const changes = await Promise.all(
+    (await listChanges(f.folder)).map(async (c) => {
+      const t = c.owner === me ? tasks.find((x) => x.id === c.taskId) : undefined
+      const undo = c.owner === me ? (await backupsOf(f.folder, c.base)).map((b) => path.relative(f.folder, b.file)) : []
+      return { ...c, threads: threadsOf(c), mine: c.owner === me, scan: t ? { id: t.id, state: t.state } : null, undo }
+    }),
+  )
   return { ok: true, message: '', changes }
 }
 
@@ -784,6 +789,190 @@ async function ownChange(f: FeatureRow, base: string): Promise<ChangeRequest | s
   return cr
 }
 
+export interface PendingChange {
+  id: string
+  base: string
+  title: string
+  owner: string
+  scanning: boolean
+  /** Talks with other teams not agreed yet. */
+  openThreads: number
+  /** Document items not applied (for this document, when one is given). */
+  docItems: number
+}
+
+/**
+ * Change requests still in the air for a document (or the whole work): being
+ * analysed, talks with other teams not agreed, document items not applied —
+ * what a writer should look at before going on.
+ */
+export async function pendingChangesAction(featureId: number, doc?: { kind: 'analysis' | 'spec' | 'tdd'; repoId?: string }): Promise<Result & { pending?: PendingChange[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const repoName = doc?.repoId ? (getRepo(doc.repoId)?.name ?? '') : ''
+  const forDoc = (i: ChangeRequest['items'][number]) =>
+    i.kind === 'doc' && i.state === 'todo' && (!doc || (doc.kind === 'analysis' ? i.doc === 'analysis' || !i.doc : i.doc === doc.kind && (!repoName || i.repo.toLowerCase() === repoName.toLowerCase())))
+  const pending = (await listChanges(f.folder))
+    .map((c) => ({ id: c.id, base: c.base, title: c.title, owner: c.owner, scanning: c.status === 'scanning', openThreads: threadsOf(c).filter((t) => t.status !== 'agreed').length, docItems: c.items.filter(forDoc).length }))
+    .filter((c) => c.scanning || c.openThreads || c.docItems)
+  return { ok: true, message: '', pending }
+}
+
+// The hands-off flow (runner) applies a request's document items through the same path as the button.
+setChangeApplier((featureId, base) => applyAllDocItemsAction(featureId, base))
+
+/** Hands-off on / off for one change request (agent agrees settled threads, then items are updated and applied). */
+export async function setChangeAutoAction(featureId: number, base: string, auto: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  await saveChange(f.folder, { ...cr, auto })
+  return { ok: true, message: '' }
+}
+
+/** Fold what was discussed with the change's agent into its items (chat turns alone leave them as they are). */
+export async function updateChangeItemsAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent phân tích trên máy này.' }
+  ensureCodingTicker()
+  const r = await talkToAgent(cr.taskId, updateItemsMessage(cr))
+  if (r.ok) await writeAgreedDecision(f.folder, cr, f.jiraKey).catch(() => {})
+  if (r.ok) await saveChange(f.folder, { ...cr, status: 'scanning' })
+  return { ok: r.ok, message: r.ok ? 'Agent đang cập nhật danh sách mục theo trao đổi…' : r.message }
+}
+
+export type ThreadOp =
+  | { op: 'scan' }
+  | { op: 'new'; to: string; topic: string; text: string }
+  | { op: 'sent'; thread: string }
+  | { op: 'reply'; thread: string; text: string }
+  | { op: 'note'; thread: string; text: string }
+  | { op: 'agree'; thread: string; outcome: string }
+  | { op: 'reopen'; thread: string }
+  | { op: 'ask'; thread: string; text: string }
+
+/**
+ * The talk with other teams about a change request, thread by thread: what
+ * went out, what came back, notes, what was agreed. `ask` hands a thread to the
+ * change's agent (read the answer, say what it means, draft the next message
+ * in the same thread).
+ */
+export async function threadAction(featureId: number, base: string, input: ThreadOp): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const at = new Date().toISOString()
+  let threads = threadsOf(cr).map((t) => ({ ...t, messages: [...t.messages] }))
+  if (input.op === 'new') {
+    if (!input.to.trim() || !input.text.trim()) return { ok: false, message: 'Ghi gửi ai và nội dung.' }
+    const n = threads.reduce((m, x) => Math.max(m, Number(x.id.slice(1)) || 0), 0) + 1
+    threads.push({ id: `T${n}`, to: input.to.trim(), topic: input.topic.trim() || input.text.trim().split('\n')[0].slice(0, 80), status: 'draft', outcome: '', messages: [{ from: 'me', text: input.text.trim(), at }] })
+    await saveChange(f.folder, { ...cr, threads, drafts: [] })
+    return { ok: true, message: '' }
+  }
+  if (input.op === 'scan') {
+    // Every answer pasted in since the agent last read: one turn reads them all.
+    const fresh = unreadReplies(threads)
+    if (!fresh.length) return { ok: false, message: 'Không có phản hồi mới nào chưa đọc.' }
+    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    ensureCodingTicker()
+    const block = (t: (typeof threads)[number]) =>
+      `### ${t.id} · ${t.to} — ${t.topic}\n${t.messages.map((m) => `- ${m.from === 'me' ? 'Mình gửi' : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}: ${m.text}`).join('\n')}`
+    const r = await talkToAgent(
+      cr.taskId,
+      `[Trao đổi ${fresh.map((t) => t.id).join(',')} · quét phản hồi]\nCác team vừa phản hồi. Đọc từng cuộc trao đổi dưới đây: phản hồi nghĩa là gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa — đủ thì đề xuất câu kết luận, chưa đủ thì soạn tin hỏi tiếp (drafts, đúng thread) — và chỗ các team trả lời mâu thuẫn nhau.\n\n${fresh.map(block).join('\n\n')}\n\n(Nhận xét cho từng cuộc trong thread_notes; reply là tóm tắt chung. Không đổi items.)`,
+    )
+    return r.ok ? { ok: true, message: `Agent đang đọc ${fresh.length} phản hồi — nhận xét sẽ hiện trong từng cuộc trao đổi.` } : r
+  }
+  const t = threads.find((x) => x.id === input.thread)
+  if (!t) return { ok: false, message: 'Không thấy cuộc trao đổi này.' }
+  if (input.op === 'sent') t.status = 'sent'
+  if (input.op === 'reopen') {
+    t.status = t.messages.some((m) => m.from === 'team') ? 'answered' : 'sent'
+    t.outcome = ''
+  }
+  if (input.op === 'reply' || input.op === 'note') {
+    if (!input.text.trim()) return { ok: false, message: 'Chưa có nội dung.' }
+    t.messages.push({ from: input.op === 'reply' ? 'team' : 'note', text: input.text.trim(), at })
+    if (input.op === 'reply') t.status = 'answered'
+  }
+  if (input.op === 'agree') {
+    if (input.outcome.trim().length < 3) return { ok: false, message: 'Ghi kết luận đã chốt (một hai câu).' }
+    t.status = 'agreed'
+    t.outcome = input.outcome.trim()
+    t.byAgent = false
+  }
+  if (input.op === 'ask') {
+    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    const r = await askAgent(cr.taskId, t, input.text)
+    if (!r.ok) return r
+    if (input.text.trim()) t.messages.push({ from: 'note', text: `Hỏi agent: ${input.text.trim()}`, at })
+  }
+  threads = threads.map((x) => (x.id === t.id ? t : x))
+  await saveChange(f.folder, { ...cr, threads, drafts: [] })
+  return { ok: true, message: input.op === 'ask' ? 'Agent đang đọc — nhận xét sẽ hiện trong cuộc trao đổi này (tin cần hỏi tiếp cũng soạn vào đây).' : input.op === 'reply' ? 'Đã lưu phản hồi — dán xong các phản hồi thì bấm “Cho agent quét phản hồi”.' : '' }
+}
+
+/** Hand one thread to the change's agent: what the answer means, enough to agree on, what to ask next. */
+async function askAgent(taskId: number, t: ReturnType<typeof threadsOf>[number], question: string): Promise<Result> {
+  const history = t.messages.map((m) => `- ${m.from === 'me' ? 'Mình gửi' : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}: ${m.text}`).join('\n')
+  ensureCodingTicker()
+  return talkToAgent(
+    taskId,
+    `[Trao đổi ${t.id} · ${t.to} — ${t.topic}]\n${history}\n\n${question.trim() || `${t.to} vừa phản hồi. Phản hồi này có nghĩa gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa, còn rủi ro / chỗ mâu thuẫn nào? Đủ rồi thì đề xuất câu kết luận để chốt; chưa đủ thì soạn tin hỏi tiếp.`}\n\n(Trả lời ngắn gọn trong reply và thread_notes cho cuộc này — được ghi vào cuộc trao đổi này. Tin cần gửi tiếp cho ${t.to} thì đưa vào drafts với thread: "${t.id}". Không đổi items.)`,
+  )
+}
+
+/**
+ * Undo a change request on the documents: each one it touched goes back to its
+ * text from before (the current text kept in docs/history/ first), feedback
+ * still waiting for an agent is dropped, and its document items are to do again.
+ */
+export async function undoChangeAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const backups = await backupsOf(f.folder, cr.base)
+  if (!backups.length) return { ok: false, message: 'CR này chưa sửa tài liệu nào — không có gì để hoàn tác.' }
+  const docTasks = listTasks(f.id).filter((t) => t.mode === 'analyze' || t.mode === 'doc')
+  const busy = docTasks.filter((t) => t.state === 'running' || t.state === 'reviewing')
+  if (busy.length) return { ok: false, message: `Agent đang sửa ${busy.map((t) => t.title).join(', ')} — đợi xong (hoặc Dừng) rồi hoàn tác.` }
+  // Feedback of this request not read yet: dropped.
+  for (const t of docTasks) for (const m of queuedMessages(t.id)) if (m.body.includes(`[${cr.id}]`)) updateMessage(m.id, { state: 'cancelled' })
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  for (const b of backups) {
+    const now = await fs.readFile(b.file, 'utf8').catch(() => '')
+    if (now && now !== b.text) {
+      const dir = path.join(f.folder, 'docs', 'history', path.basename(b.file, '.md'))
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, `${stamp}-${memberSlug(getCodingConfig().member)}.md`), now)
+    }
+    await fs.writeFile(b.file, b.text)
+  }
+  // The analysis task shows its result's text when the file is missing: keep them the same.
+  const a = docTasks.find((t) => t.mode === 'analyze')
+  const ab = backups.find((b) => b.file === path.join(f.folder, 'docs', 'analysis.md'))
+  if (a?.result && ab) patchTask(a.id, { result: JSON.stringify({ ...a.result, analysis: stripFrontMatter(ab.text).trim() }) })
+  await dropBackups(f.folder, cr.base)
+  await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.kind === 'doc' && i.state === 'done' ? { ...i, state: 'todo' as const, at: d.toISOString() } : i)) })
+  await decisionFile(f, `${cr.id.toLowerCase()}-hoan-tac`, `# Hoàn tác ${cr.id} trên tài liệu\n\n${backups.map((b) => `- ${path.relative(f.folder, b.file)}`).join('\n')}\n\nBản trước khi hoàn tác lưu trong docs/history/.`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã trả ${backups.length} tài liệu về như trước ${cr.id}. Các mục tài liệu chuyển lại "chưa làm".` }
+}
+
 /** Tick an item off by hand (done elsewhere) or skip it, with the reason. */
 export async function setChangeItemAction(featureId: number, base: string, n: number, state: 'todo' | 'done' | 'skipped', why = ''): Promise<Result> {
   if (!on()) return OFF
@@ -795,6 +984,16 @@ export async function setChangeItemAction(featureId: number, base: string, n: nu
   await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state, why: why.trim(), at: new Date().toISOString() } : i)) })
   return { ok: true, message: '' }
 }
+
+/** The file a section target's document lives in. */
+function targetFile(f: FeatureRow, target: SectionTarget): string {
+  if (target.kind === 'analysis') return path.join(f.folder, 'docs', 'analysis.md')
+  const t = getTaskRow(target.taskId)
+  return t ? docPath(f, t) : ''
+}
+
+/** Talks with other teams still open on this request: its document items wait for them. */
+const openThreads = (cr: ChangeRequest) => threadsOf(cr).filter((t) => t.status !== 'agreed')
 
 /**
  * Every document item of a change request at once: per document, all its
@@ -810,6 +1009,8 @@ export async function applyAllDocItemsAction(featureId: number, base: string): P
   if (typeof cr === 'string') return { ok: false, message: cr }
   const todo = cr.items.filter((i) => i.kind === 'doc' && i.state === 'todo')
   if (!todo.length) return { ok: false, message: 'Không còn mục tài liệu nào chưa làm.' }
+  const waiting = openThreads(cr)
+  if (waiting.length) return { ok: false, message: `Còn ${waiting.length} cuộc trao đổi với team chưa chốt (${waiting.map((t) => `${t.id} · ${t.to}`).join(', ')}) — chốt rồi cập nhật danh sách mục trước khi áp dụng.` }
   const tasks = listTasks(f.id)
   const groups = new Map<string, { target: SectionTarget; items: typeof todo }>()
   const missing: string[] = []
@@ -838,6 +1039,8 @@ export async function applyAllDocItemsAction(featureId: number, base: string): P
     }
     const parts = await partsOf(res)
     const approved = parts.filter((p) => p.state === 'ok').map((p) => p.title)
+    // The text before this request touched it: "Hoàn tác" puts it back.
+    await backupDoc(f.folder, cr.base, targetFile(f, target))
     let queued = 0
     for (const it of items) {
       const part = parts.find((p) => p.title === it.part) ?? (it.part ? parts.find((p) => p.title.toLowerCase().includes(it.part.toLowerCase())) : undefined)
@@ -886,6 +1089,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
   if (typeof cr === 'string') return { ok: false, message: cr }
   const it = cr.items.find((i) => i.n === n)
   if (!it) return { ok: false, message: 'Không thấy mục này.' }
+  if (it.kind === 'doc' && openThreads(cr).length) return { ok: false, message: `Còn ${openThreads(cr).length} cuộc trao đổi với team chưa chốt — chốt rồi cập nhật danh sách mục trước khi sửa tài liệu.` }
   const text = `[${cr.id}] ${it.title}\n${it.note}`
   const done = async () => saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state: 'done' as const, at: new Date().toISOString() } : i)) })
   if (it.kind === 'task') {
@@ -914,6 +1118,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
   if (!target) return { ok: false, message: `Máy này chưa có task tài liệu ${it.doc === 'spec' ? 'mô tả chức năng' : 'TDD'} ${it.repo}.` }
   const res = await resolveTarget(target)
   if (typeof res === 'string') return { ok: false, message: res }
+  await backupDoc(f.folder, cr.base, targetFile(f, target))
   const parts = await partsOf(res)
   const part = parts.find((p) => p.title === it.part) ?? parts.find((p) => p.title.toLowerCase().includes(it.part.toLowerCase()) && it.part)
   const href = target.kind === 'doc' ? `/m/coding/t/${target.taskId}` : `/m/coding/${f.id}?step=analyze`
@@ -924,7 +1129,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
     // No such part (renamed / new): the document's agent places it.
     if (!res.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
     ensureCodingTicker()
-    const r = await talkToAgent(res.taskId, `${text}\n\n(Thay đổi yêu cầu ${cr.id}${it.part ? ` — phần «${it.part}»` : ''}: sửa tài liệu theo đây; thêm một dòng vào «Lịch sử thay đổi».)`)
+    const r = await talkToAgent(res.taskId, `${text}\n\n(Thay đổi yêu cầu ${cr.id}${it.part ? ` — phần «${it.part}»` : ''}: sửa thẳng nội dung tài liệu cho đúng, viết như thể từ đầu đã vậy — không ghi lại quyết định cũ / mã CR / ngày thay đổi.)`)
     if (!r.ok) return { ok: false, message: r.message, href }
   }
   await done()

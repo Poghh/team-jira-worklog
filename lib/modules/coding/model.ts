@@ -183,6 +183,10 @@ export interface AgentResult {
   reply: string
   /** A change request scanned: what to update, item by item. */
   changeItems: ChangeItemOut[]
+  /** Reading of each talk with another team, by thread id. */
+  threadNotes: Array<{ thread: string; note: string; agreed: boolean; outcome: string }>
+  /** Messages drafted for other teams (web, BE…). */
+  drafts: Array<{ to: string; title: string; body: string; thread: string }>
   /** Screens to design / change (analysis, functional description): what the mockups are for. */
   screens: Screen[]
   /** A part-by-part edit: the rewritten parts, by title (the rest of the document stays as it is). */
@@ -273,6 +277,12 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     status,
     summary: String(r.summary ?? '').trim(),
     reply: String(r.reply ?? '').trim(),
+    threadNotes: Array.isArray(r.thread_notes)
+      ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
+      : [],
+    drafts: Array.isArray(r.drafts)
+      ? (r.drafts as Array<Record<string, unknown>>).map((x) => ({ to: String(x?.to ?? '').trim(), title: String(x?.title ?? '').trim(), body: String(x?.body ?? '').trim(), thread: String(x?.thread ?? '').trim() })).filter((x) => x.body).slice(0, 10)
+      : [],
     changeItems: Array.isArray(r.items)
       ? (r.items as Array<Record<string, unknown>>)
           .map((x) => ({
@@ -595,6 +605,34 @@ export const CHANGE_SCHEMA = {
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
     report: { type: 'string', description: 'Báo cáo ảnh hưởng (markdown tiếng Việt): Thay đổi là gì · Tài liệu nào / phần nào phải sửa · Task nào (đang làm / đã xong) phải sửa · Việc mới · Rủi ro, chỗ cần hỏi lại.' },
+    thread_notes: {
+      type: 'array',
+      description: 'Khi được nhờ đọc các cuộc trao đổi với team: nhận xét cho TỪNG cuộc (mã T1, T2…): phản hồi nghĩa là gì, đủ chốt chưa (đủ thì đề xuất câu kết luận), còn rủi ro / mâu thuẫn gì.',
+      items: {
+        type: 'object',
+        properties: {
+          thread: { type: 'string' },
+          note: { type: 'string' },
+          agreed: { type: 'boolean', description: 'true CHỈ khi phản hồi đã trả lời đủ, không mâu thuẫn, không còn gì phải hỏi — cuộc này chốt được ngay.' },
+          outcome: { type: 'string', description: 'Khi agreed: câu kết luận đã chốt (1-2 câu, cụ thể: ai làm gì, giá trị / định dạng nào, mốc nào).' },
+        },
+        required: ['thread', 'note'],
+      },
+    },
+    drafts: {
+      type: 'array',
+      description: 'Tin nhắn soạn sẵn để người dùng gửi team khác (Web / Desktop / BE / Android / PO / QC) khi cần họ đối ứng, xác nhận hoặc cung cấp thông tin. Chỉ khi người dùng nhờ soạn hoặc thật sự cần.',
+      items: {
+        type: 'object',
+        properties: {
+          to: { type: 'string', description: 'Gửi ai: "Web", "Desktop", "BE", "Android", "PO", "QC"…' },
+          title: { type: 'string', description: 'Ngắn: nhờ việc gì.' },
+          body: { type: 'string', description: 'Nội dung tin nhắn đầy đủ, gửi được ngay (ngôn ngữ theo yêu cầu người dùng; mặc định tiếng Việt), có ví dụ JSON / bước tái hiện nếu cần.' },
+          thread: { type: 'string', description: 'Tin tiếp theo trong một cuộc trao đổi đã có: mã của nó (vd "T2"); trống = chủ đề mới.' },
+        },
+        required: ['to', 'title', 'body'],
+      },
+    },
     items: {
       type: 'array',
       description: 'Việc cần làm để áp thay đổi, từng mục một.',

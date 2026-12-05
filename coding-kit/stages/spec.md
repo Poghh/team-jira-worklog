@@ -62,11 +62,16 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
 - Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
 
-## Lịch sử thay đổi (bắt buộc)
+## Viết theo trạng thái hiện tại (đang làm feature)
 
-Cuối tài liệu luôn có mục `## Lịch sử thay đổi`, là bảng `| Phiên bản | Ngày | Nội dung thay đổi | Người / CR |`:
+Tài liệu mô tả **yêu cầu như nó đang là bây giờ**. Feature còn đang làm, nên yêu cầu đổi (thay đổi yêu cầu `CR-…`, trao đổi với team, góp ý) thì **sửa thẳng nội dung** cho đúng, viết như thể từ đầu đã vậy.
 
-- Bản đầu tiên: một dòng `1.0`, ngày hôm nay, "Tạo tài liệu".
-- Mỗi lần sửa theo **thay đổi yêu cầu**, tức tin nhắn có mã `CR-…`: thêm một dòng, tăng phiên bản phụ (1.1, 1.2…), ghi ngắn nội dung đổi và mã CR.
-- Sửa lặt vặt khi đang viết hoặc review (chữ, câu, bố cục) thì không thêm dòng.
-- Giữ nguyên các dòng cũ. Ngày lấy theo "Bây giờ" ở đầu prompt.
+KHÔNG ghi vào tài liệu:
+- "bỏ quyết định X, thay bằng Y";
+- "trước đây…", "đã đổi…", "theo CR-…";
+- ngày thay đổi;
+- bảng / mục "Lịch sử thay đổi" hay "Version history".
+
+Lịch sử thay đổi đã nằm ở app: các CR, file trong `decisions/`, bản cũ trong `docs/history/`.
+
+Nếu mẫu của team có bảng phiên bản thì chỉ giữ một dòng tạo tài liệu.

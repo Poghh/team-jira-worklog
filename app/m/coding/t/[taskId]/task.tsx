@@ -13,6 +13,7 @@ import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyB
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DocSections } from '../../sections'
+import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 
@@ -125,7 +126,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
           <span>{KIND_LABEL[feature.kind]}</span>
           {feature.repos.length > 0 && !analyzing && <span>{feature.repos.find((r) => r.repoId === t.repoId)?.name ?? feature.repos[0].name}</span>}
-          {documenting ? <span>tài liệu TDD · chỉ đọc code</span> : analyzing ? <span>chỉ đọc · mọi repo của việc này</span> : investigating ? <span className="font-mono">chỉ đọc origin/{t.baseRef}</span> : <span className="font-mono">{t.branch}</span>}
+          {documenting ? <span>{t.docKind === 'spec' ? 'mô tả chức năng' : 'tài liệu TDD'} · chỉ đọc code</span> : analyzing ? <span>chỉ đọc · mọi repo của việc này</span> : investigating ? <span className="font-mono">chỉ đọc origin/{t.baseRef}</span> : <span className="font-mono">{t.branch}</span>}
           {!investigating && <span className="font-mono">← {t.baseRef}</span>}
           {t.worktree && <span className="font-mono">{t.worktree}</span>}
           <span>Chi phí ${t.costUsd.toFixed(2)}</span>
@@ -161,6 +162,8 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           </div>
         )}
       </header>
+
+      {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
 
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
@@ -937,7 +940,6 @@ function DesignOptions({
 }
 
 export function AnalysisCard({ result: r, feature, body }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> }; body?: React.ReactNode }) {
-  const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
   return (
     <div className="flex flex-col gap-4">
       <section aria-labelledby="an-h" className={CARD + ' flex flex-col gap-2.5'}>
@@ -952,31 +954,28 @@ export function AnalysisCard({ result: r, feature, body }: { result: AgentResult
         {body ?? (r.analysis && <Markdown text={r.analysis} doc />)}
       </section>
       {r.tasks.length > 0 && (
-        <section aria-labelledby="plan-h" className={CARD + ' flex flex-col gap-2'}>
-          <h2 id="plan-h" className="text-[14px] font-semibold">
-            Đề xuất chia task (theo thứ tự)
-          </h2>
-          <p className="text-[12px] text-ink-3">Mỗi task một repo. Bấm “Tạo task này” để mở form task đã điền sẵn — vẫn qua hộp xác nhận tên nhánh.</p>
-          {r.tasks.map((t, i) => {
-            const repoId = repoOf(t.repo)
-            const q = new URLSearchParams({ step: 'tasks', add: '1', repo: repoId, key: t.key, title: t.title, note: t.note })
-            return (
-              <div key={i} className="flex flex-wrap items-start gap-3 border-t border-line pt-2 first:border-t-0 first:pt-0">
+        <details className={CARD + ' flex flex-col gap-2'}>
+          <summary className="cursor-pointer text-[14px] font-semibold">
+            Gợi ý chia task · {r.tasks.length} <span className="text-[12px] font-normal text-ink-3">— chỉ để tham khảo; chia task thật ở bước “Chia task Jira” (agent chia lấy gợi ý này làm gốc)</span>
+          </summary>
+          <ol className="mt-2 flex flex-col gap-2">
+            {r.tasks.map((t, i) => (
+              <li key={i} className="flex items-start gap-3 border-t border-line pt-2 first:border-t-0 first:pt-0">
                 <span className="mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-2 text-[12px] font-semibold">{i + 1}</span>
                 <div className="min-w-0 flex-1">
                   <div className="font-medium">
                     {t.key && <span className="font-mono font-normal text-ink-3">{t.key} </span>}
-                    {t.title} <span className="text-[12px] font-normal text-ink-3">· {t.repo}{repoId ? '' : ' (không khớp repo nào của việc này)'}</span>
+                    {t.title} <span className="text-[12px] font-normal text-ink-3">· {t.repo}</span>
                   </div>
                   <div className="whitespace-pre-wrap text-[12.5px] text-ink-2">{t.note}</div>
                 </div>
-                <Link href={`/m/coding/${feature.id}?${q}`} className={BTN}>
-                  Tạo task này
-                </Link>
-              </div>
-            )
-          })}
-        </section>
+              </li>
+            ))}
+          </ol>
+          <Link href={`/m/coding/${feature.id}?step=jira`} className={BTN + ' mt-2 self-start'}>
+            Sang bước Chia task Jira →
+          </Link>
+        </details>
       )}
     </div>
   )

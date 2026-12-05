@@ -17,7 +17,7 @@ import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayL
 import { getCodingConfig, memberSlug, syncOf } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
-import { changeOfTask, saveChange } from './changes'
+import { UPDATE_ITEMS_TAG, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
@@ -430,7 +430,7 @@ async function finalize(m: MessageRow) {
   const mode = feature ? modeOf(task, feature) : 'code'
   if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
-  if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out).catch((err) => console.error('[coding] change', err))
+  if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out, m.id).catch((err) => console.error('[coding] change', err))
   if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
@@ -519,13 +519,62 @@ async function changeContext(feature: NonNullable<ReturnType<typeof getFeature>>
   ].join('\n')
 }
 
-/** The scan of a change request done: its report and items go into the request's file. */
-async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>>, taskId: number, out: AgentResult | null) {
+/**
+ * The scan of a change request done: its report and items go into the
+ * request's file. A later chat turn only talks (answers, drafts for other
+ * teams) and leaves report and items as they are — unless the user asked to
+ * fold the discussion in (UPDATE_ITEMS_TAG).
+ */
+async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>>, taskId: number, out: AgentResult | null, msgId = 0) {
   const cr = await changeOfTask(feature.folder, taskId)
   if (!cr) return
   const at = new Date().toISOString()
+  const threads = addDrafts(threadsOf(cr), out?.drafts ?? [], at)
+  const msgs = listMessages(taskId)
+  const idx = msgId ? msgs.findIndex((m) => m.id === msgId) : -1
+  const before = idx > 0 ? msgs.slice(0, idx) : []
+  const firstScan = !before.some((m) => m.role === 'agent' && m.state === 'done')
+  const prevAgent = [...before].reverse().findIndex((m) => m.role === 'agent')
+  const asks = (prevAgent >= 0 ? before.slice(before.length - prevAgent) : before).filter((m) => m.role === 'user')
+  const update = firstScan || asks.some((m) => m.body.startsWith(UPDATE_ITEMS_TAG))
+  if (!update) {
+    // A thread handed to the agent: its reading goes into that thread, beside the answer it read.
+    const about = [...new Set(asks.flatMap((m) => threadsOfAsk(m.body)))]
+    const said = out?.reply || out?.summary || ''
+    const hands = cr.auto !== false
+    let agreedNow = 0
+    for (const id of about) {
+      const t = threads.find((x) => x.id === id)
+      const n = out?.threadNotes.find((x) => x.thread === id)
+      // Its own note when the agent read several threads at once; its reply when it read just this one.
+      const note = n?.note || (about.length === 1 ? said : '')
+      if (t && note) t.messages.push({ from: 'agent', text: note, at })
+      // Hands-off: a thread the agent finds settled is agreed with its proposed outcome (the user can reopen it).
+      if (t && hands && n?.agreed && n.outcome && t.status !== 'agreed' && !out?.drafts.some((d) => d.thread === id)) {
+        t.status = 'agreed'
+        t.outcome = n.outcome
+        t.byAgent = true
+        agreedNow++
+      }
+    }
+    if (!out?.drafts.length && !(about.length && said) && !agreedNow) return
+    const next = { ...cr, threads, drafts: [] }
+    // Every talk agreed: fold the outcomes into the items now, and apply them when that is done.
+    if (hands && agreedNow && threads.length && threads.every((t) => t.status === 'agreed')) {
+      insertMessage({ taskId, role: 'user', body: updateItemsMessage(next), state: 'queued' })
+      await writeAgreedDecision(feature.folder, next, feature.jiraKey).catch(() => {})
+      await saveChange(feature.folder, { ...next, status: 'scanning', applyNext: true })
+      return
+    }
+    await saveChange(feature.folder, next)
+    return
+  }
+  const applyNext = Boolean(cr.applyNext && out && out.status !== 'blocked')
   await saveChange(feature.folder, {
     ...cr,
+    applyNext: false,
+    threads,
+    drafts: [],
     // A failed follow-up turn does not undo a scan that already gave its items.
     status: out && out.status !== 'blocked' ? 'ready' : cr.items.length ? 'ready' : 'failed',
     summary: out?.summary || cr.summary,
@@ -536,6 +585,12 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
       return { ...it, n: i + 1, state: prev?.state ?? 'todo', why: prev?.why ?? '', at: prev?.at ?? at }
     }),
   })
+  // Hands-off: the items now carry what was agreed — apply the document ones (undo stays possible).
+  if (applyNext) {
+    const apply = changeApplier()
+    const r = apply ? await apply(feature.id, cr.base).catch((err) => ({ ok: false, message: (err as Error).message })) : { ok: false, message: 'bấm “Áp dụng tất cả mục tài liệu” ở màn thay đổi yêu cầu.' }
+    if (!r.ok) insertMessage({ taskId, role: 'app', body: `Không tự áp dụng mục tài liệu được: ${r.message}`, state: 'done' })
+  }
 }
 
 /** Before a document is rewritten: its current text kept in docs/history/<doc>/<stamp>-<member>.md. */
@@ -604,7 +659,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `parts` để trống.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
-      ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): thêm một dòng vào phần «Lịch sử thay đổi» (tăng phiên bản phụ, ngày hôm nay, nội dung ngắn, mã CR) và trả cả phần đó trong `parts`. Tài liệu chưa có phần này thì vẫn trả phần «Lịch sử thay đổi» (bắt đầu bằng `## Lịch sử thay đổi`) — app thêm vào cuối tài liệu.']
+      ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
       : []),
     '',
     '## Tài liệu hiện tại',
@@ -622,11 +677,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   if (feature && out.parts.length) {
     const { raw } = await docFile(feature, task, mode)
     const r = replaceParts(raw, out.parts)
-    let text = r.text
-    // A change log the document did not have yet goes at its end.
-    const added = out.parts.filter((x) => r.missed.includes(x.title) && /lịch sử thay đổi|change ?log|revision history/i.test(x.title))
-    for (const a of added) text = `${text.trimEnd()}\n\n${a.markdown.trim()}`
-    const missed = r.missed.filter((t) => !added.some((a) => a.title === t))
+    const text = r.text
+    const missed = r.missed
     if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
