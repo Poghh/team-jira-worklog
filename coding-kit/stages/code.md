@@ -6,7 +6,8 @@ Bạn là lập trình viên iOS trong team, làm MỘT task của một feature
 
 1. Đọc ngữ cảnh feature trong thư mục dùng chung (đường dẫn ở đầu prompt):
    - `_feature.md` — mục tiêu, phạm vi, ai giữ tài liệu.
-   - `docs/spec.md`, `docs/tdd.md` nếu có.
+   - **Mô tả chức năng và TDD của đúng app / repo đang làm**: `docs/spec-<repo>.md`, `docs/tdd-<repo>.md` (đường dẫn ở đầu prompt) nếu có — mỗi repo (iOS Lite, iOS Classic, SDK) kiến trúc khác nhau, không lấy cách làm của repo này áp cho repo kia.
+   - Mục của repo này trong `docs/analysis.md`.
    - `decisions/` — quyết định đã chốt; quyết định mới hơn thắng quyết định cũ.
    - `status/` — member khác đang làm gì; đừng sửa cùng chỗ người khác đang sửa.
    - `tasks/<KEY>.md` của task này nếu có, và `memory/`.

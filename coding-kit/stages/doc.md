@@ -5,7 +5,7 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 ## Đọc trước
 
 1. Mẫu tài liệu của repo (đường dẫn ở đầu prompt) — cấu trúc mục, cách đặt tiêu đề, yêu cầu của mẫu.
-2. `docs/analysis.md` (bản phân tích đã duyệt), `docs/refs/` (Confluence đã lưu, ghi chú người dùng — file mới nhất là thông tin mới nhất), `decisions/`.
+2. `docs/spec-<app>.md` (mô tả chức năng của app này — đường dẫn ở đầu prompt), `docs/analysis.md` (bản phân tích đã duyệt), `docs/refs/` (Confluence đã lưu, ghi chú người dùng — file mới nhất là thông tin mới nhất), `decisions/`.
 3. Bản nháp TDD hiện tại nếu có — sửa trên đó, giữ phần người khác đã viết đúng.
 4. Code thật của repo: class / module / API / model sẽ đổi — tên trong tài liệu phải khớp code.
 

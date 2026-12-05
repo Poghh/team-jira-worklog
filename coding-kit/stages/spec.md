@@ -1,6 +1,6 @@
 # Công đoạn: viết tài liệu mô tả chức năng (User Story – Acceptance Criteria)
 
-Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho cả việc — mọi nền tảng — theo dạng US–AC. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào `docs/spec.md`.
+Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho **một app** (iOS Lite hoặc iOS Classic…) theo dạng US–AC. Cùng một tính năng nhưng UI mỗi app có thể khác: tài liệu này bám đúng thiết kế / UI của app đang viết; app kia có tài liệu riêng. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào `docs/spec-<app>.md`.
 
 ## Đọc trước
 
@@ -25,14 +25,14 @@ Làm theo thứ tự, mỗi bước có thể là một lượt riêng:
 2. **Đề xuất design.** Có ảnh rồi: xem từng ảnh (Read). Với mỗi màn cần đổi, vẽ 1–3 **phương án** wireframe SVG dựa trên màn thật (giữ nguyên phần không đổi, đúng bố cục / chữ hiện có) — trong `mockups` mỗi phương án có `screen` (giống nhau giữa các phương án của một màn), `option` ("A", "B"…) và `title` nói khác biệt. Trong `summary` so sánh ngắn ưu / nhược. Có nhiều phương án thì `status: "question"` để người dùng chốt; chỉ một phương án hiển nhiên thì viết tiếp luôn.
 3. **Sau khi chốt** (người dùng nhắn "chốt phương án … cho màn …", app đã ghi vào `decisions/`): tài liệu chỉ dùng phương án đã chốt, chèn `![…](mockups/<tên>)`. Nếu người dùng code UI mockup theo phương án đó, ảnh thật sẽ xuất hiện trong `docs/mockups/` — dùng ảnh thật thay wireframe.
 
-Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 - (app thêm .svg).
+Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 -, BẮT ĐẦU bằng tiền tố của app ở đầu prompt (vd `ios-classic-folder-edit-a`) để ảnh của hai app không lẫn; app thêm .svg.
 
 ## Viết
 
 - Mỗi **User Story**: `US-<số>: <tên ngắn>` — "Là <vai trò>, tôi muốn <hành động> để <giá trị>."
 - Mỗi story có các **Acceptance Criteria** đánh số `AC-<số story>.<số>`, mỗi AC MỘT điều kiện kiểm tra được — dạng Given / When / Then (hoặc dạng của mẫu). QC phải viết được test case từ đó.
 - Có đủ: luồng chính, case lỗi, giá trị biên, quyền / vai trò, mạng yếu / offline, dữ liệu cũ (migration) nếu liên quan.
-- Khác biệt giữa nền tảng (iOS Lite / iOS Classic / web / desktop) ghi rõ trong AC hoặc mục riêng — không viết chung chung "giống web".
+- Chỉ mô tả app này. Hành vi phải cùng phạm vi với tài liệu của app kia (nếu đã có), nhưng màn hình / thao tác theo đúng app này. Khác biệt so với web / desktop ghi rõ — không viết chung chung "giống web".
 - Không đưa chi tiết kỹ thuật (class, API) — cái đó thuộc TDD.
 - Chỗ chưa rõ: "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#` / `##` cho mục, bảng `| a | b |` nếu mẫu có bảng.

@@ -5,7 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { type FeatureSteps, type ItemKind, KIND_LABEL, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
@@ -183,7 +183,7 @@ const STEP_HINT: Record<StepId, string> = {
   analyze: 'Agent đọc tài liệu + ticket + code mọi repo, viết bản phân tích và đề xuất chia task. Đọc kỹ, trả lời câu hỏi chưa rõ, rồi duyệt.',
   investigate: 'Agent đọc code (chỉ đọc) và log / bước tái hiện bạn dán để tìm nguyên nhân trước khi sửa. Bug đã rõ nguyên nhân thì bỏ qua.',
   jira: 'Agent chia việc thành task cha / subtask (ít mà đủ — làm với AI code nhanh), point và prefix theo quy tắc trong jira-logwork. Bạn xem lại và tạo ở màn Tạo hàng loạt của Task board — chưa bấm tạo thì Jira chưa có gì.',
-  spec: 'Tài liệu mô tả chức năng của cả việc, dạng User Story – Acceptance Criteria, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
+  spec: 'Mô tả chức năng cho TỪNG app (iOS Lite, iOS Classic…), dạng User Story – Acceptance Criteria, bám UI của từng app, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit & push → PR vào nhánh cha. Task trước merge xong mới tách task sau.',
   env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
@@ -195,7 +195,7 @@ const STEP_TODO: Record<StepId, string> = {
   describe: 'thêm ít nhất một tài liệu (mô tả, link Confluence hoặc file)',
   analyze: 'chạy phân tích và bấm “Duyệt bản phân tích”',
   investigate: 'chạy điều tra tới khi có báo cáo',
-  spec: 'đăng tài liệu mô tả chức năng lên Confluence',
+  spec: 'đăng mô tả chức năng của mọi app lên Confluence',
   jira: 'tạo các task / subtask trên Jira',
   tdd: 'đăng TDD của mọi repo lên Confluence',
   tasks: 'mọi task merge vào nhánh cha',
@@ -788,44 +788,50 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
-  const t = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec')
+  const apps = f.repos.filter((r) => !isLibraryRepo(r.name))
   return (
     <section className={CARD + ' flex flex-col gap-2.5'}>
       <p className="text-[12.5px] text-ink-2">
-        Mỗi User Story dạng “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;”, kèm các Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code hiện có và mẫu (Cấu hình Coding → Mẫu mô tả chức năng; mẫu tải lên ở Code review → Cấu hình → Mẫu tài liệu).
+        Mỗi app một tài liệu (UI hai app có thể khác nhau — mỗi tài liệu bám thiết kế của app đó). User Story “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;” kèm Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code và ảnh màn hình của đúng app, và mẫu (Cấu hình Coding → Mẫu tài liệu). Repo thư viện (SDK) không có mô tả chức năng riêng.
       </p>
       <UiMockupForm feature={f} tasks={tasks} />
-      {t ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <StatePill s={t.state} mode={t.mode} />
-          {t.publish?.url && (
-            <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12.5px] text-accent-ink hover:underline">
-              Trang Confluence ↗
-            </a>
-          )}
-          <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
-            Mở tài liệu (trao đổi, review, đăng)
-          </Link>
-        </div>
-      ) : (
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className={BTN_PRI}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                const r = await specTaskAction(f.id)
-                if (r.taskId) router.push(`/m/coding/t/${r.taskId}`)
-                else setMsg(r.message)
-              })
-            }
-          >
-            Viết mô tả chức năng
-          </button>
-          {msg && <span className="text-[12px] text-crit">{msg}</span>}
-        </div>
-      )}
+      {apps.map((r) => {
+        const t = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
+        return (
+          <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+            {t ? (
+              <>
+                <StatePill s={t.state} mode={t.mode} />
+                {t.publish?.url && (
+                  <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
+                    Confluence ↗
+                  </a>
+                )}
+                <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
+                  Mở tài liệu
+                </Link>
+              </>
+            ) : (
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const res = await specTaskAction(f.id, r.repoId)
+                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                    else setMsg(res.message)
+                  })
+                }
+              >
+                Viết mô tả chức năng
+              </button>
+            )}
+          </div>
+        )
+      })}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </section>
   )
 }
@@ -834,7 +840,7 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
 function UiMockupForm({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
-  const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
+  const [repoId, setRepoId] = useState((f.repos.find((r) => !isLibraryRepo(r.name)) ?? f.repos[0])?.repoId ?? '')
   const [note, setNote] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()

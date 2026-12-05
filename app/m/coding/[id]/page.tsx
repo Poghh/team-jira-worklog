@@ -3,7 +3,7 @@ import { connection } from 'next/server'
 
 import { getReviewConfig } from '@/lib/modules/code-review/config'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
-import { featureRepos, featureSources, isItemKind, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
+import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
 import { getBatch } from '@/lib/batch/store'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncTaskPr } from '@/lib/modules/coding/pr'
@@ -37,6 +37,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     refs,
     steps,
     repos: featureRepos(f).map((r) => r.repoId),
+    appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind })),
   })
   return (

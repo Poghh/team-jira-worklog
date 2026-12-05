@@ -2,15 +2,16 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useEffect, useState, useTransition } from 'react'
+import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import { type ItemKind, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
+import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
-import { Ago, BACK_BTN, BranchPicker, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { addTemplatePageAction, branchesAction, createFeatureAction, driveFoldersAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
+import { addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -610,6 +611,117 @@ const KIND_BRANCH_NOTE: Record<ItemKind, string> = {
   investigate: 'Agent đọc nhánh này như đang có trên origin (bản mới nhất), chỉ đọc.',
 }
 
+function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
+  const [n, setN] = useState<NotesState | null>(null)
+  const [text, setText] = useState('')
+  const [editing, setEditing] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => {
+    const r = await repoNotesAction(repo.id)
+    if (r.notes) setN(r.notes)
+  }, [repo.id])
+  useEffect(() => {
+    void load()
+  }, [load])
+  useEffect(() => {
+    if (!n?.running) return
+    const t = setInterval(() => void load(), 5000)
+    return () => clearInterval(t)
+  }, [n?.running, load])
+  const open = (value: string) => {
+    setText(value)
+    setEditing(true)
+  }
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <span className="font-medium">{repo.name}</span>
+        <span className="font-mono text-[11.5px] text-ink-3">{n?.file}</span>
+        {n?.running ? (
+          <span className="flex items-center gap-1.5 text-accent-ink">
+            <span className="size-1.5 animate-pulse rounded-full bg-accent" /> agent đang đọc repo…
+          </span>
+        ) : n?.draft ? (
+          <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[11.5px] text-warn">có bản nháp chờ duyệt</span>
+        ) : n?.current ? (
+          <span className="text-good">✓ đã có</span>
+        ) : (
+          <span className="text-ink-3">chưa có</span>
+        )}
+        <div className="ml-auto flex gap-2">
+          {n?.draft && !editing && (
+            <button type="button" className={BTN_PRI} onClick={() => open(n.draft)}>
+              Xem &amp; sửa bản nháp
+            </button>
+          )}
+          {n?.current && !editing && (
+            <button type="button" className={BTN} onClick={() => open(n.current)}>
+              Sửa
+            </button>
+          )}
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy || n?.running}
+            onClick={() =>
+              start(async () => {
+                const r = await draftRepoNotesAction(repo.id)
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            {n?.current ? 'Agent cập nhật' : 'Agent viết bản nháp'}
+          </button>
+        </div>
+      </div>
+      {n?.error && !n.running && <span className="text-[12px] text-crit">Lần viết trước lỗi: {n.error.slice(0, 200)}</span>}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      {editing && (
+        <>
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={18} className={INPUT + ' font-mono text-[12px]'} aria-label={`Ghi chú kiến trúc ${repo.name}`} />
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy || !text.trim()}
+              onClick={() =>
+                start(async () => {
+                  const r = await saveRepoNotesAction(repo.id, text)
+                  setMsg(r.message)
+                  if (r.ok) setEditing(false)
+                  await load()
+                })
+              }
+            >
+              Lưu ghi chú
+            </button>
+            <button type="button" className={BTN} onClick={() => setEditing(false)}>
+              Đóng
+            </button>
+            {n?.draft && (
+              <button
+                type="button"
+                className={BTN_GHOST}
+                onClick={() =>
+                  start(async () => {
+                    await discardRepoDraftAction(repo.id)
+                    setEditing(false)
+                    await load()
+                  })
+                }
+              >
+                Bỏ bản nháp
+              </button>
+            )}
+          </div>
+        </>
+      )}
+    </div>
+  )
+}
+
 /** Confluence pages used as document templates: read once, saved as markdown, refreshed on demand. */
 function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templatePages']; repos: Array<{ id: string; name: string }>; onChanged: () => void }) {
   const [target, setTarget] = useState('spec')
@@ -743,6 +855,16 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           </select>,
         )}
         <TemplatePages pages={config.templatePages} repos={repos} onChanged={onSaved} />
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Kiến trúc từng repo</h2>
+        <p className="text-[12px] text-ink-3">
+          Ghi chú kiến trúc của mỗi repo (coding-kit/repos/&lt;repo&gt;.md, commit cùng app để team dùng chung) — mọi agent đọc TRƯỚC khi phân tích, viết TDD, code hay review repo đó, để không nhầm cách làm giữa iOS Lite, iOS Classic và SDK. Agent viết bản nháp (chỉ đọc code), bạn sửa rồi lưu.
+        </p>
+        {repos.map((r) => (
+          <RepoNotes key={r.id} repo={r} />
+        ))}
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>

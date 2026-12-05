@@ -50,6 +50,12 @@ export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === '
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
 
+/** The functional description of one app (UI differs between apps): docs/spec-ios-lite.md */
+export const specFileFor = (repoName: string) => `docs/spec-${slugify(repoName, 30) || 'app'}.md`
+
+/** A library without UI (the SDK): no functional description of its own. */
+export const isLibraryRepo = (repoName: string) => /\bsdk\b|rust|library|lib\b/i.test(repoName)
+
 /** Where a document was published, and which versions were reviewed / published. */
 export interface DocPublish {
   pageId: string
@@ -586,7 +592,7 @@ const NAME_RULES: Array<[RegExp, string]> = [
   [/^_feature\.md$/, ''],
   [/^README\.md$/, ''],
   [/^docs\/(spec|tdd|analysis)\.md$/, ''],
-  [/^docs\/tdd-[a-z0-9-]+\.md$/, ''],
+  [/^docs\/(tdd|spec)-[a-z0-9-]+\.md$/, ''],
   [/^docs\/refs\/[^/]+\.(md|pdf|png|jpe?g|txt)$/i, ''],
   [/^docs\/mockups\/[^/]+\.(png|jpe?g|svg)$/i, ''],
   [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
@@ -711,6 +717,8 @@ export function stepStatuses(input: {
   steps: FeatureSteps
   repos: string[]
   tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec' }>
+  /** Repos that are apps (have a functional description); default: every repo. */
+  appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
   jira?: { total: number; created: number }
 }): Record<StepId, StepStatus> {
@@ -741,7 +749,9 @@ export function stepStatuses(input: {
       }
       case 'spec': {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
-        out[id] = docs.some((d) => d.published) ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        const apps = input.appRepos ?? input.repos
+        const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
+        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
         break
       }
       case 'tdd': {

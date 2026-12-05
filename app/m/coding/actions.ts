@@ -12,6 +12,7 @@ import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch } from '@/lib/batch/store'
+import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig } from '@/lib/modules/coding/config'
@@ -262,15 +263,16 @@ export async function docTaskAction(featureId: number, repoId: string): Promise<
 }
 
 /** The functional description (US–AC) of the whole work: one document task, started now. */
-export async function specTaskAction(featureId: number): Promise<Result & { taskId?: number }> {
+export async function specTaskAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
-  const fr = f ? featureRepos(f)[0] : undefined
-  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) : undefined
+  const repo = fr ? getRepo(fr.repoId) : undefined
+  if (!f || !fr || !repo) return { ok: false, message: 'Không thấy app của việc này.' }
   ensureCodingTicker()
-  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec')
+  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === fr.repoId)
   if (existing) return { ok: true, message: '', taskId: existing.id }
-  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Mô tả chức năng (US–AC)', mode: 'doc', docKind: 'spec', repoId: fr.repoId, baseRef: fr.baseRef })
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Mô tả chức năng ${repo.name}`, mode: 'doc', docKind: 'spec', repoId: fr.repoId, baseRef: fr.baseRef })
   const r = await talkToAgent(id, '')
   revalidatePath(`/m/coding/${f.id}`)
   return { ...r, taskId: id }
@@ -782,6 +784,31 @@ export async function reopenAction(featureId: number): Promise<Result> {
   patchFeature(featureId, { status: 'active' })
   revalidatePath('/m/coding')
   return { ok: true, message: 'Đã mở lại.' }
+}
+
+/* ── architecture notes of each repo (coding-kit/repos/<repo>.md) ──────── */
+
+export async function repoNotesAction(repoId: string): Promise<Result & { notes?: NotesState }> {
+  if (!on()) return OFF
+  const n = await notesState(repoId)
+  return n ? { ok: true, message: '', notes: { ...n, file: path.relative(process.cwd(), n.file) } } : { ok: false, message: 'Không thấy repo.' }
+}
+
+export async function draftRepoNotesAction(repoId: string): Promise<Result> {
+  if (!on()) return OFF
+  return startNotes(repoId)
+}
+
+export async function saveRepoNotesAction(repoId: string, text: string): Promise<Result> {
+  if (!on()) return OFF
+  if (!text.trim()) return { ok: false, message: 'Nội dung trống.' }
+  return saveNotes(repoId, text)
+}
+
+export async function discardRepoDraftAction(repoId: string): Promise<Result> {
+  if (!on()) return OFF
+  await discardDraft(repoId)
+  return { ok: true, message: 'Đã bỏ bản nháp.' }
 }
 
 /** The Jira breakdown: a read-only agent over the documents and repos, saved as a Task board batch. */
