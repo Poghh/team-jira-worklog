@@ -6,17 +6,20 @@ import path from 'node:path'
 
 import { findAccount, withAccount } from '../code-review/accounts'
 import { checkClaude } from '../code-review/claude'
-import { getRepo, getReviewConfig, getTemplates } from '../code-review/config'
+import { getRepo, getReviewConfig, getTemplates, isQuotaError, markAccountExhausted, runAccount } from '../code-review/config'
 import type { DocTemplate } from '../code-review/model'
 import { LESSONS_IN_PROMPT, listLessons } from '../code-review/lessons'
 import { ticketMarkdown } from '../code-review/jira'
+import { pointRulesText } from '@/lib/ai/gemini'
+import { getBatch, saveBatch } from '@/lib/batch/store'
+import { blankItem } from '@/lib/batch/model'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
-import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, cleanSvg, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, PLAN_SCHEMA, cleanSvg, parseSteps, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { stripFrontMatter } from './doc-storage'
 import {
@@ -28,6 +31,7 @@ import {
   insertMessage,
   listMessages,
   listTasks,
+  patchFeature,
   patchTask,
   queuedMessages,
   runningAgents,
@@ -136,7 +140,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         // Read-only: the branches as they are on origin now, nothing created.
         workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, scope.base)
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
-        if (mode === 'analyze' || mode === 'lessons' || (mode === 'doc' && isSpec(task))) {
+        if (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || (mode === 'doc' && isSpec(task))) {
           // Every repo of the work, and the reference clones, readable side by side.
           for (const fr of featureRepos(feature)) {
             const r = getRepo(fr.repoId)
@@ -171,7 +175,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -185,7 +189,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         cwd: workdir,
         detached: true,
         stdio: 'ignore',
-        env: withAccount(agentEnv(process.env), accountGone ? '' : reviewCfg.claudeAccount),
+        env: withAccount(agentEnv(process.env), accountGone ? '' : runAccount()),
       })
       child.unref()
       updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir })
@@ -250,7 +254,7 @@ async function firstPrompt(
   base: string,
   others: Array<{ name: string; dir: string; base: string }>,
 ): Promise<string> {
-  const keys = [...new Set([task.jiraKey, mode === 'analyze' ? feature.jiraKey : ''].filter(Boolean))]
+  const keys = [...new Set([task.jiraKey, mode === 'analyze' || mode === 'plan' ? feature.jiraKey : ''].filter(Boolean))]
   const tickets: string[] = []
   for (const k of keys) {
     try {
@@ -267,11 +271,11 @@ async function firstPrompt(
     mode === 'code'
       ? `- Bạn đang ở worktree của task (thư mục hiện tại) — repo **${repoName}**, nhánh \`${task.branch}\` tách từ \`${base}\`. Task này chỉ sửa repo này.`
       : `- Bạn đang ở bản sao CHỈ ĐỌC của repo **${repoName}**, nhánh \`${base}\` (origin, mới nhất). Không sửa file nào.`
-  const repos = (mode === 'analyze' || mode === 'lessons' || (mode === 'doc' && isSpec(task))) && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
+  const repos = (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || (mode === 'doc' && isSpec(task))) && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
   const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
-    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
+    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
     mode === 'doc' && isSpec(task)
       ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho cả việc, mọi nền tảng — khách hàng và QC đọc. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`docs/spec.md\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó. Hình minh hoạ: \`docs/mockups/\` (ảnh chụp người dùng đưa vào — xem bằng Read; chưa có thì tự vẽ wireframe SVG trong \`mockups\`). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
       : mode === 'doc'
@@ -288,6 +292,7 @@ async function firstPrompt(
     templates.length
       ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
+    mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
     '',
@@ -302,6 +307,7 @@ async function firstPrompt(
 
 function stageFile(mode: TaskMode, kind: string, bug = false): string {
   if (mode === 'lessons') return 'lessons.md'
+  if (mode === 'plan') return 'plan.md'
   if (mode === 'doc') return 'doc.md'
   if (mode === 'analyze') return 'analyze.md'
   if (mode === 'investigate') return 'investigate.md'
@@ -352,6 +358,15 @@ async function finalize(m: MessageRow) {
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả kết quả.'
     if (/no conversation found/i.test(String(why))) patchTask(task.id, { sessionId: '' })
+    // Out of credit on the chosen account: carry on with the default one (a new session — the old one lives in the other account).
+    if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
+      if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
+        patchTask(task.id, { sessionId: '', costUsd: task.costUsd + cost })
+        insertMessage({ taskId: task.id, role: 'user', body: 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
+        await startTurn(task.id)
+      }
+      return
+    }
     if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: 'failed', costUsd: task.costUsd + cost })
     return
   }
@@ -365,6 +380,7 @@ async function finalize(m: MessageRow) {
   const mode = feature ? modeOf(task, feature) : 'code'
   if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
+  if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
@@ -482,7 +498,7 @@ export async function startReview(taskId: number): Promise<Started> {
       cwd: task.worktree,
       detached: true,
       stdio: 'ignore',
-      env: withAccount(agentEnv(process.env), accountGone ? '' : reviewCfg.claudeAccount),
+      env: withAccount(agentEnv(process.env), accountGone ? '' : runAccount()),
     })
     child.unref()
     updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir: task.worktree })
@@ -503,6 +519,13 @@ async function finalizeReview(m: MessageRow) {
   if (!task) return
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'reviewer dừng mà không trả kết quả.'
+    if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
+      if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và review lại.', costUsd: cost })) {
+        patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
+        await startReview(task.id)
+      }
+      return
+    }
     if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
     return
   }
@@ -561,6 +584,38 @@ export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, tas
   if (task.docKind === 'spec') return path.join(feature.folder, 'docs', 'spec.md')
   const name = taskScope(task, feature).repo?.name ?? 'repo'
   return path.join(feature.folder, docFileFor(name))
+}
+
+/**
+ * The agent's Jira breakdown as a Task board batch (Tasks → Subtasks), where
+ * the user reviews prefixes, points, epic and sprint and creates them. Rows
+ * already created on Jira are never touched: a new plan after that goes to a
+ * new batch.
+ */
+async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, plan: NonNullable<AgentResult['jiraPlan']>, summary: string) {
+  const steps = parseSteps(feature.steps)
+  const prev = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
+  const reuse = prev && !prev.items.some((i) => i.key) ? prev.id : undefined
+  const items: ReturnType<typeof blankItem>[] = []
+  const repoByItem: Record<string, string> = {}
+  for (const t of plan.tasks) {
+    const parent = blankItem(null, { title: t.existingKey ? '' : t.title, existingKey: t.existingKey || null, description: t.description, dod: t.dod, source: t.title })
+    items.push(parent)
+    for (const sub of t.subtasks) {
+      const child = blankItem(parent.id, { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, source: sub.title })
+      items.push(child)
+      if (sub.repo) repoByItem[child.id] = sub.repo
+    }
+  }
+  const id = saveBatch({
+    id: reuse,
+    name: `${feature.jiraKey} · ${feature.title}`,
+    source: `Chia task từ module Coding.\n\n${summary}`,
+    items,
+    // Sprint and prefixes are filled with this sprint's defaults on the batch screen.
+    settings: { epicKey: plan.epicKey || prev?.settings.epicKey || null, sprintId: null, prefixes: [], assignToMe: true },
+  })
+  patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { batchId: id, repoByItem } }) })
 }
 
 /**

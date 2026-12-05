@@ -7,7 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { listClaudeAccounts, withAccount } from './accounts'
-import { getReviewConfig } from './config'
+import { accountFallback, getReviewConfig } from './config'
 
 const run = promisify(execFile)
 
@@ -43,6 +43,8 @@ export interface ClaudeCheck {
   /** What is wrong and what to do, when `ok` is false. */
   problem: string
   checkedAt: number
+  /** The chosen account ran out of credit: runs use the default account until then (epoch seconds). */
+  fallback?: { from: string; until: number } | null
 }
 
 function executable(p: string): boolean {
@@ -72,11 +74,12 @@ const g = globalThis as unknown as { __codeReviewClaudeCheck?: ClaudeCheck }
 
 export async function checkClaude(force = false): Promise<ClaudeCheck> {
   const cached = g.__codeReviewClaudeCheck
-  if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return cached
+  // The fallback changes on its own (credit runs out mid-review): always read it fresh.
+  if (!force && cached && Date.now() - cached.checkedAt < CACHE_MS) return { ...cached, fallback: accountFallback() }
 
   const result = await probe()
   g.__codeReviewClaudeCheck = result
-  return result
+  return { ...result, fallback: accountFallback() }
 }
 
 async function probe(): Promise<ClaudeCheck> {

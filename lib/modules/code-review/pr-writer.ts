@@ -8,7 +8,7 @@ import { promisify } from 'node:util'
 
 import { withAccount } from './accounts'
 import { checkClaude } from './claude'
-import { getReviewConfig } from './config'
+import { getReviewConfig, isQuotaError, markAccountExhausted, runAccount } from './config'
 import { DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
 import type { PrPlan } from './pr-rules'
 
@@ -52,6 +52,7 @@ export async function writePr(input: {
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
   const cfg = getReviewConfig()
+  const account = runAccount()
 
   const diff = input.diff.length > DIFF_MAX ? `${input.diff.slice(0, DIFF_MAX)}\n… (diff cut at ${DIFF_MAX} characters)` : input.diff
   const language = input.lang === 'vi' ? 'Vietnamese (code identifiers, file names and commit types stay as they are)' : 'English'
@@ -107,14 +108,17 @@ export async function writePr(input: {
         ...ISOLATION_FLAGS,
         ...(cfg.model ? ['--model', cfg.model] : []),
       ],
-      { cwd: dir, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: withAccount(reviewEnv(process.env), cfg.claudeAccount) },
+      { cwd: dir, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, env: withAccount(reviewEnv(process.env), account) },
     )
     const res = JSON.parse(stdout) as { is_error?: boolean; result?: string; structured_output?: { title?: string; body?: string }; total_cost_usd?: number }
     const out = res.structured_output
+    if (res.is_error && isQuotaError(String(res.result ?? '')) && markAccountExhausted(account)) return writePr(input)
     if (res.is_error || !out?.title || !out.body) return { ok: false, message: `Claude không trả về tiêu đề / mô tả${res.result ? `: ${res.result.slice(0, 300)}` : '.'}` }
     return { ok: true, title: out.title.trim(), body: out.body.trim(), cost: res.total_cost_usd ?? 0 }
   } catch (e) {
-    const err = e as { killed?: boolean; stderr?: string; message?: string }
+    const err = e as { killed?: boolean; stderr?: string; message?: string; stdout?: string }
+    // Out of credit: once onto the default account, then the same request again.
+    if (isQuotaError(`${err.stdout ?? ''} ${err.stderr ?? ''}`) && markAccountExhausted(account)) return writePr(input)
     return { ok: false, message: err.killed ? 'Claude viết quá 5 phút — thử lại, hoặc PR quá lớn.' : `Không chạy được claude: ${(err.stderr || err.message || '').slice(0, 300)}` }
   } finally {
     await fs.rm(dir, { recursive: true, force: true })

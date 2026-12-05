@@ -187,7 +187,7 @@ export function ClaudeChip({ check: c, onChange }: { check: ClaudeCheck; onChang
         }
       >
         <span className={'size-[7px] rounded-full ' + (c.ok ? 'bg-good' : 'bg-crit')} />
-        {c.ok ? `Claude sẵn sàng${c.profile ? ` · ${c.profile}` : ''}` : 'Claude chưa sẵn sàng'}
+        {c.ok ? `Claude sẵn sàng${c.fallback ? ' · default (tạm)' : c.profile ? ` · ${c.profile}` : ''}` : 'Claude chưa sẵn sàng'}
         <Icon name="chevron" size={12} />
       </button>
       {open && (
@@ -198,6 +198,11 @@ export function ClaudeChip({ check: c, onChange }: { check: ClaudeCheck; onChang
           {c.version && <div className="font-mono text-[11.5px] text-ink-3">{c.version}</div>}
           {c.account && <div className="text-ink-2">{c.account}</div>}
           {!c.ok && c.problem && <p className="text-ink-2">{c.problem}</p>}
+          {c.fallback && (
+            <p className="rounded-md bg-warn-soft px-2 py-1.5 text-ink">
+              Account “{c.fallback.from}” hết credit / hạn mức — đang tạm chạy bằng account default tới {new Date(c.fallback.until * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}. Chọn lại account bên dưới để dùng lại ngay.
+            </p>
+          )}
           <AccountPicker check={c} onChange={onChange} />
           <button type="button" onClick={recheck} disabled={busy} className={BTN + ' self-start'}>
             {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}

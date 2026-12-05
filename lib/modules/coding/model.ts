@@ -44,8 +44,8 @@ export const KIND_DIR: Record<ItemKind, string> = {
 }
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
-export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons'
-export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons'
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan'
 
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
@@ -164,6 +164,8 @@ export interface AgentResult {
   screenshotRequests: Array<{ name: string; screen: string; howToReach: string; why: string }>
   /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
   replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
+  /** Plan mode: the Jira breakdown — parent tasks and their subtasks. */
+  jiraPlan: { epicKey: string; tasks: JiraPlanTask[] } | null
   /** Lessons mode: what the next reviews of each repo should catch. */
   lessons: Array<{ repo: string; text: string; why: string }>
 }
@@ -259,6 +261,31 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           }))
           .filter((x) => x.commentId && x.reply)
       : [],
+    jiraPlan: Array.isArray(r.jira_tasks)
+      ? {
+          epicKey: /^[A-Z][A-Z0-9]+-\d+$/.test(String(r.epic_key ?? '').trim().toUpperCase()) ? String(r.epic_key).trim().toUpperCase() : '',
+          tasks: (r.jira_tasks as Array<Record<string, unknown>>)
+            .map((t) => ({
+              title: String(t?.title ?? '').trim(),
+              existingKey: /^[A-Z][A-Z0-9]+-\d+$/.test(String(t?.existing_key ?? '').trim().toUpperCase()) ? String(t.existing_key).trim().toUpperCase() : '',
+              description: String(t?.description ?? '').trim(),
+              dod: String(t?.dod ?? '').trim(),
+              subtasks: Array.isArray(t?.subtasks)
+                ? (t.subtasks as Array<Record<string, unknown>>)
+                    .map((x) => ({
+                      title: String(x?.title ?? '').trim(),
+                      description: String(x?.description ?? '').trim(),
+                      dod: String(x?.dod ?? '').trim(),
+                      points: [1, 2, 3].includes(Number(x?.points)) ? Number(x.points) : null,
+                      repo: String(x?.repo ?? '').trim(),
+                    }))
+                    .filter((x) => x.title)
+                : [],
+            }))
+            .filter((t) => t.title || t.existingKey)
+            .slice(0, 10),
+        }
+      : null,
     lessons: Array.isArray(r.lessons)
       ? (r.lessons as Array<Record<string, unknown>>).map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim(), why: String(x?.why ?? '').trim() })).filter((x) => x.text).slice(0, 20)
       : [],
@@ -374,6 +401,57 @@ export const DOC_SCHEMA = {
           svg: { type: 'string', description: 'Toàn bộ mã SVG, khung 390x844 kiểu iPhone (hoặc kích thước hợp lý).' },
         },
         required: ['name', 'svg'],
+      },
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
+export interface JiraPlanTask {
+  title: string
+  /** Hang the subtasks off this existing issue (usually the work's own ticket) instead of a new Task. */
+  existingKey: string
+  description: string
+  dod: string
+  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string }>
+}
+
+/** The Jira breakdown of a work item, written for the batch screen of Task board (reviewed and created there). */
+export const PLAN_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'] },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: chia thế nào, vì sao.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    epic_key: { type: 'string', description: 'Epic của ticket việc này nếu ticket có (vd VT-6000); trống nếu không thấy.' },
+    jira_tasks: {
+      type: 'array',
+      description: 'Task cha, mỗi task có subtask. Ít nhưng đủ: làm với AI nên code nhanh — gộp việc nhỏ, không tách vụn.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tiêu đề task cha (bỏ trống khi dùng existing_key).' },
+          existing_key: { type: 'string', description: 'Gắn subtask vào issue có sẵn — thường là chính ticket của việc. Trống = tạo Task mới.' },
+          description: { type: 'string', description: 'Ngắn gọn, 1-3 gạch đầu dòng.' },
+          dod: { type: 'string', description: 'Definition of Done, 1-3 gạch đầu dòng kiểm tra được.' },
+          subtasks: {
+            type: 'array',
+            items: {
+              type: 'object',
+              properties: {
+                title: { type: 'string', description: 'Ngắn, rõ việc gì, người đọc hiểu ngay (không cần prefix — app thêm theo cấu hình).' },
+                description: { type: 'string', description: '1-3 gạch đầu dòng, gọn.' },
+                dod: { type: 'string', description: '1-3 gạch đầu dòng kiểm tra được.' },
+                points: { type: 'integer', description: '1, 2 hoặc 3 theo quy tắc point của team (không quá 3).' },
+                repo: { type: 'string', description: 'Repo làm subtask này, đúng tên trong danh sách repo.' },
+              },
+              required: ['title', 'points'],
+            },
+          },
+        },
+        required: ['subtasks'],
       },
     },
   },
@@ -576,7 +654,7 @@ Mỗi file chỉ một người ghi (owner trong tên file hoặc trong phần �
 
 /* ── the guided steps of a work item ────────────────────────────────────── */
 
-export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'tasks' | 'env' | 'release' | 'report'
+export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'jira' | 'tasks' | 'env' | 'release' | 'report'
 
 export const STEP_LABEL: Record<StepId, string> = {
   describe: 'Mô tả & tài liệu',
@@ -584,6 +662,7 @@ export const STEP_LABEL: Record<StepId, string> = {
   investigate: 'Điều tra',
   spec: 'Mô tả chức năng',
   tdd: 'Tài liệu TDD',
+  jira: 'Chia task Jira',
   tasks: 'Task & code',
   env: 'Lên môi trường',
   release: 'Release',
@@ -592,7 +671,7 @@ export const STEP_LABEL: Record<StepId, string> = {
 
 /** Which steps each kind of work goes through, in order. */
 export const STEPS_OF: Record<ItemKind, StepId[]> = {
-  feature: ['describe', 'analyze', 'spec', 'tdd', 'tasks', 'env', 'release'],
+  feature: ['describe', 'analyze', 'spec', 'tdd', 'jira', 'tasks', 'env', 'release'],
   bugfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
   hotfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
   improve: ['describe', 'tasks', 'env', 'release'],
@@ -600,10 +679,12 @@ export const STEPS_OF: Record<ItemKind, StepId[]> = {
 }
 
 /** Steps the user may skip (with a reason) — the soft lock. */
-export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'env']
+export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'jira', 'env']
 
 export interface FeatureSteps {
   approvedAnalysis?: { at: string; by: string }
+  /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
+  jiraPlan?: { batchId: number; repoByItem: Record<string, string> }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
 }
 
@@ -630,6 +711,8 @@ export function stepStatuses(input: {
   steps: FeatureSteps
   repos: string[]
   tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec' }>
+  /** Rows of the Jira batch: how many, how many created on Jira. */
+  jira?: { total: number; created: number }
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
@@ -665,6 +748,12 @@ export function stepStatuses(input: {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
         const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
         out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        break
+      }
+      case 'jira': {
+        const p = input.tasks.filter((t) => t.mode === 'plan')
+        const j = input.jira
+        out[id] = j && j.total > 0 && j.created >= j.total ? 'done' : busy(p) ? 'active' : j && j.total > 0 ? 'waiting' : p.some((t) => t.state === 'question') ? 'waiting' : 'todo'
         break
       }
       case 'tasks':

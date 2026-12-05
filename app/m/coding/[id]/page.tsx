@@ -4,6 +4,7 @@ import { connection } from 'next/server'
 import { getReviewConfig } from '@/lib/modules/code-review/config'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
 import { featureRepos, featureSources, isItemKind, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
+import { getBatch } from '@/lib/batch/store'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
@@ -26,7 +27,11 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
   const steps = parseSteps(f.steps)
+  // The Jira batch: how many rows, how many already created.
+  const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
+  const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
   const status = stepStatuses({
+    jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
     kind,
     status: f.status,
     refs,

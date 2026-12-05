@@ -6,7 +6,7 @@ import path from 'node:path'
 
 import { findAccount, withAccount } from './accounts'
 import { checkClaude } from './claude'
-import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
+import { accountFallback, getRepo, getReviewConfig, isQuotaError, markAccountExhausted, resolveAddressee, runAccount, templatesForDocs } from './config'
 import { type RawFinding, buildFreshRows, cleanSeverity } from './findings'
 import type { CopilotIssue } from './model'
 import { addWorktree, diffRanges, gitSays, removeWorktree, withRepoLock } from './git'
@@ -309,8 +309,10 @@ export async function sendChat(roundId: number, text: string, findingId = 0, pro
   // a resumed turn runs there too; an account removed since starts afresh.
   const cfg = getReviewConfig()
   const roundAccountGone = Boolean(round.claudeAccount) && !findAccount(round.claudeAccount)
-  const resume = roundAccountGone ? '' : round.sessionId
-  const account = resume ? round.claudeAccount : cfg.claudeAccount
+  // The round's account ran out of credit: its session cannot be resumed there — start afresh on the default account.
+  const roundAccountSpent = accountFallback()?.from === round.claudeAccount
+  const resume = roundAccountGone || roundAccountSpent ? '' : round.sessionId
+  const account = resume ? round.claudeAccount : runAccount()
   if (!resume) updateRound(roundId, { claudeAccount: account, sessionId: '' })
   const fullPrompt = chatPrompt({
     lang: cfg.commentLang,
@@ -403,7 +405,10 @@ async function finalize(m: MessageRow) {
     // A session that cannot be resumed will never resume: forget it, so the
     // next message starts a fresh one with the review as context.
     if (/no conversation found|session/i.test(why)) updateRound(m.roundId, { sessionId: '' })
-    finishMessage(m.id, 'failed', { message: `Claude không trả lời được: ${String(why).slice(0, 400)} — gửi lại thử.` })
+    // Out of credit: the next message goes to the default account, in a fresh session.
+    const spent = isQuotaError(String(why)) && markAccountExhausted(getRound(m.roundId)?.claudeAccount ?? '')
+    if (spent) updateRound(m.roundId, { sessionId: '' })
+    finishMessage(m.id, 'failed', { message: spent ? 'Account hết credit / hạn mức — đã chuyển sang account default. Gửi lại tin nhắn để chạy tiếp.' : `Claude không trả lời được: ${String(why).slice(0, 400)} — gửi lại thử.` })
   } else {
     // A batch from the agent fixing the code: each answer goes to its
     // finding's thread with that finding's edits, so each is applied there.

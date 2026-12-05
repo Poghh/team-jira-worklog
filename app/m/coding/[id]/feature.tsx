@@ -9,7 +9,7 @@ import { type FeatureSteps, type ItemKind, KIND_LABEL, SKIPPABLE, STEP_LABEL, ST
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type FolderView, type JiraRow, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -182,6 +182,7 @@ const STEP_HINT: Record<StepId, string> = {
   describe: 'Mô tả yêu cầu, đính kèm tài liệu liên quan (link Confluence, file PDF / ảnh / md). Mọi agent của việc này đọc từ đây.',
   analyze: 'Agent đọc tài liệu + ticket + code mọi repo, viết bản phân tích và đề xuất chia task. Đọc kỹ, trả lời câu hỏi chưa rõ, rồi duyệt.',
   investigate: 'Agent đọc code (chỉ đọc) và log / bước tái hiện bạn dán để tìm nguyên nhân trước khi sửa. Bug đã rõ nguyên nhân thì bỏ qua.',
+  jira: 'Agent chia việc thành task cha / subtask (ít mà đủ — làm với AI code nhanh), point và prefix theo quy tắc trong jira-logwork. Bạn xem lại và tạo ở màn Tạo hàng loạt của Task board — chưa bấm tạo thì Jira chưa có gì.',
   spec: 'Tài liệu mô tả chức năng của cả việc, dạng User Story – Acceptance Criteria, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit & push → PR vào nhánh cha. Task trước merge xong mới tách task sau.',
@@ -195,6 +196,7 @@ const STEP_TODO: Record<StepId, string> = {
   analyze: 'chạy phân tích và bấm “Duyệt bản phân tích”',
   investigate: 'chạy điều tra tới khi có báo cáo',
   spec: 'đăng tài liệu mô tả chức năng lên Confluence',
+  jira: 'tạo các task / subtask trên Jira',
   tdd: 'đăng TDD của mọi repo lên Confluence',
   tasks: 'mọi task merge vào nhánh cha',
   env: 'đưa code lên các môi trường',
@@ -272,6 +274,8 @@ function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feat
       return <InvestigateStep feature={f} tasks={tasks} />
     case 'spec':
       return <SpecPanel feature={f} tasks={tasks} />
+    case 'jira':
+      return <JiraStep feature={f} tasks={tasks} />
     case 'tdd':
       return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
     case 'tasks':
@@ -670,6 +674,113 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
         />
       )}
     </section>
+  )
+}
+
+function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  const router = useRouter()
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[] } | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const plan = tasks.find((t) => t.mode === 'plan')
+  const load = useCallback(async () => {
+    const r = await jiraBatchAction(f.id)
+    setData({ batchId: r.batchId, rows: r.rows ?? [] })
+  }, [f.id])
+  useEffect(() => {
+    void load()
+  }, [load, plan?.state, plan?.updatedAt])
+  const run = () =>
+    start(async () => {
+      const r = await jiraPlanAction(f.id)
+      setMsg(r.ok ? '' : r.message)
+      router.refresh()
+    })
+  const repoId = (name: string) => f.repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.repoId ?? f.repos.find((r) => name.toLowerCase().includes(r.name.toLowerCase()))?.repoId ?? ''
+  const created = data?.rows.some((r) => r.key) ?? false
+  const subtasks = data?.rows.filter((r) => !r.parent) ?? []
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        {!plan ? (
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={run}>
+            Nhờ agent chia task Jira
+          </button>
+        ) : plan.state === 'running' ? (
+          <Link href={`/m/coding/t/${plan.id}`} className={BTN}>
+            Xem agent đang chia task
+          </Link>
+        ) : (
+          <>
+            {data?.batchId && (
+              <Link href={`/new/batch?id=${data.batchId}`} className={BTN_PRI}>
+                {created ? 'Mở lô trên Task board' : 'Xem lại & tạo trên Jira (Task board) →'}
+              </Link>
+            )}
+            <button type="button" className={BTN} disabled={busy} onClick={run} title={created ? 'Đã có task được tạo — bản chia mới thành một lô mới' : 'Viết lại bản chia (lô cũ chưa tạo gì sẽ được thay)'}>
+              Chia lại
+            </button>
+            <Link href={`/m/coding/t/${plan.id}`} className={BTN_GHOST}>
+              Trao đổi với agent
+            </Link>
+          </>
+        )}
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+      {plan?.state === 'question' && plan.result?.question && (
+        <div className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          Agent hỏi: {plan.result.question} —{' '}
+          <Link href={`/m/coding/t/${plan.id}`} className="font-semibold underline">
+            trả lời
+          </Link>
+        </div>
+      )}
+      {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
+      {data && data.rows.length > 0 && (
+        <section className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+          <div className="min-w-[640px]">
+            {data.rows.map((r) =>
+              r.parent ? (
+                <div key={r.id} className="border-t border-line bg-surface-2/60 px-4 py-2 text-[13px] font-semibold first:border-t-0">
+                  {r.existingKey ? (
+                    <>
+                      Gắn vào <span className="font-mono">{r.existingKey}</span>
+                    </>
+                  ) : (
+                    r.title
+                  )}
+                  {r.key && (
+                    <a href={r.url ?? '#'} target="_blank" rel="noreferrer" className="ml-2 font-mono text-[12px] font-normal text-accent-ink">
+                      {r.key} ↗
+                    </a>
+                  )}
+                </div>
+              ) : (
+                <div key={r.id} className={'grid grid-cols-[minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                  <span className="min-w-0 truncate pl-3" title={r.description}>
+                    {r.title}
+                  </span>
+                  <span className="text-ink-3">{r.points != null ? `${r.points} pt` : '—'}</span>
+                  <span className="truncate text-ink-3">{r.repo || '—'}</span>
+                  {r.key ? (
+                    // A full load: the page reads ?step= and ?add= when it opens.
+                    <a
+                      href={`/m/coding/${f.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoId(r.repo), key: r.key, title: r.title, note: r.description })}`}
+                      className={BTN + ' text-center'}
+                    >
+                      Tạo task code
+                    </a>
+                  ) : (
+                    <span className="text-[11.5px] text-ink-3">chưa tạo trên Jira</span>
+                  )}
+                </div>
+              ),
+            )}
+          </div>
+        </section>
+      )}
+      {created && subtasks.some((r) => r.key) && <p className="text-[12px] text-ink-3">Subtask đã có mã Jira: bấm “Tạo task code” để mở form task (bước Task & code) điền sẵn mã, tên, repo.</p>}
+    </>
   )
 }
 

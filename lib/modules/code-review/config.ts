@@ -139,6 +139,57 @@ export function setRunnerConfig(input: {
 
 export function setClaudeAccount(name: string) {
   setRaw(K.claudeAccount, name.trim())
+  // Picking an account by hand ends any automatic fallback.
+  setRaw(EXHAUSTED, '{}')
+}
+
+/* ── out of credit: fall back to the default account ───────────────────── */
+
+const EXHAUSTED = `${PREFIX}exhausted_accounts`
+/** How long an account that ran out of credit / hit its limit is skipped before being tried again. */
+const EXHAUSTED_FOR = 6 * 3600
+
+function readExhausted(): Record<string, number> {
+  try {
+    const v = JSON.parse(getRaw(EXHAUSTED) ?? '{}')
+    return v && typeof v === 'object' && !Array.isArray(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Claude's answer means the account has no credit / usage left, not that the work failed. */
+export function isQuotaError(text: string): boolean {
+  return /credit balance is too low|insufficient (credit|balance|funds)|out of credits?|usage limit|limit (reached|exceeded)|reached your .*limit|quota|billing|payment required|rate[ _-]?limit/i.test(text)
+}
+
+/**
+ * The account runs actually use: the chosen one, unless it ran out of credit
+ * recently — then the default account (the user's rule: keep working).
+ */
+export function runAccount(): string {
+  const chosen = getReviewConfig().claudeAccount
+  if (!chosen || chosen === 'default') return chosen
+  const until = readExhausted()[chosen] ?? 0
+  return until > Date.now() / 1000 ? 'default' : chosen
+}
+
+/** The account just failed for lack of credit: skip it for a while. Returns whether a fallback now applies. */
+export function markAccountExhausted(name: string): boolean {
+  const acc = name || getReviewConfig().claudeAccount
+  if (!acc || acc === 'default') return false
+  const map = readExhausted()
+  const already = (map[acc] ?? 0) > Date.now() / 1000
+  map[acc] = Math.floor(Date.now() / 1000) + EXHAUSTED_FOR
+  setRaw(EXHAUSTED, JSON.stringify(map))
+  return !already
+}
+
+/** For the UI: the chosen account is being skipped, until when. */
+export function accountFallback(): { from: string; until: number } | null {
+  const chosen = getReviewConfig().claudeAccount
+  const until = chosen ? readExhausted()[chosen] ?? 0 : 0
+  return until > Date.now() / 1000 ? { from: chosen, until } : null
 }
 
 /* ── how to address each author ────────────────────────────────────────── */

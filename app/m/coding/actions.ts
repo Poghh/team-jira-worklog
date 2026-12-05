@@ -11,6 +11,7 @@ import { getRepo, getReviewConfig } from '@/lib/modules/code-review/config'
 import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
+import { getBatch } from '@/lib/batch/store'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig } from '@/lib/modules/coding/config'
@@ -781,6 +782,49 @@ export async function reopenAction(featureId: number): Promise<Result> {
   patchFeature(featureId, { status: 'active' })
   revalidatePath('/m/coding')
   return { ok: true, message: 'Đã mở lại.' }
+}
+
+/** The Jira breakdown: a read-only agent over the documents and repos, saved as a Task board batch. */
+export async function jiraPlanAction(featureId: number): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'plan')
+  const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Chia task Jira', mode: 'plan', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, existing ? 'Chia lại task Jira theo tài liệu / quyết định mới nhất.' : '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+export interface JiraRow {
+  id: string
+  parent: boolean
+  title: string
+  existingKey: string | null
+  points: number | null
+  key: string | null
+  url: string | null
+  repo: string
+  include: boolean
+  description: string
+}
+
+/** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const plan = parseSteps(f.steps).jiraPlan
+  const b = plan ? getBatch(plan.batchId) : null
+  if (!plan || !b) return { ok: true, message: '', rows: [] }
+  return {
+    ok: true,
+    message: '',
+    batchId: b.id,
+    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description })),
+  }
 }
 
 /** The requirement analysis of this work: one read-only task over every repo, started now (or again). */
