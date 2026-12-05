@@ -699,3 +699,92 @@ export const reviewLessons = sqliteTable("review_lessons", {
   createdAt: integer("created_at").notNull().default(now),
   updatedAt: integer("updated_at").notNull().default(now),
 });
+
+/** Coding: one feature (a Jira key) worked on by agents, with its shared folder. */
+export const codingFeatures = sqliteTable("coding_features", {
+  id: integer("id").primaryKey({ autoIncrement: true }),
+  jiraKey: text("jira_key").notNull(),
+  title: text("title").notNull().default(""),
+  /** feature | bugfix | hotfix | improve | investigate */
+  kind: text("kind").notNull().default("feature"),
+  /** A code-review repo preset id: the clone the task worktrees come from. */
+  repoId: text("repo_id").notNull().default(""),
+  baseRef: text("base_ref").notNull().default(""),
+  /** Absolute path of the feature's folder (Google Drive for desktop). */
+  folder: text("folder").notNull().default(""),
+  /** active | released | archived */
+  status: text("status").notNull().default("active"),
+  /** JSON [{repoId, baseRef}]: every repo the work touches, each with its parent branch. */
+  repos: text("repos").notNull().default("[]"),
+  /** JSON string[]: reference repos (Coding config) the analysis may read. */
+  refRepos: text("ref_repos").notNull().default("[]"),
+  /** JSON [{url, pageId, title, file}]: Confluence pages saved into the shared folder. */
+  sources: text("sources").notNull().default("[]"),
+  /** JSON FeatureSteps: analysis approved, steps skipped (with the user's reason). */
+  steps: text("steps").notNull().default("{}"),
+  createdAt: integer("created_at").notNull().default(now),
+  updatedAt: integer("updated_at").notNull().default(now),
+});
+
+/** One task of a feature: a branch, a worktree, and the agent coding it. */
+export const codingTasks = sqliteTable(
+  "coding_tasks",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    featureId: integer("feature_id").notNull(),
+    jiraKey: text("jira_key").notNull().default(""),
+    title: text("title").notNull().default(""),
+    /** The one repo this task works in ('' = the feature's first). */
+    repoId: text("repo_id").notNull().default(""),
+    /** code | analyze | investigate | doc */
+    mode: text("mode").notNull().default("code"),
+    /** Document tasks: JSON DocPublish — the Confluence page, versions reviewed / published. */
+    publish: text("publish").notNull().default(""),
+    /** A QA bug fixed inside the work (bug-fix stage: reproducing test first). */
+    bug: integer("bug", { mode: "boolean" }).notNull().default(false),
+    /** Document tasks: 'tdd' (per repo) | 'spec' (functional description of the whole work, US–AC). */
+    docKind: text("doc_kind").notNull().default("tdd"),
+    /** Codes UI only, to screenshot it for the functional description (not part of the merge order). */
+    uiMockup: integer("ui_mockup", { mode: "boolean" }).notNull().default(false),
+    /** What the user wants beyond the ticket. */
+    note: text("note").notNull().default(""),
+    /** Taken over from a teammate ("<member>:<their task id>"): their copy is hidden here. */
+    fromTeam: text("from_team").notNull().default(""),
+    branch: text("branch").notNull().default(""),
+    baseRef: text("base_ref").notNull().default(""),
+    worktree: text("worktree").notNull().default(""),
+    /** new | running | question | ready | failed | stopped | committed | pushed */
+    state: text("state").notNull().default("new"),
+    sessionId: text("session_id").notNull().default(""),
+    /** JSON AgentResult of the last finished run. */
+    result: text("result").notNull().default(""),
+    costUsd: real("cost_usd").notNull().default(0),
+    createdAt: integer("created_at").notNull().default(now),
+    updatedAt: integer("updated_at").notNull().default(now),
+  },
+  (t) => [index("coding_tasks_feature_idx").on(t.featureId)],
+);
+
+/** A turn with a task's agent: the user's message, or one agent run. */
+export const codingMessages = sqliteTable(
+  "coding_messages",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id").notNull(),
+    /** 'user' | 'agent' | 'app' (what the app did: commit, push…) */
+    role: text("role").notNull().default("user"),
+    body: text("body").notNull().default(""),
+    /** user: queued | done · agent: running | done | failed | cancelled | lost */
+    state: text("state").notNull().default("done"),
+    result: text("result").notNull().default(""),
+    pid: integer("pid").notNull().default(0),
+    workdir: text("workdir").notNull().default(""),
+    logPath: text("log_path").notNull().default(""),
+    message: text("message").notNull().default(""),
+    costUsd: real("cost_usd").notNull().default(0),
+    bootAt: integer("boot_at").notNull().default(0),
+    createdAt: integer("created_at").notNull().default(now),
+    endedAt: integer("ended_at"),
+  },
+  (t) => [index("coding_messages_task_idx").on(t.taskId)],
+);

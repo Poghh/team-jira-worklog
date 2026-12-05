@@ -1,0 +1,2032 @@
+'use server'
+
+import { execFile } from 'node:child_process'
+import fs from 'node:fs/promises'
+import path from 'node:path'
+import { promisify } from 'node:util'
+
+import { revalidatePath } from 'next/cache'
+
+import { getRepo, getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
+import { listRemoteBranches } from '@/lib/modules/code-review/git'
+import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
+import { saveLesson } from '@/lib/modules/code-review/lessons'
+import { getBatch } from '@/lib/batch/store'
+import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
+import { previewTickets } from '@/lib/modules/code-review/jira'
+import { planPr } from '@/lib/modules/code-review/pr-rules'
+import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
+import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
+import { type Change, aheadCount, newOnMaster, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
+import { mustFix, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { taskScope } from '@/lib/modules/coding/scope'
+import { type DocSection, type SectionState, parseSectionMessage, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
+import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
+import { attachFile, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
+import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
+import type { ConfluenceRef } from '@/lib/modules/code-review/model'
+import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
+import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
+import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
+import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
+import { type TurnView, fixFromReview, pendingReview, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, toTask, updateMessage } from '@/lib/modules/coding/store'
+import { isModuleEnabled } from '@/lib/modules/state'
+
+const run = promisify(execFile)
+
+type Result = { ok: boolean; message: string }
+const OFF: Result = { ok: false, message: 'Module Coding đang tắt.' }
+const on = () => isModuleEnabled('coding')
+
+/* ── config ─────────────────────────────────────────────────────────────── */
+
+export async function saveCodingConfigAction(input: CodingConfig): Promise<Result> {
+  if (!on()) return OFF
+  const driveRoot = input.driveRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
+  const worktreeRoot = input.worktreeRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
+  if (driveRoot && !(await folderExists(driveRoot))) return { ok: false, message: `Không thấy thư mục "${driveRoot}" — Drive for desktop đã chạy chưa?` }
+  if (!path.isAbsolute(worktreeRoot)) return { ok: false, message: 'Thư mục worktree phải là đường dẫn tuyệt đối.' }
+  if (worktreeRoot.startsWith(process.cwd())) return { ok: false, message: 'Thư mục worktree không được nằm trong thư mục app (agent sẽ đọc nhầm CLAUDE.md của app).' }
+  setCodingConfig({
+    ...input,
+    // Template pages are managed by their own actions; the form's copy may be stale.
+    templatePages: getCodingConfig().templatePages,
+    driveRoot,
+    worktreeRoot,
+    member: memberSlug(input.member),
+    // 0 = no limit.
+    maxCostUsd: Math.max(0, Number(input.maxCostUsd) || 0),
+    concurrency: Math.min(4, Math.max(1, Math.round(Number(input.concurrency) || 2))),
+    specLang: input.specLang === 'en' ? 'en' : 'vi',
+    reviewRounds: Number.isFinite(Number(input.reviewRounds)) ? Math.min(5, Math.max(0, Math.round(Number(input.reviewRounds)))) : 2,
+    refRepos: (input.refRepos ?? [])
+      .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
+      .filter((r) => r.name && r.path),
+    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim() }])),
+    repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
+  })
+  revalidatePath('/m/coding')
+  return { ok: true, message: 'Đã lưu.' }
+}
+
+/* ── features ───────────────────────────────────────────────────────────── */
+
+export async function ticketAction(key: string): Promise<Result & { summary?: string; url?: string }> {
+  if (!on()) return OFF
+  const k = key.trim().toUpperCase()
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
+  const [t] = await previewTickets([k])
+  return t?.ok ? { ok: true, message: '', summary: t.summary, url: t.url } : { ok: false, message: t?.error ?? 'Không đọc được ticket.' }
+}
+
+export async function branchesAction(repoId: string): Promise<Result & { branches?: string[] }> {
+  if (!on()) return OFF
+  const repo = getRepo(repoId)
+  if (!repo) return { ok: false, message: 'Không thấy repo.' }
+  try {
+    // The clone only knows the branches of its last fetch: a branch the user just pushed needs a fetch first.
+    await fetchOrigin(repo.localPath)
+    return { ok: true, message: '', branches: await listRemoteBranches(repo.localPath) }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/** Sub-folders of the shared root that no feature here uses yet — a teammate's feature to join. */
+export async function driveFoldersAction(kind: ItemKind = 'feature'): Promise<Result & { folders?: string[] }> {
+  if (!on()) return OFF
+  const root = getCodingConfig().driveRoot
+  if (!root) return { ok: false, message: 'Chưa chọn thư mục Drive trong Cấu hình.' }
+  try {
+    const entries = await fs.readdir(path.join(root, KIND_DIR[isItemKind(kind) ? kind : 'feature']), { withFileTypes: true })
+    return { ok: true, message: '', folders: entries.filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => e.name).sort() }
+  } catch {
+    return { ok: true, message: '', folders: [] }
+  }
+}
+
+/** A teammate's work to join: ticket, title and repos (by name → this machine's repo) from their status files. */
+export async function joinInfoAction(kind: ItemKind, folder: string): Promise<Result & { key?: string; title?: string; repos?: Array<{ repoId: string; name: string; baseRef: string }>; members?: string[] }> {
+  if (!on()) return OFF
+  const root = getCodingConfig().driveRoot
+  if (!root || !folder || folder.includes('/') || folder.startsWith('.')) return { ok: false, message: 'Thư mục không hợp lệ.' }
+  const dir = path.join(root, KIND_DIR[isItemKind(kind) ? kind : 'feature'], folder)
+  const team = (await readTeam(dir)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
+  const src = team.find((t) => t.repos.length)
+  if (!src) return { ok: true, message: '', members: team.map((t) => t.member) }
+  return {
+    ok: true,
+    message: '',
+    key: src.feature,
+    title: src.title,
+    repos: src.repos.map((r) => ({ repoId: localRepoId(r.name), name: r.name, baseRef: r.baseRef })),
+    members: team.map((t) => t.member),
+  }
+}
+
+export async function createFeatureAction(input: { kind: ItemKind; key: string; title: string; repos: FeatureRepo[]; refRepos: string[]; folderName?: string }): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const cfg = getCodingConfig()
+  const key = input.key.trim().toUpperCase()
+  if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
+  if (!cfg.driveRoot) return { ok: false, message: 'Chưa chọn thư mục Drive trong Cấu hình.' }
+  if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }
+  const kind: ItemKind = isItemKind(input.kind) ? input.kind : 'feature'
+  const rule = parentRule(kind)
+  const repos: FeatureRepo[] = []
+  for (const r of input.repos) {
+    const repo = getRepo(r.repoId)
+    if (!repo) return { ok: false, message: 'Có repo không còn trong Cấu hình Code review.' }
+    if (repos.some((x) => x.repoId === repo.id)) continue
+    const baseRef = (kind === 'improve' ? 'master' : r.baseRef).trim()
+    if (!rule.matches(baseRef)) return { ok: false, message: `${repo.name}: nhánh cha phải dạng ${rule.hint}.` }
+    // The parent exists on origin: the user created and pushed it (feature / bugfix / hotfix), or it is master / the branch to read.
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const have = await listRemoteBranches(repo.localPath).catch(() => [] as string[])
+    if (!have.includes(baseRef)) return { ok: false, message: `${repo.name}: chưa thấy nhánh "${baseRef}" trên origin${rule.userCreates ? ' — tạo và push nhánh này trước, rồi bấm Kiểm tra lại.' : '.'}` }
+    repos.push({ repoId: repo.id, baseRef })
+  }
+  if (!repos.length) return { ok: false, message: 'Chọn ít nhất một repo.' }
+  const refRepos = input.refRepos.filter((id) => cfg.refRepos.some((r) => r.id === id))
+  const title = input.title.trim() || key
+  const name = input.folderName?.trim() || featureFolderName(key, title)
+  if (name.includes('/') || name.startsWith('.')) return { ok: false, message: 'Tên thư mục không hợp lệ.' }
+  const folder = path.join(cfg.driveRoot, KIND_DIR[kind], name)
+  const [t] = await previewTickets([key])
+  const first = getRepo(repos[0].repoId)!
+  try {
+    await createFeatureFolder(folder, {
+      key,
+      title,
+      url: t?.url ?? '',
+      repo: repos.map((r) => `${getRepo(r.repoId)?.name ?? r.repoId} (${r.baseRef})`).join(', '),
+      base: repos[0].baseRef,
+      owner: cfg.member,
+      today: new Date().toISOString().slice(0, 10),
+    })
+  } catch (err) {
+    return { ok: false, message: `Không tạo được thư mục: ${(err as Error).message}` }
+  }
+  const id = insertFeature({ jiraKey: key, title, kind, repoId: first.id, baseRef: repos[0].baseRef, repos: JSON.stringify(repos), refRepos: JSON.stringify(refRepos), folder })
+  revalidatePath('/m/coding')
+  return { ok: true, message: '', id }
+}
+
+const TEMPLATE_DIR = path.join(process.cwd(), 'data', 'coding', 'templates')
+
+/** A Confluence page as a document template (read only): saved as markdown on this machine, listed in Coding's config. */
+export async function addTemplatePageAction(input: { kind: 'spec' | 'tdd'; repoId: string; url: string }): Promise<Result> {
+  if (!on()) return OFF
+  if (input.kind === 'tdd' && !getRepo(input.repoId)) return { ok: false, message: 'Chọn repo cho mẫu TDD.' }
+  try {
+    const info = await resolvePageLink(input.url.trim())
+    const scratch = 950_000_000 + Number(info.pageId.slice(-6))
+    const docs = await fetchPages(scratch, [{ url: info.url, pageId: info.pageId, title: info.title, children: false, role: 'other', templateId: '' } as ConfluenceRef])
+    const doc = docs[0]
+    if (!doc) return { ok: false, message: 'Không đọc được trang.' }
+    await fs.mkdir(TEMPLATE_DIR, { recursive: true })
+    const filesDir = path.join(path.dirname(doc.path), `${info.pageId}-files`)
+    const outFiles = path.join(TEMPLATE_DIR, `confluence-${info.pageId}-files`)
+    const md = (await fs.readFile(doc.path, 'utf8')).split(`${filesDir}/`).join(`${outFiles}/`)
+    const file = path.join(TEMPLATE_DIR, `confluence-${info.pageId}.md`)
+    await fs.writeFile(file, md)
+    if (await folderExists(filesDir)) await fs.cp(filesDir, outFiles, { recursive: true })
+    await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
+    const cfg = getCodingConfig()
+    const page = { kind: input.kind, repoId: input.kind === 'tdd' ? input.repoId : '', url: info.url, pageId: info.pageId, title: info.title, file, savedAt: new Date().toISOString() }
+    const others = cfg.templatePages.filter((p) => !(p.pageId === info.pageId && p.kind === page.kind && p.repoId === page.repoId))
+    setCodingConfig({ ...cfg, templatePages: [...others, page] })
+    revalidatePath('/m/coding')
+    return { ok: true, message: `Đã lưu mẫu "${info.title}".` }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/** The functional description's templates, as the spec step shows and changes them (same settings as Cấu hình). */
+export async function specTemplatesAction(): Promise<Result & { templates?: Array<{ id: string; name: string }>; templateId?: string; lang?: 'vi' | 'en'; pages?: Array<{ pageId: string; title: string; url: string; savedAt: string }> }> {
+  if (!on()) return OFF
+  const cfg = getCodingConfig()
+  return {
+    ok: true,
+    message: '',
+    templates: getTemplates().map((t) => ({ id: t.id, name: t.name })),
+    templateId: cfg.specTemplateId,
+    lang: cfg.specLang,
+    pages: cfg.templatePages.filter((p) => p.kind === 'spec').map((p) => ({ pageId: p.pageId, title: p.title, url: p.url, savedAt: p.savedAt })),
+  }
+}
+
+export async function setSpecTemplateAction(input: { templateId?: string; lang?: 'vi' | 'en' }): Promise<Result> {
+  if (!on()) return OFF
+  const cfg = getCodingConfig()
+  if (input.templateId !== undefined && input.templateId && !getTemplates().some((t) => t.id === input.templateId)) return { ok: false, message: 'Không thấy mẫu này.' }
+  setCodingConfig({ ...cfg, specTemplateId: input.templateId ?? cfg.specTemplateId, specLang: input.lang === 'en' ? 'en' : input.lang === 'vi' ? 'vi' : cfg.specLang })
+  revalidatePath('/m/coding')
+  return { ok: true, message: 'Đã lưu.' }
+}
+
+export async function removeTemplatePageAction(input: { kind: 'spec' | 'tdd'; repoId: string; pageId: string }): Promise<Result> {
+  if (!on()) return OFF
+  const cfg = getCodingConfig()
+  const left = cfg.templatePages.filter((p) => !(p.pageId === input.pageId && p.kind === input.kind && p.repoId === input.repoId))
+  setCodingConfig({ ...cfg, templatePages: left })
+  // The saved copy goes too, unless the same page is still a template for something else.
+  if (!left.some((p) => p.pageId === input.pageId)) {
+    await fs.rm(path.join(TEMPLATE_DIR, `confluence-${input.pageId}.md`), { force: true })
+    await fs.rm(path.join(TEMPLATE_DIR, `confluence-${input.pageId}-files`), { recursive: true, force: true })
+  }
+  revalidatePath('/m/coding')
+  return { ok: true, message: 'Đã bỏ mẫu.' }
+}
+
+/** A Confluence page the user points at, saved as markdown into the shared folder (docs/refs/) so every member's agent reads the same copy. GET only. */
+export async function addSourceAction(featureId: number, url: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
+  try {
+    const info = await resolvePageLink(url.trim())
+    // fetchPages saves under data/code-review/docs/<id>/…; a scratch id, moved into the shared folder, then removed.
+    const scratch = 900_000_000 + featureId
+    const docs = await fetchPages(scratch, [{ url: info.url, pageId: info.pageId, title: info.title, children: false, role: 'other', templateId: '' } as ConfluenceRef])
+    const doc = docs[0]
+    if (!doc) return { ok: false, message: 'Không đọc được trang.' }
+    const refs = path.join(f.folder, 'docs', 'refs')
+    await fs.mkdir(refs, { recursive: true })
+    const srcDir = path.dirname(doc.path)
+    const filesDir = path.join(srcDir, `${info.pageId}-files`)
+    const outFiles = `confluence-${info.pageId}-files`
+    let md = await fs.readFile(doc.path, 'utf8')
+    md = md.split(`${filesDir}/`).join(`${outFiles}/`)
+    await fs.writeFile(path.join(refs, `confluence-${info.pageId}.md`), md)
+    if (await folderExists(filesDir)) await fs.cp(filesDir, path.join(refs, outFiles), { recursive: true })
+    await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
+    const list = featureSources(f).filter((x) => x.pageId !== info.pageId)
+    list.push({ url: info.url, pageId: info.pageId, title: info.title, file: `docs/refs/confluence-${info.pageId}.md` })
+    patchFeature(f.id, { sources: JSON.stringify(list) })
+    return { ok: true, message: `Đã lưu "${info.title}" vào docs/refs/.`, file: `docs/refs/confluence-${info.pageId}.md`, title: info.title } as Result
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/** Information the user adds, as their own note file in docs/refs/ — read by every agent of this work from now on. */
+export async function addNoteAction(featureId: number, text: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const cfg = getCodingConfig()
+  const body = text.trim()
+  if (!body) return { ok: false, message: 'Nội dung trống.' }
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
+  if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const head = ['---', `owner: ${cfg.member}`, 'type: note', `feature: ${f.jiraKey}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  await fs.mkdir(path.join(f.folder, 'docs', 'refs'), { recursive: true })
+  await fs.writeFile(path.join(f.folder, 'docs', 'refs', `${stamp}-${cfg.member}-note.md`), `${head}${body}\n`, { flag: 'wx' }).catch(async () => {
+    await fs.writeFile(path.join(f.folder, 'docs', 'refs', `${stamp}-${cfg.member}-note-2.md`), `${head}${body}\n`)
+  })
+  return { ok: true, message: 'Đã lưu vào docs/refs/ — agent đọc từ lượt sau.' }
+}
+
+/** A TDD for one repo of the work: one read-only document task per repo, started now (or again). */
+export async function docTaskAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) : undefined
+  const repo = fr ? getRepo(fr.repoId) : undefined
+  if (!f || !fr || !repo) return { ok: false, message: 'Không thấy repo của việc này.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind !== 'spec' && t.repoId === fr.repoId)
+  if (existing) return { ok: true, message: '', taskId: existing.id }
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `TDD ${repo.name}`, mode: 'doc', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+/** The functional description (US–AC) of the whole work: one document task, started now. */
+export async function specTaskAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) : undefined
+  const repo = fr ? getRepo(fr.repoId) : undefined
+  if (!f || !fr || !repo) return { ok: false, message: 'Không thấy app của việc này.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === fr.repoId)
+  if (existing) return { ok: true, message: '', taskId: existing.id }
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Mô tả chức năng ${repo.name}`, mode: 'doc', docKind: 'spec', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+export interface DocView {
+  file: string
+  title: string
+  text: string
+  hash: string
+  /** A clean review looked at exactly this text. */
+  reviewed: boolean
+  /** This text is what is on Confluence already (as far as this app knows). */
+  published: boolean
+  publish: DocPublish | null
+  /** After the first publish: the Code review module reviews the page (rounds, what is still open). */
+  external: DocReviewState | null
+  /** docs/analysis.md changed after the agent last wrote this document. */
+  analysisNewer: boolean
+}
+
+async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<typeof getTaskRow>>; f: NonNullable<ReturnType<typeof getFeature>>; view: DocView } | string> {
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f || t.mode !== 'doc') return 'Không phải task tài liệu.'
+  const file = docPath(f, t)
+  const raw = await fs.readFile(file, 'utf8').catch(() => '')
+  const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() || t.title
+  const text = stripFrontMatter(raw).trim()
+  const hash = text ? await docFingerprint(f.folder, text) : ''
+  const publish = parsePublish(t.publish)
+  const external = docReviewState(publish)
+  // The analysis changed after this document's agent last wrote: it may need to follow.
+  const analysisAt = (await fs.stat(path.join(f.folder, 'docs', 'analysis.md')).catch(() => null))?.mtimeMs ?? 0
+  const wroteAt = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => (m.endedAt ?? m.createdAt) * 1000))
+  const analysisNewer = Boolean(text && wroteAt && analysisAt > wroteAt + 60_000)
+  // Once Code review reviews the page, the in-app self review no longer gates publishing: each publish is what gets reviewed there.
+  const reviewed = Boolean(hash && (publish?.reviewedHash === hash || external))
+  return { t, f, view: { file, title, text, hash, reviewed, published: Boolean(hash && publish?.hash === hash), publish, external, analysisNewer } }
+}
+
+export async function docAction(taskId: number): Promise<Result & { doc?: DocView }> {
+  if (!on()) return OFF
+  const r = await readDoc(taskId)
+  return typeof r === 'string' ? { ok: false, message: r } : { ok: true, message: '', doc: r.view }
+}
+
+/** Queue a Code review round of the published page now (e.g. after editing the page on Confluence by hand). */
+export async function docReviewAction(taskId: number): Promise<Result & { itemId?: number }> {
+  if (!on()) return OFF
+  return queueDocReview(taskId)
+}
+
+/**
+ * Where a document will be published, chosen any time (even before it is
+ * written): a Confluence page to update, or the parent page of a new one.
+ * Only read from Confluence here (the page's title); nothing is written.
+ */
+export async function setDocTargetAction(taskId: number, input: { mode: 'update' | 'create'; url: string; newTitle?: string }): Promise<Result & { pageTitle?: string }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'doc') return { ok: false, message: 'Không phải task tài liệu.' }
+  const prev = parsePublish(t.publish)
+  const base: DocPublish = { pageId: '', url: '', title: '', version: 0, hash: '', reviewedHash: '', at: '', ...prev }
+  if (!input.url.trim()) {
+    patchTask(t.id, { publish: JSON.stringify({ ...base, target: undefined }) })
+    revalidatePath(`/m/coding/${t.featureId}`)
+    return { ok: true, message: 'Đã bỏ trang đích.' }
+  }
+  try {
+    const info = await resolvePageLink(input.url.trim())
+    const target = { mode: input.mode === 'create' ? ('create' as const) : ('update' as const), url: info.url, pageTitle: info.title, newTitle: input.newTitle?.trim() || undefined }
+    patchTask(t.id, { publish: JSON.stringify({ ...base, target }) })
+    revalidatePath(`/m/coding/${t.featureId}`)
+    return { ok: true, message: target.mode === 'update' ? `Sẽ cập nhật trang "${info.title}".` : `Sẽ tạo trang con dưới "${info.title}".`, pageTitle: info.title }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+export interface PublishPlan {
+  mode: 'create' | 'update'
+  title: string
+  /** update: the page's title now — the update keeps it unless the user typed another. */
+  currentTitle: string
+  /** update: the page and the version it is at now; create: the parent and its space. */
+  pageId: string
+  parentId: string
+  spaceId: string
+  version: number
+  editedBy: string
+  editedAt: string
+  url: string
+  /** update of a page this app never published to: the user must agree to replace what is there. */
+  takeOver: boolean
+  /** Someone saved the page after this app last published it: never overwritten. */
+  conflict: boolean
+}
+
+/**
+ * What publishing would do, read from Confluence now: the target page (or
+ * the parent of a new one), its current version and who last edited it.
+ * Nothing is written.
+ */
+export async function publishPlanAction(taskId: number, target: { mode: 'create' | 'update'; url: string; title: string }): Promise<Result & { plan?: PublishPlan }> {
+  if (!on()) return OFF
+  const r = await readDoc(taskId)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const { view } = r
+  if (!view.text) return { ok: false, message: 'Chưa có tài liệu.' }
+  if (!view.reviewed) return { ok: false, message: 'Bản tài liệu hiện tại chưa qua tự review sạch — review xong mới đăng được.' }
+  const left = await docPartsLeft(taskId)
+  if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt: ${left.map((p) => `«${p.title}»`).join(', ')}.` }
+  try {
+    const host = confluenceHost()
+    const pageId = parsePageUrl(target.url, host)
+    if (!pageId) return { ok: false, message: `Link không phải trang Confluence trên ${host || 'site đã cấu hình'}.` }
+    const page = await pageState(pageId)
+    if (target.mode === 'create') {
+      return { ok: true, message: '', plan: { mode: 'create', title: target.title.trim() || view.title, currentTitle: '', pageId: '', parentId: page.id, spaceId: page.spaceId, version: 0, editedBy: page.editedBy, editedAt: page.editedAt, url: page.url, takeOver: false, conflict: false } }
+    }
+    const mine = view.publish?.pageId === page.id
+    return {
+      ok: true,
+      message: '',
+      plan: {
+        mode: 'update',
+        title: target.title.trim() || page.title,
+        currentTitle: page.title,
+        pageId: page.id,
+        parentId: '',
+        spaceId: page.spaceId,
+        version: page.version,
+        editedBy: page.editedBy,
+        editedAt: page.editedAt,
+        url: page.url,
+        takeOver: !mine,
+        conflict: mine && page.version !== view.publish!.version,
+      },
+    }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/**
+ * The user confirmed the plan. Everything is checked again right before the
+ * write: the text is still the reviewed one, and the page is still at the
+ * version the user saw — Confluence refuses the update otherwise too.
+ */
+export async function publishAction(taskId: number, plan: PublishPlan, takeOverConfirmed: boolean): Promise<Result & { url?: string }> {
+  if (!on()) return OFF
+  const r = await readDoc(taskId)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const { t, f, view } = r
+  if (!view.reviewed) return { ok: false, message: 'Tài liệu đã đổi sau lần review sạch gần nhất — review lại trước khi đăng.' }
+  if (view.published) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
+  const left = await docPartsLeft(taskId)
+  if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
+  const storage = markdownToStorageDoc(view.text)
+  try {
+    // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
+    const images = await Promise.all(
+      docImages(view.text).map(async (im) => {
+        const full = path.join(f.folder, 'docs', im.rel)
+        if (!full.startsWith(path.join(f.folder, 'docs') + path.sep)) return null
+        const bytes = await fs.readFile(full).catch(() => null)
+        return bytes ? { name: path.basename(im.rel), bytes, type: im.rel.endsWith('.svg') ? 'image/svg+xml' : im.rel.endsWith('.png') ? 'image/png' : 'image/jpeg' } : null
+      }),
+    )
+    const missing = docImages(view.text).filter((_, i) => !images[i])
+    if (missing.length) return { ok: false, message: `Tài liệu chèn ảnh chưa có trong thư mục: ${missing.map((m) => m.rel).join(', ')}.` }
+    const attach = async (pageId: string) => {
+      for (const im of images) if (im) await attachFile(pageId, im.name, im.bytes, im.type)
+    }
+    let page
+    if (plan.mode === 'create') {
+      page = await createPage({ spaceId: plan.spaceId, parentId: plan.parentId, title: plan.title, storage })
+      await attach(page.id)
+      page = await pageState(page.id)
+    } else {
+      const now = await pageState(plan.pageId)
+      if (now.version !== plan.version) return { ok: false, message: `Trang vừa được ${now.editedBy || 'người khác'} sửa (bản ${now.version}) sau khi bạn xem — không ghi đè. Xem lại rồi thử lại.` }
+      const mine = view.publish?.pageId === plan.pageId
+      if (mine && now.version !== view.publish!.version) return { ok: false, message: `Trang đã được ${now.editedBy || 'người khác'} sửa sau lần đăng trước — không ghi đè. Kéo bản trên Confluence về để agent gộp vào trước.` }
+      if (!mine && !takeOverConfirmed) return { ok: false, message: 'Trang này chưa từng được app đăng — cần xác nhận thay nội dung hiện có.' }
+      await attach(plan.pageId)
+      // Attaching may itself bump the page's version: the body update goes on top of what this app just did.
+      const after = images.length ? await pageState(plan.pageId) : now
+      page = await updatePage({ pageId: plan.pageId, title: plan.title, storage, expected: after.version, message: `Tài liệu cập nhật từ jira-logwork (${f.jiraKey})` })
+    }
+    const pub: DocPublish = { pageId: page.id, url: page.url, title: page.title, version: page.version, hash: view.hash, reviewedHash: view.hash, at: new Date().toISOString(), target: view.publish?.target }
+    patchTask(t.id, { publish: JSON.stringify({ ...pub, review: view.publish?.review }) })
+    insertMessage({ taskId: t.id, role: 'app', body: `Đã ${plan.mode === 'create' ? 'tạo' : 'cập nhật'} trang Confluence "${page.title}" (bản ${page.version}).\n${page.url}`, state: 'done' })
+    // From the first publish on, the page is reviewed by the Code review module — a round per publish.
+    const q = queueDocReview(t.id)
+    return { ok: true, message: `Đã đăng lên Confluence (bản ${page.version}). ${q.message}`, url: page.url }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/** Someone edited the page on Confluence: bring their version into docs/refs/ and ask the agent to merge it. Nothing is written to Confluence. */
+export async function pullPageAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const r = await readDoc(taskId)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const { t, f, view } = r
+  if (!view.publish?.url) return { ok: false, message: 'Tài liệu chưa đăng lên trang nào.' }
+  const saved = await addSourceAction(f.id, view.publish.url)
+  if (!saved.ok) return saved
+  const page = await pageState(view.publish.pageId)
+  // Their edits are now in front of the agent: the next publish replaces this version knowingly.
+  patchTask(t.id, { publish: JSON.stringify({ ...view.publish, version: page.version }) })
+  return talkToAgent(
+    t.id,
+    `Trang TDD trên Confluence đã được ${page.editedBy || 'người khác'} sửa (bản ${page.version}). Bản trên Confluence đã lưu ở docs/refs/confluence-${view.publish.pageId}.md — đọc, gộp các chỉnh sửa đó vào tài liệu (giữ chỉnh sửa của họ trừ khi sai), rồi trả lại toàn bộ tài liệu.`,
+  )
+}
+
+/* ── guided steps: approve, skip with a reason ─────────────────────────── */
+
+async function decisionFile(f: NonNullable<ReturnType<typeof getFeature>>, slug: string, text: string) {
+  const cfg = getCodingConfig()
+  if (!f.folder || !cfg.member || !(await folderExists(f.folder))) return
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const head = ['---', `owner: ${cfg.member}`, 'type: decision', `feature: ${f.jiraKey}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+  await fs.mkdir(path.join(f.folder, 'decisions'), { recursive: true })
+  await fs.writeFile(path.join(f.folder, 'decisions', `${stamp}-${cfg.member}-${slug}.md`), `${head}${text}\n`).catch(() => {})
+}
+
+/** The user read the analysis and agrees with it: the next steps go by it. */
+export async function approveAnalysisAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const a = listTasks(f.id).find((t) => t.mode === 'analyze')
+  if (!a || a.state !== 'reported') return { ok: false, message: 'Chưa có bản phân tích xong để duyệt.' }
+  const parts = await analysisParts(f)
+  const left = parts.filter((p) => p.state !== 'ok')
+  if (left.length) return { ok: false, message: `Còn ${left.length} phần chưa duyệt: ${left.map((p) => `«${p.title}»`).join(', ')}.` }
+  const steps = parseSteps(f.steps)
+  const by = getCodingConfig().member
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, approvedAnalysis: { at: new Date().toISOString(), by } }) })
+  void refreshStatus(f.id)
+  await decisionFile(f, 'duyet-ban-phan-tich', `# Duyệt bản phân tích yêu cầu\n\n${by} đã đọc và duyệt docs/analysis.md — TDD và chia task làm theo bản này.`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã duyệt bản phân tích.' }
+}
+
+/* ── reviewing the analysis part by part ──────────────────────────────── */
+
+export interface SectionView extends DocSection {
+  state: SectionState
+  reviewedBy: string
+  thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean }>
+}
+
+type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
+
+/** Which document is reviewed part by part: the work's analysis, or one doc task's spec / TDD. */
+export type SectionTarget = { kind: 'analysis'; featureId: number } | { kind: 'doc'; taskId: number }
+
+interface Resolved {
+  f: FeatureRow
+  /** Key in FeatureSteps.sectionReviews. */
+  key: string
+  md: string
+  /** The agent that rewrites this document; feedback goes to it. */
+  taskId: number
+}
+
+async function resolveTarget(t: SectionTarget): Promise<Resolved | string> {
+  if (t.kind === 'doc') {
+    const r = await readDoc(t.taskId)
+    if (typeof r === 'string') return r
+    return { f: r.f, key: `doc:${r.t.id}`, md: r.view.text, taskId: r.t.id }
+  }
+  const f = getFeature(t.featureId)
+  if (!f) return 'Không thấy việc.'
+  const a = listTasks(f.id).find((x) => x.mode === 'analyze')
+  // docs/analysis.md as it is now (the user may edit it by hand).
+  const text = f.folder ? await fs.readFile(path.join(f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => '') : ''
+  return { f, key: 'analysis', md: text || a?.result?.analysis || '', taskId: a?.id ?? 0 }
+}
+
+/** The document as the team names it: 'analysis', or the doc's path in the shared folder. */
+function sharedKeyOf(r: Resolved): string {
+  if (r.key === 'analysis') return 'analysis'
+  const t = getTaskRow(r.taskId)
+  return t ? sharedDocKey(r.f, docPath(r.f, t)) : r.key
+}
+
+/** The document in parts, each with its review (this machine's or a teammate's, latest wins) and its own thread of feedback. */
+async function partsOf(r: Resolved): Promise<SectionView[]> {
+  const reviews = await reviewsFor(r.f, r.key, sharedKeyOf(r))
+  const threads = new Map<string, SectionView['thread']>()
+  if (r.taskId) {
+    let open: SectionView['thread'] | null = null
+    for (const m of listMessages(r.taskId)) {
+      if (m.role === 'user') {
+        const p = parseSectionMessage(m.body)
+        open = null
+        if (!p) continue
+        const list = threads.get(p.title) ?? []
+        // Queued = waiting for the agent to finish what it is doing: as good as in progress.
+        list.push({ role: 'user', text: p.text, at: m.createdAt, running: m.state === 'queued' })
+        threads.set(p.title, list)
+        open = list
+      } else if (m.role === 'agent' && open) {
+        open.push({ role: 'agent', text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running' })
+        if (m.state !== 'running') open = null
+      }
+    }
+  }
+  return splitSections(r.md).map((p) => {
+    const rv = reviews[p.id]
+    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] }
+  })
+}
+
+async function analysisParts(f: FeatureRow): Promise<SectionView[]> {
+  const r = await resolveTarget({ kind: 'analysis', featureId: f.id })
+  return typeof r === 'string' ? [] : await partsOf(r)
+}
+
+/** Parts of a doc task's document not approved yet (publishing waits for them). */
+async function docPartsLeft(taskId: number): Promise<SectionView[]> {
+  const r = await resolveTarget({ kind: 'doc', taskId })
+  return typeof r === 'string' ? [] : (await partsOf(r)).filter((p) => p.state !== 'ok')
+}
+
+export async function sectionsAction(target: SectionTarget): Promise<Result & { parts?: SectionView[] }> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  return { ok: true, message: '', parts: await partsOf(r) }
+}
+
+function setReview(r: Resolved, id: string, review: { hash: string; state: 'ok' | 'fix' } | null) {
+  const f = getFeature(r.f.id)!
+  const steps = parseSteps(f.steps)
+  const all = { ...(steps.sectionReviews?.[r.key] ?? {}) }
+  if (review) all[id] = { ...review, at: new Date().toISOString(), by: getCodingConfig().member }
+  else delete all[id]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, sectionReviews: { ...(steps.sectionReviews ?? {}), [r.key]: all } }) })
+  // Teammates see it through this member's status file.
+  void refreshStatus(f.id)
+}
+
+/** Approve one part as it reads now (hash), or take the approval back. */
+export async function reviewSectionAction(target: SectionTarget, id: string, hash: string, ok: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const part = (await partsOf(r)).find((p) => p.id === id)
+  if (!part) return { ok: false, message: 'Không thấy phần này (tài liệu vừa đổi?) — tải lại.' }
+  if (ok && part.hash !== hash) return { ok: false, message: 'Phần này vừa được sửa — đọc lại rồi duyệt.' }
+  setReview(r, id, ok ? { hash: part.hash, state: 'ok' } : null)
+  return { ok: true, message: '' }
+}
+
+/** Feedback on one part: the agent rewrites that part only, keeping the approved ones word for word. */
+export async function sectionTalkAction(target: SectionTarget, id: string, text: string): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  if (!r.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+  if (!text.trim()) return { ok: false, message: 'Viết góp ý trước.' }
+  const parts = await partsOf(r)
+  const part = parts.find((p) => p.id === id)
+  if (!part) return { ok: false, message: 'Không thấy phần này — tải lại.' }
+  ensureCodingTicker()
+  const res = await talkToAgent(r.taskId, sectionMessage(part.title, text, parts.filter((p) => p.state === 'ok' && p.id !== id).map((p) => p.title)))
+  if (res.ok) setReview(r, id, { hash: part.hash, state: 'fix' })
+  revalidatePath(`/m/coding/${r.f.id}`)
+  return res
+}
+
+/* ── change requests ───────────────────────────────────────────────────── */
+
+export interface ChangeView extends ChangeRequest {
+  /** Raised on this machine: only its owner's app writes the file (ticks items off). */
+  mine: boolean
+  /** The scan agent's task here (owner's machine), and its state. */
+  scan: { id: number; state: string } | null
+  /** Documents this request changed that "Hoàn tác" can put back. */
+  undo: string[]
+}
+
+export async function changeRequestsAction(featureId: number): Promise<Result & { changes?: ChangeView[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const me = memberSlug(getCodingConfig().member)
+  const tasks = listTasks(f.id)
+  const changes = await Promise.all(
+    (await listChanges(f.folder)).map(async (c) => {
+      const t = c.owner === me ? tasks.find((x) => x.id === c.taskId) : undefined
+      const undo = c.owner === me ? (await backupsOf(f.folder, c.base)).map((b) => path.relative(f.folder, b.file)) : []
+      return { ...c, threads: threadsOf(c), mine: c.owner === me, scan: t ? { id: t.id, state: t.state } : null, undo }
+    }),
+  )
+  return { ok: true, message: '', changes }
+}
+
+/** A change to the requirement: saved as CR-<n> in the shared folder, then a read-only agent works out what it touches. */
+/**
+ * A link attached to a change request: a page on the team's Confluence is
+ * saved into docs/refs/ (agents read it, like step 1's sources); any other
+ * link (Figma, web…) is kept as it is.
+ */
+export async function changeLinkAction(featureId: number, url: string): Promise<Result & { attachment?: ChangeAttachment }> {
+  if (!on()) return OFF
+  const u = url.trim()
+  if (!/^https?:\/\//i.test(u)) return { ok: false, message: 'Link phải bắt đầu bằng http(s)://' }
+  let host = ''
+  try {
+    host = new URL(u).host
+  } catch {
+    return { ok: false, message: 'Link không hợp lệ.' }
+  }
+  if (host && host === confluenceHost()) {
+    const r = (await addSourceAction(featureId, u)) as Result & { file?: string; title?: string }
+    if (!r.ok) return r
+    return { ok: true, message: r.message, attachment: { label: r.title || u, rel: r.file, url: u } }
+  }
+  return { ok: true, message: '', attachment: { label: host || u, url: u } }
+}
+
+export async function createChangeAction(featureId: number, title: string, text: string, attachments: ChangeAttachment[] = []): Promise<Result & { taskId?: number; id?: string; base?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (!getCodingConfig().member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }
+  const body = text.trim()
+  if (body.length < 10) return { ok: false, message: 'Mô tả thay đổi (vài câu: đổi gì, vì sao, ai yêu cầu).' }
+  const fr = featureRepos(f)[0]
+  if (!fr) return { ok: false, message: 'Việc này chưa có repo.' }
+  try {
+    // Only what the app saved itself (docs/refs/…) or plain links: nothing else from the client is trusted as a path.
+    const atts = attachments
+      .map((a) => ({ label: String(a.label ?? '').slice(0, 200), rel: a.rel && /^docs\/refs\/[^/]+$/.test(a.rel) ? a.rel : undefined, url: a.url && /^https?:\/\//i.test(a.url) ? a.url : undefined }))
+      .filter((a) => a.rel || a.url)
+    const cr = await newChange(f.folder, { title: title.trim() || body.split('\n')[0].slice(0, 80), text: body, attachments: atts })
+    const files = atts.length
+      ? `\n\nTài liệu đính kèm (đọc trước khi đánh giá):\n${atts.map((a) => `- ${a.label}${a.rel ? `: \`${a.rel}\` trong thư mục chung` : ''}${a.url && !a.rel ? `: ${a.url} (link ngoài — không mở được thì dựa vào mô tả)` : ''}`).join('\n')}`
+      : ''
+    const taskId = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${cr.id} · ${cr.title}`, mode: 'change', repoId: fr.repoId, baseRef: fr.baseRef, note: `${cr.id}: ${body}${files}` })
+    await saveChange(f.folder, { ...cr, taskId })
+    ensureCodingTicker()
+    const r = await talkToAgent(taskId, '')
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: r.ok ? `Đã ghi ${cr.id} — agent đang tìm chỗ phải sửa theo.` : `Đã ghi ${cr.id}, nhưng agent chưa chạy được: ${r.message}`, taskId, id: cr.id, base: cr.base }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+async function ownChange(f: FeatureRow, base: string): Promise<ChangeRequest | string> {
+  const cr = (await listChanges(f.folder)).find((c) => c.base === base)
+  if (!cr) return 'Không thấy thay đổi này.'
+  if (cr.owner !== memberSlug(getCodingConfig().member)) return `Thay đổi này của ${cr.owner} — máy họ cập nhật.`
+  return cr
+}
+
+export interface PendingChange {
+  id: string
+  base: string
+  title: string
+  owner: string
+  scanning: boolean
+  /** Talks with other teams not agreed yet. */
+  openThreads: number
+  /** Document items not applied (for this document, when one is given). */
+  docItems: number
+}
+
+/**
+ * Change requests still in the air for a document (or the whole work): being
+ * analysed, talks with other teams not agreed, document items not applied —
+ * what a writer should look at before going on.
+ */
+export async function pendingChangesAction(featureId: number, doc?: { kind: 'analysis' | 'spec' | 'tdd'; repoId?: string }): Promise<Result & { pending?: PendingChange[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const repoName = doc?.repoId ? (getRepo(doc.repoId)?.name ?? '') : ''
+  const forDoc = (i: ChangeRequest['items'][number]) =>
+    i.kind === 'doc' && i.state === 'todo' && (!doc || (doc.kind === 'analysis' ? i.doc === 'analysis' || !i.doc : i.doc === doc.kind && (!repoName || i.repo.toLowerCase() === repoName.toLowerCase())))
+  const pending = (await listChanges(f.folder))
+    .map((c) => ({ id: c.id, base: c.base, title: c.title, owner: c.owner, scanning: c.status === 'scanning', openThreads: threadsOf(c).filter((t) => t.status !== 'agreed').length, docItems: c.items.filter(forDoc).length }))
+    .filter((c) => c.scanning || c.openThreads || c.docItems)
+  return { ok: true, message: '', pending }
+}
+
+// The hands-off flow (runner) applies a request's document items through the same path as the button.
+setChangeApplier((featureId, base) => applyAllDocItemsAction(featureId, base))
+
+/** Hands-off on / off for one change request (agent agrees settled threads, then items are updated and applied). */
+export async function setChangeAutoAction(featureId: number, base: string, auto: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  await saveChange(f.folder, { ...cr, auto })
+  return { ok: true, message: '' }
+}
+
+/** Fold what was discussed with the change's agent into its items (chat turns alone leave them as they are). */
+export async function updateChangeItemsAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent phân tích trên máy này.' }
+  ensureCodingTicker()
+  const r = await talkToAgent(cr.taskId, updateItemsMessage(cr))
+  if (r.ok) await writeAgreedDecision(f.folder, cr, f.jiraKey).catch(() => {})
+  if (r.ok) await saveChange(f.folder, { ...cr, status: 'scanning' })
+  return { ok: r.ok, message: r.ok ? 'Agent đang cập nhật danh sách mục theo trao đổi…' : r.message }
+}
+
+export type ThreadOp =
+  | { op: 'scan' }
+  | { op: 'new'; to: string; topic: string; text: string }
+  | { op: 'sent'; thread: string }
+  | { op: 'reply'; thread: string; text: string }
+  | { op: 'note'; thread: string; text: string }
+  | { op: 'agree'; thread: string; outcome: string }
+  | { op: 'reopen'; thread: string }
+  | { op: 'ask'; thread: string; text: string }
+
+/**
+ * The talk with other teams about a change request, thread by thread: what
+ * went out, what came back, notes, what was agreed. `ask` hands a thread to the
+ * change's agent (read the answer, say what it means, draft the next message
+ * in the same thread).
+ */
+export async function threadAction(featureId: number, base: string, input: ThreadOp): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const at = new Date().toISOString()
+  let threads = threadsOf(cr).map((t) => ({ ...t, messages: [...t.messages] }))
+  if (input.op === 'new') {
+    if (!input.to.trim() || !input.text.trim()) return { ok: false, message: 'Ghi gửi ai và nội dung.' }
+    const n = threads.reduce((m, x) => Math.max(m, Number(x.id.slice(1)) || 0), 0) + 1
+    threads.push({ id: `T${n}`, to: input.to.trim(), topic: input.topic.trim() || input.text.trim().split('\n')[0].slice(0, 80), status: 'draft', outcome: '', messages: [{ from: 'me', text: input.text.trim(), at }] })
+    await saveChange(f.folder, { ...cr, threads, drafts: [] })
+    return { ok: true, message: '' }
+  }
+  if (input.op === 'scan') {
+    // Every answer pasted in since the agent last read: one turn reads them all.
+    const fresh = unreadReplies(threads)
+    if (!fresh.length) return { ok: false, message: 'Không có phản hồi mới nào chưa đọc.' }
+    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    ensureCodingTicker()
+    const block = (t: (typeof threads)[number]) =>
+      `### ${t.id} · ${t.to} — ${t.topic}\n${t.messages.map((m) => `- ${m.from === 'me' ? 'Mình gửi' : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}: ${m.text}`).join('\n')}`
+    const r = await talkToAgent(
+      cr.taskId,
+      `[Trao đổi ${fresh.map((t) => t.id).join(',')} · quét phản hồi]\nCác team vừa phản hồi. Đọc từng cuộc trao đổi dưới đây: phản hồi nghĩa là gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa — đủ thì đề xuất câu kết luận, chưa đủ thì soạn tin hỏi tiếp (drafts, đúng thread) — và chỗ các team trả lời mâu thuẫn nhau.\n\n${fresh.map(block).join('\n\n')}\n\n(Nhận xét cho từng cuộc trong thread_notes; reply là tóm tắt chung. Không đổi items.)`,
+    )
+    return r.ok ? { ok: true, message: `Agent đang đọc ${fresh.length} phản hồi — nhận xét sẽ hiện trong từng cuộc trao đổi.` } : r
+  }
+  const t = threads.find((x) => x.id === input.thread)
+  if (!t) return { ok: false, message: 'Không thấy cuộc trao đổi này.' }
+  if (input.op === 'sent') t.status = 'sent'
+  if (input.op === 'reopen') {
+    t.status = t.messages.some((m) => m.from === 'team') ? 'answered' : 'sent'
+    t.outcome = ''
+  }
+  if (input.op === 'reply' || input.op === 'note') {
+    if (!input.text.trim()) return { ok: false, message: 'Chưa có nội dung.' }
+    t.messages.push({ from: input.op === 'reply' ? 'team' : 'note', text: input.text.trim(), at })
+    if (input.op === 'reply') t.status = 'answered'
+  }
+  if (input.op === 'agree') {
+    if (input.outcome.trim().length < 3) return { ok: false, message: 'Ghi kết luận đã chốt (một hai câu).' }
+    t.status = 'agreed'
+    t.outcome = input.outcome.trim()
+    t.byAgent = false
+  }
+  if (input.op === 'ask') {
+    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    const r = await askAgent(cr.taskId, t, input.text)
+    if (!r.ok) return r
+    if (input.text.trim()) t.messages.push({ from: 'note', text: `Hỏi agent: ${input.text.trim()}`, at })
+  }
+  threads = threads.map((x) => (x.id === t.id ? t : x))
+  await saveChange(f.folder, { ...cr, threads, drafts: [] })
+  return { ok: true, message: input.op === 'ask' ? 'Agent đang đọc — nhận xét sẽ hiện trong cuộc trao đổi này (tin cần hỏi tiếp cũng soạn vào đây).' : input.op === 'reply' ? 'Đã lưu phản hồi — dán xong các phản hồi thì bấm “Cho agent quét phản hồi”.' : '' }
+}
+
+/** Hand one thread to the change's agent: what the answer means, enough to agree on, what to ask next. */
+async function askAgent(taskId: number, t: ReturnType<typeof threadsOf>[number], question: string): Promise<Result> {
+  const history = t.messages.map((m) => `- ${m.from === 'me' ? 'Mình gửi' : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}: ${m.text}`).join('\n')
+  ensureCodingTicker()
+  return talkToAgent(
+    taskId,
+    `[Trao đổi ${t.id} · ${t.to} — ${t.topic}]\n${history}\n\n${question.trim() || `${t.to} vừa phản hồi. Phản hồi này có nghĩa gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa, còn rủi ro / chỗ mâu thuẫn nào? Đủ rồi thì đề xuất câu kết luận để chốt; chưa đủ thì soạn tin hỏi tiếp.`}\n\n(Trả lời ngắn gọn trong reply và thread_notes cho cuộc này — được ghi vào cuộc trao đổi này. Tin cần gửi tiếp cho ${t.to} thì đưa vào drafts với thread: "${t.id}". Không đổi items.)`,
+  )
+}
+
+/**
+ * Undo a change request on the documents: each one it touched goes back to its
+ * text from before (the current text kept in docs/history/ first), feedback
+ * still waiting for an agent is dropped, and its document items are to do again.
+ */
+export async function undoChangeAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const backups = await backupsOf(f.folder, cr.base)
+  if (!backups.length) return { ok: false, message: 'CR này chưa sửa tài liệu nào — không có gì để hoàn tác.' }
+  const docTasks = listTasks(f.id).filter((t) => t.mode === 'analyze' || t.mode === 'doc')
+  const busy = docTasks.filter((t) => t.state === 'running' || t.state === 'reviewing')
+  if (busy.length) return { ok: false, message: `Agent đang sửa ${busy.map((t) => t.title).join(', ')} — đợi xong (hoặc Dừng) rồi hoàn tác.` }
+  // Feedback of this request not read yet: dropped.
+  for (const t of docTasks) for (const m of queuedMessages(t.id)) if (m.body.includes(`[${cr.id}]`)) updateMessage(m.id, { state: 'cancelled' })
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  for (const b of backups) {
+    const now = await fs.readFile(b.file, 'utf8').catch(() => '')
+    if (now && now !== b.text) {
+      const dir = path.join(f.folder, 'docs', 'history', path.basename(b.file, '.md'))
+      await fs.mkdir(dir, { recursive: true })
+      await fs.writeFile(path.join(dir, `${stamp}-${memberSlug(getCodingConfig().member)}.md`), now)
+    }
+    await fs.writeFile(b.file, b.text)
+  }
+  // The analysis task shows its result's text when the file is missing: keep them the same.
+  const a = docTasks.find((t) => t.mode === 'analyze')
+  const ab = backups.find((b) => b.file === path.join(f.folder, 'docs', 'analysis.md'))
+  if (a?.result && ab) patchTask(a.id, { result: JSON.stringify({ ...a.result, analysis: stripFrontMatter(ab.text).trim() }) })
+  await dropBackups(f.folder, cr.base)
+  await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.kind === 'doc' && i.state === 'done' ? { ...i, state: 'todo' as const, at: d.toISOString() } : i)) })
+  await decisionFile(f, `${cr.id.toLowerCase()}-hoan-tac`, `# Hoàn tác ${cr.id} trên tài liệu\n\n${backups.map((b) => `- ${path.relative(f.folder, b.file)}`).join('\n')}\n\nBản trước khi hoàn tác lưu trong docs/history/.`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã trả ${backups.length} tài liệu về như trước ${cr.id}. Các mục tài liệu chuyển lại "chưa làm".` }
+}
+
+/** Tick an item off by hand (done elsewhere) or skip it, with the reason. */
+export async function setChangeItemAction(featureId: number, base: string, n: number, state: 'todo' | 'done' | 'skipped', why = ''): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  if (state === 'skipped' && why.trim().length < 3) return { ok: false, message: 'Ghi lý do bỏ qua.' }
+  await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state, why: why.trim(), at: new Date().toISOString() } : i)) })
+  return { ok: true, message: '' }
+}
+
+/** The file a section target's document lives in. */
+function targetFile(f: FeatureRow, target: SectionTarget): string {
+  if (target.kind === 'analysis') return path.join(f.folder, 'docs', 'analysis.md')
+  const t = getTaskRow(target.taskId)
+  return t ? docPath(f, t) : ''
+}
+
+/** Talks with other teams still open on this request: its document items wait for them. */
+const openThreads = (cr: ChangeRequest) => threadsOf(cr).filter((t) => t.status !== 'agreed')
+
+/**
+ * Every document item of a change request at once: per document, all its
+ * parts' feedback goes to that document's agent together — one light turn
+ * rewriting just those parts (tagged with the CR, so the change log gets its
+ * line), instead of a click and a turn per part.
+ */
+export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const todo = cr.items.filter((i) => i.kind === 'doc' && i.state === 'todo')
+  if (!todo.length) return { ok: false, message: 'Không còn mục tài liệu nào chưa làm.' }
+  const waiting = openThreads(cr)
+  if (waiting.length) return { ok: false, message: `Còn ${waiting.length} cuộc trao đổi với team chưa chốt (${waiting.map((t) => `${t.id} · ${t.to}`).join(', ')}) — chốt rồi cập nhật danh sách mục trước khi áp dụng.` }
+  const tasks = listTasks(f.id)
+  const groups = new Map<string, { target: SectionTarget; items: typeof todo }>()
+  const missing: string[] = []
+  for (const it of todo) {
+    let target: SectionTarget | null = null
+    if (it.doc === 'analysis' || !it.doc) target = { kind: 'analysis', featureId: f.id }
+    else {
+      const t = tasks.find((x) => x.mode === 'doc' && x.repoId === localRepoId(it.repo) && x.docKind === (it.doc === 'spec' ? 'spec' : 'tdd'))
+      if (t) target = { kind: 'doc', taskId: t.id }
+    }
+    if (!target) {
+      missing.push(it.title)
+      continue
+    }
+    const key = JSON.stringify(target)
+    groups.set(key, { target, items: [...(groups.get(key)?.items ?? []), it] })
+  }
+  const sent: number[] = []
+  const notes: string[] = []
+  ensureCodingTicker()
+  for (const { target, items } of groups.values()) {
+    const res = await resolveTarget(target)
+    if (typeof res === 'string' || !res.taskId) {
+      notes.push(typeof res === 'string' ? res : 'Chưa có agent cho tài liệu này.')
+      continue
+    }
+    const parts = await partsOf(res)
+    const approved = parts.filter((p) => p.state === 'ok').map((p) => p.title)
+    // The text before this request touched it: "Hoàn tác" puts it back.
+    await backupDoc(f.folder, cr.base, targetFile(f, target))
+    let queued = 0
+    for (const it of items) {
+      const part = parts.find((p) => p.title === it.part) ?? (it.part ? parts.find((p) => p.title.toLowerCase().includes(it.part.toLowerCase())) : undefined)
+      // A part that is not there (yet): its text goes with the part listed before it in the item, else the last part.
+      const host = part ?? parts[parts.length - 1]
+      if (!host) continue
+      const text = `[${cr.id}] ${it.title}\n${it.note}${part ? '' : `\n(Phần «${it.part}» chưa có — thêm nó thành một mục mới ngay sau phần này.)`}`
+      insertMessage({ taskId: res.taskId, role: 'user', body: sectionMessage(host.title, text, approved.filter((t) => t !== host.title)), state: 'queued' })
+      setReview(res, host.id, { hash: host.hash, state: 'fix' })
+      sent.push(it.n)
+      queued++
+    }
+    // Starts the turn now, or it runs after the one in progress (the messages are queued either way).
+    if (queued) {
+      const r = await talkToAgent(res.taskId, '')
+      if (!r.ok && !/đang chạy/.test(r.message)) notes.push(r.message)
+    }
+  }
+  if (sent.length) {
+    const at = new Date().toISOString()
+    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (sent.includes(i.n) ? { ...i, state: 'done' as const, at } : i)) })
+  }
+  revalidatePath(`/m/coding/${f.id}`)
+  return {
+    ok: sent.length > 0,
+    message: [
+      sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
+      missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
+      ...notes,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  }
+}
+
+/**
+ * Apply one item: a document part goes to that document's agent as feedback
+ * on the part (tagged with the CR, so the change log gets a line); a task gets
+ * the change in its chat; new work opens the task form filled in.
+ */
+export async function applyChangeItemAction(featureId: number, base: string, n: number): Promise<Result & { href?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const it = cr.items.find((i) => i.n === n)
+  if (!it) return { ok: false, message: 'Không thấy mục này.' }
+  if (it.kind === 'doc' && openThreads(cr).length) return { ok: false, message: `Còn ${openThreads(cr).length} cuộc trao đổi với team chưa chốt — chốt rồi cập nhật danh sách mục trước khi sửa tài liệu.` }
+  const text = `[${cr.id}] ${it.title}\n${it.note}`
+  const done = async () => saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state: 'done' as const, at: new Date().toISOString() } : i)) })
+  if (it.kind === 'task') {
+    const q = new URLSearchParams({ step: 'tasks', add: '1', repo: localRepoId(it.repo), title: it.title, note: `${cr.id}: ${it.note}` })
+    return { ok: true, message: 'Mở form task đã điền sẵn — thêm xong thì đánh dấu mục này đã làm.', href: `/m/coding/${f.id}?${q}` }
+  }
+  const tasks = listTasks(f.id)
+  if (it.kind === 'update') {
+    const t = tasks.find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
+    if (!t) return { ok: false, message: `Máy này không có task "${it.task}" — task của member khác thì nhờ họ làm, rồi đánh dấu đã làm.` }
+    ensureCodingTicker()
+    const r = await talkToAgent(t.id, text)
+    if (!r.ok) return { ok: false, message: r.message, href: `/m/coding/t/${t.id}` }
+    await done()
+    return { ok: true, message: `Đã gửi cho task ${t.branch}.`, href: `/m/coding/t/${t.id}` }
+  }
+  // A part of a document.
+  const target: SectionTarget | null =
+    it.doc === 'analysis' || !it.doc
+      ? { kind: 'analysis', featureId: f.id }
+      : (() => {
+          const repoId = localRepoId(it.repo)
+          const t = tasks.find((x) => x.mode === 'doc' && x.repoId === repoId && x.docKind === (it.doc === 'spec' ? 'spec' : 'tdd'))
+          return t ? { kind: 'doc' as const, taskId: t.id } : null
+        })()
+  if (!target) return { ok: false, message: `Máy này chưa có task tài liệu ${it.doc === 'spec' ? 'mô tả chức năng' : 'TDD'} ${it.repo}.` }
+  const res = await resolveTarget(target)
+  if (typeof res === 'string') return { ok: false, message: res }
+  await backupDoc(f.folder, cr.base, targetFile(f, target))
+  const parts = await partsOf(res)
+  const part = parts.find((p) => p.title === it.part) ?? parts.find((p) => p.title.toLowerCase().includes(it.part.toLowerCase()) && it.part)
+  const href = target.kind === 'doc' ? `/m/coding/t/${target.taskId}` : `/m/coding/${f.id}?step=analyze`
+  if (part) {
+    const r = await sectionTalkAction(target, part.id, text)
+    if (!r.ok) return { ok: false, message: r.message, href }
+  } else {
+    // No such part (renamed / new): the document's agent places it.
+    if (!res.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+    ensureCodingTicker()
+    const r = await talkToAgent(res.taskId, `${text}\n\n(Thay đổi yêu cầu ${cr.id}${it.part ? ` — phần «${it.part}»` : ''}: sửa thẳng nội dung tài liệu cho đúng, viết như thể từ đầu đã vậy — không ghi lại quyết định cũ / mã CR / ngày thay đổi.)`)
+    if (!r.ok) return { ok: false, message: r.message, href }
+  }
+  await done()
+  return { ok: true, message: `Đã gửi cho agent của tài liệu${part ? ` — phần «${part.title}»` : ''}.`, href }
+}
+
+/* ── history of a work ─────────────────────────────────────────────────── */
+
+export interface HistoryEvent {
+  /** epoch ms */
+  at: number
+  kind: 'change' | 'decision' | 'version' | 'ref' | 'approve' | 'skip' | 'publish' | 'commit'
+  title: string
+  who: string
+  detail?: string
+  href?: string
+  /** A file in the shared folder to show (old version, decision, note). */
+  rel?: string
+}
+
+const STAMP = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})-([a-z0-9-]+?)(?:-(.+))?\.md$/
+
+function stampTime(name: string): { at: number; who: string; rest: string } | null {
+  const m = STAMP.exec(name)
+  if (!m) return null
+  return { at: new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3]), Number(m[4]), Number(m[5])).getTime(), who: m[6], rest: m[7] ?? '' }
+}
+
+async function firstHeading(file: string): Promise<string> {
+  const text = await fs.readFile(file, 'utf8').catch(() => '')
+  return /^#\s+(.+)$/m.exec(stripFrontMatter(text))?.[1]?.trim() ?? ''
+}
+
+/** Everything that happened to the work, newest first: change requests, decisions, document versions, approvals, publishes, commits. */
+export async function historyAction(featureId: number): Promise<Result & { events?: HistoryEvent[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const ev: HistoryEvent[] = []
+  for (const c of await listChanges(f.folder)) {
+    const done = c.items.filter((i) => i.state !== 'todo').length
+    ev.push({ at: Date.parse(c.created), kind: 'change', title: `${c.id} · ${c.title}`, who: c.owner, detail: c.items.length ? `${done}/${c.items.length} mục đã xử lý` : c.status === 'scanning' ? 'đang phân tích ảnh hưởng' : '', href: `/m/coding/${f.id}/changes/${c.base}` })
+  }
+  const dir = async (sub: string) => (await fs.readdir(path.join(f.folder, sub)).catch(() => [] as string[])).filter((n) => n.endsWith('.md'))
+  for (const n of await dir('decisions')) {
+    const s = stampTime(n)
+    if (s) ev.push({ at: s.at, kind: 'decision', title: (await firstHeading(path.join(f.folder, 'decisions', n))) || s.rest.replace(/-/g, ' '), who: s.who, rel: `decisions/${n}` })
+  }
+  for (const n of await dir('docs/refs')) {
+    const s = stampTime(n)
+    if (s) ev.push({ at: s.at, kind: 'ref', title: `Tài liệu / ghi chú: ${s.rest.replace(/-/g, ' ') || n}`, who: s.who, rel: `docs/refs/${n}` })
+  }
+  const histRoot = path.join(f.folder, 'docs', 'history')
+  for (const doc of await fs.readdir(histRoot).catch(() => [] as string[])) {
+    for (const n of (await fs.readdir(path.join(histRoot, doc)).catch(() => [] as string[])).filter((x) => x.endsWith('.md'))) {
+      const s = stampTime(n)
+      if (s) ev.push({ at: s.at, kind: 'version', title: `${doc}.md được viết lại — bản trước đó`, who: s.who, rel: `docs/history/${doc}/${n}` })
+    }
+  }
+  const team = await readTeam(f.folder)
+  const steps = parseSteps(f.steps)
+  for (const a of [steps.approvedAnalysis, ...team.map((t) => t.approvedAnalysis)].filter(Boolean)) ev.push({ at: Date.parse(a!.at), kind: 'approve', title: 'Duyệt bản phân tích', who: a!.by })
+  for (const [step, s] of Object.entries({ ...Object.assign({}, ...team.map((t) => t.skipped ?? {})), ...(steps.skipped ?? {}) }) as Array<[string, { reason: string; at: string; by: string }]>) {
+    ev.push({ at: Date.parse(s.at), kind: 'skip', title: `Bỏ qua bước "${STEP_LABEL[step as StepId] ?? step}"`, who: s.by, detail: s.reason })
+  }
+  const me = memberSlug(getCodingConfig().member)
+  for (const t of listTasks(f.id)) {
+    if (t.publish?.pageId && t.publish.at) ev.push({ at: Date.parse(t.publish.at), kind: 'publish', title: `Đăng Confluence: ${t.publish.title || t.title} (bản ${t.publish.version})`, who: me, href: t.publish.url })
+    for (const m of listMessages(t.id).filter((x) => x.role === 'app' && x.body)) {
+      ev.push({ at: m.createdAt * 1000, kind: 'commit', title: m.body.split('\n')[0].slice(0, 160), who: me, detail: `${t.branch || t.title}`, href: `/m/coding/t/${t.id}` })
+    }
+  }
+  return { ok: true, message: '', events: ev.filter((e) => Number.isFinite(e.at)).sort((a, b) => b.at - a.at) }
+}
+
+/** A file of the history (old version, decision, change request, note) to read in the app. */
+export async function historyFileAction(featureId: number, rel: string): Promise<Result & { text?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: false, message: 'Không thấy việc.' }
+  if (!/^(changes|decisions|docs\/refs|docs\/history\/[a-z0-9-]+)\/[^/]+\.md$/.test(rel)) return { ok: false, message: 'Không xem được file này.' }
+  const full = path.join(f.folder, rel)
+  if (!full.startsWith(f.folder + path.sep)) return { ok: false, message: 'Không xem được file này.' }
+  const text = await fs.readFile(full, 'utf8').catch(() => '')
+  return text ? { ok: true, message: '', text: stripFrontMatter(text) } : { ok: false, message: 'File không còn.' }
+}
+
+/** Soft lock: a step skipped on purpose, with the reason kept as a decision in the shared folder. */
+export async function skipStepAction(featureId: number, step: StepId, reason: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (!SKIPPABLE.includes(step)) return { ok: false, message: 'Bước này không bỏ qua được.' }
+  const why = reason.trim()
+  if (why.length < 5) return { ok: false, message: 'Ghi lý do bỏ qua (vài chữ).' }
+  const steps = parseSteps(f.steps)
+  const by = getCodingConfig().member
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, skipped: { ...(steps.skipped ?? {}), [step]: { reason: why, at: new Date().toISOString(), by } } }) })
+  void refreshStatus(f.id)
+  await decisionFile(f, `bo-qua-${step}`, `# Bỏ qua bước "${STEP_LABEL[step]}"\n\n${why}`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã bỏ qua bước ${STEP_LABEL[step]}.` }
+}
+
+export async function unskipStepAction(featureId: number, step: StepId): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const skipped = { ...(steps.skipped ?? {}) }
+  delete skipped[step]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, skipped }) })
+  void refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã mở lại bước.' }
+}
+
+/** A bug's investigation inside a fix-bug / hotfix item: read-only, before any branch is cut. */
+export async function investigateTaskAction(featureId: number, note: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Điều tra bug', note: note.trim(), mode: 'investigate', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+/** A task that codes UI only, to screenshot it for the functional description: ctalk/task/<KEY>_ui-mockup in that repo. */
+export async function uiMockupTaskAction(featureId: number, repoId: string, note: string): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) ?? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy repo của việc này.' }
+  if (!note.trim()) return { ok: false, message: 'Mô tả màn / trạng thái cần mockup.' }
+  const tasks = listTasks(f.id)
+  let branch = `ctalk/task/${f.jiraKey}_ui-mockup`
+  for (let i = 2; tasks.some((t) => t.branch === branch && t.repoId === fr.repoId); i++) branch = `ctalk/task/${f.jiraKey}_ui-mockup-${i}`
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Code UI mockup', note: note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: 'code', uiMockup: true })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '', id }
+}
+
+/** The user picked one design option for a screen: kept as a decision, and the document agent is told to use only it. */
+export async function chooseDesignAction(taskId: number, screen: string, option: string, file: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  await decisionFile(f, `chot-design-${slugify(screen, 30) || 'man'}`, `# Chốt design: ${screen}\n\nPhương án ${option} — \`docs/mockups/${file}\`.`)
+  ensureCodingTicker()
+  return talkToAgent(taskId, `Chốt phương án ${option} (docs/mockups/${file}) cho màn "${screen}". Cập nhật tài liệu chỉ dùng phương án này (chèn ảnh đó), bỏ các phương án khác của màn này khỏi tài liệu.`)
+}
+
+/** Screenshots a UI-mockup task left in its worktree, moved into docs/mockups/ now. */
+export async function collectMockupsAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  const n = await collectMockups(f, t)
+  return { ok: true, message: n ? `Đã lấy ${n} ảnh vào docs/mockups/.` : 'Không có ảnh mới trong .mockups/ của worktree.' }
+}
+
+/** Illustrations of the work's documents: docs/mockups/. */
+export async function mockupsAction(featureId: number): Promise<Result & { files?: string[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: true, message: '', files: [] }
+  const names = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
+  return { ok: true, message: '', files: names.filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort() }
+}
+
+/** The screen the booted iOS simulator shows now, saved as docs/mockups/<name>.png. */
+export async function simScreenshotAction(featureId: number, name: string): Promise<Result & { file?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
+  const base = slugify(name, 60) || 'man-hinh'
+  const dir = path.join(f.folder, 'docs', 'mockups')
+  await fs.mkdir(dir, { recursive: true })
+  let file = `${base}.png`
+  for (let i = 2; await fs.stat(path.join(dir, file)).then(() => true, () => false); i++) file = `${base}-${i}.png`
+  try {
+    await run('xcrun', ['simctl', 'io', 'booted', 'screenshot', '--type=png', path.join(dir, file)], { timeout: 30_000 })
+    return { ok: true, message: `Đã chụp → docs/mockups/${file}`, file }
+  } catch (err) {
+    const e = err as { stderr?: string; message?: string }
+    return { ok: false, message: /No devices are booted/i.test(e.stderr ?? '') ? 'Chưa có simulator nào đang chạy — mở app trên simulator, tới đúng màn rồi chụp.' : (e.stderr || e.message || 'Không chụp được.').slice(0, 300) }
+  }
+}
+
+/** Files in docs/refs/ for the "Mô tả & tài liệu" step. */
+export async function refsAction(featureId: number): Promise<Result & { files?: Array<{ rel: string; size: number; mtime: number }> }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder || !(await folderExists(f.folder))) return { ok: true, message: '', files: [] }
+  const all = await listFolder(f.folder)
+  return { ok: true, message: '', files: all.filter((x) => x.rel.startsWith('docs/refs/')).map((x) => ({ rel: x.rel, size: x.size, mtime: x.mtime })) }
+}
+
+/* ── step 8: comments on the task's PR (Copilot, teammates) ─────────────── */
+
+export interface PrThread {
+  commentId: number
+  author: string
+  bot: boolean
+  path: string
+  line: number | null
+  body: string
+  url: string
+  /** The viewer already answered in this thread. */
+  answered: boolean
+}
+
+/** Unresolved threads on the task's PR, read from GitHub now (GET only). */
+export async function prCommentsAction(taskId: number): Promise<Result & { pr?: TaskPr | null; threads?: PrThread[] }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  const { pr, error } = await syncTaskPr(taskId)
+  if (error) return { ok: false, message: error }
+  if (!pr) return { ok: true, message: '', pr: null, threads: [] }
+  try {
+    const d = await getDiscussion(scope.repo.githubRepo, pr.number)
+    const threads = d.threads
+      .filter((th) => !th.isResolved && th.comments.length)
+      .map((th) => ({
+        commentId: th.comments[0].id,
+        author: th.comments[0].author,
+        bot: th.comments[0].bot,
+        path: th.path,
+        line: th.line,
+        body: th.comments[0].body,
+        url: th.comments[0].url,
+        answered: th.comments.slice(1).some((c) => c.author === d.viewer),
+      }))
+    return { ok: true, message: '', pr, threads }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/** The agent addresses these PR comments in the task's worktree: fix what is right, a reply for each. */
+export async function fixCommentsAction(taskId: number, commentIds: number[]): Promise<Result> {
+  if (!on()) return OFF
+  const r = await prCommentsAction(taskId)
+  if (!r.ok || !r.pr) return { ok: false, message: r.message || 'Task chưa có PR.' }
+  const pick = (r.threads ?? []).filter((th) => commentIds.includes(th.commentId))
+  if (!pick.length) return { ok: false, message: 'Chọn ít nhất một comment.' }
+  const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
+  const list = pick
+    .map((th) => `- comment_id ${th.commentId} · ${th.author}${th.bot ? ' (bot)' : ''} · ${th.path ? `\`${th.path}${th.line ? `:${th.line}` : ''}\`` : 'chung'}\n  ${th.body.replace(/\n/g, '\n  ').slice(0, 2000)}`)
+    .join('\n')
+  ensureCodingTicker()
+  return talkToAgent(
+    taskId,
+    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\nVới từng comment: đúng thì sửa code (kèm test nếu là hành vi) và chạy lại test; sai / không áp dụng thì không sửa. Trả \`replies\` cho MỖI comment ở trên: action và câu trả lời ${lang}, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa (dẫn chứng file:dòng). Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+  )
+}
+
+/** The user clicked "Gửi" on one reply (confirmed in the UI): posted in that thread of the task's PR. */
+export async function sendReplyAction(taskId: number, commentId: number, body: string): Promise<Result & { url?: string }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo.' }
+  const text = body.trim()
+  if (!text) return { ok: false, message: 'Câu trả lời trống.' }
+  const { pr } = await syncTaskPr(taskId)
+  if (!pr) return { ok: false, message: 'Task chưa có PR.' }
+  try {
+    const posted = await replyToComment(scope.repo.githubRepo, pr.number, commentId, text)
+    insertMessage({ taskId, role: 'app', body: `Đã trả lời comment ${commentId} trên PR #${pr.number}.\n${posted.url}`, state: 'done' })
+    return { ok: true, message: 'Đã gửi.', url: posted.url }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/* ── step 9: the work's branches up through the environments ───────────── */
+
+export interface EnvRow {
+  repoId: string
+  repo: string
+  base: string
+  /** Where the parent branch's PR goes: ctalk/develop (feature / bugfix), staging (hotfix). */
+  target: string
+  pr: TaskPr | null
+  compose: string
+  /** Whether the parent branch's code is in each environment branch (null = could not tell). */
+  envs: Array<{ branch: string; has: boolean | null }>
+}
+
+const ENVS = ['ctalk/develop', 'develop', 'staging', 'master']
+
+export async function envAction(featureId: number): Promise<Result & { rows?: EnvRow[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
+  if (kind === 'investigate') return { ok: true, message: '', rows: [] }
+  const rows: EnvRow[] = []
+  for (const fr of featureRepos(f)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const target = kind === 'hotfix' ? 'staging' : 'ctalk/develop'
+    let pr: TaskPr | null = null
+    if (kind !== 'improve' && repo.githubRepo) {
+      const prs = await pullsForHead(repo.githubRepo, fr.baseRef, target).catch(() => [])
+      pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
+    }
+    // improve: every task branch went to ctalk/develop on its own — track those instead.
+    const heads = kind === 'improve' ? listTasks(f.id).filter((t) => t.mode === 'code' && t.repoId === fr.repoId && t.branch).map((t) => t.branch) : [fr.baseRef]
+    const envs: EnvRow['envs'] = []
+    for (const env of ENVS) {
+      let has: boolean | null = heads.length ? true : null
+      for (const h of heads) {
+        const c = await contains(repo.localPath, `refs/remotes/origin/${env}`, `refs/remotes/origin/${h}`)
+        if (c === null) has = null
+        else if (!c && has !== null) has = false
+      }
+      envs.push({ branch: env, has })
+    }
+    const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: fr.baseRef, base: target })
+    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs })
+  }
+  return { ok: true, message: '', rows }
+}
+
+/* ── syncing master into the work's branches (rules v6 §2) ─────────────── */
+
+export interface SyncRow {
+  repo: string
+  branch: string
+  /** parent = the work's own branch (feature / bugfix / hotfix, or an improve task); task = a subtask vs its parent. */
+  level: 'parent' | 'task'
+  taskId?: number
+  advice: SyncAdvice
+}
+
+/** Where master (and each parent) moved on past the work's branches, and what the rules say to do. Reads only. */
+export async function syncAction(featureId: number): Promise<Result & { rows?: SyncRow[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
+  if (kind === 'investigate' || f.status === 'released') return { ok: true, message: '', rows: [] }
+  const tasks = listTasks(f.id).filter((t) => t.mode === 'code' && t.branch && !t.uiMockup)
+  const rows: SyncRow[] = []
+  for (const fr of featureRepos(f)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const remotes = await listRemoteBranches(repo.localPath).catch(() => [] as string[])
+    const sync = syncOf(getCodingConfig(), fr.repoId)
+    if (!remotes.includes(sync.from)) continue
+    const fromRef = `refs/remotes/origin/${sync.from}`
+    // The team's integration branch; an older repo without ctalk/develop integrates into develop.
+    const integration = ['ctalk/develop', 'develop'].find((b) => remotes.includes(b)) ?? 'ctalk/develop'
+    // "Ever merged into the integration branch" = a PR from it was merged there (a fresh branch is contained without being merged).
+    const everMerged = async (branch: string) => {
+      if (!repo.githubRepo) return false
+      const prs = await pullsForHead(repo.githubRepo, branch, integration).catch(() => [])
+      return prs.some((p) => p.merged)
+    }
+    const ref = async (b: string) => ((await branchWhere(repo.localPath, b)) === 'local' ? `refs/heads/${b}` : `refs/remotes/origin/${b}`)
+    const mine = tasks.filter((t) => t.repoId === fr.repoId)
+    if (kind === 'improve') {
+      // Each improve task is a working branch of its own, split from master.
+      for (const t of mine.filter((x) => x.state !== 'merged')) {
+        const nm = await newOnMaster(repo.localPath, await ref(t.branch), fromRef)
+        if (!nm) continue
+        const ahead = nm.files.length ? nm.commits || 1 : 0
+        rows.push({ repo: repo.name, branch: t.branch, level: 'parent', taskId: t.id, advice: parentSyncAdvice({ branch: t.branch, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(t.branch) : false, openSubtasks: 0, integration, from: sync.from, how: sync.how }) })
+      }
+      continue
+    }
+    const parentRef = `refs/remotes/origin/${fr.baseRef}`
+    const nm = await newOnMaster(repo.localPath, parentRef, fromRef)
+    if (nm) {
+      const open = mine.filter((t) => UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)).length
+      const ahead = nm.files.length ? nm.commits || 1 : 0
+      rows.push({ repo: repo.name, branch: fr.baseRef, level: 'parent', advice: parentSyncAdvice({ branch: fr.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(fr.baseRef) : false, openSubtasks: open, integration, from: sync.from, how: sync.how }) })
+    }
+    for (const t of mine.filter((x) => x.state !== 'merged' && (x.worktree || x.state !== 'new'))) {
+      const parentAhead = await aheadCount(repo.localPath, await ref(t.branch), parentRef)
+      if (parentAhead === null) continue
+      rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, advice: taskSyncAdvice({ branch: t.branch, parent: fr.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+    }
+  }
+  return { ok: true, message: '', rows }
+}
+
+/** A read-only scan of master's new commits against this work in one repo (a new scan each time). */
+export async function impactAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f).find((r) => r.repoId === repoId) : undefined
+  const repo = fr ? getRepo(fr.repoId) : undefined
+  if (!f || !fr || !repo) return { ok: false, message: 'Không thấy repo của việc này.' }
+  ensureCodingTicker()
+  const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Ảnh hưởng code mới master · ${repo.name}`, mode: 'impact', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+/* ── step 11: release, lessons, cleaning up ────────────────────────────── */
+
+/** Lessons from this work: one read-only agent over the shared folder and the repos. */
+export async function lessonsAction(featureId: number): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'lessons')
+  const fr = featureRepos(f)[0]
+  const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Rút bài học', mode: 'lessons', repoId: fr?.repoId ?? f.repoId, baseRef: fr?.baseRef ?? f.baseRef })
+  const r = await talkToAgent(id, existing ? 'Rút bài học lại (có thể có thêm review / bug mới).' : '')
+  return { ...r, taskId: id }
+}
+
+/** The lessons the user ticked, into Code review's lessons of each repo — its reviews (and the self review here) read them. */
+export async function saveLessonsAction(featureId: number, items: Array<{ repoId: string; text: string; why: string }>): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const ids = new Set(featureRepos(f).map((r) => r.repoId))
+  let n = 0
+  for (const it of items) {
+    if (!ids.has(it.repoId) || !it.text.trim()) continue
+    saveLesson({ repoId: it.repoId, text: it.text.trim(), sourceTitle: `${f.jiraKey} · ${f.title}${it.why ? ` — ${it.why}` : ''}`.slice(0, 300) })
+    n++
+  }
+  return { ok: true, message: `Đã lưu ${n} bài học vào Code review.` }
+}
+
+/**
+ * Confirmed by the user: the work is released — marked so, and its task
+ * worktrees removed (branches stay; uncommitted changes block the removal of
+ * that worktree). The shared folder is NOT touched: delete it by hand once the
+ * release is stable, after the lessons are saved.
+ */
+export async function releaseAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const kept: string[] = []
+  for (const t of listTasks(f.id)) {
+    if (!t.worktree) continue
+    const repo = taskScope(t, f).repo
+    if (!repo) continue
+    try {
+      if (t.mode === 'code' && (await changes(t.worktree)).length) {
+        kept.push(`${t.jiraKey || t.title} (còn thay đổi chưa commit)`)
+        continue
+      }
+      await removeWorktreeDir(repo.localPath, t.worktree)
+      patchTask(t.id, { worktree: '' })
+    } catch {
+      kept.push(t.jiraKey || t.title)
+    }
+  }
+  // Read-only copies made for its agents (other repos of an analysis, the other app's code…).
+  const root = getCodingConfig().worktreeRoot
+  const ids = new Set(listTasks(f.id).map((t) => t.id))
+  for (const name of await fs.readdir(root).catch(() => [] as string[])) {
+    const m = /^[a-z]+_(\d+)_([0-9a-f-]+)$/.exec(name)
+    if (!m || !ids.has(Number(m[1]))) continue
+    const repo = getRepo(m[2])
+    if (repo) await removeWorktreeDir(repo.localPath, path.join(root, name)).catch(() => {})
+  }
+  patchFeature(f.id, { status: 'released' })
+  revalidatePath('/m/coding')
+  return { ok: true, message: kept.length ? `Đã đánh dấu release. Giữ lại worktree: ${kept.join(', ')}.` : 'Đã đánh dấu release và dọn worktree.' }
+}
+
+export async function reopenAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  patchFeature(featureId, { status: 'active' })
+  revalidatePath('/m/coding')
+  return { ok: true, message: 'Đã mở lại.' }
+}
+
+/* ── architecture notes of each repo (coding-kit/repos/<repo>.md) ──────── */
+
+export async function repoNotesAction(repoId: string): Promise<Result & { notes?: NotesState }> {
+  if (!on()) return OFF
+  const n = await notesState(repoId)
+  return n ? { ok: true, message: '', notes: { ...n, file: path.relative(process.cwd(), n.file) } } : { ok: false, message: 'Không thấy repo.' }
+}
+
+export async function draftRepoNotesAction(repoId: string): Promise<Result> {
+  if (!on()) return OFF
+  return startNotes(repoId)
+}
+
+export async function saveRepoNotesAction(repoId: string, text: string): Promise<Result> {
+  if (!on()) return OFF
+  if (!text.trim()) return { ok: false, message: 'Nội dung trống.' }
+  return saveNotes(repoId, text)
+}
+
+export async function discardRepoDraftAction(repoId: string): Promise<Result> {
+  if (!on()) return OFF
+  await discardDraft(repoId)
+  return { ok: true, message: 'Đã bỏ bản nháp.' }
+}
+
+/** The Jira breakdown: a read-only agent over the documents and repos, saved as a Task board batch. */
+export async function jiraPlanAction(featureId: number): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const fr = f ? featureRepos(f)[0] : undefined
+  if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'plan')
+  const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Chia task Jira', mode: 'plan', repoId: fr.repoId, baseRef: fr.baseRef })
+  const r = await talkToAgent(id, existing ? 'Chia lại task Jira theo tài liệu / quyết định mới nhất.' : '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+export interface JiraRow {
+  id: string
+  parent: boolean
+  title: string
+  existingKey: string | null
+  points: number | null
+  key: string | null
+  url: string | null
+  repo: string
+  include: boolean
+  description: string
+}
+
+/** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const plan = parseSteps(f.steps).jiraPlan
+  const b = plan ? getBatch(plan.batchId) : null
+  if (!plan || !b) return { ok: true, message: '', rows: [] }
+  return {
+    ok: true,
+    message: '',
+    batchId: b.id,
+    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description })),
+  }
+}
+
+/** The requirement analysis of this work: one read-only task over every repo, started now (or again). */
+export async function analyzeAction(featureId: number): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  // Nothing to analyse but a ticket title: ask for the documents first.
+  if (!(await countRefs(f.folder))) return { ok: false, message: 'Chưa có tài liệu: thêm link Confluence hoặc ghi yêu cầu ở khung “Tài liệu & thông tin” trước.' }
+  ensureCodingTicker()
+  const existing = listTasks(f.id).find((t) => t.mode === 'analyze')
+  const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Phân tích yêu cầu', mode: 'analyze', repoId: featureRepos(f)[0]?.repoId ?? f.repoId, baseRef: featureRepos(f)[0]?.baseRef ?? f.baseRef })
+  const r = await talkToAgent(id, existing ? 'Phân tích lại: đọc lại docs/refs/ (có thể có tài liệu / thông tin mới) và các repo, viết lại bản phân tích và đề xuất task.' : '')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, taskId: id }
+}
+
+export interface FolderView {
+  exists: boolean
+  files: FolderFile[]
+  lastChange: number
+  statuses: Array<{ member: string; text: string }>
+  decisions: Array<{ rel: string; text: string }>
+}
+
+export async function folderAction(featureId: number): Promise<Result & { folder?: FolderView }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy feature.' }
+  if (!(await folderExists(f.folder))) return { ok: true, message: '', folder: { exists: false, files: [], lastChange: 0, statuses: [], decisions: [] } }
+  const files = await listFolder(f.folder)
+  const strip = (s: string) => s.replace(/^---[\s\S]*?---\s*/, '').trim()
+  const statuses = await Promise.all(
+    files.filter((x) => x.rel.startsWith('status/') && !x.issue).map(async (x) => ({ member: x.rel.slice(7, -3), text: strip(await readText(f.folder, x.rel, 1500)) })),
+  )
+  const decisions = await Promise.all(
+    files
+      .filter((x) => x.rel.startsWith('decisions/') && !x.issue)
+      .sort((a, b) => b.rel.localeCompare(a.rel))
+      .slice(0, 6)
+      .map(async (x) => ({ rel: x.rel, text: strip(await readText(f.folder, x.rel, 600)) })),
+  )
+  return { ok: true, message: '', folder: { exists: true, files, lastChange: lastChange(files), statuses, decisions } }
+}
+
+/* ── tasks ──────────────────────────────────────────────────────────────── */
+
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean }): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(input.featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const investigating = f.kind === 'investigate'
+  const key = (input.key.trim() || (investigating ? f.jiraKey : '')).toUpperCase()
+  if (key && !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
+  // One repo per task (SDK and app separately: the SDK is built / released before the app can use it).
+  const fr = featureRepos(f).find((r) => r.repoId === input.repoId) ?? featureRepos(f)[0]
+  if (!fr) return { ok: false, message: 'Việc này chưa có repo.' }
+  const branch = investigating ? '' : input.branch.trim()
+  if (!investigating && !isTaskBranch(branch)) return { ok: false, message: `"${branch}" không được phép: module chỉ tạo / commit / push nhánh ctalk/task/<MÃ-TASK>.` }
+  if (!investigating && listTasks(f.id).some((t) => t.branch === branch && t.repoId === fr.repoId)) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này.` }
+  const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
+  const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: warn.length ? `Đã thêm. Lưu ý: ${warn.join(' ')}` : '', id }
+}
+
+/**
+ * Carry on a teammate's task on this machine: same branch (pushed), same
+ * document, their summary and last turns as the note the agent reads. Their
+ * copy disappears from this list; the agent session does not move (a new one
+ * starts from the branch / document as they are).
+ */
+export async function takeOverAction(featureId: number, member: string, theirId: number): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const team = await readTeam(f.folder)
+  const t = team.find((m) => m.member === member)?.tasks.find((x) => x.id === theirId)
+  if (!t) return { ok: false, message: 'Không thấy task này trong file trạng thái của member (Drive chưa đồng bộ xong?).' }
+  const repoId = localRepoId(t.repo)
+  const fr = featureRepos(f).find((r) => r.repoId === repoId)
+  if (!repoId || !fr) return { ok: false, message: `Máy này chưa có repo "${t.repo}" trong việc — thêm repo trong Cấu hình Code review (cùng tên) và vào việc này.` }
+  const mine = listTasks(f.id)
+  if (mine.some((x) => x.fromTeam === `${member}:${theirId}`)) return { ok: false, message: 'Đã nhận task này rồi.' }
+  if (t.mode === 'code' && t.branch && mine.some((x) => x.branch === t.branch && x.repoId === repoId)) return { ok: false, message: `Máy này đã có task dùng nhánh "${t.branch}".` }
+  if (t.mode === 'doc' && mine.some((x) => x.mode === 'doc' && x.repoId === repoId && x.docKind === t.docKind)) return { ok: false, message: 'Máy này đã có task viết tài liệu này.' }
+  if (t.mode === 'analyze' && mine.some((x) => x.mode === 'analyze')) return { ok: false, message: 'Máy này đã có task phân tích.' }
+  const carry = [
+    t.note,
+    `Tiếp tục việc ${member} đang làm (trạng thái: ${t.state}${t.branch ? `, nhánh ${t.branch} — code đã push là điểm bắt đầu` : ''}${t.doc ? `, tài liệu ${t.doc} trong thư mục chung` : ''}).`,
+    t.summary ? `Kết quả gần nhất của ${member}: ${t.summary}` : '',
+    t.recent.length ? `Trao đổi gần nhất:\n${t.recent.map((r) => `- ${r.role === 'user' ? member : 'agent'}: ${r.text}`).join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  const id = insertTask({
+    featureId: f.id,
+    jiraKey: t.jiraKey,
+    title: t.title,
+    note: carry,
+    branch: t.mode === 'code' ? t.branch : '',
+    repoId,
+    baseRef: fr.baseRef,
+    mode: t.mode,
+    docKind: t.docKind === 'spec' ? 'spec' : 'tdd',
+    uiMockup: t.uiMockup,
+    bug: t.bug,
+    fromTeam: `${member}:${theirId}`,
+  })
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã nhận task của ${member}. Báo ${member} dừng agent của task đó để hai máy không cùng sửa.`, id }
+}
+
+export async function updateTaskNoteAction(taskId: number, note: string): Promise<Result> {
+  if (!on()) return OFF
+  patchTask(taskId, { note: note.trim() })
+  return { ok: true, message: 'Đã lưu ghi chú.' }
+}
+
+/* ── the agent ──────────────────────────────────────────────────────────── */
+
+export async function talkAction(taskId: number, text: string, branchConfirmed = false): Promise<Result & { needsBranch?: boolean }> {
+  if (!on()) return OFF
+  ensureCodingTicker()
+  return talkToAgent(taskId, text, branchConfirmed)
+}
+
+/** What starting the agent will do to git, for the user to confirm first. */
+export async function branchPlanAction(taskId: number): Promise<Result & { plan?: { branch: string; base: string; repo: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string }> } }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  const repo = scope?.repo
+  if (!t || !f || !scope || !repo) return { ok: false, message: 'Không thấy task / repo.' }
+  try {
+    await fetchOrigin(repo.localPath)
+    const base = scope.base
+    return {
+      ok: true,
+      message: '',
+      plan: {
+        branch: t.branch,
+        base,
+        where: await branchWhere(repo.localPath, t.branch),
+        worktree: path.join(getCodingConfig().worktreeRoot, t.branch.replace(/[^A-Za-z0-9._-]+/g, '_')),
+        ruleNote: planPr(t.branch, scope.target).warnings.join(' '),
+        repo: repo.name,
+        blockers: await unmergedTasks(f.id, t.id),
+      },
+    }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/** Self review of the task's uncommitted change, now (also after the automatic rounds ran out). */
+export async function reviewAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  ensureCodingTicker()
+  return startReview(taskId)
+}
+
+export async function stopAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  await stopAgent(taskId)
+  return { ok: true, message: 'Đã dừng agent.' }
+}
+
+export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string }> {
+  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '' }
+  ensureCodingTicker()
+  const row = getTaskRow(taskId)
+  const pending = row ? pendingReview(taskId) : null
+  // Why the agent did not go on by itself (cost limit…), when that is the last thing that happened.
+  const last = row ? listMessages(taskId).filter((m) => m.role !== 'user').pop() : undefined
+  const blocked = last?.role === 'app' && /^Không tự sửa/.test(last.body) ? last.body : ''
+  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked }
+}
+
+/** The review's points still waiting for a fix: the turn the loop would have started (after raising the cost limit, say). */
+export async function fixReviewAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  ensureCodingTicker()
+  return fixFromReview(taskId)
+}
+
+/** The task's PR into the feature branch, read from GitHub now. */
+export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr | null; target?: string; compose?: string; compare?: string }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  const repo = scope?.repo
+  if (!t || !f || !scope || !repo) return { ok: false, message: 'Không thấy task.' }
+  const { pr, error } = await syncTaskPr(taskId)
+  const target = scope.target
+  const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: t.branch, base: target })
+  return {
+    ok: !error,
+    message: error,
+    pr,
+    target,
+    compose: `/m/code-review?${q}`,
+    compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
+  }
+}
+
+/* ── review what will be committed ─────────────────────────────────────── */
+
+export interface ChangesView {
+  branch: string
+  branchOk: boolean
+  branchNote: string
+  author: { name: string; email: string }
+  files: Change[]
+  diff: string
+  diffCut: boolean
+  secrets: Array<{ file: string; kind: string; line: string }>
+  unpushed: string[]
+}
+
+const DIFF_SHOWN = 400_000
+
+export async function changesAction(taskId: number): Promise<Result & { changes?: ChangesView }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree — cho agent chạy trước.' }
+  try {
+    const branch = await currentBranch(t.worktree)
+    const files = await changes(t.worktree)
+    const diff = await diffAll(t.worktree, files)
+    const f = getFeature(t.featureId)
+    return {
+      ok: true,
+      message: '',
+      changes: {
+        branch,
+        branchOk: branch === t.branch && isTaskBranch(branch),
+        branchNote: branch !== t.branch ? `Worktree đang ở "${branch}", không phải "${t.branch}".` : planPr(branch, f ? taskScope(t, f).target : t.baseRef).warnings.join(' '),
+        author: await authorOf(t.worktree),
+        files,
+        diff: diff.slice(0, DIFF_SHOWN),
+        diffCut: diff.length > DIFF_SHOWN,
+        secrets: secretsIn(diff),
+        unpushed: await unpushed(t.worktree, t.branch, f ? taskScope(t, f).base : t.baseRef).catch(() => []),
+      },
+    }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/**
+ * The user approved: commit these groups (and push, when asked), as the user,
+ * with messages stripped of co-author / AI lines. Nothing runs if any file is
+ * not part of the current changes, or the agent is still working.
+ */
+export async function commitAction(taskId: number, commits: Array<{ message: string; files: string[] }>, push: boolean, secretsChecked = false): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — dừng hoặc đợi xong rồi mới commit.' }
+  try {
+    if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+    const now = await changes(t.worktree)
+    const changed = new Set(now.map((c) => c.path))
+    const groups = commits.map((c) => ({ message: cleanCommitMessage(c.message), files: [...new Set(c.files.map((x) => x.trim()).filter(Boolean))] })).filter((c) => c.files.length)
+    if (!groups.length) return { ok: false, message: 'Không có commit nào có file.' }
+    for (const c of groups) {
+      if (!c.message) return { ok: false, message: 'Có commit chưa có message.' }
+      const stray = c.files.find((x) => !changed.has(x))
+      if (stray) return { ok: false, message: `"${stray}" không nằm trong thay đổi hiện tại — tải lại.` }
+    }
+    const seen = new Set<string>()
+    for (const c of groups) for (const x of c.files) {
+      if (seen.has(x)) return { ok: false, message: `"${x}" nằm trong 2 commit.` }
+      seen.add(x)
+    }
+    const diff = await diffAll(t.worktree, now)
+    if (secretsIn(diff).length && !secretsChecked) return { ok: false, message: 'Có dòng trông như token / key trong thay đổi — kiểm tra rồi tick xác nhận trước khi commit.' }
+    const made: string[] = []
+    for (const c of groups) {
+      const sha = await commitFiles(t.worktree, c.files, c.message)
+      made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}`)
+    }
+    insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
+    if (push) {
+      await pushBranch(t.worktree, t.branch)
+      insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
+    }
+    const left = await changes(t.worktree)
+    patchTask(taskId, { state: left.length ? 'ready' : push ? 'pushed' : 'committed' })
+    await refreshStatus(t.featureId)
+    return { ok: true, message: `Đã commit ${made.length}${push ? ' và push' : ''}.${left.length ? ` Còn ${left.length} file chưa commit.` : ''}` }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+export async function pushAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  try {
+    if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+    await pushBranch(t.worktree, t.branch)
+    insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
+    if ((await changes(t.worktree)).length === 0) patchTask(taskId, { state: 'pushed' })
+    await refreshStatus(t.featureId)
+    return { ok: true, message: 'Đã push.' }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/** Opens the task's worktree in Terminal, Xcode or Finder on this Mac. */
+export async function openAction(taskId: number, app: 'terminal' | 'xcode' | 'finder'): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có worktree.' }
+  try {
+    if (app === 'terminal') await run('open', ['-a', 'Terminal', t.worktree])
+    else if (app === 'xcode') await run('open', ['-a', 'Xcode', t.worktree])
+    else await run('open', [t.worktree])
+    return { ok: true, message: '' }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+export async function openFolderAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: false, message: 'Feature chưa có thư mục.' }
+  await run('open', [f.folder]).catch(() => {})
+  return { ok: true, message: '' }
+}
+
+export async function reposAction() {
+  return getReviewConfig().repos.map((r) => ({ id: r.id, name: r.name }))
+}

@@ -12,7 +12,7 @@ import { parsePageUrl } from './confluence-md'
 import { fetchTickets } from './jira'
 import { withAccount } from './accounts'
 import { checkClaude } from './claude'
-import { getRepo, getReviewConfig, resolveAddressee, templatesForDocs } from './config'
+import { getRepo, getReviewConfig, isQuotaError, markAccountExhausted, runAccount, resolveAddressee, templatesForDocs } from './config'
 import {
   addWorktree,
   commitExists,
@@ -530,7 +530,8 @@ async function prepareAndSpawn(roundId: number) {
   // No token, no SSH agent, git transport off — see guard.ts.
   // …run as the chosen cca account; the round remembers it, since the
   // follow-up chat must resume the session where it was written.
-  const env = withAccount(reviewEnv(process.env), cfg.claudeAccount)
+  const account = runAccount()
+  const env = withAccount(reviewEnv(process.env), account)
 
   try {
     const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -549,7 +550,7 @@ async function prepareAndSpawn(roundId: number) {
       headRef: headSha ? item.headRef : '',
       prevHeadSha: prev?.headSha ?? '',
       bootAt: await bootTime(),
-      claudeAccount: cfg.claudeAccount,
+      claudeAccount: account,
       startedAt: Math.floor(Date.now() / 1000),
     })
     if (!ok && child.pid) {
@@ -670,6 +671,12 @@ async function cleanup(r: RoundRow) {
 }
 
 async function endRound(r: RoundRow, state: 'failed' | 'lost' | 'cancelled', message: string) {
+  // Out of credit on the chosen account: switch to the default one and run this round again.
+  if (state === 'failed' && isQuotaError(message) && markAccountExhausted(r.claudeAccount)) {
+    await cleanup(r)
+    updateRound(r.id, { state: 'queued', pid: 0, message: `Account "${r.claudeAccount}" hết credit / hạn mức — tự chuyển sang account default và chạy lại.` })
+    return
+  }
   finishRound(r.id, state, { message })
   await cleanup(r)
 }

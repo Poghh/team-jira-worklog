@@ -135,6 +135,15 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
   const [oldPr, setOldPr] = useState('')
   /** Carried over when switching to the resolve branch: its PR's description lists them. */
   const [conflictFiles, setConflictFiles] = useState<string[]>([])
+  // Opened from the Coding module with ?view=carry&repo=…&head=…&base=…: start on that branch pair.
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search)
+    const r = q.get('repo')
+    if (r && withGh.some((x) => x.id === r)) setRepoId(r)
+    if (q.get('head')) setHead(q.get('head') ?? '')
+    if (q.get('base')) setBase(q.get('base') ?? '')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
   const [pr, setPr] = useState<ComposedPr | null>(null)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')

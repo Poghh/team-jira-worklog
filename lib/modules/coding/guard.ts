@@ -1,0 +1,266 @@
+/**
+ * What the Coding module may do, as allowlists — the rules the user set:
+ *
+ *   - The agent edits files in its task's worktree, builds and runs tests. It
+ *     never commits, pushes, or touches branches: those commands are denied by
+ *     name, and its environment has push pointed nowhere.
+ *   - The app commits and pushes, and only after the user clicked to approve:
+ *     the actions call these checks right before running git. A push goes to
+ *     the task's own branch on origin, never forced, never to a shared branch.
+ *
+ * Pure and free of server imports so tests/coding-guard.mts can hold it to its word.
+ */
+
+export class ForbiddenAction extends Error {}
+
+/* ── Git run by the app ────────────────────────────────────────────────── */
+
+/** Branches nobody's task may push to, whatever the rules say about names. */
+export const SHARED_BRANCHES = ['master', 'main', 'staging', 'develop', 'ctalk/develop']
+
+/** The only branches this module may create, commit to or push: the user's rule. */
+export const COMMIT_PREFIX = 'ctalk/task/'
+
+/** ctalk/task/<KEY> or ctalk/task/<KEY>_<desc> — the work always starts with a task key (VT-123). */
+export function isTaskBranch(ref: string): boolean {
+  return /^ctalk\/task\/[A-Z][A-Z0-9]+-\d+(_[A-Za-z0-9._-]+)?$/.test(ref) && !SHARED_BRANCHES.includes(ref) && !ref.includes('..')
+}
+
+const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file'])
+
+/**
+ * Every git command the app runs for this module. `approved` is set only by
+ * the commit / push actions the user clicked; everything else is reads,
+ * fetches into remote-tracking refs, and worktrees.
+ */
+export function assertCodingGit(args: string[], approved: { commit?: string; push?: string } = {}) {
+  const [cmd, sub] = args
+  if (READS.has(cmd)) return
+  if (cmd === 'config') {
+    if (args.length === 3 && args[1] === '--get' && ['user.name', 'user.email'].includes(args[2])) return
+    throw new ForbiddenAction('Chặn "git config" — chỉ được đọc user.name / user.email.')
+  }
+  if (cmd === 'fetch') {
+    for (const a of args.slice(1)) {
+      if (a === 'origin' || a === '--prune' || a === '--quiet') continue
+      const dst = a.split(':')[1]
+      if (!dst || !dst.startsWith('refs/remotes/origin/')) throw new ForbiddenAction(`Chặn fetch vào "${dst ?? a}".`)
+    }
+    return
+  }
+  if (cmd === 'worktree') {
+    if (sub === 'prune' || sub === 'list') return
+    if (sub === 'remove') return
+    if (sub === 'add') {
+      // `add [-b <task branch>] <dir> <start>` — a new branch only for a task.
+      const b = args.indexOf('-b')
+      if (b >= 0 && !isTaskBranch(args[b + 1] ?? '')) throw new ForbiddenAction(`Chặn tạo nhánh "${args[b + 1]}" — chỉ được tạo nhánh ${COMMIT_PREFIX}<MÃ-TASK>.`)
+      if (args.includes('-B') || args.includes('--force') || args.includes('-f')) throw new ForbiddenAction('Chặn "worktree add" có ép buộc.')
+      return
+    }
+    throw new ForbiddenAction(`Chặn "git worktree ${sub}".`)
+  }
+  if (cmd === 'add') {
+    // Exactly the files the user approved, after `--`.
+    if (!approved.commit) throw new ForbiddenAction('Chặn "git add" — chỉ chạy khi bạn duyệt commit.')
+    if (!isTaskBranch(approved.commit)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${COMMIT_PREFIX}*.`)
+    const dd = args.indexOf('--')
+    if (dd !== 1 || args.length < 3) throw new ForbiddenAction('Chặn "git add" không liệt kê file.')
+    return
+  }
+  if (cmd === 'commit') {
+    if (!approved.commit) throw new ForbiddenAction('Chặn "git commit" — chỉ chạy khi bạn duyệt.')
+    if (!isTaskBranch(approved.commit)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${COMMIT_PREFIX}*.`)
+    const rest = args.slice(1)
+    if (!(rest.length === 2 && rest[0] === '-F')) throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>".')
+    return
+  }
+  if (cmd === 'push') {
+    if (!approved.push) throw new ForbiddenAction('Chặn "git push" — chỉ chạy khi bạn duyệt.')
+    // push -u origin <branch>:<branch> — the approved branch, nothing else.
+    const want = `${approved.push}:refs/heads/${approved.push}`
+    if (!(args.length === 4 && args[1] === '-u' && args[2] === 'origin' && args[3] === want)) throw new ForbiddenAction('Chặn "git push" ngoài dạng push nhánh task lên origin.')
+    if (!isTaskBranch(approved.push)) throw new ForbiddenAction(`Chặn push lên "${approved.push}" — chỉ push nhánh ${COMMIT_PREFIX}*.`)
+    return
+  }
+  throw new ForbiddenAction(`Chặn lệnh git "${cmd}".`)
+}
+
+/* ── Claude, coding in the worktree ────────────────────────────────────── */
+
+export const AGENT_ALLOWED_TOOLS = [
+  'Read',
+  'Grep',
+  'Glob',
+  'Edit',
+  'MultiEdit',
+  'Write',
+  'TodoWrite',
+  'Bash(xcodebuild:*)',
+  'Bash(xcrun simctl list:*)',
+  'Bash(swift build:*)',
+  'Bash(swift test:*)',
+  'Bash(swiftc:*)',
+  // The Lite SDK is Rust.
+  'Bash(cargo build:*)',
+  'Bash(cargo test:*)',
+  'Bash(cargo check:*)',
+  'Bash(cargo clippy:*)',
+  'Bash(cargo fmt:*)',
+  'Bash(git status:*)',
+  'Bash(git diff:*)',
+  'Bash(git log:*)',
+  'Bash(git show:*)',
+  'Bash(git ls-files:*)',
+  'Bash(git grep:*)',
+  'Bash(git blame:*)',
+  'Bash(ls:*)',
+]
+
+export const AGENT_DISALLOWED_TOOLS = [
+  'NotebookEdit',
+  'WebFetch',
+  'WebSearch',
+  ...[
+    'git push',
+    'git commit',
+    'git add',
+    'git rm',
+    'git mv',
+    'git reset',
+    'git checkout',
+    'git switch',
+    'git restore',
+    'git branch',
+    'git tag',
+    'git merge',
+    'git rebase',
+    'git pull',
+    'git fetch',
+    'git remote',
+    'git config',
+    'git worktree',
+    'git update-ref',
+    'git clean',
+    'git stash',
+    'git cherry-pick',
+    'git revert',
+    'git am',
+    'git apply',
+    'gh',
+    'curl',
+    'wget',
+    'ssh',
+    'scp',
+    'rm',
+    'mv',
+    'cp',
+  ].map((c) => `Bash(${c}:*)`),
+]
+
+/** An investigation reads and runs existing tests; it edits nothing. */
+export const INVESTIGATE_ALLOWED_TOOLS = AGENT_ALLOWED_TOOLS.filter((t) => !['Edit', 'MultiEdit', 'Write'].includes(t))
+export const INVESTIGATE_DISALLOWED_TOOLS = ['Edit', 'MultiEdit', 'Write', ...AGENT_DISALLOWED_TOOLS]
+
+/** The repo's own .claude settings, hooks and .mcp.json are ignored; anything not allowed is refused, never prompted. */
+export const AGENT_FLAGS = ['--setting-sources', 'user', '--strict-mcp-config', '--permission-mode', 'dontAsk']
+
+const SECRET_ENV = ['GITHUB_TOKEN', 'GH_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_PAT', 'GITLAB_TOKEN', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CLAUDE_CODE_SSE_PORT']
+
+/**
+ * The agent's environment: no tokens, and pushing pointed at nowhere. Fetching
+ * still works — xcodebuild resolves Swift packages over git.
+ */
+export function agentEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
+  const env: NodeJS.ProcessEnv = { ...base }
+  for (const k of SECRET_ENV) delete env[k]
+  for (const k of Object.keys(env)) if (k.startsWith('GIT_CONFIG_')) delete env[k]
+  const config: Array<[string, string]> = [
+    ['remote.origin.pushurl', 'https://push-disabled.invalid/'],
+    ['core.hooksPath', '/dev/null'],
+  ]
+  env.GIT_CONFIG_COUNT = String(config.length)
+  config.forEach(([k, v], i) => {
+    env[`GIT_CONFIG_KEY_${i}`] = k
+    env[`GIT_CONFIG_VALUE_${i}`] = v
+  })
+  env.GIT_TERMINAL_PROMPT = '0'
+  return env
+}
+
+/* ── Commit messages ───────────────────────────────────────────────────── */
+
+const TRAILER = /^\s*(co-authored-by|signed-off-by|generated-by|assisted-by)\s*:/i
+const AI_MARK = /(generated with|created with|written by|made with)\s+\[?(claude|ai|copilot|chatgpt)|🤖|claude\.(ai|com)|anthropic/i
+
+/**
+ * The message exactly as the user's own commit would read: no co-author or
+ * sign-off trailers, no "generated with" lines, trailing blank lines gone.
+ */
+export function cleanCommitMessage(raw: string): string {
+  const lines = raw
+    .replace(/\r\n?/g, '\n')
+    .split('\n')
+    .filter((l) => !TRAILER.test(l) && !AI_MARK.test(l))
+  while (lines.length && !lines[lines.length - 1].trim()) lines.pop()
+  while (lines.length && !lines[0].trim()) lines.shift()
+  return lines.join('\n')
+}
+
+/** Something that looks like a secret in an added line: token, key, password literal. */
+const SECRET_PATTERNS: Array<[RegExp, string]> = [
+  [/\bgh[pousr]_[A-Za-z0-9]{30,}/, 'GitHub token'],
+  [/\bsk-[A-Za-z0-9-]{20,}/, 'API key'],
+  [/-----BEGIN [A-Z ]*PRIVATE KEY-----/, 'private key'],
+  [/\bAKIA[0-9A-Z]{16}\b/, 'AWS key'],
+  [/\bxox[abpr]-[A-Za-z0-9-]{10,}/, 'Slack token'],
+  [/(password|passwd|secret|api[_-]?key)\s*[:=]\s*["'][^"'\s]{8,}["']/i, 'mật khẩu / key viết thẳng'],
+]
+
+export function secretsIn(diff: string): Array<{ file: string; kind: string; line: string }> {
+  const out: Array<{ file: string; kind: string; line: string }> = []
+  let file = ''
+  for (const l of diff.split('\n')) {
+    if (l.startsWith('+++ ')) file = l.replace(/^\+\+\+ (b\/)?/, '')
+    if (!l.startsWith('+') || l.startsWith('+++')) continue
+    for (const [re, kind] of SECRET_PATTERNS) {
+      if (re.test(l)) {
+        out.push({ file, kind, line: l.slice(1, 160).trim() })
+        break
+      }
+    }
+  }
+  return out
+}
+
+/* ── Confluence (documents) ────────────────────────────────────────────── */
+
+/**
+ * Reads anywhere under /wiki. Writes only two, and only with the user's
+ * click: create one page (POST /wiki/api/v2/pages), or replace the body of
+ * the one page the user confirmed (PUT /wiki/api/v2/pages/<that id>) — the
+ * PUT carries the version it expects, so Confluence itself refuses it if
+ * anyone saved the page in between. No DELETE, no moves, no attachments,
+ * no comments, no labels.
+ */
+export function assertCodingConfluence(method: string, pathname: string, approved: { create?: boolean; update?: string } = {}) {
+  const bare = pathname.split('?')[0]
+  if (!bare.startsWith('/wiki/')) throw new ForbiddenAction(`Chặn: ${bare} không phải Confluence.`)
+  if (method === 'GET') return
+  if (method === 'POST' && bare === '/wiki/api/v2/pages') {
+    if (!approved.create) throw new ForbiddenAction('Chặn tạo trang Confluence — chỉ khi bạn xác nhận.')
+    return
+  }
+  // The document's own images, attached to the page being published (create-or-update by file name).
+  const att = /^\/wiki\/rest\/api\/content\/(\d+)\/child\/attachment$/.exec(bare)
+  if (method === 'PUT' && att) {
+    if (!approved.update || approved.update !== att[1]) throw new ForbiddenAction('Chặn đính kèm file — chỉ vào trang bạn vừa xác nhận đăng.')
+    return
+  }
+  const put = /^\/wiki\/api\/v2\/pages\/(\d+)$/.exec(bare)
+  if (method === 'PUT' && put) {
+    if (!approved.update || approved.update !== put[1]) throw new ForbiddenAction('Chặn sửa trang Confluence — chỉ trang bạn vừa xác nhận.')
+    return
+  }
+  throw new ForbiddenAction(`Chặn: ${method} ${bare} không được phép (chỉ tạo / cập nhật trang tài liệu khi bạn xác nhận).`)
+}

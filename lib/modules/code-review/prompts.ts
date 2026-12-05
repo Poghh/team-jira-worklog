@@ -746,6 +746,19 @@ export const CHAT_SCHEMA = {
       enum: ['agree', 'partly', 'hold'],
       description: 'Chỉ khi trả lời một phản biện finding: agree = phản biện đúng, partly = đúng một phần, hold = giữ ý kiến.',
     },
+    rebuttals: {
+      type: 'array',
+      description: 'Chỉ khi nhận một lô phản hồi từ Claude fix: một mục cho MỖI finding được hỏi trong lô.',
+      items: {
+        type: 'object',
+        properties: {
+          id: { type: 'integer', description: 'id của finding, đúng như trong lô.' },
+          stance: { type: 'string', enum: ['agree', 'partly', 'hold'], description: 'agree = phản hồi đúng · partly = đúng một phần · hold = giữ ý kiến.' },
+          reply: { type: 'string', description: 'Trả lời cho Claude fix về finding này: ngắn gọn, đi thẳng vào điểm tranh luận, có file:dòng.' },
+        },
+        required: ['id', 'stance', 'reply'],
+      },
+    },
     copilot: {
       type: 'array',
       description: 'Chỉ khi được nhờ kiểm tra comment của Copilot: một mục cho mỗi comment được hỏi.',
@@ -841,6 +854,41 @@ ${rebuttal.trim()}
 - Vẫn đúng → \`stance\` "hold", không đề xuất gì; giải thích bằng code cụ thể (file:dòng, kịch bản lỗi) và nói rõ cần sửa thế nào hoặc điều kiện để bạn chấp nhận.
 Nếu Claude fix nói đã / sẽ sửa theo cách khác: code mới chưa có trong vòng này, hãy đánh giá cách sửa đó qua mô tả (vòng sau sẽ kiểm tra thật).
 \`reply\` sẽ được copy nguyên văn cho Claude fix đọc: ngắn gọn, đi thẳng vào điểm tranh luận, không xưng hô, không nhắc tới các finding khác.`
+}
+
+/**
+ * A batch of replies from the agent fixing the code, read from its markdown:
+ * the ones that need an answer (not fixed / partly / a question). Answered
+ * per finding in `rebuttals`; edits to the review per finding in `changes`.
+ */
+export function fixerBatchMessage(
+  items: Array<{ f: FindingView; status: 'partly' | 'wontfix' | 'question'; commits: string[]; note: string; history: Array<{ role: string; body: string }> }>,
+  general: string,
+): string {
+  const WHAT = { partly: 'SỬA MỘT PHẦN', wontfix: 'KHÔNG SỬA', question: 'CẦN HỎI' } as const
+  const blocks = items.map(({ f, status, commits, note, history }) => {
+    const loc = `${f.file}${f.line ? `:${f.line}` : ''}` || 'comment rời'
+    const past = history.length
+      ? `Trao đổi trước:\n${history.map((m) => `- ${m.role === 'user' ? 'Claude fix' : 'Bạn (review)'}: ${m.body.replace(/\s+/g, ' ').slice(0, 600)}`).join('\n')}\n`
+      : ''
+    return `### Finding id ${f.id} [${f.severity}] ${loc} — ${f.title}
+${past}Claude fix: ${WHAT[status]}${commits.length ? ` (commit ${commits.join(', ')})` : ''}
+"""
+${note.trim()}
+"""`
+  })
+  return `[Lô phản hồi từ Claude fix — ${items.length} finding]
+Claude đang sửa code (phía tác giả PR) đã xử lý các finding của vòng này và gửi phản hồi cho những điểm cần bạn trả lời.${general.trim() ? `\n\nGhi chú chung của Claude fix:\n"""\n${general.trim()}\n"""` : ''}
+
+${blocks.join('\n\n')}
+
+Đọc lại code liên quan rồi trả lời TỪNG finding trong \`rebuttals\` (đủ ${items.length} mục, đúng id) như một reviewer trao đổi với người sửa — đúng thì nhận, sai thì giữ, không xuôi theo cho êm:
+- KHÔNG SỬA / CẦN HỎI mà phản hồi đúng (finding sai, không áp dụng, hoặc câu hỏi cho thấy finding nêu sai) → \`stance\` "agree", và trong \`changes.update\` cho id đó: \`dismiss: true\` kèm \`reason\` (một câu).
+- Đúng một phần → "partly", đề xuất sửa \`comment\` / \`severity\` trong \`changes.update\` cho đúng phần còn lại.
+- Vẫn đúng → "hold", không đề xuất gì cho id đó; giải thích bằng code cụ thể (file:dòng, kịch bản lỗi) và nói rõ cần sửa thế nào hoặc điều kiện để bạn chấp nhận.
+- CẦN HỎI: trả lời câu hỏi cho rõ, cụ thể cần sửa gì; giữ finding ("hold") trừ khi nhận ra finding sai.
+- SỬA MỘT PHẦN: code mới chưa có trong vòng này — đánh giá phần chưa sửa qua giải thích; vòng sau sẽ kiểm tra phần đã sửa.
+\`reply\` của mỗi mục được gửi nguyên văn cho Claude fix: không xưng hô, không nhắc finding khác. \`reply\` chung (ngoài \`rebuttals\`) chỉ 1-2 câu tóm tắt cho người review.`
 }
 
 export function chatPrompt(input: {

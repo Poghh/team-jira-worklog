@@ -1,0 +1,119 @@
+/**
+ * The Coding module's limits: the agent never commits or pushes; the app does
+ * only with the user's approval, to the task's own branch, never forced.
+ *
+ * Run: npx tsx tests/coding-guard.mts
+ */
+import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
+import { folderIssue, isFeatureBranch, parentRule, parentSyncAdvice, parseAgentResult, prTarget, suggestBranch, taskSyncAdvice } from '@/lib/modules/coding/model'
+import { INVESTIGATE_ALLOWED_TOOLS } from '@/lib/modules/coding/guard'
+
+let n = 0
+let bad = 0
+function eq(a: unknown, b: unknown, m: string) {
+  n++
+  if (JSON.stringify(a) !== JSON.stringify(b)) {
+    bad++
+    console.log('FAIL', m, '\n  got: ', JSON.stringify(a), '\n  want:', JSON.stringify(b))
+  }
+}
+const blocked = (args: string[], approved?: { commit?: string; push?: string }) => {
+  try {
+    assertCodingGit(args, approved)
+    return false
+  } catch (e) {
+    return e instanceof ForbiddenAction
+  }
+}
+
+// Reads and worktrees pass.
+eq(blocked(['status', '--porcelain=v1']), false, 'status')
+eq(blocked(['diff', '--no-index', '--', '/dev/null', 'a.swift']), false, 'diff new file')
+eq(blocked(['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*']), false, 'fetch remotes')
+eq(blocked(['fetch', 'origin', 'main:main']), true, 'fetch into local branch')
+eq(blocked(['worktree', 'add', '-b', 'ctalk/task/VT-1_x', '/w', 'origin/ctalk/feature/VT-0']), false, 'worktree new task branch')
+eq(blocked(['worktree', 'add', '-b', 'develop', '/w', 'origin/develop']), true, 'worktree branch develop')
+eq(blocked(['worktree', 'add', '-B', 'ctalk/task/VT-1_x', '/w', 'origin/x']), true, 'worktree -B reset')
+eq(blocked(['config', '--get', 'user.email']), false, 'read user.email')
+eq(blocked(['config', 'user.email', 'x@y']), true, 'set config')
+
+// Commit / push only with the click's approval, and only in shape.
+eq(blocked(['add', '--', 'a.swift']), true, 'add without approval')
+eq(blocked(['add', '--', 'a.swift'], { commit: 'ctalk/task/VT-1_x' }), false, 'add approved')
+eq(blocked(['add', '-A'], { commit: 'ctalk/task/VT-1_x' }), true, 'add -A')
+eq(blocked(['commit', '-F', '/tmp/m'], { commit: 'ctalk/task/VT-1_x' }), false, 'commit approved')
+eq(blocked(['commit', '-F', '/tmp/m']), true, 'commit without approval')
+eq(blocked(['commit', '--amend', '-F', '/tmp/m'], { commit: 'ctalk/task/VT-1_x' }), true, 'amend')
+eq(blocked(['push', '-u', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x'], { push: 'ctalk/task/VT-1_x' }), false, 'push task branch')
+eq(blocked(['push', '-u', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x']), true, 'push without approval')
+eq(blocked(['push', '-f', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x'], { push: 'ctalk/task/VT-1_x' }), true, 'force push')
+eq(blocked(['push', '-u', 'origin', 'ctalk/task/VT-1_x:refs/heads/develop'], { push: 'ctalk/task/VT-1_x' }), true, 'push to another ref')
+eq(blocked(['push', '-u', 'origin', 'ctalk/develop:refs/heads/ctalk/develop'], { push: 'ctalk/develop' }), true, 'push shared branch')
+eq(blocked(['reset', '--hard']), true, 'reset')
+eq(blocked(['checkout', 'develop']), true, 'checkout')
+eq(blocked(['branch', '-D', 'x']), true, 'branch delete')
+
+eq(isTaskBranch('ctalk/task/VT-2459_rotate-key'), true, 'task branch')
+eq(isTaskBranch('ctalk/develop'), false, 'integration branch')
+eq(isTaskBranch('ctalk/task/../develop'), false, 'dots')
+eq(isTaskBranch('ctalk/task/_man-khoi-phuc'), false, 'no task key')
+eq(isTaskBranch('ctalk/resolve/VT-245_ctalk-develop'), false, 'resolve branch not allowed')
+eq(isTaskBranch('ctalk/feature/VT-100_video-call'), false, 'feature branch not allowed')
+eq(isTaskBranch('hir/task/VT-1'), false, 'other team not allowed')
+eq(blocked(['commit', '-F', '/tmp/m'], { commit: 'ctalk/feature/VT-100_x' }), true, 'commit on feature branch')
+eq(blocked(['add', '--', 'a'], { commit: 'develop' }), true, 'add on develop')
+eq(blocked(['worktree', 'add', '-b', 'ctalk/bugfix/VT-1', '/w', 'origin/master']), true, 'create bugfix branch')
+eq(blocked(['push', '-u', 'origin', 'ctalk/bugfix/VT-1:refs/heads/ctalk/bugfix/VT-1'], { push: 'ctalk/bugfix/VT-1' }), true, 'push bugfix branch')
+eq(suggestBranch('ctalk/develop', '', 'Màn khôi phục', 'VT-2451'), 'ctalk/task/VT-2451_man-khoi-phuc', 'no key, parent from feature')
+
+// The agent can edit but never commit / push.
+eq(AGENT_ALLOWED_TOOLS.some((t) => /git (commit|push|add)/.test(t)), false, 'agent allowed has no commit')
+eq(['Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git add:*)', 'Bash(git reset:*)'].every((t) => AGENT_DISALLOWED_TOOLS.includes(t)), true, 'agent denied commit/push')
+
+eq(cleanCommitMessage('feat(VT-1): add x\n\nWhy it matters.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'), 'feat(VT-1): add x\n\nWhy it matters.', 'strip trailers')
+eq(cleanCommitMessage('fix(VT-2): handle nil\nSigned-off-by: a <b>'), 'fix(VT-2): handle nil', 'strip sign-off')
+
+eq(secretsIn('+++ b/a.swift\n+let token = "ghp_abcdefghijklmnopqrstuvwxyz0123456789"\n').map((s) => s.kind), ['GitHub token'], 'secret token')
+eq(secretsIn('+++ b/a.swift\n+let name = "hello"\n').length, 0, 'no secret')
+
+eq(suggestBranch('ctalk/feature/VT-2451_simplify', 'VT-2460', 'Màn khôi phục mật khẩu'), 'ctalk/task/VT-2460', 'task branch with key')
+eq(suggestBranch('ctalk/feature/VT-2451_simplify', '', 'Màn khôi phục mật khẩu'), 'ctalk/task/VT-2451_man-khoi-phuc-mat-khau', 'task branch without key')
+eq(cleanCommitMessage('fix(chat): fix avatar not updating\n\nRef: VT-245\nCo-Authored-By: x <y>'), 'fix(chat): fix avatar not updating\n\nRef: VT-245', 'keep Ref, drop co-author')
+eq(folderIssue('status/tankadev.md'), '', 'status ok')
+eq(folderIssue('status/tankadev (1).md') !== '', true, 'drive duplicate')
+eq(folderIssue('decisions/20261205-1407-tankadev-banner-only.md'), '', 'decision ok')
+eq(folderIssue('decisions/banner.md'), 'sai quy ước đặt tên', 'decision bad name')
+eq(parseAgentResult({ status: 'done', summary: 'x', commits: [{ message: 'feat: a', files: ['a'] }, { message: '', files: ['b'] }] })?.commits.length, 1, 'drop empty commit')
+eq(parseAgentResult({ status: 'nope' }), null, 'bad status')
+
+eq(isFeatureBranch('ctalk/feature/VT-100_video-call'), true, 'feature base ok')
+eq(isFeatureBranch('ctalk/develop'), false, 'develop is not a feature base')
+eq(isFeatureBranch('ctalk/task/VT-1'), false, 'task is not a feature base')
+
+eq(suggestBranch('ctalk/bugfix/VT-245', 'VT-245', 'Fix avatar'), 'ctalk/task/VT-245_fix-avatar', 'bug task with the bug key gets a description')
+eq(suggestBranch('ctalk/bugfix/VT-245', 'VT-250', 'x'), 'ctalk/task/VT-250', 'bug sub-task with its own key')
+eq(suggestBranch('', 'VT-300', 'Improve list'), 'ctalk/task/VT-300', 'improve task from master')
+eq(parentRule('bugfix').matches('ctalk/bugfix/VT-245'), true, 'bugfix parent')
+eq(parentRule('bugfix').matches('ctalk/bugfix/VT-245_x'), false, 'bugfix parent has no description')
+eq(parentRule('hotfix').matches('ctalk/hotfix/VT-9'), true, 'hotfix parent')
+eq(parentRule('improve').matches('master'), true, 'improve from master')
+eq(parentRule('bugfix').suggest('VT-245', 'x'), 'ctalk/bugfix/VT-245', 'suggest bugfix name')
+eq(prTarget('improve', 'master'), 'ctalk/develop', 'improve PR target')
+eq(prTarget('bugfix', 'ctalk/bugfix/VT-245'), 'ctalk/bugfix/VT-245', 'bug task PR into bugfix branch')
+eq(INVESTIGATE_ALLOWED_TOOLS.some((t) => ['Edit', 'Write', 'MultiEdit'].includes(t)), false, 'investigation cannot edit')
+eq(folderIssue('investigations/20261205-1430-tankadev-VT-245.md'), '', 'investigation file name')
+
+// Syncing master (rules v6 §2).
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 0, mergedToIntegration: false, openSubtasks: 0 }).action, 'none', 'master not ahead')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: false, openSubtasks: 0 }).action, 'rebase', 'never merged → rebase')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: true, openSubtasks: 2 }).action, 'merge', 'merged to ctalk/develop → merge')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: false, openSubtasks: 1 }).action, 'wait', 'open subtasks → wait')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 1, mergedToIntegration: false, openSubtasks: 0 }).commands.includes('--force-with-lease'), true, 'rebase uses force-with-lease')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: true, openSubtasks: 0, from: 'develop', how: 'rebase' }).commands.includes('git rebase origin/develop'), true, 'classic: always rebase develop')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, openSubtasks: 1, from: 'develop', how: 'rebase' }).action, 'wait', 'classic: open subtasks still wait')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, openSubtasks: 0, how: 'merge' }).action, 'merge', 'always merge')
+eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'ctalk/feature/VT-1_x', parentAhead: 2, parentBehindMaster: 0 }).commands.includes('git rebase origin/ctalk/feature/VT-1_x'), true, 'task rebases from parent')
+eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'p', parentAhead: 0, parentBehindMaster: 5 }).action, 'none', 'task up to date with parent')
+
+console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
+if (bad) process.exit(1)

@@ -187,7 +187,7 @@ export function ClaudeChip({ check: c, onChange }: { check: ClaudeCheck; onChang
         }
       >
         <span className={'size-[7px] rounded-full ' + (c.ok ? 'bg-good' : 'bg-crit')} />
-        {c.ok ? `Claude sẵn sàng${c.profile ? ` · ${c.profile}` : ''}` : 'Claude chưa sẵn sàng'}
+        {c.ok ? `Claude sẵn sàng${c.fallback ? ' · default (tạm)' : c.profile ? ` · ${c.profile}` : ''}` : 'Claude chưa sẵn sàng'}
         <Icon name="chevron" size={12} />
       </button>
       {open && (
@@ -198,6 +198,11 @@ export function ClaudeChip({ check: c, onChange }: { check: ClaudeCheck; onChang
           {c.version && <div className="font-mono text-[11.5px] text-ink-3">{c.version}</div>}
           {c.account && <div className="text-ink-2">{c.account}</div>}
           {!c.ok && c.problem && <p className="text-ink-2">{c.problem}</p>}
+          {c.fallback && (
+            <p className="rounded-md bg-warn-soft px-2 py-1.5 text-ink">
+              Account “{c.fallback.from}” hết credit / hạn mức — đang tạm chạy bằng account default tới {new Date(c.fallback.until * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}. Chọn lại account bên dưới để dùng lại ngay.
+            </p>
+          )}
           <AccountPicker check={c} onChange={onChange} />
           <button type="button" onClick={recheck} disabled={busy} className={BTN + ' self-start'}>
             {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
@@ -635,7 +640,7 @@ export function DropZone({
 
 /* ── comment bodies: the little markdown Claude writes ──────────────────── */
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~)/g
 
 function Inline({ text }: { text: string }) {
   return (
@@ -649,6 +654,11 @@ function Inline({ text }: { text: string }) {
           <b key={i} className="font-semibold">
             {part.slice(2, -2)}
           </b>
+        ) : part.startsWith('~~') && part.endsWith('~~') && part.length > 4 ? (
+          // Struck through: a question settled, an option dropped — kept readable, marked as no longer current.
+          <s key={i} className="text-ink-3">
+            {part.slice(2, -2)}
+          </s>
         ) : (
           part
         ),
@@ -662,7 +672,18 @@ function Inline({ text }: { text: string }) {
  * written, line breaks kept. Not a full markdown renderer: comments are plain
  * text with code in them, and are posted to GitHub as they are.
  */
-export function Markdown({ text }: { text: string }) {
+export function Markdown({
+  text,
+  doc,
+  imageBase,
+}: {
+  text: string
+  /** A document (analysis, report): headings and bullet lists drawn too. */
+  doc?: boolean
+  /** Documents with images: `![alt](rel)` lines are drawn from `${imageBase}${rel}`. */
+  imageBase?: string
+}) {
+  const Body = doc ? (p: { text: string }) => <DocProse text={p.text} imageBase={imageBase} /> : Prose
   const out: React.ReactNode[] = []
   let rest = text
   let key = 0
@@ -671,7 +692,7 @@ export function Markdown({ text }: { text: string }) {
     const m = fence.exec(rest)
     if (!m) break
     const before = rest.slice(0, m.index)
-    if (before.trim()) out.push(<Prose key={key++} text={before} />)
+    if (before.trim()) out.push(<Body key={key++} text={before} />)
     out.push(
       <pre key={key++} className="my-2 overflow-x-auto rounded-md border border-line bg-ground px-3 py-2 font-mono text-[12px] leading-[1.6]">
         {m[1]}
@@ -679,8 +700,110 @@ export function Markdown({ text }: { text: string }) {
     )
     rest = rest.slice(m.index + m[0].length)
   }
-  if (rest.trim() || !out.length) out.push(<Prose key={key++} text={rest} />)
+  if (rest.trim() || !out.length) out.push(<Body key={key++} text={rest} />)
   return <>{out}</>
+}
+
+const TABLE_RULE = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
+const cellsOf = (l: string) => l.trim().replace(/^\|/, '').replace(/\|$/, '').split('|').map((c) => c.trim())
+
+function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
+  // Tables first: a header line followed by a |---| rule, then its rows.
+  const lines = text.replace(/^\n+|\n+$/g, '').split('\n')
+  const blocks: Array<{ table: string[][] } | { line: string }> = []
+  for (let i = 0; i < lines.length; i++) {
+    if (lines[i].includes('|') && TABLE_RULE.test(lines[i + 1] ?? '')) {
+      const rows = [cellsOf(lines[i])]
+      i += 2
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cellsOf(lines[i++]))
+      i--
+      blocks.push({ table: rows })
+    } else blocks.push({ line: lines[i] })
+  }
+  return (
+    // One base size for the whole document: headings step up from it, never below it.
+    <div className="flex flex-col gap-1 text-[13.5px] leading-relaxed">
+      {blocks.map((b, i) =>
+        'table' in b ? (
+          <div key={i} className="my-1 overflow-x-auto">
+            <table className="w-full border-collapse text-[13px]">
+              <thead>
+                <tr>
+                  {b.table[0].map((c, k) => (
+                    <th key={k} className="border border-line bg-surface-2 px-2 py-1 text-left font-semibold">
+                      <Inline text={c} />
+                    </th>
+                  ))}
+                </tr>
+              </thead>
+              <tbody>
+                {b.table.slice(1).map((r, j) => (
+                  <tr key={j}>
+                    {b.table[0].map((_, k) => (
+                      <td key={k} className="border border-line px-2 py-1 align-top">
+                        <Inline text={r[k] ?? ''} />
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        ) : (
+          <DocLine key={i} line={b.line} imageBase={imageBase} />
+        ),
+      )}
+    </div>
+  )
+}
+
+function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
+  const img = imageBase ? /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line) : null
+  if (img) {
+    return (
+      <figure className="my-1.5 flex flex-col items-start gap-1">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[520px] max-w-[320px] rounded-md border border-line bg-white" />
+        {img[1] && <figcaption className="text-[11.5px] text-ink-3">{img[1]}</figcaption>}
+      </figure>
+    )
+  }
+  const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
+  if (h) {
+    const size = h[1].length === 1 ? 'mt-3 text-[18px]' : h[1].length === 2 ? 'mt-3 text-[16px]' : h[1].length === 3 ? 'mt-2 text-[14.5px]' : 'mt-1.5 text-[13.5px]'
+    return (
+      <div className={'font-semibold ' + size}>
+        <Inline text={h[2]} />
+      </div>
+    )
+  }
+  const quote = /^\s*>\s?(.*)$/.exec(line)
+  if (quote) {
+    return quote[1].trim() ? (
+      <div className="border-l-2 border-line-strong pl-3 text-ink-2">
+        <Inline text={quote[1]} />
+      </div>
+    ) : null
+  }
+  if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return <hr className="my-2 border-line" />
+  const li = /^(\s*)([-*]|\d+[.)])\s+(.*)$/.exec(line)
+  if (li) {
+    return (
+      <div className="flex gap-2" style={{ paddingLeft: `${Math.min(4, Math.floor(li[1].length / 2)) * 14}px` }}>
+        <span className="text-ink-3">{/\d/.test(li[2]) ? li[2] : '•'}</span>
+        <span className="min-w-0">
+          <Inline text={li[3]} />
+        </span>
+      </div>
+    )
+  }
+  return line.trim() ? (
+    <div className="whitespace-pre-wrap">
+      <Inline text={line} />
+    </div>
+  ) : (
+    <div className="h-1" />
+  )
 }
 
 function Prose({ text }: { text: string }) {

@@ -166,3 +166,9 @@ export async function previewTickets(keys: string[]): Promise<TicketPreview[]> {
   }
   return out
 }
+
+/** One ticket as markdown (and its parent), read now — for the Coding module's agent prompt. GET only. */
+export async function ticketMarkdown(key: string): Promise<{ summary: string; url: string; markdown: string }> {
+  const t = await render(key)
+  return { summary: t.summary, url: t.url, markdown: t.markdown }
+}

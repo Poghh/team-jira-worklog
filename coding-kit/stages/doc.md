@@ -1,0 +1,56 @@
+# Công đoạn: viết tài liệu TDD cho một repo
+
+Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng mẫu của team. Bạn chỉ đọc code — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào thư mục dùng chung (`docs/tdd-<repo>.md`).
+
+## Đọc trước
+
+1. Mẫu tài liệu của repo (đường dẫn ở đầu prompt) — cấu trúc mục, cách đặt tiêu đề, yêu cầu của mẫu.
+2. `docs/spec-<app>.md` (mô tả chức năng của app này — đường dẫn ở đầu prompt), `docs/analysis.md` (bản phân tích đã duyệt), `docs/refs/` (Confluence đã lưu, ghi chú người dùng — file mới nhất là thông tin mới nhất), `decisions/`.
+3. Bản nháp TDD hiện tại nếu có — sửa trên đó, giữ phần người khác đã viết đúng.
+4. Code thật của repo: class / module / API / model sẽ đổi — tên trong tài liệu phải khớp code.
+
+## Viết
+
+- Giữ ĐÚNG thứ tự và tên mục của mẫu; mục không áp dụng thì ghi "Không áp dụng — <lý do>", không xoá mục.
+- Cụ thể cho dev làm theo: luồng, class / hàm mới hoặc đổi, model / API / migration, xử lý lỗi, edge case, ảnh hưởng tới phần khác, cách test.
+- Repo SDK: mô tả API công khai thay đổi (để app dùng), tương thích ngược, cách build / phát hành SDK cho app.
+- Không bịa: chỗ chưa có thông tin thì ghi rõ "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
+- Markdown chuẩn: `#`/`##` cho mục, bảng dạng `| a | b |`, khối code có tên ngôn ngữ.
+
+## Kết thúc lượt
+
+- `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.
+- `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
+- Sau đó một reviewer khác soát tài liệu; điểm cần sửa sẽ được gửi lại cho bạn. Tài liệu chỉ được đăng lên Confluence khi review sạch và người dùng bấm duyệt.
+
+## Logic dùng chung với app kia
+
+Việc có cả iOS Lite và iOS Classic: đọc tài liệu cùng loại của app kia (`docs/spec-*.md` / `docs/tdd-*.md`) và mục "Logic dùng chung giữa các app" trong `docs/analysis.md`. Quy tắc nghiệp vụ dùng chung phải viết cùng một nghĩa ở hai tài liệu, kể cả trường hợp biên và giá trị mặc định. UI khác nhau thì được. Thấy hai bên lệch nhau thì làm hai việc:
+1. Ghi rõ chỗ lệch trong tài liệu (một ghi chú "Khác app kia: …").
+2. Báo trong `summary`.
+
+Không tự đổi tài liệu của app kia.
+
+## Góp ý theo từng phần
+
+Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục về từng repo / nền tảng tách tiếp theo `###`). Tin nhắn bắt đầu bằng `[Phần «…»]` là góp ý cho đúng phần đó:
+
+- Chỉ sửa phần đó. Các phần khác giữ **nguyên văn**, kể cả tiêu đề, vì phần đã duyệt mà bị đổi chữ thì người dùng phải duyệt lại.
+- Nếu góp ý buộc phần khác phải đổi theo thì sửa cả phần đó, và nói rõ trong `reply`.
+- Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
+- `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
+- Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+
+## Viết theo trạng thái hiện tại (đang làm feature)
+
+Tài liệu mô tả **yêu cầu như nó đang là bây giờ**. Feature còn đang làm, nên yêu cầu đổi (thay đổi yêu cầu `CR-…`, trao đổi với team, góp ý) thì **sửa thẳng nội dung** cho đúng, viết như thể từ đầu đã vậy.
+
+KHÔNG ghi vào tài liệu:
+- "bỏ quyết định X, thay bằng Y";
+- "trước đây…", "đã đổi…", "theo CR-…";
+- ngày thay đổi;
+- bảng / mục "Lịch sử thay đổi" hay "Version history".
+
+Lịch sử thay đổi đã nằm ở app: các CR, file trong `decisions/`, bản cũ trong `docs/history/`.
+
+Nếu mẫu của team có bảng phiên bản thì chỉ giữ một dòng tạo tài liệu.

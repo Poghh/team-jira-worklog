@@ -39,6 +39,8 @@ export function Debate({
   const [busy, start] = useTransition()
   const shown = open || turns.length > 0
   const mine = turns.some((m) => m.state === 'running')
+  // Sent in a batch from the agent's file: the answer arrives with the round chat's turn.
+  const batch = !mine && chat.running && turns.at(-1)?.role === 'user'
   const last = [...turns].reverse().find((m) => m.role === 'assistant' && m.state === 'done')
 
   const send = () =>
@@ -126,6 +128,8 @@ export function Debate({
           ),
         )}
       </div>
+
+      {batch && <div className="mt-1.5 animate-pulse text-[12px] text-ink-2">Claude review đang trả lời cả lô phản hồi…</div>}
 
       <textarea
         value={text}

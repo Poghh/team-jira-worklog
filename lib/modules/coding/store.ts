@@ -1,0 +1,165 @@
+import 'server-only'
+
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
+
+import { db } from '@/lib/db'
+import { codingFeatures, codingMessages, codingTasks } from '@/lib/db/schema'
+
+import { type AgentResult, type DocPublish, type TaskMode, type TaskState, isTaskMode, parseAgentResult, parsePublish } from './model'
+
+export type FeatureRow = typeof codingFeatures.$inferSelect
+export type TaskRow = typeof codingTasks.$inferSelect
+export type MessageRow = typeof codingMessages.$inferSelect
+
+const nowSql = sql`(strftime('%s','now'))`
+
+export interface TaskView {
+  id: number
+  featureId: number
+  jiraKey: string
+  title: string
+  repoId: string
+  mode: TaskMode
+  publish: DocPublish | null
+  bug: boolean
+  docKind: 'tdd' | 'spec'
+  uiMockup: boolean
+  note: string
+  branch: string
+  baseRef: string
+  worktree: string
+  state: TaskState
+  result: AgentResult | null
+  costUsd: number
+  updatedAt: number
+  /** "<member>:<id>" when taken over from a teammate. */
+  fromTeam: string
+}
+
+export function toTask(r: TaskRow): TaskView {
+  let result: AgentResult | null = null
+  try {
+    result = r.result ? parseAgentResult(JSON.parse(r.result)) : null
+  } catch {}
+  return {
+    id: r.id,
+    featureId: r.featureId,
+    jiraKey: r.jiraKey,
+    title: r.title,
+    repoId: r.repoId,
+    mode: isTaskMode(r.mode) ? r.mode : 'code',
+    publish: parsePublish(r.publish),
+    bug: r.bug,
+    docKind: r.docKind === 'spec' ? 'spec' : 'tdd',
+    uiMockup: r.uiMockup,
+    note: r.note,
+    branch: r.branch,
+    baseRef: r.baseRef,
+    worktree: r.worktree,
+    state: r.state as TaskState,
+    result,
+    costUsd: r.costUsd,
+    updatedAt: r.updatedAt,
+    fromTeam: r.fromTeam,
+  }
+}
+
+/* ── features ───────────────────────────────────────────────────────────── */
+
+export function listFeatures(status: 'active' | 'released' | 'archived' | 'all' = 'active'): FeatureRow[] {
+  const q = db.select().from(codingFeatures)
+  return (status === 'all' ? q : q.where(eq(codingFeatures.status, status))).orderBy(desc(codingFeatures.updatedAt)).all()
+}
+
+export function getFeature(id: number): FeatureRow | undefined {
+  return db.select().from(codingFeatures).where(eq(codingFeatures.id, id)).get()
+}
+
+export function insertFeature(row: typeof codingFeatures.$inferInsert): number {
+  return db.insert(codingFeatures).values(row).returning({ id: codingFeatures.id }).get().id
+}
+
+export function patchFeature(id: number, patch: Partial<Omit<FeatureRow, 'id'>>) {
+  db.update(codingFeatures).set({ ...patch, updatedAt: nowSql }).where(eq(codingFeatures.id, id)).run()
+}
+
+/* ── tasks ──────────────────────────────────────────────────────────────── */
+
+export function listTasks(featureId: number): TaskView[] {
+  return db.select().from(codingTasks).where(eq(codingTasks.featureId, featureId)).orderBy(asc(codingTasks.id)).all().map(toTask)
+}
+
+/** Document tasks already reviewed by the Code review module (their publish record names a doc item there). */
+export function reviewedDocTasks(): TaskRow[] {
+  return db
+    .select()
+    .from(codingTasks)
+    .where(and(eq(codingTasks.mode, 'doc'), sql`${codingTasks.publish} LIKE '%"review"%'`))
+    .all()
+}
+
+export function listTasksOf(featureIds: number[]): TaskView[] {
+  if (!featureIds.length) return []
+  return db.select().from(codingTasks).where(inArray(codingTasks.featureId, featureIds)).orderBy(asc(codingTasks.id)).all().map(toTask)
+}
+
+export function getTaskRow(id: number): TaskRow | undefined {
+  return db.select().from(codingTasks).where(eq(codingTasks.id, id)).get()
+}
+
+export function insertTask(row: typeof codingTasks.$inferInsert): number {
+  return db.insert(codingTasks).values(row).returning({ id: codingTasks.id }).get().id
+}
+
+export function patchTask(id: number, patch: Partial<Omit<TaskRow, 'id'>>) {
+  db.update(codingTasks).set({ ...patch, updatedAt: nowSql }).where(eq(codingTasks.id, id)).run()
+  const t = getTaskRow(id)
+  if (t) db.update(codingFeatures).set({ updatedAt: nowSql }).where(eq(codingFeatures.id, t.featureId)).run()
+}
+
+export function featureCost(featureId: number): number {
+  return listTasks(featureId).reduce((s, t) => s + t.costUsd, 0)
+}
+
+/* ── messages ───────────────────────────────────────────────────────────── */
+
+export function listMessages(taskId: number): MessageRow[] {
+  return db.select().from(codingMessages).where(eq(codingMessages.taskId, taskId)).orderBy(asc(codingMessages.id)).all()
+}
+
+export function getMessage(id: number): MessageRow | undefined {
+  return db.select().from(codingMessages).where(eq(codingMessages.id, id)).get()
+}
+
+export function insertMessage(row: typeof codingMessages.$inferInsert): number {
+  return db.insert(codingMessages).values(row).returning({ id: codingMessages.id }).get().id
+}
+
+export function updateMessage(id: number, patch: Partial<Omit<MessageRow, 'id'>>) {
+  db.update(codingMessages).set(patch).where(eq(codingMessages.id, id)).run()
+}
+
+/** Ends a running agent turn, only if it is still running (compare-and-set). */
+export function finishMessage(id: number, state: 'done' | 'failed' | 'cancelled' | 'lost', patch: Partial<Omit<MessageRow, 'id' | 'state'>> = {}): boolean {
+  return (
+    db
+      .update(codingMessages)
+      .set({ ...patch, state, endedAt: nowSql })
+      .where(and(eq(codingMessages.id, id), eq(codingMessages.state, 'running')))
+      .run().changes > 0
+  )
+}
+
+export function runningAgents(): MessageRow[] {
+  return db.select().from(codingMessages).where(and(inArray(codingMessages.role, ['agent', 'review']), eq(codingMessages.state, 'running'))).all()
+}
+
+/** What the user said while the agent was busy, oldest first. */
+export function queuedMessages(taskId: number): MessageRow[] {
+  return db
+    .select()
+    .from(codingMessages)
+    .where(and(eq(codingMessages.taskId, taskId), eq(codingMessages.role, 'user'), eq(codingMessages.state, 'queued')))
+    .orderBy(asc(codingMessages.id))
+    .all()
+}

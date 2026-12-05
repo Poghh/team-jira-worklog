@@ -1,0 +1,92 @@
+/**
+ * What each member's app shares about a work, so a teammate's app shows the
+ * same picture: status/<member>.json in the work's shared folder, written only
+ * by that member's app (one writer per file), read by everyone else. Repos go
+ * by name (each machine has its own repo ids); documents by their path in the
+ * folder; reviews keep the hash of the text they approved. Pure.
+ */
+
+import type { SectionReview } from './sections'
+
+export const TEAM_VERSION = 1
+
+export interface TeamTask {
+  /** The task's id on that member's machine. */
+  id: number
+  mode: string
+  docKind: string
+  uiMockup: boolean
+  bug: boolean
+  repo: string
+  jiraKey: string
+  title: string
+  note: string
+  branch: string
+  baseRef: string
+  state: string
+  summary: string
+  /** Doc tasks: the document's path in the shared folder; published = this version is on Confluence. */
+  doc: string
+  published: boolean
+  costUsd: number
+  updatedAt: number
+  /** "<member>:<id>" when this task was taken over from someone. */
+  fromTeam: string
+  /** Recent turns, short — enough to carry on. */
+  recent: Array<{ role: string; text: string; at: number }>
+}
+
+export interface TeamFile {
+  version: number
+  member: string
+  feature: string
+  kind: string
+  title: string
+  updatedAt: string
+  repos: Array<{ name: string; baseRef: string }>
+  approvedAnalysis?: { at: string; by: string }
+  skipped?: Record<string, { reason: string; at: string; by: string }>
+  /** Shared document key ('analysis' or the doc's path) → part id → review. */
+  reviews: Record<string, Record<string, SectionReview>>
+  tasks: TeamTask[]
+}
+
+export function parseTeamFile(raw: string): TeamFile | null {
+  try {
+    const v = JSON.parse(raw) as Partial<TeamFile>
+    if (!v || typeof v !== 'object' || typeof v.member !== 'string' || !v.member) return null
+    return {
+      version: Number(v.version) || 1,
+      member: v.member,
+      feature: String(v.feature ?? ''),
+      kind: String(v.kind ?? ''),
+      title: String(v.title ?? ''),
+      updatedAt: String(v.updatedAt ?? ''),
+      repos: Array.isArray(v.repos) ? v.repos.filter((r) => r && typeof r.name === 'string').map((r) => ({ name: r.name, baseRef: String(r.baseRef ?? '') })) : [],
+      approvedAnalysis: v.approvedAnalysis,
+      skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
+      reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
+      tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
+    }
+  } catch {
+    return null
+  }
+}
+
+/** Every member's reviews of one document merged: per part, the latest wins (an approval, or feedback sent since). */
+export function mergeReviews(...all: Array<Record<string, SectionReview> | undefined>): Record<string, SectionReview> {
+  const out: Record<string, SectionReview> = {}
+  for (const set of all) {
+    for (const [id, r] of Object.entries(set ?? {})) {
+      if (!r) continue
+      if (!out[id] || (r.at || '') > (out[id].at || '')) out[id] = r
+    }
+  }
+  return out
+}
+
+/** Teammates' tasks still theirs: not taken over by this machine, nor by anyone else whose file shows it. */
+export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string }> {
+  const taken = new Set([...takenHere, ...team.flatMap((m) => m.tasks.map((t) => t.fromTeam).filter(Boolean))])
+  return team.flatMap((m) => m.tasks.filter((t) => !taken.has(`${m.member}:${t.id}`)).map((t) => ({ ...t, member: m.member })))
+}
