@@ -9,7 +9,7 @@ import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE,
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, syncAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -213,18 +213,24 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
   const [rows, setRows] = useState<SyncRow[] | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  const [checking, setChecking] = useState(false)
+  // A plain request, not a server action: it takes seconds and must not hold up navigation.
   const load = useCallback(
-    () =>
-      start(async () => {
-        const r = await syncAction(f.id)
+    async (fresh = false) => {
+      setChecking(true)
+      try {
+        const r = (await (await fetch(`/api/coding/sync?featureId=${f.id}${fresh ? '&fresh=1' : ''}`, { cache: 'no-store' })).json()) as { rows?: SyncRow[] }
         setRows(r.rows ?? [])
-      }),
+      } catch {
+        // Offline / server restarting: no banner rather than a wrong one.
+      } finally {
+        setChecking(false)
+      }
+    },
     [f.id],
   )
   useEffect(() => {
-    // After the page's own data: server actions run one at a time, and this one fetches every repo.
-    const t = setTimeout(load, 2500)
-    return () => clearTimeout(t)
+    void load()
   }, [load])
   const todo = (rows ?? []).filter((r) => r.advice.action !== 'none')
   if (!todo.length) return null
@@ -235,8 +241,8 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
         <h3 id="sync-h" className="text-[13.5px] font-semibold">
           Có code mới cần đồng bộ (quy tắc Git v6 §2)
         </h3>
-        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={busy} onClick={load}>
-          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={checking} onClick={() => void load(true)}>
+          {checking ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
         </button>
       </div>
       {todo.map((r) => (

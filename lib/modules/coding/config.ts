@@ -36,6 +36,12 @@ export interface CodingConfig {
   refRepos: RefRepo[]
   /** Per repo (Code review preset id): its own xcodebuild scheme / arguments, or a whole command (cargo test… for the Rust SDK); empty = the defaults above. */
   repoTests: Record<string, { scheme: string; testArgs: string; command?: string }>
+  /**
+   * Per repo: which branch brings new code into the work's branches, and how.
+   * Default master by the team's rule (rebase if never merged into ctalk/develop, else merge);
+   * iOS Classic rebases develop.
+   */
+  repoSync: Record<string, RepoSync>
   /** After the agent finishes a task, a read-only reviewer checks the change and the agent fixes it — up to this many rounds (0 = off). */
   reviewRounds: number
   /** Code review template (Cấu hình → Mẫu tài liệu) the functional description (US–AC) follows; '' = none. */
@@ -44,6 +50,17 @@ export interface CodingConfig {
   specLang: 'vi' | 'en'
   /** Confluence pages used as templates, saved as markdown under data/coding/templates/. */
   templatePages: TemplatePage[]
+}
+
+export interface RepoSync {
+  from: string
+  /** rule = the team's §2 rule (rebase / merge by whether the branch reached ctalk/develop); rebase / merge = always. */
+  how: 'rule' | 'rebase' | 'merge'
+}
+
+export const syncOf = (cfg: Pick<CodingConfig, 'repoSync'>, repoId: string): RepoSync => {
+  const v = cfg.repoSync?.[repoId]
+  return { from: v?.from?.trim() || 'master', how: v?.how === 'rebase' || v?.how === 'merge' ? v.how : 'rule' }
 }
 
 export interface TemplatePage {
@@ -78,6 +95,7 @@ export const DEFAULTS: CodingConfig = {
   effort: '',
   refRepos: [],
   repoTests: {},
+  repoSync: {},
   reviewRounds: 2,
   specTemplateId: '',
   specLang: 'vi',

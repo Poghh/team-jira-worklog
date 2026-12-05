@@ -15,7 +15,7 @@ import { getBatch } from '@/lib/batch/store'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
-import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig } from '@/lib/modules/coding/config'
+import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, newOnMaster, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
@@ -62,6 +62,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
     repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim() }])),
+    repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
   })
   revalidatePath('/m/coding')
   return { ok: true, message: 'Đã lưu.' }
@@ -870,7 +871,9 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
     if (!repo) continue
     await fetchOrigin(repo.localPath).catch(() => {})
     const remotes = await listRemoteBranches(repo.localPath).catch(() => [] as string[])
-    if (!remotes.includes('master')) continue
+    const sync = syncOf(getCodingConfig(), fr.repoId)
+    if (!remotes.includes(sync.from)) continue
+    const fromRef = `refs/remotes/origin/${sync.from}`
     // The team's integration branch; an older repo without ctalk/develop integrates into develop.
     const integration = ['ctalk/develop', 'develop'].find((b) => remotes.includes(b)) ?? 'ctalk/develop'
     // "Ever merged into the integration branch" = a PR from it was merged there (a fresh branch is contained without being merged).
@@ -884,23 +887,24 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
     if (kind === 'improve') {
       // Each improve task is a working branch of its own, split from master.
       for (const t of mine.filter((x) => x.state !== 'merged')) {
-        const nm = await newOnMaster(repo.localPath, await ref(t.branch), 'refs/remotes/origin/master')
+        const nm = await newOnMaster(repo.localPath, await ref(t.branch), fromRef)
         if (!nm) continue
-        rows.push({ repo: repo.name, branch: t.branch, level: 'parent', taskId: t.id, advice: parentSyncAdvice({ branch: t.branch, masterAhead: nm.files.length ? nm.commits || 1 : 0, files: nm.files.length, mergedToIntegration: await everMerged(t.branch), openSubtasks: 0, integration }) })
+        const ahead = nm.files.length ? nm.commits || 1 : 0
+        rows.push({ repo: repo.name, branch: t.branch, level: 'parent', taskId: t.id, advice: parentSyncAdvice({ branch: t.branch, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(t.branch) : false, openSubtasks: 0, integration, from: sync.from, how: sync.how }) })
       }
       continue
     }
     const parentRef = `refs/remotes/origin/${fr.baseRef}`
-    const nm = await newOnMaster(repo.localPath, parentRef, 'refs/remotes/origin/master')
+    const nm = await newOnMaster(repo.localPath, parentRef, fromRef)
     if (nm) {
       const open = mine.filter((t) => UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)).length
       const ahead = nm.files.length ? nm.commits || 1 : 0
-      rows.push({ repo: repo.name, branch: fr.baseRef, level: 'parent', advice: parentSyncAdvice({ branch: fr.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead ? await everMerged(fr.baseRef) : false, openSubtasks: open, integration }) })
+      rows.push({ repo: repo.name, branch: fr.baseRef, level: 'parent', advice: parentSyncAdvice({ branch: fr.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(fr.baseRef) : false, openSubtasks: open, integration, from: sync.from, how: sync.how }) })
     }
     for (const t of mine.filter((x) => x.state !== 'merged' && (x.worktree || x.state !== 'new'))) {
       const parentAhead = await aheadCount(repo.localPath, await ref(t.branch), parentRef)
       if (parentAhead === null) continue
-      rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, advice: taskSyncAdvice({ branch: t.branch, parent: fr.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0 }) })
+      rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, advice: taskSyncAdvice({ branch: t.branch, parent: fr.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
     }
   }
   return { ok: true, message: '', rows }

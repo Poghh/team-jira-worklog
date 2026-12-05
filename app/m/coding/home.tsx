@@ -868,6 +868,32 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>
+        <h2 className="text-[14px] font-semibold">Đồng bộ code mới từng repo</h2>
+        <p className="text-[12px] text-ink-3">
+          Nhánh mang code mới vào nhánh của việc (cảnh báo sync và quét ảnh hưởng dùng nhánh này). “Theo quy tắc” = §2: chưa từng merge vào ctalk/develop thì rebase, đã merge thì merge. Hiện team: iOS Lite và Lite SDK lấy từ master; iOS Classic rebase develop.
+        </p>
+        {repos.map((r) => {
+          const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
+          const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
+          return (
+            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_1fr_1fr]">
+              <span className="pb-1.5 text-[12.5px] font-medium">{r.name}</span>
+              {field('Lấy code mới từ nhánh', 'Trống = master', <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" className={INPUT + ' font-mono text-[12px]'} />)}
+              {field(
+                'Cách đồng bộ',
+                '',
+                <select value={v.how} onChange={(e) => put({ how: e.target.value as 'rule' | 'rebase' | 'merge' })} className={INPUT}>
+                  <option value="rule">Theo quy tắc (rebase / merge)</option>
+                  <option value="rebase">Luôn rebase</option>
+                  <option value="merge">Luôn merge</option>
+                </select>,
+              )}
+            </div>
+          )
+        })}
+      </section>
+
+      <section className={CARD + ' flex flex-col gap-3'}>
         <h2 className="text-[14px] font-semibold">Lệnh test riêng từng repo</h2>
         <p className="text-[12px] text-ink-3">Repo lấy từ Cấu hình Code review. Trống = dùng scheme mặc định ở trên. Repo không phải Xcode (SDK Rust) thì điền cả lệnh, vd <span className="font-mono">cargo test -p matrix-sdk</span>.</p>
         {repos.map((r) => {

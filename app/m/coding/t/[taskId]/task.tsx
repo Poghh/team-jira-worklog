@@ -10,7 +10,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, syncAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DocSections } from '../../sections'
 import { StatePill } from '../../home'
@@ -126,7 +126,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           ) : result && lessoning ? (
             <LessonsCard result={result} feature={feature} />
           ) : result && analyzing ? (
-            <AnalysisCard result={result} feature={feature} />
+            <AnalysisCard result={result} feature={feature} body={<DocSections target={{ kind: 'analysis', featureId: feature.id }} agentBusy={t.state === 'running'} version={t.updatedAt} />} />
           ) : result && investigating ? (
             <ReportCard result={result} feature={feature} task={t} />
           ) : result ? (
@@ -420,7 +420,11 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
 function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: number }) {
   const [row, setRow] = useState<SyncRow | null>(null)
   useEffect(() => {
-    void syncAction(featureId).then((r) => setRow((r.rows ?? []).find((x) => x.taskId === taskId && x.advice.action !== 'none') ?? null))
+    // A plain request (not a server action) so it never holds up the agent chat or navigation.
+    void fetch(`/api/coding/sync?featureId=${featureId}`, { cache: 'no-store' })
+      .then((r) => r.json() as Promise<{ rows?: SyncRow[] }>)
+      .then((r) => setRow((r.rows ?? []).find((x) => x.taskId === taskId && x.advice.action !== 'none') ?? null))
+      .catch(() => {})
   }, [featureId, taskId])
   if (!row) return null
   return (

@@ -21,6 +21,12 @@ Nhánh cố định (bảo vệ, không push trực tiếp): `ctalk/develop` →
 - **Riêng module Coding: chỉ được tạo, commit và push nhánh `ctalk/task/*`** (`ctalk/task/<MÃ-TASK>`, không có mã thì `ctalk/task/<MÃ-NHÁNH-CHA>_<mo-ta-ngan>`). Nhánh feature / bugfix / hotfix / resolve và các nhánh cố định do người làm tay.
 - **Thứ tự trong một feature:** nhánh task tách từ nhánh feature `ctalk/feature/*` và PR vào lại đó. Làm xong một cụm chức năng → PR vào nhánh feature → review ok → merge, rồi mới tách nhánh task tiếp theo (từ nhánh feature mới nhất).
 
+### Đồng bộ code mới theo từng repo
+
+- **iOS Lite, Lite SDK**: lấy code mới từ `master` theo quy tắc §2 (nhánh chưa từng merge vào `ctalk/develop` thì rebase, đã merge thì merge).
+- **iOS Classic**: **rebase `develop`** (repo không có `ctalk/develop`).
+- Task con luôn rebase từ nhánh cha, sau khi nhánh cha đã sync và push. Rebase thì push bằng `--force-with-lease`, chỉ rebase nhánh của mình.
+
 ## Commit
 
 ```

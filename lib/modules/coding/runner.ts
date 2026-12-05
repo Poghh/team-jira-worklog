@@ -14,7 +14,7 @@ import { pointRulesText } from '@/lib/ai/gemini'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
-import { getCodingConfig, memberSlug } from './config'
+import { getCodingConfig, memberSlug, syncOf } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
@@ -141,7 +141,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
       } else {
         // Read-only: the branches as they are on origin now, nothing created.
         // An impact scan reads master as it is now; everything else reads the work's parent branch.
-        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? 'master' : scope.base)
+        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? syncOf(cfg, repo.id).from : scope.base)
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
         if (mode === 'analyze' || mode === 'lessons' || mode === 'plan') {
           // Every repo of the work, and the reference clones, readable side by side.
@@ -308,7 +308,7 @@ async function firstPrompt(
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'impact'
       ? [
-          `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/master\` (mới nhất). Code mới cần quét: \`git log origin/${base}..origin/master\` (commit master có mà nhánh của việc \`${base}\` chưa có).`,
+          `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (mới nhất — repo này lấy code mới từ nhánh đó). Code mới cần quét: \`git log origin/${base}..origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (commit nhánh đó có mà nhánh của việc \`${base}\` chưa có).`,
           `- Nhánh task của việc này trong repo (đọc thay đổi bằng \`git diff origin/${base}...<nhánh>\`): ${
             listTasks(feature.id)
               .filter((t) => t.mode === 'code' && t.branch && t.repoId === (task.repoId || featureRepos(feature)[0]?.repoId))

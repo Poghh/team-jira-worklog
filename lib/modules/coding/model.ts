@@ -871,35 +871,49 @@ export interface SyncAdvice {
  * master; a parent with subtasks still open → wait (or merge, with the Tech
  * Lead's OK). Pure, for tests.
  */
-export function parentSyncAdvice(input: { branch: string; masterAhead: number; mergedToIntegration: boolean; openSubtasks: number; files?: number; integration?: string }): SyncAdvice {
+export function parentSyncAdvice(input: {
+  branch: string
+  masterAhead: number
+  mergedToIntegration: boolean
+  openSubtasks: number
+  files?: number
+  integration?: string
+  /** The branch new code comes from (master by default; develop for iOS Classic). */
+  from?: string
+  /** rule = §2 (rebase until merged into the integration branch, then merge); rebase / merge = this repo always does that. */
+  how?: 'rule' | 'rebase' | 'merge'
+}): SyncAdvice {
   const { branch, masterAhead } = input
-  if (masterAhead <= 0) return { action: 'none', text: 'Đã có đủ code mới của master.', commands: '' }
-  const n = `master có code mới chưa có trong ${branch}${input.files ? ` (${input.files} file khác)` : ` (${masterAhead} commit)`}`
-  if (input.mergedToIntegration) {
-    return {
-      action: 'merge',
-      text: `${n}. Nhánh đã từng merge vào ${input.integration ?? 'ctalk/develop'} → theo quy tắc: MERGE master (không rebase).`,
-      commands: ['git fetch origin', `git checkout ${branch}`, 'git merge origin/master', 'git push'].join('\n'),
-    }
-  }
+  const from = input.from || 'master'
+  const how = input.how ?? 'rule'
+  const integration = input.integration ?? 'ctalk/develop'
+  if (masterAhead <= 0) return { action: 'none', text: `Đã có đủ code mới của ${from}.`, commands: '' }
+  const n = `${from} có code mới chưa có trong ${branch}${input.files ? ` (${input.files} file khác)` : ` (${masterAhead} commit)`}`
+  const merge = (why: string): SyncAdvice => ({
+    action: 'merge',
+    text: `${n}. ${why} → MERGE ${from} (không rebase).`,
+    commands: ['git fetch origin', `git checkout ${branch}`, `git merge origin/${from}`, 'git push'].join('\n'),
+  })
+  if (how === 'merge') return merge('Repo này quy ước merge')
+  if (how === 'rule' && input.mergedToIntegration) return merge(`Nhánh đã từng merge vào ${integration} → theo quy tắc`)
   if (input.openSubtasks > 0) {
     return {
       action: 'wait',
-      text: `${n}. Nhánh cha chưa merge vào ${input.integration ?? 'ctalk/develop'} và còn ${input.openSubtasks} task con đang làm → CHƯA rebase: đợi merge hết task con vào nhánh cha rồi mới rebase master. Ngoại lệ: task con cần code mới trên master / kéo dài qua nhiều lần release thì nhánh cha được MERGE master khi Tech Lead hoặc Team Lead đồng ý (task con sau đó rebase từ nhánh cha).`,
-      commands: ['# Chỉ khi Tech Lead / Team Lead đồng ý:', 'git fetch origin', `git checkout ${branch}`, 'git merge origin/master', 'git push'].join('\n'),
+      text: `${n}. Nhánh cha còn ${input.openSubtasks} task con đang làm → CHƯA rebase: đợi merge hết task con vào nhánh cha rồi mới rebase ${from}. Ngoại lệ: task con cần code mới / kéo dài qua nhiều lần release thì nhánh cha được MERGE ${from} khi Tech Lead hoặc Team Lead đồng ý (task con sau đó rebase từ nhánh cha).`,
+      commands: ['# Chỉ khi Tech Lead / Team Lead đồng ý:', 'git fetch origin', `git checkout ${branch}`, `git merge origin/${from}`, 'git push'].join('\n'),
     }
   }
   return {
     action: 'rebase',
-    text: `${n}. Nhánh chưa từng merge vào ${input.integration ?? 'ctalk/develop'} → theo quy tắc: REBASE master. Chỉ rebase nhánh của mình; dùng --force-with-lease, không dùng --force.`,
-    commands: ['git fetch origin', `git checkout ${branch}`, 'git rebase origin/master', 'git push --force-with-lease'].join('\n'),
+    text: `${n}. ${how === 'rebase' ? `Repo này quy ước rebase ${from}` : `Nhánh chưa từng merge vào ${integration} → theo quy tắc: REBASE ${from}`}. Chỉ rebase nhánh của mình; dùng --force-with-lease, không dùng --force.`,
+    commands: ['git fetch origin', `git checkout ${branch}`, `git rebase origin/${from}`, 'git push --force-with-lease'].join('\n'),
   }
 }
 
 /** A subtask behind its parent (the parent synced master and pushed): rebase from the parent. */
-export function taskSyncAdvice(input: { branch: string; parent: string; parentAhead: number; parentBehindMaster: number }): SyncAdvice {
+export function taskSyncAdvice(input: { branch: string; parent: string; parentAhead: number; parentBehindMaster: number; from?: string }): SyncAdvice {
   if (input.parentAhead <= 0) return { action: 'none', text: 'Đã có đủ code mới của nhánh cha.', commands: '' }
-  const note = input.parentBehindMaster > 0 ? ` (nhánh cha cũng đang thiếu ${input.parentBehindMaster} commit của master — nếu nhánh cha sắp sync master thì đợi xong rồi rebase một lần)` : ''
+  const note = input.parentBehindMaster > 0 ? ` (nhánh cha cũng đang thiếu ${input.parentBehindMaster} file của ${input.from || 'master'} — nếu nhánh cha sắp sync thì đợi xong rồi rebase một lần)` : ''
   return {
     action: 'rebase',
     text: `Nhánh cha ${input.parent} có ${input.parentAhead} commit mới chưa có trong task${note}. Theo quy tắc: task con REBASE từ nhánh cha, dùng --force-with-lease.`,

@@ -109,6 +109,9 @@ eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIn
 eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: true, openSubtasks: 2 }).action, 'merge', 'merged to ctalk/develop → merge')
 eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: false, openSubtasks: 1 }).action, 'wait', 'open subtasks → wait')
 eq(parentSyncAdvice({ branch: 'b', masterAhead: 1, mergedToIntegration: false, openSubtasks: 0 }).commands.includes('--force-with-lease'), true, 'rebase uses force-with-lease')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: true, openSubtasks: 0, from: 'develop', how: 'rebase' }).commands.includes('git rebase origin/develop'), true, 'classic: always rebase develop')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, openSubtasks: 1, from: 'develop', how: 'rebase' }).action, 'wait', 'classic: open subtasks still wait')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, openSubtasks: 0, how: 'merge' }).action, 'merge', 'always merge')
 eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'ctalk/feature/VT-1_x', parentAhead: 2, parentBehindMaster: 0 }).commands.includes('git rebase origin/ctalk/feature/VT-1_x'), true, 'task rebases from parent')
 eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'p', parentAhead: 0, parentBehindMaster: 5 }).action, 'none', 'task up to date with parent')
 
