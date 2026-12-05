@@ -16,6 +16,7 @@ export function inline(s: string): string {
         // Images from the document's own folder become page attachments (uploaded on publish).
         .replace(/!\[([^\]]*)\]\((?:mockups|refs)\/([^)\s/]+\.(?:png|jpe?g|svg))\)/gi, '<ac:image ac:alt="$1" ac:width="420"><ri:attachment ri:filename="$2" /></ac:image>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+        .replace(/~~([^~]+)~~/g, '<s>$1</s>')
         .replace(/(^|[^*])\*([^*\s][^*]*)\*/g, '$1<em>$2</em>')
         .replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2">$1</a>')
     })

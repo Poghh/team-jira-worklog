@@ -4,7 +4,8 @@
  *
  * Run: npx tsx tests/coding-sections.mts
  */
-import { parseSectionMessage, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { mergeReviews, openTeamTasks, parseTeamFile } from '@/lib/modules/coding/team-model'
+import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 
 let n = 0
 let bad = 0
@@ -70,6 +71,16 @@ eq(sectionState(again[4], ok), 'changed', 'changed after approval')
 eq(sectionState(again[4], { ...ok, state: 'fix' }), 'todo', 'rewritten after feedback → to read again')
 eq(sectionState(parts[4], undefined), 'todo', 'never reviewed')
 
+// Rewriting one part leaves every other part byte for byte (approvals hold).
+const r1 = replaceParts(md, [{ title: 'Từng repo cần làm gì › iOS Lite', markdown: '### 4.2 iOS Lite\n\nApp làm B và C.' }])
+eq(r1.missed, [], 'part placed')
+const after = splitSections(r1.text)
+eq(after.map((p) => p.id), parts.map((p) => p.id), 'same parts after replace')
+eq(after.filter((p, i) => p.hash !== parts[i].hash).map((p) => p.id), ['tung-repo-can-lam-gi/ios-lite'], 'only the rewritten part changed')
+eq(after[4].body, '### 4.2 iOS Lite\n\nApp làm B và C.', 'new body')
+eq(replaceParts(md, [{ title: 'Không có', markdown: 'x' }]).missed, ['Không có'], 'unknown title reported')
+eq(splitSections(replaceParts(md, [{ title: 'Yêu cầu', markdown: '## 1. Yêu cầu\n\nMới.' }]).text)[1].body, '## 1. Yêu cầu\n\nMới.', 'h2 part replaced')
+
 // Duplicate headings get distinct ids.
 eq(splitSections('## A\n\nx\n\n## A\n\ny').map((p) => p.id), ['a', 'a-2'], 'duplicate ids')
 
@@ -77,6 +88,16 @@ eq(splitSections('## A\n\nx\n\n## A\n\ny').map((p) => p.id), ['a', 'a-2'], 'dupl
 const m = sectionMessage('Rủi ro', 'Thêm rủi ro BE chưa deploy', ['Yêu cầu'])
 eq(parseSectionMessage(m), { title: 'Rủi ro', text: 'Thêm rủi ro BE chưa deploy' }, 'message round trip')
 eq(parseSectionMessage('hỏi chung'), null, 'plain message')
+
+// Team status files: merging reviews (latest wins), teammates' tasks not taken over.
+const rv = (state: 'ok' | 'fix', at: string, by: string) => ({ hash: 'h', state, at, by })
+eq(mergeReviews({ a: rv('ok', '2026-01-01', 'me') }, { a: rv('fix', '2026-01-02', 'an') }).a.by, 'an', 'latest review wins')
+eq(mergeReviews({ a: rv('ok', '2026-01-03', 'me') }, { a: rv('fix', '2026-01-02', 'an') }, undefined).a.state, 'ok', 'older one loses')
+const tf = parseTeamFile(JSON.stringify({ member: 'an', repos: [{ name: 'iOS Lite', baseRef: 'b' }], tasks: [{ id: 1, fromTeam: '' }, { id: 2, fromTeam: 'binh:7' }] }))!
+const tf2 = parseTeamFile(JSON.stringify({ member: 'binh', tasks: [{ id: 7, fromTeam: '' }, { id: 8, fromTeam: '' }] }))!
+eq(openTeamTasks([tf, tf2], ['an:1']).map((t) => `${t.member}:${t.id}`), ['an:2', 'binh:8'], 'taken over here / by someone else are hidden')
+eq(parseTeamFile('{bad'), null, 'broken file ignored')
+eq(parseTeamFile(JSON.stringify({ tasks: [] })), null, 'file without member ignored')
 
 console.log(bad ? `coding sections: ${bad}/${n} FAIL` : `coding sections: ${n} ok`)
 if (bad) process.exit(1)

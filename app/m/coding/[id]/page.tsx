@@ -8,6 +8,8 @@ import { getBatch } from '@/lib/batch/store'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
+import { localRepoId, readTeam } from '@/lib/modules/coding/team'
+import { openTeamTasks } from '@/lib/modules/coding/team-model'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -26,7 +28,18 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
-  const steps = parseSteps(f.steps)
+  const own = parseSteps(f.steps)
+  // Teammates' status files: their approvals and skipped steps count here too, their tasks show beside ours.
+  const team = await readTeam(f.folder)
+  const steps = {
+    ...own,
+    approvedAnalysis: own.approvedAnalysis ?? team.map((t) => t.approvedAnalysis).find(Boolean),
+    skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
+  }
+  const teamTasks = openTeamTasks(
+    team,
+    tasks.map((t) => t.fromTeam).filter(Boolean),
+  ).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   // The Jira batch: how many rows, how many already created.
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
@@ -38,7 +51,10 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     steps,
     repos: featureRepos(f).map((r) => r.repoId),
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
-    tasks: tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind })),
+    tasks: [
+      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind })),
+      ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd' })),
+    ],
   })
   return (
     <ModuleGate id="coding">
@@ -47,6 +63,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         status={status}
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, cost: featureCost(f.id), refs }}
         tasks={tasks}
+        teamTasks={teamTasks}
       />
     </ModuleGate>
   )

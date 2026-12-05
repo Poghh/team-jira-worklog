@@ -54,5 +54,7 @@ eq(markdownToStorageDoc('![x](https://evil.example/a.png)'), '<p>!<a href="https
 eq(docImages('a ![A](mockups/a.png) b ![B](refs/b.jpg) ![A](mockups/a.png) ![C](../c.png)'), [{ alt: 'A', rel: 'mockups/a.png' }, { alt: 'B', rel: 'refs/b.jpg' }], 'images of the document')
 eq(cleanSvg('<svg onload="x()"><script>alert(1)</script><a href="https://e.x">l</a><use href="#ok"/><rect style="fill:url(https://e.x)"/></svg>'), '<svg><a>l</a><use href="#ok"/><rect style="fill:none"/></svg>', 'svg sanitized')
 
+eq(markdownToStorageDoc('~~Q10~~ đã chốt'), '<p><s>Q10</s> đã chốt</p>', 'strikethrough')
+
 console.log(bad ? `${bad}/${n} FAILED` : `coding doc: ${n} ok`)
 if (bad) process.exit(1)

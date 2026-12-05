@@ -11,7 +11,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -296,10 +296,30 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
       if (r.ok && r.summary && !title) setTitle(r.summary)
     })
 
+  const [joinNote, setJoinNote] = useState('')
   const pickFolder = (name: string) => {
     setFolder(name)
+    setJoinNote('')
     const m = /^([A-Z][A-Z0-9]+-\d+)/.exec(name)
     if (m) setKey(m[1])
+    if (!name) return
+    // Teammates' status files say which repos and parent branches the work uses: fill the form the same.
+    void joinInfoAction(kind, name).then((r) => {
+      if (!r.ok) return
+      if (r.key) setKey(r.key)
+      if (r.title) setTitle(r.title)
+      const known = (r.repos ?? []).filter((x) => x.repoId)
+      const missing = (r.repos ?? []).filter((x) => !x.repoId).map((x) => x.name)
+      if (known.length) setRows(known.map((x, i) => ({ id: i + 1, repoId: x.repoId, base: x.baseRef, touched: true, ok: false })))
+      setJoinNote(
+        [
+          r.members?.length ? `Đang làm: ${r.members.join(', ')} — đã điền repo và nhánh cha theo việc của họ.` : 'Chưa có member nào ghi trạng thái trong thư mục này.',
+          missing.length ? `Máy này chưa có repo: ${missing.join(', ')} (thêm trong Cấu hình Code review, đặt cùng tên).` : '',
+        ]
+          .filter(Boolean)
+          .join(' '),
+      )
+    })
   }
 
   const [ask, setAsk] = useState(false)
@@ -369,6 +389,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
               </option>
             ))}
           </select>
+          {joinNote && <p className="text-[12px] text-ink-2">{joinNote}</p>}
         </Step>
       )}
 

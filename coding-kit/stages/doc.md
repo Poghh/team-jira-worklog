@@ -23,6 +23,14 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 - `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
 - Sau đó một reviewer khác soát tài liệu; điểm cần sửa sẽ được gửi lại cho bạn. Tài liệu chỉ được đăng lên Confluence khi review sạch và người dùng bấm duyệt.
 
+## Logic dùng chung với app kia
+
+Việc có cả iOS Lite và iOS Classic: đọc tài liệu cùng loại của app kia (`docs/spec-*.md` / `docs/tdd-*.md`) và mục "Logic dùng chung giữa các app" trong `docs/analysis.md`. Quy tắc nghiệp vụ dùng chung phải viết cùng một nghĩa ở hai tài liệu, kể cả trường hợp biên và giá trị mặc định. UI khác nhau thì được. Thấy hai bên lệch nhau thì làm hai việc:
+1. Ghi rõ chỗ lệch trong tài liệu (một ghi chú "Khác app kia: …").
+2. Báo trong `summary`.
+
+Không tự đổi tài liệu của app kia.
+
 ## Góp ý theo từng phần
 
 Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục về từng repo / nền tảng tách tiếp theo `###`). Tin nhắn bắt đầu bằng `[Phần «…»]` là góp ý cho đúng phần đó:
@@ -32,3 +40,12 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
 - Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+
+## Lịch sử thay đổi (bắt buộc)
+
+Cuối tài liệu luôn có mục `## Lịch sử thay đổi`, là bảng `| Phiên bản | Ngày | Nội dung thay đổi | Người / CR |`:
+
+- Bản đầu tiên: một dòng `1.0`, ngày hôm nay, "Tạo tài liệu".
+- Mỗi lần sửa theo **thay đổi yêu cầu**, tức tin nhắn có mã `CR-…`: thêm một dòng, tăng phiên bản phụ (1.1, 1.2…), ghi ngắn nội dung đổi và mã CR.
+- Sửa lặt vặt khi đang viết hoặc review (chữ, câu, bố cục) thì không thêm dòng.
+- Giữ nguyên các dòng cũ. Ngày lấy theo "Bây giờ" ở đầu prompt.

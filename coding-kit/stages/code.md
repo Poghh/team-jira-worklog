@@ -24,6 +24,19 @@ Chỗ nào yêu cầu mâu thuẫn hoặc thiếu (spec ≠ TDD, ticket không n
 4. Mỗi lần gọi Bash chỉ chạy MỘT lệnh (không nối bằng `;`, `&&`, `|`) — lệnh ghép bị từ chối. Lệnh được phép: `xcodebuild`, `swift build` / `swift test`, `swiftc`, `cargo build/test/check/clippy/fmt` (SDK Rust), `xcrun simctl list`, `git status/diff/log/show/grep/blame/ls-files`, `ls`.
 5. Không chạy được lệnh nào (bị từ chối) thì đừng thử vòng qua: ghi lại trong summary.
 
+## Logic dùng chung với app kia
+
+Việc làm cho cả iOS Lite và iOS Classic: trước khi code một quy tắc nghiệp vụ dùng chung, đọc các nguồn sau:
+- mục "Logic dùng chung giữa các app" trong `docs/analysis.md`;
+- TDD của app kia;
+- nhánh task của app kia nếu có (danh sách ở đầu prompt): `git log` / `git diff` trong repo app kia, chỉ đọc.
+
+Code phải ra cùng kết quả cho cùng dữ liệu. Thấy lệch thì làm hai việc:
+1. Viết test thể hiện hành vi đúng theo tài liệu.
+2. Báo trong `summary`: quy tắc nào, mỗi bên đang làm gì.
+
+KHÔNG sửa repo của app kia.
+
 ## Không được
 
 - Không `git commit`, `git push`, đổi nhánh, xoá nhánh — người dùng duyệt rồi app mới commit / push.

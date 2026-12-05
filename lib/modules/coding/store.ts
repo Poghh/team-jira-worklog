@@ -32,6 +32,8 @@ export interface TaskView {
   result: AgentResult | null
   costUsd: number
   updatedAt: number
+  /** "<member>:<id>" when taken over from a teammate. */
+  fromTeam: string
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -58,6 +60,7 @@ export function toTask(r: TaskRow): TaskView {
     result,
     costUsd: r.costUsd,
     updatedAt: r.updatedAt,
+    fromTeam: r.fromTeam,
   }
 }
 
@@ -84,6 +87,15 @@ export function patchFeature(id: number, patch: Partial<Omit<FeatureRow, 'id'>>)
 
 export function listTasks(featureId: number): TaskView[] {
   return db.select().from(codingTasks).where(eq(codingTasks.featureId, featureId)).orderBy(asc(codingTasks.id)).all().map(toTask)
+}
+
+/** Document tasks already reviewed by the Code review module (their publish record names a doc item there). */
+export function reviewedDocTasks(): TaskRow[] {
+  return db
+    .select()
+    .from(codingTasks)
+    .where(and(eq(codingTasks.mode, 'doc'), sql`${codingTasks.publish} LIKE '%"review"%'`))
+    .all()
 }
 
 export function listTasksOf(featureIds: number[]): TaskView[] {

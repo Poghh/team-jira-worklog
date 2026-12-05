@@ -640,7 +640,7 @@ export function DropZone({
 
 /* ── comment bodies: the little markdown Claude writes ──────────────────── */
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*)/g
+const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~)/g
 
 function Inline({ text }: { text: string }) {
   return (
@@ -654,6 +654,11 @@ function Inline({ text }: { text: string }) {
           <b key={i} className="font-semibold">
             {part.slice(2, -2)}
           </b>
+        ) : part.startsWith('~~') && part.endsWith('~~') && part.length > 4 ? (
+          // Struck through: a question settled, an option dropped — kept readable, marked as no longer current.
+          <s key={i} className="text-ink-3">
+            {part.slice(2, -2)}
+          </s>
         ) : (
           part
         ),

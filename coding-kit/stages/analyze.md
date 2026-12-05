@@ -22,6 +22,20 @@ Thiếu thông tin quyết định cách làm (yêu cầu mâu thuẫn, không r
 - **Rủi ro**, **ước lượng độ lớn**.
 - **TDD cần viết** — các mục theo mẫu của team cho từng repo.
 
+## Logic dùng chung giữa các app
+
+Việc làm cho từ hai app trở lên (vd iOS Lite và iOS Classic) thì bản phân tích có mục `## Logic dùng chung giữa các app`. Mục này là một bảng, mỗi dòng một quy tắc nghiệp vụ hai app phải giống nhau, gồm các cột:
+- quy tắc;
+- ở iOS Lite hiện thực / sẽ hiện thực ở đâu;
+- ở iOS Classic ở đâu;
+- hiện có đang khác nhau không, và khác thế nào.
+
+Chỗ đang lệch đưa vào **Rủi ro** hoặc **Câu hỏi chưa rõ**. Xem `team/products.md`.
+
+## Màn hình (`screens`)
+
+Từ yêu cầu và code, liệt kê mọi màn của TỪNG app cần **thiết kế mới** hoặc **chỉnh sửa** (kể cả thành phần nhỏ: dòng chữ phụ, icon, trạng thái mờ…): tên màn người dùng hiểu, cần làm gì, các trạng thái cần hình, các bước vào tới màn đang có. Đây là gốc để làm mockup sau khi có mô tả chức năng.
+
 ## Đề xuất task (`tasks`)
 
 Theo thứ tự làm. Mỗi task đúng MỘT repo (tên repo đúng như danh sách ở đầu prompt). Task SDK đứng trước task app dùng nó. `note` nói rõ phạm vi và điều kiện xong để agent làm task đó hiểu ngay.

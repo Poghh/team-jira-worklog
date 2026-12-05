@@ -464,6 +464,8 @@ function open() {
   ensureColumn(sqlite, "coding_tasks", "doc_kind", "doc_kind TEXT NOT NULL DEFAULT 'tdd'");
   // A task that codes UI only to screenshot it for the functional description.
   ensureColumn(sqlite, "coding_tasks", "ui_mockup", "ui_mockup INTEGER NOT NULL DEFAULT 0");
+  // A task taken over from a teammate: "<member>:<their task id>".
+  ensureColumn(sqlite, "coding_tasks", "from_team", "from_team TEXT NOT NULL DEFAULT ''");
   return drizzle(sqlite, { schema });
 }
 

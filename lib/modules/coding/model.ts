@@ -44,8 +44,8 @@ export const KIND_DIR: Record<ItemKind, string> = {
 }
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
-export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact'
-export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact'
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact' | 'change'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact' || v === 'change'
 
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
@@ -68,6 +68,14 @@ export interface DocPublish {
   /** docHash of the text the last clean review looked at. */
   reviewedHash: string
   at: string
+  /** Where it is meant to go, set before the first publish: a page to update, or the parent of a new page. */
+  target?: { mode: 'update' | 'create'; url: string; pageTitle: string; newTitle?: string }
+  /**
+   * Once on Confluence, the document is reviewed by the Code review module
+   * (a doc item reading the page): `itemId` there, the last round whose
+   * findings went to the agent, and the last round that found nothing to fix.
+   */
+  review?: { itemId: number; handledRound: number; cleanRound: number }
 }
 
 export function parsePublish(raw: string): DocPublish | null {
@@ -144,12 +152,41 @@ export function createParentCommands(branch: string): string {
 }
 
 /** What an agent run ends with — the JSON schema below, parsed. */
+export interface ChangeItemOut {
+  /** doc = a part of a document to rewrite · update = a task (in progress or done) to change · task = new work. */
+  kind: 'doc' | 'update' | 'task'
+  doc: 'analysis' | 'spec' | 'tdd' | ''
+  /** Repo / app the item is about ('' for the analysis). */
+  repo: string
+  /** doc: the part's title exactly as listed. */
+  part: string
+  /** update: the task's branch (or title). */
+  task: string
+  title: string
+  note: string
+}
+
+export interface Screen {
+  app: string
+  name: string
+  change: 'new' | 'modify'
+  what: string
+  states: string[]
+  reach: string
+}
+
 export interface AgentResult {
   /** done = code + tests ready for review; question = needs the user; blocked = cannot go on. */
   status: 'done' | 'question' | 'blocked'
   summary: string
   /** The answer to the feedback just read (analysis parts). */
   reply: string
+  /** A change request scanned: what to update, item by item. */
+  changeItems: ChangeItemOut[]
+  /** Screens to design / change (analysis, functional description): what the mockups are for. */
+  screens: Screen[]
+  /** A part-by-part edit: the rewritten parts, by title (the rest of the document stays as it is). */
+  parts: Array<{ title: string; markdown: string }>
   question: string
   options: string[]
   tests: { command: string; passed: number; failed: number; note: string } | null
@@ -236,6 +273,36 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     status,
     summary: String(r.summary ?? '').trim(),
     reply: String(r.reply ?? '').trim(),
+    changeItems: Array.isArray(r.items)
+      ? (r.items as Array<Record<string, unknown>>)
+          .map((x) => ({
+            kind: (x?.kind === 'update' || x?.kind === 'task' ? x.kind : 'doc') as ChangeItemOut['kind'],
+            doc: (x?.doc === 'spec' || x?.doc === 'tdd' ? x.doc : x?.doc === 'analysis' ? 'analysis' : '') as ChangeItemOut['doc'],
+            repo: String(x?.repo ?? '').trim(),
+            part: String(x?.part ?? '').trim(),
+            task: String(x?.task ?? '').trim(),
+            title: String(x?.title ?? '').trim(),
+            note: String(x?.note ?? '').trim(),
+          }))
+          .filter((x) => x.title || x.note)
+          .slice(0, 40)
+      : [],
+    screens: Array.isArray(r.screens)
+      ? (r.screens as Array<Record<string, unknown>>)
+          .map((x) => ({
+            app: String(x?.app ?? '').trim(),
+            name: String(x?.name ?? '').trim(),
+            change: (x?.change === 'new' ? 'new' : 'modify') as Screen['change'],
+            what: String(x?.what ?? '').trim(),
+            states: Array.isArray(x?.states) ? (x.states as unknown[]).map((v) => String(v ?? '').trim()).filter(Boolean) : [],
+            reach: String(x?.reach ?? '').trim(),
+          }))
+          .filter((x) => x.name)
+          .slice(0, 30)
+      : [],
+    parts: Array.isArray(r.parts)
+      ? (r.parts as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), markdown: String(x?.markdown ?? '').trim() })).filter((x) => x.title && x.markdown)
+      : [],
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
     tests: t && typeof t === 'object' ? { command: String(t.command ?? ''), passed: Number(t.passed) || 0, failed: Number(t.failed) || 0, note: String(t.note ?? '') } : null,
@@ -392,6 +459,22 @@ export const DOC_SCHEMA = {
     options: { type: 'array', items: { type: 'string' } },
     doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
     doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
+    screens: {
+      type: 'array',
+      description: 'Các màn hình tính năng này cần THIẾT KẾ MỚI hoặc CHỈNH SỬA (để làm mockup sau khi có tài liệu). Mỗi màn một dòng, theo từng app.',
+      items: {
+        type: 'object',
+        properties: {
+          app: { type: 'string', description: 'Tên repo app đúng như danh sách (vd "iOS Lite").' },
+          name: { type: 'string', description: 'Tên màn người dùng hiểu (vd "Chỉnh sửa thư mục — mục Loại phòng").' },
+          change: { type: 'string', enum: ['new', 'modify'], description: 'new = màn / thành phần mới · modify = màn đang có cần sửa.' },
+          what: { type: 'string', description: 'Cần thiết kế / đổi gì trên màn này.' },
+          states: { type: 'array', items: { type: 'string' }, description: 'Các trạng thái cần có hình (mặc định, đã chọn, bị chặn, trống…).' },
+          reach: { type: 'string', description: 'Màn đang có: các bước vào tới màn trên app (để chụp ảnh hiện tại).' },
+        },
+        required: ['app', 'name', 'change', 'what'],
+      },
+    },
     screenshot_requests: {
       type: 'array',
       description: 'Ảnh MÀN HIỆN CÓ của app bạn cần người dùng chụp trước khi đề xuất design / vẽ mockup (chưa có trong docs/mockups/ hay docs/refs/). Có yêu cầu thì status = "question".',
@@ -477,6 +560,62 @@ export const PLAN_SCHEMA = {
   additionalProperties: false,
 } as const
 
+/** Feedback on one part of a document: the rewritten part(s) only, the app splices them in. */
+export const SECTION_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'] },
+    summary: { type: 'string', description: 'Một câu: đã sửa phần nào.' },
+    reply: { type: 'string', description: 'Trả lời ngắn (tiếng Việt) cho góp ý: đã sửa gì, hoặc vì sao giữ nguyên / trả lời câu hỏi.' },
+    question: { type: 'string' },
+    parts: {
+      type: 'array',
+      description: 'Các phần đã sửa — thường chỉ phần được góp ý. Trống nếu không cần sửa gì (vd góp ý chỉ là câu hỏi).',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tên phần ĐÚNG như danh sách phần trong prompt.' },
+          markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có của phần (nếu phần có tiêu đề).' },
+        },
+        required: ['title', 'markdown'],
+      },
+    },
+  },
+  required: ['status', 'reply'],
+  additionalProperties: false,
+} as const
+
+/** A change to the requirement mid-way: what it touches in the documents, tasks and code. Read-only. */
+export const CHANGE_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'] },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: thay đổi này ảnh hưởng tới đâu.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    report: { type: 'string', description: 'Báo cáo ảnh hưởng (markdown tiếng Việt): Thay đổi là gì · Tài liệu nào / phần nào phải sửa · Task nào (đang làm / đã xong) phải sửa · Việc mới · Rủi ro, chỗ cần hỏi lại.' },
+    items: {
+      type: 'array',
+      description: 'Việc cần làm để áp thay đổi, từng mục một.',
+      items: {
+        type: 'object',
+        properties: {
+          kind: { type: 'string', enum: ['doc', 'update', 'task'], description: 'doc = sửa một phần tài liệu · update = task đang làm / đã xong phải sửa theo · task = việc mới.' },
+          doc: { type: 'string', enum: ['analysis', 'spec', 'tdd', ''], description: 'kind=doc: tài liệu nào.' },
+          repo: { type: 'string', description: 'Tên repo / app đúng như danh sách ("" cho bản phân tích).' },
+          part: { type: 'string', description: 'kind=doc: tên phần ĐÚNG như danh sách phần trong prompt.' },
+          task: { type: 'string', description: 'kind=update: nhánh của task (đúng như danh sách).' },
+          title: { type: 'string', description: 'Ngắn: cần làm gì.' },
+          note: { type: 'string', description: 'Cụ thể: sửa thế nào, vì sao (đủ để agent của tài liệu / task đó làm luôn).' },
+        },
+        required: ['kind', 'title', 'note'],
+      },
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
 /** New master commits against this work: what they touch, what it means, what to do. Read-only. */
 export const IMPACT_SCHEMA = {
   type: 'object',
@@ -548,6 +687,22 @@ export const ANALYZE_SCHEMA = {
       type: 'string',
       description:
         'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ cho PO / khách · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro · Các mục TDD cần viết theo mẫu.',
+    },
+    screens: {
+      type: 'array',
+      description: 'Các màn hình tính năng này cần THIẾT KẾ MỚI hoặc CHỈNH SỬA (để làm mockup sau khi có tài liệu). Mỗi màn một dòng, theo từng app.',
+      items: {
+        type: 'object',
+        properties: {
+          app: { type: 'string', description: 'Tên repo app đúng như danh sách (vd "iOS Lite").' },
+          name: { type: 'string', description: 'Tên màn người dùng hiểu (vd "Chỉnh sửa thư mục — mục Loại phòng").' },
+          change: { type: 'string', enum: ['new', 'modify'], description: 'new = màn / thành phần mới · modify = màn đang có cần sửa.' },
+          what: { type: 'string', description: 'Cần thiết kế / đổi gì trên màn này.' },
+          states: { type: 'array', items: { type: 'string' }, description: 'Các trạng thái cần có hình (mặc định, đã chọn, bị chặn, trống…).' },
+          reach: { type: 'string', description: 'Màn đang có: các bước vào tới màn trên app (để chụp ảnh hiện tại).' },
+        },
+        required: ['app', 'name', 'change', 'what'],
+      },
     },
     tasks: {
       type: 'array',
@@ -631,7 +786,7 @@ export function suggestBranch(base: string, key: string, title: string, parentKe
 
 /* ── The shared folder: one writer per file ─────────────────────────────── */
 
-export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
+export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'docs/history', 'changes', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
 
 const NAME_RULES: Array<[RegExp, string]> = [
   [/^_feature\.md$/, ''],
@@ -642,6 +797,8 @@ const NAME_RULES: Array<[RegExp, string]> = [
   [/^docs\/mockups\/[^/]+\.(png|jpe?g|svg)$/i, ''],
   [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
   [/^status\/[a-z0-9-]+\.md$/, ''],
+  [/^changes\/CR-\d+-\d{8}-\d{4}-[a-z0-9-]+\.(md|json)$/, ''],
+  [/^docs\/history\/[a-z0-9-]+\/\d{8}-\d{4}-[a-z0-9-]+\.md$/, ''],
   [/^tasks\/[A-Z][A-Z0-9]+-\d+\.md$/, ''],
   [/^decisions\/\d{8}-\d{4}-[a-z0-9-]+-[a-z0-9-]+\.md$/, ''],
   [/^memory\/[a-z0-9-]+-[a-z0-9-]+\.md$/, ''],
@@ -655,6 +812,10 @@ export function folderIssue(rel: string): string {
   const base = rel.split('/').pop() ?? rel
   if (/ \(\d+\)\.|conflict/i.test(base)) return 'bản trùng do Drive tạo khi 2 người ghi cùng lúc — chọn bản đúng rồi xoá bản kia'
   if (/\.(gdoc|gsheet|gslides)$/i.test(base)) return 'file Google Docs — agent không đọc được, lưu lại dạng .md'
+  // Each member's app writes its machine-readable status beside the .md one.
+  if (/^status\/[a-z0-9-]+\.json$/.test(rel)) return ''
+  if (/^changes\/CR-\d+-\d{8}-\d{4}-[a-z0-9-]+\.json$/.test(rel)) return ''
+  if (/^status\/[a-z0-9-]+\.json\.tmp$/.test(rel)) return ''
   if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/') && !rel.startsWith('docs/mockups/')) return 'không phải file .md'
   if (NAME_RULES.some(([re]) => re.test(rel))) return ''
   return 'sai quy ước đặt tên'

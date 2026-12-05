@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useState, useTransition } from 'react'
+import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { type SectionTarget, type SectionView, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
@@ -18,7 +18,22 @@ const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
  * part (the agent rewrites only it). Approved parts fold away; a part
  * rewritten after approval opens again.
  */
-export function DocSections({ target, agentBusy, onChange, imageBase, version }: { target: SectionTarget; agentBusy: boolean; onChange?: (left: number) => void; imageBase?: string; version?: unknown }) {
+export function DocSections({
+  target,
+  agentBusy,
+  onChange,
+  onAgentDone,
+  imageBase,
+  version,
+}: {
+  target: SectionTarget
+  agentBusy: boolean
+  onChange?: (left: number) => void
+  /** The agent finished a part edit: the page around refreshes too (task state, cost, chat). */
+  onAgentDone?: () => void
+  imageBase?: string
+  version?: unknown
+}) {
   const key = JSON.stringify(target)
   const [parts, setParts] = useState<SectionView[] | null>(null)
   const [msg, setMsg] = useState('')
@@ -32,12 +47,18 @@ export function DocSections({ target, agentBusy, onChange, imageBase, version }:
   useEffect(() => {
     void load()
   }, [load, agentBusy, version])
-  // While the agent rewrites, follow its progress.
+  // While the agent rewrites (or feedback waits for it), follow its progress — the page around may not know.
+  const editing = Boolean(parts?.some((p) => p.thread.some((x) => x.running)))
   useEffect(() => {
-    if (!agentBusy) return
-    const t = setInterval(() => void load(), 5000)
+    if (!agentBusy && !editing) return
+    const t = setInterval(() => void load(), 4000)
     return () => clearInterval(t)
-  }, [agentBusy, load])
+  }, [agentBusy, editing, load])
+  const was = useRef(false)
+  useEffect(() => {
+    if (was.current && !editing) onAgentDone?.()
+    was.current = editing
+  }, [editing, onAgentDone])
 
   if (!parts) return <span className="text-[12.5px] text-ink-3">{msg || 'Đang tải…'}</span>
   if (!parts.length) return null
@@ -77,7 +98,7 @@ function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target
         <span className="text-ink-3">{open ? '▾' : '▸'}</span>
         <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{p.title}</span>
         {p.thread.length > 0 && <span className="text-[11.5px] text-ink-3">{p.thread.filter((x) => x.role === 'user').length} góp ý</span>}
-        <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + pill.cls}>{running ? 'Agent đang sửa…' : pill.label}</span>
+        <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + pill.cls}>{running ? 'Agent đang sửa…' : p.state === 'ok' && p.reviewedBy ? `${pill.label} · ${p.reviewedBy}` : pill.label}</span>
       </button>
       {open && (
         <div className="flex flex-col gap-3 border-t border-line px-3.5 py-3">

@@ -9,11 +9,13 @@ import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE,
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
+import { ChangesPanel, HistoryPanel } from './changes'
+import type { TeamTask } from '@/lib/modules/coding/team-model'
 
 export interface FeatureInfo {
   id: number
@@ -32,18 +34,23 @@ export interface FeatureInfo {
   refs: number
 }
 
+export type TeamTaskView = TeamTask & { member: string; repoId: string }
+
 export function FeatureView({
   feature: f,
   tasks,
+  teamTasks = [],
   steps,
   status,
 }: {
   feature: FeatureInfo
   tasks: TaskView[]
+  teamTasks?: TeamTaskView[]
   steps: FeatureSteps
   status: Record<StepId, StepStatus>
 }) {
   const router = useRouter()
+  const [side, setSide] = useState<'changes' | 'history' | null>(null)
   const order = STEPS_OF[f.kind]
   // The step that needs the user first; ?step= keeps the one they chose.
   const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
@@ -82,7 +89,13 @@ export function FeatureView({
             <span className="mr-2 rounded bg-surface-2 px-1.5 py-[1px] align-middle text-[12px] font-medium text-ink-2">{KIND_LABEL[f.kind]}</span>
             <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
           </h1>
-          <div className="ml-auto flex gap-2">
+          <div className="ml-auto flex flex-wrap gap-2">
+            <button type="button" aria-pressed={side === 'changes'} className={BTN_LG + (side === 'changes' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'changes' ? null : 'changes')}>
+              Thay đổi yêu cầu
+            </button>
+            <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
+              Lịch sử
+            </button>
             <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
               Mở thư mục Drive
             </button>
@@ -98,6 +111,9 @@ export function FeatureView({
           {f.status === 'released' && <span className="text-good">Đã release</span>}
         </div>
       </header>
+
+      {side === 'changes' && <ChangesPanel featureId={f.id} />}
+      {side === 'history' && <HistoryPanel featureId={f.id} />}
 
       <div className="flex flex-wrap items-start gap-[18px]">
         <nav aria-label="Các bước" className="flex w-full flex-col gap-1 sm:w-[220px] sm:shrink-0">
@@ -165,7 +181,10 @@ export function FeatureView({
               ))}
             </div>
           ) : (
-            <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} />
+            <>
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} />
+              <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
+            </>
           )}
 
           {next && (status[step] === 'done' || status[step] === 'skipped') && (
@@ -350,7 +369,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feat
     case 'describe':
       return <DescribeStep feature={f} />
     case 'analyze':
-      return <AnalyzeStep feature={f} tasks={tasks} approved={steps.approvedAnalysis} onApproved={() => goTo(f.kind === 'feature' ? 'tdd' : 'tasks')} />
+      return <AnalyzeStep feature={f} tasks={tasks} approved={steps.approvedAnalysis} onApproved={() => goTo(STEPS_OF[f.kind][STEPS_OF[f.kind].indexOf('analyze') + 1] ?? 'tasks')} />
     case 'investigate':
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
@@ -372,6 +391,97 @@ function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feat
     case 'release':
       return <ReleasePanel feature={f} tasks={tasks} />
   }
+}
+
+/** Which teammates' tasks each step shows. */
+const TEAM_STEP: Partial<Record<StepId, (t: TeamTaskView) => boolean>> = {
+  analyze: (t) => t.mode === 'analyze',
+  investigate: (t) => t.mode === 'investigate',
+  report: (t) => t.mode === 'investigate',
+  spec: (t) => t.mode === 'doc' && t.docKind === 'spec',
+  tdd: (t) => t.mode === 'doc' && t.docKind !== 'spec',
+  jira: (t) => t.mode === 'plan',
+  tasks: (t) => t.mode === 'code',
+  release: (t) => t.mode === 'lessons',
+}
+
+/**
+ * Teammates' tasks on this work, from their status files in the shared
+ * folder: read only here. "Nhận làm tiếp" makes one this machine's (same
+ * branch / document), e.g. when its owner is away.
+ */
+function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTaskView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [ask, setAsk] = useState<TeamTaskView | null>(null)
+  if (!tasks.length) return null
+  return (
+    <section aria-labelledby="team-h" className={CARD + ' flex flex-col gap-2'}>
+      <h3 id="team-h" className="text-[13.5px] font-semibold">
+        Member khác đang làm · {tasks.length}
+      </h3>
+      <p className="text-[12px] text-ink-3">Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Chỉ xem — agent, commit, push chạy trên máy người làm.</p>
+      {tasks.map((t) => (
+        <div key={`${t.member}-${t.id}`} className="flex flex-col gap-1 border-t border-line pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{t.member}</span>
+            <span className="min-w-0 flex-1 truncate font-medium">
+              {t.jiraKey && <span className="font-mono font-normal text-ink-3">{t.jiraKey} </span>}
+              {t.title}
+            </span>
+            <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} />
+            {t.updatedAt > 0 && <Ago epoch={t.updatedAt} />}
+            {t.state !== 'merged' && (
+              <button type="button" className={BTN} disabled={busy || !t.repoId} title={t.repoId ? '' : `Máy này chưa có repo "${t.repo}"`} onClick={() => setAsk(t)}>
+                Nhận làm tiếp
+              </button>
+            )}
+          </div>
+          <div className="truncate font-mono text-[11.5px] text-ink-3">
+            {t.repo}
+            {t.branch ? ` · ${t.branch}` : ''}
+            {t.doc ? ` · ${t.doc}` : ''}
+          </div>
+          {t.summary && <div className="line-clamp-3 text-ink-2">{t.summary}</div>}
+        </div>
+      ))}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      {ask && (
+        <ConfirmDialog
+          title="Nhận làm tiếp task của member khác"
+          rows={[
+            { label: 'Của', value: ask.member },
+            { label: 'Task', value: `${ask.jiraKey ? `${ask.jiraKey} ` : ''}${ask.title}` },
+            { label: 'Repo', value: ask.repo },
+            ...(ask.branch ? [{ label: 'Nhánh', value: ask.branch, mono: true }] : []),
+            ...(ask.doc ? [{ label: 'Tài liệu', value: ask.doc, mono: true }] : []),
+          ]}
+          notes={[
+            'Máy này tạo task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của họ để agent đọc. Phiên Claude không chuyển máy được — agent mới bắt đầu từ code đã push / tài liệu hiện có.',
+            ask.mode === 'code' ? 'Chỉ code đã push mới có ở đây — nhờ họ commit & push phần đang làm trước.' : '',
+          ].filter(Boolean)}
+          warnings={[`Báo ${ask.member} dừng agent của task này để hai máy không cùng sửa một nhánh / tài liệu.`]}
+          busy={busy}
+          actions={[
+            {
+              label: 'Nhận làm tiếp',
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const r = await takeOverAction(f.id, ask.member, ask.id)
+                  setMsg(r.message)
+                  setAsk(null)
+                  if (r.ok && r.id) router.push(`/m/coding/t/${r.id}`)
+                  else router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => setAsk(null)}
+        />
+      )}
+    </section>
+  )
 }
 
 function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
@@ -564,7 +674,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
           hoặc bổ sung ở bước 1 rồi phân tích lại.
         </div>
       )}
-      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} />} />}
+      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} />} />}
     </>
   )
 }
@@ -876,17 +986,248 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   )
 }
 
+/**
+ * Where a document goes on Confluence, set any time (before it is written,
+ * too): a page to update, or the parent of a new page. Publishing still waits
+ * for a clean review, every part approved, and the confirm dialog.
+ */
+function DocTarget({ task: t }: { task: TaskView }) {
+  const router = useRouter()
+  const pub = t.publish
+  const target = pub?.target
+  const [edit, setEdit] = useState(false)
+  const [mode, setMode] = useState<'update' | 'create'>(target?.mode ?? 'update')
+  const [url, setUrl] = useState(target?.url ?? '')
+  const [title, setTitle] = useState(target?.newTitle ?? '')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (pub?.pageId && pub.url && !edit) {
+    return (
+      <div className="flex w-full items-center gap-2 pl-1 text-[12px] text-ink-3">
+        <span>Confluence:</span>
+        <a href={pub.url} target="_blank" rel="noreferrer" className="truncate text-accent-ink hover:underline">
+          {pub.title} (bản {pub.version}) ↗
+        </a>
+      </div>
+    )
+  }
+  if (!edit) {
+    return (
+      <div className="flex w-full flex-wrap items-center gap-2 pl-1 text-[12px] text-ink-3">
+        <span>Đăng lên:</span>
+        {target ? (
+          <a href={target.url} target="_blank" rel="noreferrer" className="truncate text-accent-ink hover:underline">
+            {target.mode === 'update' ? `cập nhật “${target.pageTitle}”` : `trang con mới${target.newTitle ? ` “${target.newTitle}”` : ''} dưới “${target.pageTitle}”`} ↗
+          </a>
+        ) : (
+          <span>chưa chọn trang Confluence</span>
+        )}
+        <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setEdit(true)}>
+          {target ? 'Đổi' : 'Chọn trang…'}
+        </button>
+        {msg && <span className="text-ink-2">{msg}</span>}
+      </div>
+    )
+  }
+  return (
+    <div className="flex w-full flex-col gap-1.5 rounded-md border border-line px-2.5 py-2 text-[12.5px]">
+      <div className="flex gap-2">
+        {(['update', 'create'] as const).map((m) => (
+          <button key={m} type="button" aria-pressed={mode === m} onClick={() => setMode(m)} className={'h-[26px] rounded-full border px-2.5 text-[12px] ' + (mode === m ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+            {m === 'update' ? 'Cập nhật trang có sẵn' : 'Tạo trang con mới'}
+          </button>
+        ))}
+      </div>
+      <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder={mode === 'update' ? 'Link trang Confluence sẽ cập nhật' : 'Link trang cha (trang mới nằm dưới trang này)'} className={INPUT + ' text-[12.5px]'} aria-label="Link Confluence" />
+      {mode === 'create' && <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tiêu đề trang mới (trống = theo tiêu đề tài liệu)" className={INPUT + ' text-[12.5px]'} aria-label="Tiêu đề trang mới" />}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || !url.trim()}
+          onClick={() =>
+            start(async () => {
+              const r = await setDocTargetAction(t.id, { mode, url, newTitle: title })
+              setMsg(r.message)
+              if (r.ok) {
+                setEdit(false)
+                router.refresh()
+              }
+            })
+          }
+        >
+          Lưu
+        </button>
+        {target && (
+          <button
+            type="button"
+            className={BTN_GHOST}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await setDocTargetAction(t.id, { mode, url: '' })
+                setMsg(r.message)
+                setEdit(false)
+                router.refresh()
+              })
+            }
+          >
+            Bỏ trang đích
+          </button>
+        )}
+        <button type="button" className={BTN_GHOST} onClick={() => setEdit(false)}>
+          Huỷ
+        </button>
+        <span className="text-[11.5px] text-ink-3">Chỉ ghi lại trang đích — đăng thật ở màn tài liệu, sau khi review sạch, duyệt đủ phần và xác nhận.</span>
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </div>
+    </div>
+  )
+}
+
+/**
+ * What the functional description is written after, right where it is
+ * written: Confluence pages as templates, a Code review template, the
+ * language. The same settings as Cấu hình → Mẫu tài liệu (for every work).
+ */
+function SpecTemplateBox() {
+  const [data, setData] = useState<Awaited<ReturnType<typeof specTemplatesAction>> | null>(null)
+  const [url, setUrl] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => setData(await specTemplatesAction()), [])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (!data?.ok) return null
+  const pages = data.pages ?? []
+  const templates = data.templates ?? []
+  const none = !pages.length && !data.templateId
+  return (
+    <section aria-labelledby="spec-tpl-h" className={'flex flex-col gap-2 rounded-md border px-3 py-2.5 ' + (none ? 'border-warn/40 bg-warn-soft' : 'border-line bg-surface-2')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="spec-tpl-h" className="text-[13px] font-semibold">
+          Mẫu &amp; cách viết
+        </h3>
+        <span className="text-[12px] text-ink-3">dùng cho mọi việc — agent viết bắt chước cấu trúc, cách viết; reviewer soát theo mẫu</span>
+      </div>
+      {none && <span className="text-[12px]">Chưa có mẫu nào: agent chỉ viết theo hướng dẫn US–AC chung. Dán link một trang mô tả chức năng có sẵn trên Confluence để agent viết theo.</span>}
+      {pages.map((p) => (
+        <div key={p.pageId} className="flex items-center gap-2 text-[12.5px]">
+          <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-medium text-blue-ink">Confluence</span>
+          <a href={p.url} target="_blank" rel="noreferrer" className="min-w-0 flex-1 truncate hover:text-accent-ink hover:underline">
+            {p.title} ↗
+          </a>
+          <button
+            type="button"
+            className={BTN_GHOST + ' text-[12px]'}
+            disabled={busy}
+            title="Tải lại trang (khi trang mẫu trên Confluence vừa được sửa)"
+            onClick={() =>
+              start(async () => {
+                const r = await addTemplatePageAction({ kind: 'spec', repoId: '', url: p.url })
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            Tải lại
+          </button>
+          <button
+            type="button"
+            className={BTN_GHOST + ' text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await removeTemplatePageAction({ kind: 'spec', repoId: '', pageId: p.pageId })
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            Bỏ
+          </button>
+        </div>
+      ))}
+      <div className="flex flex-wrap items-center gap-2">
+        <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Link trang Confluence làm mẫu (mô tả chức năng có sẵn)" className={INPUT + ' min-w-[260px] flex-1 text-[12.5px]'} aria-label="Link trang mẫu" />
+        <button
+          type="button"
+          className={BTN}
+          disabled={busy || !url.trim()}
+          onClick={() =>
+            start(async () => {
+              const r = await addTemplatePageAction({ kind: 'spec', repoId: '', url })
+              setMsg(r.message)
+              if (r.ok) setUrl('')
+              await load()
+            })
+          }
+        >
+          {busy ? 'Đang tải trang…' : 'Thêm mẫu'}
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <label className="flex items-center gap-1.5">
+          <span className="whitespace-nowrap text-ink-3">Mẫu Code review</span>
+          <select
+            value={data.templateId ?? ''}
+            disabled={busy}
+            onChange={(e) =>
+              start(async () => {
+                const r = await setSpecTemplateAction({ templateId: e.target.value })
+                setMsg(r.message)
+                await load()
+              })
+            }
+            className={INPUT + ' max-w-[260px] py-1 text-[12.5px]'}
+          >
+            <option value="">Không dùng</option>
+            {templates.map((t) => (
+              <option key={t.id} value={t.id}>
+                {t.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        <label className="flex items-center gap-1.5">
+          <span className="whitespace-nowrap text-ink-3">Ngôn ngữ</span>
+          <select
+            value={data.lang ?? 'vi'}
+            disabled={busy}
+            onChange={(e) =>
+              start(async () => {
+                const r = await setSpecTemplateAction({ lang: e.target.value as 'vi' | 'en' })
+                setMsg(r.message)
+                await load()
+              })
+            }
+            className={INPUT + ' py-1 text-[12.5px]'}
+          >
+            <option value="vi">Tiếng Việt</option>
+            <option value="en">English</option>
+          </select>
+        </label>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+      <span className="text-[11.5px] text-ink-3">Tài liệu tham khảo riêng của việc này (đặc tả khách, thiết kế web…) thêm ở bước 1 “Mô tả &amp; tài liệu”. Bản đã viết thì góp ý theo từng phần để sửa cách viết.</span>
+    </section>
+  )
+}
+
 function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
+  const [preset, setPreset] = useState<{ repoId: string; note: string; at: number } | null>(null)
   const apps = f.repos.filter((r) => !isLibraryRepo(r.name))
   return (
     <section className={CARD + ' flex flex-col gap-2.5'}>
       <p className="text-[12.5px] text-ink-2">
-        Mỗi app một tài liệu (UI hai app có thể khác nhau — mỗi tài liệu bám thiết kế của app đó). User Story “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;” kèm Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code và ảnh màn hình của đúng app, và mẫu (Cấu hình Coding → Mẫu tài liệu). Repo thư viện (SDK) không có mô tả chức năng riêng.
+        Mỗi app một tài liệu (UI hai app có thể khác nhau — mỗi tài liệu bám thiết kế của app đó). User Story “Là &lt;vai trò&gt;, tôi muốn &lt;…&gt; để &lt;…&gt;” kèm Acceptance Criteria kiểm tra được. Agent đọc bản phân tích, tài liệu ở bước 1, code và ảnh màn hình của đúng app, và mẫu bên dưới. Repo thư viện (SDK) không có mô tả chức năng riêng.
       </p>
-      <UiMockupForm feature={f} tasks={tasks} />
+      <SpecTemplateBox />
+      <h3 className="mt-1 text-[13px] font-semibold">1. Tài liệu (chữ trước)</h3>
       {apps.map((r) => {
         const t = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
         return (
@@ -920,25 +1261,112 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 Viết mô tả chức năng
               </button>
             )}
+            {t && <DocTarget task={t} />}
           </div>
         )
       })}
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      <h3 className="mt-2 text-[13px] font-semibold">2. Màn hình cần thiết kế / chỉnh sửa &amp; mockup</h3>
+      <ScreensPanel feature={f} tasks={tasks} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      <UiMockupForm feature={f} tasks={tasks} preset={preset} />
     </section>
   )
 }
 
+/**
+ * The screens to design or change, per app: from the app's functional
+ * description once written (the agent refines them there), else from the
+ * analysis. Each one: ask the description's agent for design options, or
+ * code a UI mockup for it.
+ */
+function ScreensPanel({ feature: f, tasks, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; onMockup: (repoId: string, note: string) => void }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const analysis = tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []
+  const apps = f.repos.filter((r) => !isLibraryRepo(r.name))
+  const same = (a: string, b: string) => a.trim().toLowerCase() === b.trim().toLowerCase()
+  const rows = apps.map((r) => {
+    const spec = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
+    const fromSpec = spec?.result?.screens ?? []
+    return { app: r, spec, source: fromSpec.length ? 'spec' : 'analysis', screens: fromSpec.length ? fromSpec : analysis.filter((x) => same(x.app, r.name) || (apps.length === 1 && !x.app)) }
+  })
+  if (rows.every((x) => !x.screens.length)) {
+    return (
+      <p className="rounded-md border border-line bg-surface-2 px-3 py-2 text-[12.5px] text-ink-2">
+        Chưa có danh sách màn hình. Viết mô tả chức năng trước — agent liệt kê các màn cần thiết kế mới / chỉnh sửa của từng app, rồi làm mockup từng màn ở đây. (Bản phân tích từ nay cũng liệt kê màn; bản cũ chưa có.)
+      </p>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2.5">
+      {rows.map(({ app, spec, source, screens }) => (
+        <div key={app.repoId} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2.5">
+          <div className="flex items-center gap-2 text-[12.5px]">
+            <span className="font-semibold">{app.name}</span>
+            <span className="text-ink-3">{screens.length ? `${screens.length} màn · theo ${source === 'spec' ? 'mô tả chức năng' : 'bản phân tích (mô tả chức năng sẽ chỉnh lại)'}` : 'chưa có'}</span>
+          </div>
+          {screens.map((sc, i) => {
+            const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
+            return (
+              <div key={i} className="flex flex-wrap items-start gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
+                <span className={'mt-0.5 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="font-medium">{sc.name}</div>
+                  <div className="text-ink-2">{sc.what}</div>
+                  {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
+                  {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
+                </div>
+                <div className="flex gap-1.5">
+                  <button
+                    type="button"
+                    className={BTN}
+                    disabled={busy || !spec || spec.state === 'running'}
+                    title={spec ? 'Agent mô tả chức năng xin ảnh màn hiện có (nếu cần) rồi vẽ 1–3 phương án để bạn chốt' : 'Viết mô tả chức năng của app này trước'}
+                    onClick={() =>
+                      start(async () => {
+                        const r = await talkAction(spec!.id, `Đề xuất design cho màn «${sc.name}»:\n${brief}`)
+                        if (r.ok) router.push(`/m/coding/t/${spec!.id}`)
+                        else setMsg(r.message)
+                      })
+                    }
+                  >
+                    Đề xuất design
+                  </button>
+                  <button type="button" className={BTN} disabled={busy} title="Code UI thật cho màn này trên task riêng rồi chụp ảnh" onClick={() => onMockup(app.repoId, brief)}>
+                    Code UI mockup
+                  </button>
+                </div>
+              </div>
+            )
+          })}
+        </div>
+      ))}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </div>
+  )
+}
+
 /** Code the UI first on its own task branch, screenshot it, use the images in the functional description. */
-function UiMockupForm({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tasks: TaskView[]; preset?: { repoId: string; note: string; at: number } | null }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
   const [repoId, setRepoId] = useState((f.repos.find((r) => !isLibraryRepo(r.name)) ?? f.repos[0])?.repoId ?? '')
   const [note, setNote] = useState('')
+  const formRef = useRef<HTMLDivElement>(null)
+  // A screen's "Code UI mockup": open the form filled for that screen.
+  useEffect(() => {
+    if (!preset) return
+    setRepoId(preset.repoId)
+    setNote(preset.note)
+    setOpen(true)
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }), 50)
+  }, [preset])
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const existing = tasks.filter((t) => t.uiMockup)
   return (
-    <div className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
+    <div ref={formRef} className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
       <div className="flex flex-wrap items-center gap-2">
         <span className="text-[13px] font-medium">Ảnh minh hoạ</span>
         <span className="text-[12px] text-ink-3">Code UI trước vào source (task riêng) rồi chụp ảnh thật — hoặc để agent viết tài liệu tự vẽ wireframe nếu chưa code UI được.</span>
@@ -1011,7 +1439,7 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
       {f.repos.map((r) => {
         const t = tasks.find((x) => x.mode === 'doc' && x.repoId === r.repoId)
         return (
-          <div key={r.repoId} className="flex items-center gap-2 text-[12.5px]">
+          <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
@@ -1041,6 +1469,7 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 Viết TDD
               </button>
             )}
+            {t && <DocTarget task={t} />}
           </div>
         )
       })}

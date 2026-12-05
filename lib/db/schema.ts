@@ -562,6 +562,8 @@ export const codingTasks = sqliteTable(
     uiMockup: integer("ui_mockup", { mode: "boolean" }).notNull().default(false),
     /** What the user wants beyond the ticket. */
     note: text("note").notNull().default(""),
+    /** Taken over from a teammate ("<member>:<their task id>"): their copy is hidden here. */
+    fromTeam: text("from_team").notNull().default(""),
     branch: text("branch").notNull().default(""),
     baseRef: text("base_ref").notNull().default(""),
     worktree: text("worktree").notNull().default(""),

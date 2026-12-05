@@ -31,42 +31,77 @@ const plain = (t: string) => t.replace(/^\d+(\.\d+)*\.?\s+/, '').replace(/[`*_]/
 /** A part split per repo / platform. */
 const PER_REPO = /repo|nền tảng|nen tang|platform/i
 
-export function splitSections(md: string): DocSection[] {
+interface Ranged extends DocSection {
+  /** Line range [start, end) in the document without its front matter. */
+  start: number
+  end: number
+}
+
+function splitRanged(md: string): { lines: string[]; parts: Ranged[] } {
   const lines = stripFrontMatter(md).replace(/\r/g, '').split('\n')
-  const raw: Array<{ id: string; title: string; lines: string[] }> = []
-  let cur: (typeof raw)[number] = { id: 'mo-dau', title: 'Mở đầu', lines: [] }
+  const raw: Array<{ id: string; title: string; start: number; end: number }> = []
+  let cur = { id: 'mo-dau', title: 'Mở đầu', start: 0, end: 0 }
   let h2: { id: string; title: string; split: boolean } | null = null
   let fence = false
-  for (const l of lines) {
+  lines.forEach((l, i) => {
     if (/^```/.test(l)) fence = !fence
     const m = fence ? null : H.exec(l)
     if (m && m[1] === '##') {
-      raw.push(cur)
+      raw.push({ ...cur, end: i })
       const title = plain(m[2])
       h2 = { id: slugify(title, 40) || 'phan', title, split: PER_REPO.test(title) }
-      cur = { id: h2.id, title, lines: [l] }
-      continue
+      cur = { id: h2.id, title, start: i, end: 0 }
+      return
     }
     if (m && m[1] === '###' && h2?.split) {
-      raw.push(cur)
+      raw.push({ ...cur, end: i })
       const sub = plain(m[2])
-      cur = { id: `${h2.id}/${slugify(sub, 40) || 'phan'}`, title: `${h2.title} › ${sub}`, lines: [l] }
-      continue
+      cur = { id: `${h2.id}/${slugify(sub, 40) || 'phan'}`, title: `${h2.title} › ${sub}`, start: i, end: 0 }
     }
-    cur.lines.push(l)
-  }
-  raw.push(cur)
+  })
+  raw.push({ ...cur, end: lines.length })
   const seen = new Map<string, number>()
-  const out: DocSection[] = []
+  const parts: Ranged[] = []
   for (const s of raw) {
-    const body = s.lines.join('\n').trim()
+    const own = lines.slice(s.start, s.end)
+    const body = own.join('\n').trim()
     // A heading with nothing under it (the `##` before its `###` parts) is not a part to review.
-    if (!body || (s.lines.filter((x) => x.trim()).length <= 1 && H.test(s.lines[0] ?? ''))) continue
+    if (!body || (own.filter((x) => x.trim()).length <= 1 && H.test(own[0] ?? ''))) continue
     const n = seen.get(s.id) ?? 0
     seen.set(s.id, n + 1)
-    out.push({ id: n ? `${s.id}-${n + 1}` : s.id, title: s.title, body, hash: docHash(body) })
+    parts.push({ id: n ? `${s.id}-${n + 1}` : s.id, title: s.title, body, hash: docHash(body), start: s.start, end: s.end })
   }
-  return out
+  return { lines, parts }
+}
+
+export function splitSections(md: string): DocSection[] {
+  return splitRanged(md).parts.map(({ start: _s, end: _e, ...p }) => p)
+}
+
+/**
+ * The document with some parts rewritten (by title), everything else byte
+ * for byte as it was — so parts nobody touched keep their approval.
+ * Returns the new text (without front matter) and the titles it could not place.
+ */
+export function replaceParts(md: string, repl: Array<{ title: string; markdown: string }>): { text: string; missed: string[] } {
+  const { lines, parts } = splitRanged(md)
+  const missed: string[] = []
+  const edits: Array<{ start: number; end: number; text: string }> = []
+  for (const r of repl) {
+    const p = parts.find((x) => x.title === r.title.trim()) ?? parts.find((x) => plain(x.title).toLowerCase() === plain(r.title).toLowerCase())
+    if (!p || edits.some((e) => e.start === p.start)) {
+      missed.push(r.title)
+      continue
+    }
+    // Keep the blank lines that separated the part from the next one.
+    const own = lines.slice(p.start, p.end)
+    let tail = 0
+    while (tail < own.length && !own[own.length - 1 - tail].trim()) tail++
+    edits.push({ start: p.start, end: p.end, text: `${r.markdown.trim()}${'\n'.repeat(tail)}` })
+  }
+  const out = [...lines]
+  for (const e of edits.sort((a, b) => b.start - a.start)) out.splice(e.start, e.end - e.start, ...e.text.split('\n'))
+  return { text: out.join('\n').trim(), missed }
 }
 
 export function sectionState(s: DocSection, r: SectionReview | undefined): SectionState {
