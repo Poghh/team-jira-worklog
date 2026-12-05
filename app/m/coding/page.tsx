@@ -3,8 +3,10 @@ import { connection } from 'next/server'
 import { checkClaude } from '@/lib/modules/code-review/claude'
 import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { getCodingConfig } from '@/lib/modules/coding/config'
-import { isItemKind } from '@/lib/modules/coding/model'
+import { featureRepos, isItemKind } from '@/lib/modules/coding/model'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
+import { featureProgress } from '@/lib/modules/coding/progress'
+import { listChanges, threadsOf } from '@/lib/modules/coding/changes'
 import { featureCost, listFeatures, listTasksOf } from '@/lib/modules/coding/store'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -28,17 +30,32 @@ export default async function CodingPage({ searchParams }: { searchParams: Promi
         config={getCodingConfig()}
         repos={repos}
         templates={getTemplates().map((t) => ({ id: t.id, name: t.name }))}
-        features={features.map((f) => ({
+        features={await Promise.all(features.map(async (f) => ({
           id: f.id,
           kind: isItemKind(f.kind) ? f.kind : 'feature',
           status: f.status,
           jiraKey: f.jiraKey,
           title: f.title,
           repo: repos.find((r) => r.id === f.repoId)?.name ?? f.repoId,
+          // Every repo the work touches (iOS Lite, Lite SDK, iOS Classic…), by name.
+          repos: featureRepos(f).map((r) => repos.find((x) => x.id === r.repoId)?.name ?? r.repoId),
           baseRef: f.baseRef,
           updatedAt: f.updatedAt,
           cost: featureCost(f.id),
-        }))}
+          // Where it stands in its steps (released / archived ones need no reading of the shared folder).
+          // Change requests still in the air: the work is back on them, whatever step it was at.
+          changes: f.status === 'released'
+            ? []
+            : (await listChanges(f.folder).catch(() => []))
+                .map((c) => {
+                  const open = threadsOf(c).filter((t) => t.status !== 'agreed').length
+                  const todo = c.items.filter((i) => i.state === 'todo' && i.kind === 'doc').length
+                  const what = c.status === 'scanning' ? 'đang phân tích ảnh hưởng' : open ? `${open} trao đổi với team chưa chốt` : todo ? `${todo} mục tài liệu chưa áp dụng` : ''
+                  return { id: c.id, base: c.base, title: c.title, what }
+                })
+                .filter((c) => c.what),
+          progress: f.status === 'released' ? null : await featureProgress(f, tasks.filter((t) => t.featureId === f.id)).then((p) => ({ current: p.current, index: p.index, total: p.total, state: p.status[p.current] })).catch(() => null),
+        })))}
         tasks={tasks}
         view={(await searchParams).view ?? ''}
       />

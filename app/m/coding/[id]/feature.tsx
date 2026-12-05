@@ -11,7 +11,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
-import { StatePill, WAITING } from '../home'
+import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
@@ -94,7 +94,7 @@ export function FeatureView({
         </Link>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-[22px] font-semibold tracking-tight">
-            <span className="mr-2 rounded bg-surface-2 px-1.5 py-[1px] align-middle text-[12px] font-medium text-ink-2">{KIND_LABEL[f.kind]}</span>
+            <span className={'mr-2 rounded px-1.5 py-[1px] align-middle text-[12px] font-semibold ' + KIND_TONE[f.kind]}>{KIND_LABEL[f.kind]}</span>
             <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
           </h1>
           <div className="ml-auto flex flex-wrap gap-2">

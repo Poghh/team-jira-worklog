@@ -6,7 +6,7 @@ import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
-import { type ItemKind, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
@@ -21,9 +21,24 @@ export interface FeatureSummary {
   jiraKey: string
   title: string
   repo: string
+  /** Names of every repo the work touches. */
+  repos: string[]
   baseRef: string
   updatedAt: number
   cost: number
+  /** Change requests not settled yet (being analysed, talks open, document items not applied). */
+  changes: Array<{ id: string; base: string; title: string; what: string }>
+  /** Where it stands in its steps; null when released. */
+  progress: { current: StepId; index: number; total: number; state: StepStatus } | null
+}
+
+/** Each kind of work its own colour in lists. */
+export const KIND_TONE: Record<ItemKind, string> = {
+  feature: 'bg-accent text-surface',
+  bugfix: 'bg-crit-soft text-crit',
+  hotfix: 'bg-crit text-surface',
+  improve: 'bg-blue-soft text-blue-ink',
+  investigate: 'bg-warn-soft text-warn',
 }
 
 export const STATE_TONE: Record<TaskState, string> = {
@@ -45,7 +60,7 @@ export function StatePill({ s, mode }: { s: TaskState; mode?: string }) {
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {mode === 'doc' && s === 'ready' ? 'Chờ duyệt đăng' : TASK_STATE_LABEL[s]}
+      {mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : TASK_STATE_LABEL[s]}
     </span>
   )
 }
@@ -149,10 +164,13 @@ export function CodingHome({
               {waiting.map((t) => {
                 const f = features.find((x) => x.id === t.featureId)
                 return (
-                  <div key={t.id} className="grid grid-cols-[150px_minmax(0,1fr)_auto] items-center gap-3.5 border-t border-line px-4 py-2.5 first:border-t-0">
-                    <StatePill s={t.state} />
-                    <div className="min-w-0">
-                      <div className="truncate font-medium">
+                  <div key={t.id} className="flex items-center gap-3 border-t border-line px-4 py-2 first:border-t-0">
+                    {/* Fixed width so the titles line up; the pill itself stays its own size. */}
+                    <span className="w-[136px] shrink-0">
+                      <StatePill s={t.state} mode={t.mode} />
+                    </span>
+                    <div className="min-w-0 flex-1">
+                      <div className="truncate text-[13.5px] font-medium">
                         <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
                       </div>
                       <div className="truncate text-[12px] text-ink-3">
@@ -160,8 +178,8 @@ export function CodingHome({
                         {t.state === 'question' && t.result?.question ? ` — “${t.result.question}”` : ''}
                       </div>
                     </div>
-                    <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
-                      {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'pushed' ? 'Tạo PR' : 'Push'}
+                    <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI + ' shrink-0'}>
+                      {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? (t.mode === 'doc' ? 'Xem tài liệu' : 'Xem & duyệt') : t.state === 'pushed' ? 'Tạo PR' : 'Push'}
                     </Link>
                   </div>
                 )
@@ -195,7 +213,8 @@ export function CodingHome({
                   <span>Đang diễn ra</span>
                 </div>
                 {shown.map((f) => {
-                  const ts = byFeature(f.id)
+                  // Only code reaches "merged"; analysis, documents, change requests are steps of their own.
+                  const ts = byFeature(f.id).filter((t) => (t.mode === 'code' && !t.uiMockup) || (f.kind === 'investigate' && t.mode === 'investigate'))
                   const done = ts.filter((t) => t.state === 'merged').length
                   const live = ts.find((t) => t.state === 'running')
                   const wait = ts.filter((t) => WAITING.includes(t.state)).length
@@ -203,18 +222,43 @@ export function CodingHome({
                     <div key={f.id} className="grid grid-cols-[minmax(300px,1fr)_260px_200px] items-center gap-4 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2/40">
                       <div className="flex min-w-0 flex-col gap-1">
                         <Link href={`/m/coding/${f.id}`} className="truncate text-[14px] font-semibold hover:text-accent-ink">
-                          <span className="mr-1.5 rounded bg-surface-2 px-1.5 py-[1px] align-middle text-[11px] font-medium text-ink-2">{KIND_LABEL[f.kind]}</span>
+                          <span className={'mr-1.5 rounded px-1.5 py-[1px] align-middle text-[11px] font-semibold ' + KIND_TONE[f.kind]}>{KIND_LABEL[f.kind]}</span>
                           <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
                         </Link>
-                        <span className="truncate text-[12px] text-ink-3">
-                          {f.repo} · <span className="font-mono">{f.baseRef}</span> · ${f.cost.toFixed(2)}
+                        <span className="flex min-w-0 flex-wrap items-center gap-1 text-[12px] text-ink-3">
+                          {(f.repos.length ? f.repos : [f.repo]).map((r) => (
+                            <span key={r} className="rounded border border-line px-1.5 py-[1px] text-[11.5px] text-ink-2">
+                              {r}
+                            </span>
+                          ))}
+                          <span className="ml-1">${f.cost.toFixed(2)}</span>
                         </span>
                       </div>
                       <div className="flex flex-col gap-1.5">
+                        {f.progress && (
+                          <span className="flex min-w-0 items-center gap-1.5 text-[12px]" title={f.progress.state === 'waiting' ? 'Bước này đang chờ bạn xử lý (duyệt, trả lời…)' : f.progress.state === 'active' ? 'Agent đang làm bước này' : ''}>
+                            <span className="shrink-0 text-ink-3">
+                              Bước {f.progress.index}/{f.progress.total}:
+                            </span>
+                            <span className="truncate font-medium">{STEP_LABEL[f.progress.current]}</span>
+                            {f.progress.state === 'waiting' && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">cần bạn</span>}
+                            {f.progress.state === 'active' && <span className="shrink-0 rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink">agent đang làm</span>}
+                          </span>
+                        )}
+                        {f.changes.map((c) => (
+                          <Link
+                            key={c.base}
+                            href={`/m/coding/${f.id}/changes/${c.base}`}
+                            title={c.title}
+                            className="flex min-w-0 items-center gap-1.5 rounded border border-warn/50 bg-warn-soft px-1.5 py-[2px] text-[11.5px] hover:border-warn"
+                          >
+                            <span aria-hidden>⚑</span>
+                            <span className="shrink-0 font-mono font-semibold">{c.id}</span>
+                            <span className="truncate">{c.what}</span>
+                          </Link>
+                        ))}
                         <div className="flex gap-[3px]">
-                          {ts.length === 0 ? (
-                            <span className="text-[12px] text-ink-3">chưa có task</span>
-                          ) : (
+                          {ts.length === 0 ? null : (
                             ts.map((t) => (
                               <span
                                 key={t.id}
@@ -229,7 +273,7 @@ export function CodingHome({
                         </div>
                         {ts.length > 0 && (
                           <span className="text-[12px] text-ink-2">
-                            {f.kind === 'investigate' ? `${ts.filter((t) => t.state === 'reported').length}/${ts.length} báo cáo` : `${done}/${ts.length} task đã merge`}
+                            {f.kind === 'investigate' ? `${ts.filter((t) => t.state === 'reported').length}/${ts.length} báo cáo` : `Code: ${done}/${ts.length} task đã merge`}
                           </span>
                         )}
                       </div>
