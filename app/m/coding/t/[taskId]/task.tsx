@@ -10,12 +10,13 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DocSections } from '../../sections'
+import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 
-type Data = { task: TaskView | null; turns: TurnView[] }
+type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string }
 
 export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
   const [data, setData] = useState<Data>(initial)
@@ -130,6 +131,35 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           <span>Chi phí ${t.costUsd.toFixed(2)}</span>
         </div>
         {msg && <div className="text-[12.5px] text-ink-2">{msg}</div>}
+        {!running && data.blocked && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">{data.blocked}</span>
+            {/giới hạn \$/.test(data.blocked) && (
+              <a href="/m/coding?view=config" className={BTN}>
+                Tăng giới hạn chi phí →
+              </a>
+            )}
+          </div>
+        )}
+        {!running && (data.pendingFix ?? 0) > 0 && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">Review còn {data.pendingFix} điểm cần sửa chưa ai xử lý (agent không tự chạy, hoặc đã hết số vòng tự review ↔ sửa).</span>
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await fixReviewAction(t.id)
+                  setMsg(r.ok ? '' : r.message)
+                  await load()
+                })
+              }
+            >
+              Cho agent sửa theo review
+            </button>
+          </div>
+        )}
       </header>
 
       <div className="flex flex-wrap items-start gap-4">
@@ -140,17 +170,23 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           ) : running && lastAgent ? (
             <Activity turn={lastAgent} />
           ) : result && changing ? (
+            <>
+            <Link href={`/m/coding/${feature.id}/changes`} className="self-start text-[12.5px] text-accent-ink hover:underline">
+              ← Danh sách thay đổi yêu cầu của việc này
+            </Link>
+            <ChangeRequestItems featureId={feature.id} taskId={t.id} />
             <section className={CARD + ' flex flex-col gap-2.5'}>
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-[14px] font-semibold">Ảnh hưởng của thay đổi yêu cầu</h2>
-                <Link href={`/m/coding/${feature.id}`} className={BTN + ' ml-auto'}>
-                  Áp dụng từng mục ở “Thay đổi yêu cầu” →
-                </Link>
+
               </div>
               <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{result.summary}</div>
-              {result.report && <Markdown text={result.report} doc />}
-              {result.changeItems.length > 0 && <div className="text-[12.5px] text-ink-2">{result.changeItems.length} mục cần làm — xem và áp dụng ở màn việc, nút “Thay đổi yêu cầu”.</div>}
+              <details>
+                <summary className="cursor-pointer text-[12.5px] text-ink-2">Báo cáo ảnh hưởng đầy đủ</summary>
+                <div className="mt-2">{result.report && <Markdown text={result.report} doc />}</div>
+              </details>
             </section>
+            </>
           ) : result && impacting ? (
             <ImpactCard result={result} feature={feature} />
           ) : result && lessoning ? (
@@ -377,6 +413,28 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
         {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} onChange={setLeft} onAgentDone={() => void onChanged()} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={doc.hash} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
+      {doc.analysisNewer && t.state !== 'running' && t.state !== 'reviewing' && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          <span className="min-w-0 flex-1">Bản phân tích đã được cập nhật sau lần cuối agent viết tài liệu này.</span>
+          <button
+            type="button"
+            className={BTN_PRI}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await talkAction(
+                  t.id,
+                  'Bản phân tích (docs/analysis.md) vừa được cập nhật sau khi bạn viết tài liệu này. Đọc lại bản phân tích (và decisions/ mới nếu có), cập nhật những chỗ liên quan trong tài liệu cho khớp; giữ nguyên phần không liên quan, phần đã duyệt chỉ đổi khi bắt buộc và nói rõ trong summary. Trả lại TOÀN BỘ tài liệu trong `doc`.',
+                )
+                setMsg(r.message)
+                await onChanged()
+              })
+            }
+          >
+            Cập nhật theo bản phân tích mới
+          </button>
+        </div>
+      )}
       {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />

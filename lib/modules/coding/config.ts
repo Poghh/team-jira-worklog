@@ -27,6 +27,7 @@ export interface CodingConfig {
   /** Extra xcodebuild arguments, e.g. -workspace X.xcworkspace or -testPlan Unit. */
   testArgs: string
   /** USD a feature may spend before agents stop and ask. */
+  /** Per work item, USD; 0 = no limit. */
   maxCostUsd: number
   /** Agents running at once. */
   concurrency: number
@@ -89,7 +90,7 @@ export const DEFAULTS: CodingConfig = {
   scheme: '',
   destination: 'platform=iOS Simulator,name=iPhone 16',
   testArgs: '',
-  maxCostUsd: 20,
+  maxCostUsd: 0,
   concurrency: 2,
   model: '',
   effort: '',

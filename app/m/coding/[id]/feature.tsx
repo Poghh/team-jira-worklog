@@ -14,7 +14,7 @@ import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
-import { ChangesPanel, HistoryPanel } from './changes'
+import { HistoryPanel } from './changes'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 
 export interface FeatureInfo {
@@ -40,17 +40,24 @@ export function FeatureView({
   feature: f,
   tasks,
   teamTasks = [],
+  changesPending = 0,
   steps,
   status,
 }: {
   feature: FeatureInfo
   tasks: TaskView[]
   teamTasks?: TeamTaskView[]
+  /** Items of change requests not applied yet. */
+  changesPending?: number
   steps: FeatureSteps
   status: Record<StepId, StepStatus>
 }) {
   const router = useRouter()
-  const [side, setSide] = useState<'changes' | 'history' | null>(null)
+  const [side, setSide] = useState<'history' | null>(null)
+  // ?side=history: opened from elsewhere.
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('side') === 'history') setSide('history')
+  }, [])
   const order = STEPS_OF[f.kind]
   // The step that needs the user first; ?step= keeps the one they chose.
   const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
@@ -90,9 +97,10 @@ export function FeatureView({
             <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
           </h1>
           <div className="ml-auto flex flex-wrap gap-2">
-            <button type="button" aria-pressed={side === 'changes'} className={BTN_LG + (side === 'changes' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'changes' ? null : 'changes')}>
+            <Link href={`/m/coding/${f.id}/changes`} className={BTN_LG + ' inline-flex items-center'}>
               Thay đổi yêu cầu
-            </button>
+              {changesPending > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] font-semibold text-warn">{changesPending} mục chờ</span>}
+            </Link>
             <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
               Lịch sử
             </button>
@@ -112,7 +120,16 @@ export function FeatureView({
         </div>
       </header>
 
-      {side === 'changes' && <ChangesPanel featureId={f.id} />}
+      {changesPending > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-2.5 text-[13px]">
+          <span className="min-w-0 flex-1">
+            Có <b>{changesPending} mục</b> của thay đổi yêu cầu chưa áp dụng — tài liệu (phân tích, mô tả chức năng, TDD) chỉ đổi khi áp dụng.
+          </span>
+          <Link href={`/m/coding/${f.id}/changes`} className={BTN_PRI}>
+            Xem &amp; áp dụng
+          </Link>
+        </div>
+      )}
       {side === 'history' && <HistoryPanel featureId={f.id} />}
 
       <div className="flex flex-wrap items-start gap-[18px]">

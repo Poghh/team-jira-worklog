@@ -6,20 +6,137 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { ChangeAttachment } from '@/lib/modules/coding/changes'
 
-import { BTN, BTN_GHOST, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
-import { type ChangeView, type HistoryEvent, applyChangeItemAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction, setChangeItemAction } from '../actions'
+import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
+import { type ChangeView, type HistoryEvent, applyAllDocItemsAction, applyChangeItemAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction, setChangeItemAction } from '../actions'
 
 const KIND = { doc: 'Tài liệu', update: 'Sửa task', task: 'Việc mới' } as const
 const DOC = { analysis: 'Bản phân tích', spec: 'Mô tả chức năng', tdd: 'TDD', '': '' } as const
 
+type FeatureHead = { id: number; jiraKey: string; title: string }
+
+function Head({ feature: f, title, back }: { feature: FeatureHead; title: string; back: { href: string; label: string } }) {
+  return (
+    <header className="flex flex-col gap-2 border-b border-line pb-4">
+      <Link href={back.href} className={BACK_BTN}>
+        ← {back.label}
+      </Link>
+      <h1 className="text-[22px] font-semibold tracking-tight">
+        <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {title}
+      </h1>
+    </header>
+  )
+}
+
+const statusPill = (c: ChangeView) => {
+  const done = c.items.filter((i) => i.state !== 'todo').length
+  return {
+    cls: c.status === 'scanning' ? 'bg-accent-soft text-accent-ink' : c.status === 'failed' ? 'bg-crit-soft text-crit' : done === c.items.length ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn',
+    text: c.status === 'scanning' ? 'Đang phân tích…' : c.status === 'failed' ? 'Phân tích lỗi' : c.items.length ? (done === c.items.length ? `Xong ${done}/${c.items.length}` : `${done}/${c.items.length} mục`) : 'Không có gì phải sửa',
+  }
+}
+
 /**
- * The requirement changed (after the analysis, while coding, after it):
- * write it down as CR-<n>, let a read-only agent find what it touches, then
- * apply the items one by one — each document part to its agent, each task
- * its message, new work as a task.
+ * The requirement changed (after the analysis, while coding, after it): every
+ * change request of the work as a list — open one to see and apply it — and
+ * a form to raise a new one (CR-<n> in changes/, the whole team sees it).
  */
-export function ChangesPanel({ featureId }: { featureId: number }) {
+export function ChangesScreen({ feature: f }: { feature: FeatureHead }) {
+  const router = useRouter()
   const [list, setList] = useState<ChangeView[] | null>(null)
+  const [adding, setAdding] = useState(false)
+  const [msg, setMsg] = useState('')
+  const load = useCallback(async () => {
+    const r = await changeRequestsAction(f.id)
+    if (r.changes) setList(r.changes)
+    else setMsg(r.message)
+  }, [f.id])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const scanning = Boolean(list?.some((c) => c.mine && c.status === 'scanning'))
+  useEffect(() => {
+    if (!scanning) return
+    const t = setInterval(() => void load(), 5000)
+    return () => clearInterval(t)
+  }, [scanning, load])
+  useEffect(() => {
+    if (list && !list.length) setAdding(true)
+  }, [list])
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <Head feature={f} title="Thay đổi yêu cầu" back={{ href: `/m/coding/${f.id}`, label: f.title }} />
+      <p className="text-[12.5px] text-ink-2">
+        Yêu cầu đổi sau khi đã phân tích, đang code hay đã code xong: ghi lại thành CR (lưu trong thư mục <span className="font-mono">changes/</span> trên Drive, cả team thấy) → agent chỉ đọc tìm mọi chỗ phải sửa theo → bạn áp từng mục (hoặc tất cả mục tài liệu một lần). Tài liệu chỉ đổi khi áp dụng; sửa theo CR tự thêm một dòng vào “Lịch sử thay đổi”.
+      </p>
+      {adding ? (
+        <NewChangeForm
+          featureId={f.id}
+          onCancel={list?.length ? () => setAdding(false) : undefined}
+          onCreated={(base) => (base ? router.push(`/m/coding/${f.id}/changes/${base}`) : void load())}
+        />
+      ) : (
+        <button type="button" className={BTN_PRI + ' self-start'} onClick={() => setAdding(true)}>
+          + Thay đổi yêu cầu mới
+        </button>
+      )}
+      <section aria-label="Danh sách thay đổi yêu cầu" className="overflow-hidden rounded-[9px] border border-line bg-surface">
+        {list === null ? (
+          <div className="p-4 text-[12.5px] text-ink-3">{msg || 'Đang đọc…'}</div>
+        ) : !list.length ? (
+          <div className="p-4 text-[12.5px] text-ink-3">Chưa có thay đổi nào.</div>
+        ) : (
+          list.map((c) => {
+            const pill = statusPill(c)
+            return (
+              <Link key={c.base} href={`/m/coding/${f.id}/changes/${c.base}`} className="flex items-center gap-3 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2">
+                <span className="font-mono text-[12.5px] font-semibold">{c.id}</span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13.5px] font-medium">{c.title}</div>
+                  <div className="truncate text-[12px] text-ink-3">{c.summary || c.text.split('\n')[0]}</div>
+                </div>
+                <span className="shrink-0 text-[12px] text-ink-3">
+                  {c.owner} · {new Date(c.created).toLocaleDateString('vi-VN')}
+                </span>
+                <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + pill.cls}>{pill.text}</span>
+              </Link>
+            )
+          })
+        )}
+      </section>
+    </div>
+  )
+}
+
+/** One change request on its own screen: the change, its items to apply, the report, and the agent to talk to. */
+export function ChangeDetailScreen({ feature: f, base }: { feature: FeatureHead; base: string }) {
+  const [c, setC] = useState<ChangeView | null | undefined>(undefined)
+  const load = useCallback(async () => {
+    const r = await changeRequestsAction(f.id)
+    setC(r.changes?.find((x) => x.base === base) ?? null)
+  }, [f.id, base])
+  useEffect(() => {
+    void load()
+  }, [load])
+  useEffect(() => {
+    if (c?.status !== 'scanning') return
+    const t = setInterval(() => void load(), 5000)
+    return () => clearInterval(t)
+  }, [c?.status, load])
+  return (
+    <div className="flex flex-col gap-[18px]">
+      <Head feature={f} title={c ? `${c.id} · ${c.title}` : 'Thay đổi yêu cầu'} back={{ href: `/m/coding/${f.id}/changes`, label: 'Danh sách thay đổi yêu cầu' }} />
+      {c === undefined ? (
+        <span className="text-[12.5px] text-ink-3">Đang đọc…</span>
+      ) : c === null ? (
+        <span className="text-[12.5px] text-crit">Không thấy thay đổi này (Drive chưa đồng bộ, hoặc đã bị xoá).</span>
+      ) : (
+        <ChangeCard featureId={f.id} c={c} reload={load} defaultOpen detail />
+      )}
+    </div>
+  )
+}
+
+function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; onCancel?: () => void; onCreated: (base: string) => void }) {
   const [title, setTitle] = useState('')
   const [text, setText] = useState('')
   const [links, setLinks] = useState('')
@@ -46,105 +163,67 @@ export function ChangesPanel({ featureId }: { featureId: number }) {
     }
     return out
   }
-  const load = useCallback(async () => {
-    const r = await changeRequestsAction(featureId)
-    if (r.changes) setList(r.changes)
-    else setMsg(r.message)
-  }, [featureId])
-  useEffect(() => {
-    void load()
-  }, [load])
-  // Follow a scan in progress.
-  const scanning = Boolean(list?.some((c) => c.mine && c.status === 'scanning'))
-  useEffect(() => {
-    if (!scanning) return
-    const t = setInterval(() => void load(), 5000)
-    return () => clearInterval(t)
-  }, [scanning, load])
-
   return (
-    <section aria-labelledby="cr-h" className={CARD + ' flex flex-col gap-3'}>
-      <div>
-        <h2 id="cr-h" className="text-[15px] font-semibold">
-          Thay đổi yêu cầu
-        </h2>
-        <p className="text-[12px] text-ink-3">
-          Yêu cầu đổi sau khi đã phân tích, đang code hay đã code xong: ghi lại thành CR (lưu trong thư mục <span className="font-mono">changes/</span>, cả team thấy) → agent chỉ đọc tìm mọi chỗ phải sửa theo → áp từng mục. Tài liệu sửa theo CR tự thêm một dòng vào “Lịch sử thay đổi”.
-        </p>
+    <section aria-labelledby="new-cr-h" className={CARD + ' flex flex-col gap-2'}>
+      <h2 id="new-cr-h" className="text-[14px] font-semibold">
+        Thay đổi yêu cầu mới
+      </h2>
+      <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên ngắn, vd: Bỏ giới hạn 2 option ở Exclude" className={INPUT} aria-label="Tên thay đổi" />
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} className={INPUT} placeholder="Đổi gì, vì sao, ai yêu cầu (PO / khách / QC)." aria-label="Mô tả thay đổi" />
+      <textarea value={links} onChange={(e) => setLinks(e.target.value)} rows={2} className={INPUT + ' font-mono text-[12px]'} placeholder="Link liên quan, mỗi dòng một link — trang Confluence được lưu về cho agent đọc; link khác (Figma, Slack…) giữ nguyên" aria-label="Link liên quan" />
+      <div
+        className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong px-3 py-2 text-[12.5px]"
+        onDragOver={(e) => e.preventDefault()}
+        onDrop={(e) => {
+          e.preventDefault()
+          addFiles(e.dataTransfer.files)
+        }}
+      >
+        <button type="button" className={BTN} onClick={() => fileInput.current?.click()}>
+          Đính kèm file…
+        </button>
+        <span className="text-ink-3">hoặc kéo thả vào đây · PDF, Markdown, text, PNG, JPG (≤ 25 MB) — lưu vào docs/refs/</span>
+        <input ref={fileInput} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+        {files.map((x) => (
+          <span key={x.name + x.size} className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-[2px] text-[12px]">
+            {x.name}
+            <button type="button" aria-label={`Bỏ ${x.name}`} className="text-ink-3 hover:text-crit" onClick={() => setFiles((cur) => cur.filter((c) => c !== x))}>
+              ×
+            </button>
+          </span>
+        ))}
       </div>
-      <div className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
-        <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên ngắn, vd: Bỏ giới hạn 2 option ở Exclude" className={INPUT} aria-label="Tên thay đổi" />
-        <textarea value={text} onChange={(e) => setText(e.target.value)} rows={4} className={INPUT} placeholder="Đổi gì, vì sao, ai yêu cầu (PO / khách / QC)." aria-label="Mô tả thay đổi" />
-        <textarea
-          value={links}
-          onChange={(e) => setLinks(e.target.value)}
-          rows={2}
-          className={INPUT + ' font-mono text-[12px]'}
-          placeholder="Link liên quan, mỗi dòng một link — trang Confluence được lưu về cho agent đọc; link khác (Figma, Slack…) giữ nguyên"
-          aria-label="Link liên quan"
-        />
-        <div
-          className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong px-3 py-2 text-[12.5px]"
-          onDragOver={(e) => e.preventDefault()}
-          onDrop={(e) => {
-            e.preventDefault()
-            addFiles(e.dataTransfer.files)
-          }}
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || text.trim().length < 10}
+          onClick={() =>
+            start(async () => {
+              const atts = await attach()
+              if (typeof atts === 'string') return setMsg(atts)
+              const r = await createChangeAction(featureId, title, text, atts)
+              setMsg(r.message)
+              if (r.ok) onCreated(r.base ?? '')
+            })
+          }
         >
-          <button type="button" className={BTN} onClick={() => fileInput.current?.click()}>
-            Đính kèm file…
+          {busy ? 'Đang ghi…' : 'Ghi thay đổi & phân tích ảnh hưởng'}
+        </button>
+        {onCancel && (
+          <button type="button" className={BTN_GHOST} disabled={busy} onClick={onCancel}>
+            Huỷ
           </button>
-          <span className="text-ink-3">hoặc kéo thả vào đây · PDF, Markdown, text, PNG, JPG (≤ 25 MB) — lưu vào docs/refs/</span>
-          <input ref={fileInput} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
-          {files.map((x) => (
-            <span key={x.name + x.size} className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-[2px] text-[12px]">
-              {x.name}
-              <button type="button" aria-label={`Bỏ ${x.name}`} className="text-ink-3 hover:text-crit" onClick={() => setFiles((cur) => cur.filter((c) => c !== x))}>
-                ×
-              </button>
-            </span>
-          ))}
-        </div>
-        <div className="flex items-center gap-2">
-          <button
-            type="button"
-            className={BTN_PRI}
-            disabled={busy || text.trim().length < 10}
-            onClick={() =>
-              start(async () => {
-                const atts = await attach()
-                if (typeof atts === 'string') return setMsg(atts)
-                const r = await createChangeAction(featureId, title, text, atts)
-                setMsg(r.message)
-                if (r.ok) {
-                  setTitle('')
-                  setText('')
-                  setLinks('')
-                  setFiles([])
-                }
-                await load()
-              })
-            }
-          >
-            Ghi thay đổi &amp; phân tích ảnh hưởng
-          </button>
-          {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
-        </div>
+        )}
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
-      {list === null ? (
-        <span className="text-[12.5px] text-ink-3">Đang đọc…</span>
-      ) : list.length === 0 ? (
-        <span className="text-[12.5px] text-ink-3">Chưa có thay đổi nào.</span>
-      ) : (
-        list.map((c) => <ChangeCard key={c.base} featureId={featureId} c={c} reload={load} />)
-      )}
     </section>
   )
 }
 
-function ChangeCard({ featureId, c, reload }: { featureId: number; c: ChangeView; reload: () => Promise<void> }) {
+function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: number; c: ChangeView; reload: () => Promise<void>; defaultOpen?: boolean; detail?: boolean }) {
   const router = useRouter()
-  const [open, setOpen] = useState(c.items.some((i) => i.state === 'todo') || c.status === 'scanning')
+  const [open, setOpen] = useState(defaultOpen || c.items.some((i) => i.state === 'todo') || c.status === 'scanning')
   const [msg, setMsg] = useState('')
   const [skip, setSkip] = useState<{ n: number; why: string } | null>(null)
   const [busy, start] = useTransition()
@@ -181,8 +260,8 @@ function ChangeCard({ featureId, c, reload }: { featureId: number; c: ChangeView
             </div>
           )}
           {c.scan && (
-            <Link href={`/m/coding/t/${c.scan.id}`} className="self-start text-[12px] text-accent-ink hover:underline">
-              {c.status === 'scanning' ? 'Xem agent đang phân tích ↗' : 'Trang phân tích ảnh hưởng (trao đổi / quét lại) ↗'}
+            <Link href={`/m/coding/t/${c.scan.id}`} className={BTN + ' self-start'}>
+              {c.status === 'scanning' ? 'Xem agent đang phân tích →' : '💬 Trao đổi với agent về thay đổi này →'}
             </Link>
           )}
           {!c.mine && <span className="text-[12px] text-ink-3">CR của {c.owner} — máy họ áp dụng và đánh dấu; ở đây chỉ xem.</span>}
@@ -194,6 +273,27 @@ function ChangeCard({ featureId, c, reload }: { featureId: number; c: ChangeView
                 <Markdown text={c.report} doc />
               </div>
             </details>
+          )}
+          {c.mine && c.items.some((i) => i.kind === 'doc' && i.state === 'todo') && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">
+              <span className="min-w-0 flex-1">
+                {c.items.filter((i) => i.kind === 'doc' && i.state === 'todo').length} mục sửa tài liệu chưa áp dụng — tài liệu chỉ đổi khi áp dụng. Áp tất cả: mỗi tài liệu một lượt agent sửa đúng các phần đó (phần đã đổi sẽ cần duyệt lại).
+              </span>
+              <button
+                type="button"
+                className={BTN_PRI}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const r = await applyAllDocItemsAction(featureId, c.base)
+                    setMsg(r.message)
+                    await reload()
+                  })
+                }
+              >
+                Áp dụng tất cả mục tài liệu
+              </button>
+            </div>
           )}
           {c.items.map((it) => (
             <div key={it.n} className={'flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px] ' + (it.state !== 'todo' ? 'opacity-60' : '')}>
@@ -270,6 +370,20 @@ function ChangeCard({ featureId, c, reload }: { featureId: number; c: ChangeView
       )}
     </div>
   )
+}
+
+/** One change request, where its scan's result is shown (the scan task's page): the items to apply, right there. */
+export function ChangeRequestItems({ featureId, taskId }: { featureId: number; taskId: number }) {
+  const [c, setC] = useState<ChangeView | null>(null)
+  const load = useCallback(async () => {
+    const r = await changeRequestsAction(featureId)
+    setC(r.changes?.find((x) => x.scan?.id === taskId) ?? null)
+  }, [featureId, taskId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (!c) return null
+  return <ChangeCard featureId={featureId} c={c} reload={load} defaultOpen />
 }
 
 const EV = {

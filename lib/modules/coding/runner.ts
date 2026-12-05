@@ -123,7 +123,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   const repo = scope.repo
   if (!repo) return { ok: false, message: 'Repo của task không còn trong Cấu hình Code review.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình Coding.' }
-  if (featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
+  if (cfg.maxCostUsd > 0 && featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — đợi một agent xong hoặc tăng số agent trong Cấu hình.` }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
@@ -526,11 +526,12 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
   const at = new Date().toISOString()
   await saveChange(feature.folder, {
     ...cr,
-    status: out && out.status !== 'blocked' ? 'ready' : 'failed',
-    summary: out?.summary ?? cr.summary,
-    report: out?.report ?? cr.report,
-    // A re-scan keeps what was already ticked off (same title), adds the rest.
-    items: (out?.changeItems ?? []).map((it, i) => {
+    // A failed follow-up turn does not undo a scan that already gave its items.
+    status: out && out.status !== 'blocked' ? 'ready' : cr.items.length ? 'ready' : 'failed',
+    summary: out?.summary || cr.summary,
+    report: out?.report || cr.report,
+    // A turn that only answered (no items back) keeps the list; a re-scan keeps what was already ticked off (same title).
+    items: !out?.changeItems.length ? cr.items : out.changeItems.map((it, i) => {
       const prev = cr.items.find((x) => x.title === it.title && x.state !== 'todo')
       return { ...it, n: i + 1, state: prev?.state ?? 'todo', why: prev?.why ?? '', at: prev?.at ?? at }
     }),
@@ -802,23 +803,25 @@ async function finalizeReview(m: MessageRow) {
   const cfg = getCodingConfig()
   // The last allowed review stops the loop: what is left goes to the user.
   if (reviewsSinceUser(task.id) >= cfg.reviewRounds) return
-  const list = fix
+  const r = await startTurn(task.id, await reviewFixText(task, out))
+  // Refused (cost limit, too many agents…): say so where the user looks, and leave the fix to a button.
+  if (!r.ok) insertMessage({ taskId: task.id, role: 'app', body: `Không tự sửa theo review được: ${r.message}`, state: 'done' })
+}
+
+/** The fix turn after a review: what the reviewer found that must change, for the task's agent. */
+async function reviewFixText(task: NonNullable<ReturnType<typeof getTaskRow>>, out: ReviewResult): Promise<string> {
+  const feature = getFeature(task.featureId)
+  const isDoc = feature ? modeOf(task, feature) === 'doc' : false
+  const list = mustFix(out)
     .map((f, i) => `${i + 1}. [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : '(chung)'} — ${f.title}\n   ${f.comment.replace(/\n/g, '\n   ')}`)
     .join('\n')
   if (isDoc) {
     const kept = feature ? await approvedParts(feature, task) : []
-    await startTurn(
-      task.id,
-      `Reviewer tài liệu (một phiên Claude khác, chỉ đọc) nêu các điểm cần sửa trong tài liệu:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.${
-        kept.length ? `\n\nNgười dùng đã duyệt các phần: ${kept.map((t) => `«${t}»`).join(', ')} — giữ nguyên văn; chỉ sửa phần đó khi điểm review là lỗi thật, và nói rõ trong summary (phần đó sẽ phải duyệt lại).` : ''
-      }`,
-    )
-    return
+    return `Reviewer tài liệu (một phiên Claude khác, chỉ đọc) nêu các điểm cần sửa trong tài liệu:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.${
+      kept.length ? `\n\nNgười dùng đã duyệt các phần: ${kept.map((t) => `«${t}»`).join(', ')} — giữ nguyên văn; chỉ sửa phần đó khi điểm review là lỗi thật, và nói rõ trong summary (phần đó sẽ phải duyệt lại).` : ''
+    }`
   }
-  await startTurn(
-    task.id,
-    `Reviewer (một phiên Claude khác, chỉ đọc) vừa review thay đổi chưa commit của bạn và nêu các điểm cần sửa:\n\n${list}\n\nSửa những điểm bạn đồng ý (kèm test nếu là hành vi), chạy lại test. Điểm nào bạn KHÔNG đồng ý thì không sửa, giải thích ngắn có dẫn chứng (file:dòng) trong summary. Kết thúc như thường lệ: commits phủ toàn bộ thay đổi chưa commit.`,
-  )
+  return `Reviewer (một phiên Claude khác, chỉ đọc) vừa review thay đổi chưa commit của bạn và nêu các điểm cần sửa:\n\n${list}\n\nSửa những điểm bạn đồng ý (kèm test nếu là hành vi), chạy lại test. Điểm nào bạn KHÔNG đồng ý thì không sửa, giải thích ngắn có dẫn chứng (file:dòng) trong summary. Kết thúc như thường lệ: commits phủ toàn bộ thay đổi chưa commit.`
 }
 
 /** Titles of the parts of a doc task's document the user approved as they read now. */
@@ -830,6 +833,30 @@ async function approvedParts(feature: NonNullable<ReturnType<typeof getFeature>>
   return splitSections(text)
     .filter((p) => sectionState(p, reviews[p.id]) === 'ok')
     .map((p) => p.title)
+}
+
+/**
+ * The last review's must-fix points, when no agent turn has dealt with them
+ * yet (the automatic fix was refused, or the loop hit its round limit).
+ */
+export function pendingReview(taskId: number): ReviewResult | null {
+  const msgs = listMessages(taskId).filter((x) => x.role === 'agent' || x.role === 'review')
+  const last = msgs[msgs.length - 1]
+  if (!last || last.role !== 'review' || last.state !== 'done') return null
+  try {
+    const r = parseReviewResult(JSON.parse(last.result))
+    return r && mustFix(r).length ? r : null
+  } catch {
+    return null
+  }
+}
+
+/** "Cho agent sửa theo review": the fix turn the loop would have started. */
+export async function fixFromReview(taskId: number): Promise<Started> {
+  const task = getTaskRow(taskId)
+  const r = pendingReview(taskId)
+  if (!task || !r) return { ok: false, message: 'Không có điểm review nào đang chờ sửa.' }
+  return startTurn(taskId, await reviewFixText(task, r))
 }
 
 /** The investigation report, as this member's own file in the shared folder. */

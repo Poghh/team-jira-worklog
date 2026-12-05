@@ -952,7 +952,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
       <section className={CARD + ' flex flex-col gap-3'}>
         <h2 className="text-[14px] font-semibold">Agent</h2>
         <div className="grid gap-3 sm:grid-cols-5">
-          {field('Chi phí tối đa / feature (USD)', '', <input type="number" min={1} value={c.maxCostUsd} onChange={(e) => set('maxCostUsd', Number(e.target.value))} className={INPUT} />)}
+          {field('Chi phí tối đa / feature (USD)', '0 = không giới hạn', <input type="number" min={0} value={c.maxCostUsd} onChange={(e) => set('maxCostUsd', Number(e.target.value))} className={INPUT} />)}
           {field('Agent chạy cùng lúc', '1–4', <input type="number" min={1} max={4} value={c.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} className={INPUT} />)}
           {field('Vòng tự review ↔ sửa', '0 = tắt; tối đa 5', <input type="number" min={0} max={5} value={c.reviewRounds} onChange={(e) => set('reviewRounds', Number(e.target.value))} className={INPUT} />)}
           {field('Model', 'Trống = như Code review', <input value={c.model} onChange={(e) => set('model', e.target.value)} className={INPUT} />)}

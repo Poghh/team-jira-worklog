@@ -5,7 +5,7 @@ import { ensureTicker, tick } from '../code-review/runner'
 import { createItem, getItem, hasLiveRound, listFindings, listRounds, queueRound } from '../code-review/store'
 import { getCodingConfig } from './config'
 import { type DocPublish, featureRepos, parsePublish } from './model'
-import { getFeature, getTaskRow, patchTask, reviewedDocTasks } from './store'
+import { getFeature, getTaskRow, insertMessage, patchTask, reviewedDocTasks } from './store'
 
 /**
  * After a document's first publish, its reviews move to the Code review
@@ -89,7 +89,7 @@ export function docReviewState(pub: DocPublish | null): DocReviewState | null {
  * (blocker / major / minor findings still open), or marks the document clean.
  * `start` is the runner's turn starter (passed in: no import cycle).
  */
-export async function pollDocReviews(start: (taskId: number, text: string) => Promise<unknown>) {
+export async function pollDocReviews(start: (taskId: number, text: string) => Promise<{ ok: boolean; message: string }>) {
   for (const t of reviewedDocTasks()) {
     const pub = parsePublish(t.publish)
     const r = pub?.review
@@ -100,13 +100,21 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
     const findings = listFindings(done.id).filter((x) => OPEN.includes(x.status))
     const must = findings.filter((x) => MUST.includes(x.severity))
     if (t.state === 'running' || t.state === 'reviewing') continue
-    savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id, cleanRound: must.length ? r.cleanRound : done.id } })
-    if (!must.length) continue
+    if (!must.length) {
+      savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id, cleanRound: done.id } })
+      continue
+    }
     const list = must.map((x, i) => `${i + 1}. [${x.severity}] ${x.location ? `(${x.location}) ` : ''}${x.title}\n   ${x.body.replace(/\n/g, '\n   ')}${x.quote ? `\n   Đoạn: "${x.quote.slice(0, 200)}"` : ''}`).join('\n')
     const nits = findings.length - must.length
-    await start(
+    const res = await start(
       t.id,
       `[Code review — vòng ${done.round}] Module Code review đã review trang Confluence của tài liệu này và nêu ${must.length} điểm cần sửa${nits ? ` (và ${nits} góp ý nhỏ, tuỳ bạn)` : ''}:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`. Đây là sửa theo review, không phải thay đổi yêu cầu — không thêm dòng vào «Lịch sử thay đổi».`,
     )
+    if (res.ok) savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id } })
+    else if (r.blockedRound !== done.id) {
+      // Refused (cost limit…): said once; tried again each tick until it goes through.
+      insertMessage({ taskId: t.id, role: 'app', body: `Không tự sửa theo Code review vòng ${done.round} được: ${res.message}`, state: 'done' })
+      savePublish(t.id, { ...pub, review: { ...r, blockedRound: done.id } })
+    }
   }
 }

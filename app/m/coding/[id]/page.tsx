@@ -9,6 +9,7 @@ import { countRefs } from '@/lib/modules/coding/drive'
 import { syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
+import { listChanges } from '@/lib/modules/coding/changes'
 import { openTeamTasks } from '@/lib/modules/coding/team-model'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -64,6 +65,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, cost: featureCost(f.id), refs }}
         tasks={tasks}
         teamTasks={teamTasks}
+        changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo').length, 0)}
       />
     </ModuleGate>
   )

@@ -75,7 +75,7 @@ export interface DocPublish {
    * (a doc item reading the page): `itemId` there, the last round whose
    * findings went to the agent, and the last round that found nothing to fix.
    */
-  review?: { itemId: number; handledRound: number; cleanRound: number }
+  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number }
 }
 
 export function parsePublish(raw: string): DocPublish | null {
@@ -591,6 +591,7 @@ export const CHANGE_SCHEMA = {
   properties: {
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: thay đổi này ảnh hưởng tới đâu.' },
+    reply: { type: 'string', description: 'Khi người dùng nhắn / hỏi thêm: trả lời ngắn (tiếng Việt), nói rõ đã đổi mục nào. Lượt đầu để trống.' },
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
     report: { type: 'string', description: 'Báo cáo ảnh hưởng (markdown tiếng Việt): Thay đổi là gì · Tài liệu nào / phần nào phải sửa · Task nào (đang làm / đã xong) phải sửa · Việc mới · Rủi ro, chỗ cần hỏi lại.' },

@@ -22,3 +22,11 @@ Yêu cầu vừa đổi, có thể sau khi đã phân tích, đang code, hoặc 
   - `task`: việc mới chưa có task nào làm.
     - Ghi `repo`, `title`, và `note` gồm phạm vi và điều kiện xong.
 - Thay đổi không rõ hoặc mâu thuẫn với quyết định đã chốt thì trả `status: "question"` kèm câu hỏi cụ thể.
+
+## Khi người dùng trao đổi thêm
+
+Người dùng có thể hỏi lại hoặc chốt thêm (vd "Q-a: chấp nhận", "bỏ mục 3", "gộp phần SDK vào task a").
+- `reply`: trả lời ngắn, nói rõ đã đổi mục nào.
+- Nếu trao đổi làm danh sách việc đổi: trả lại **đầy đủ** `items` đã cập nhật, kể cả mục không đổi. Mục đã làm giữ nguyên tiêu đề để app nhận ra.
+- Chỉ hỏi đáp, không đổi việc gì: để `items` trống. App giữ nguyên danh sách cũ.
+- `summary` và `report` cập nhật theo nếu có gì mới.

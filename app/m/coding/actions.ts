@@ -19,7 +19,7 @@ import { type CodingConfig, getCodingConfig, memberSlug, setCodingConfig, syncOf
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, newOnMaster, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { mustFix, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { type DocSection, type SectionState, parseSectionMessage, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
@@ -31,7 +31,7 @@ import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, listChanges, newChange, saveChange } from '@/lib/modules/coding/changes'
-import { type TurnView, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, fixFromReview, pendingReview, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, toTask } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -57,7 +57,8 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     driveRoot,
     worktreeRoot,
     member: memberSlug(input.member),
-    maxCostUsd: Math.max(1, Number(input.maxCostUsd) || 20),
+    // 0 = no limit.
+    maxCostUsd: Math.max(0, Number(input.maxCostUsd) || 0),
     concurrency: Math.min(4, Math.max(1, Math.round(Number(input.concurrency) || 2))),
     specLang: input.specLang === 'en' ? 'en' : 'vi',
     reviewRounds: Number.isFinite(Number(input.reviewRounds)) ? Math.min(5, Math.max(0, Math.round(Number(input.reviewRounds)))) : 2,
@@ -337,6 +338,8 @@ export interface DocView {
   publish: DocPublish | null
   /** After the first publish: the Code review module reviews the page (rounds, what is still open). */
   external: DocReviewState | null
+  /** docs/analysis.md changed after the agent last wrote this document. */
+  analysisNewer: boolean
 }
 
 async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<typeof getTaskRow>>; f: NonNullable<ReturnType<typeof getFeature>>; view: DocView } | string> {
@@ -350,9 +353,13 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   const hash = text ? await docFingerprint(f.folder, text) : ''
   const publish = parsePublish(t.publish)
   const external = docReviewState(publish)
+  // The analysis changed after this document's agent last wrote: it may need to follow.
+  const analysisAt = (await fs.stat(path.join(f.folder, 'docs', 'analysis.md')).catch(() => null))?.mtimeMs ?? 0
+  const wroteAt = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => (m.endedAt ?? m.createdAt) * 1000))
+  const analysisNewer = Boolean(text && wroteAt && analysisAt > wroteAt + 60_000)
   // Once Code review reviews the page, the in-app self review no longer gates publishing: each publish is what gets reviewed there.
   const reviewed = Boolean(hash && (publish?.reviewedHash === hash || external))
-  return { t, f, view: { file, title, text, hash, reviewed, published: Boolean(hash && publish?.hash === hash), publish, external } }
+  return { t, f, view: { file, title, text, hash, reviewed, published: Boolean(hash && publish?.hash === hash), publish, external, analysisNewer } }
 }
 
 export async function docAction(taskId: number): Promise<Result & { doc?: DocView }> {
@@ -741,7 +748,7 @@ export async function changeLinkAction(featureId: number, url: string): Promise<
   return { ok: true, message: '', attachment: { label: host || u, url: u } }
 }
 
-export async function createChangeAction(featureId: number, title: string, text: string, attachments: ChangeAttachment[] = []): Promise<Result & { taskId?: number; id?: string }> {
+export async function createChangeAction(featureId: number, title: string, text: string, attachments: ChangeAttachment[] = []): Promise<Result & { taskId?: number; id?: string; base?: string }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -764,7 +771,7 @@ export async function createChangeAction(featureId: number, title: string, text:
     ensureCodingTicker()
     const r = await talkToAgent(taskId, '')
     revalidatePath(`/m/coding/${f.id}`)
-    return { ok: true, message: r.ok ? `Đã ghi ${cr.id} — agent đang tìm chỗ phải sửa theo.` : `Đã ghi ${cr.id}, nhưng agent chưa chạy được: ${r.message}`, taskId, id: cr.id }
+    return { ok: true, message: r.ok ? `Đã ghi ${cr.id} — agent đang tìm chỗ phải sửa theo.` : `Đã ghi ${cr.id}, nhưng agent chưa chạy được: ${r.message}`, taskId, id: cr.id, base: cr.base }
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
@@ -787,6 +794,83 @@ export async function setChangeItemAction(featureId: number, base: string, n: nu
   if (state === 'skipped' && why.trim().length < 3) return { ok: false, message: 'Ghi lý do bỏ qua.' }
   await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state, why: why.trim(), at: new Date().toISOString() } : i)) })
   return { ok: true, message: '' }
+}
+
+/**
+ * Every document item of a change request at once: per document, all its
+ * parts' feedback goes to that document's agent together — one light turn
+ * rewriting just those parts (tagged with the CR, so the change log gets its
+ * line), instead of a click and a turn per part.
+ */
+export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const todo = cr.items.filter((i) => i.kind === 'doc' && i.state === 'todo')
+  if (!todo.length) return { ok: false, message: 'Không còn mục tài liệu nào chưa làm.' }
+  const tasks = listTasks(f.id)
+  const groups = new Map<string, { target: SectionTarget; items: typeof todo }>()
+  const missing: string[] = []
+  for (const it of todo) {
+    let target: SectionTarget | null = null
+    if (it.doc === 'analysis' || !it.doc) target = { kind: 'analysis', featureId: f.id }
+    else {
+      const t = tasks.find((x) => x.mode === 'doc' && x.repoId === localRepoId(it.repo) && x.docKind === (it.doc === 'spec' ? 'spec' : 'tdd'))
+      if (t) target = { kind: 'doc', taskId: t.id }
+    }
+    if (!target) {
+      missing.push(it.title)
+      continue
+    }
+    const key = JSON.stringify(target)
+    groups.set(key, { target, items: [...(groups.get(key)?.items ?? []), it] })
+  }
+  const sent: number[] = []
+  const notes: string[] = []
+  ensureCodingTicker()
+  for (const { target, items } of groups.values()) {
+    const res = await resolveTarget(target)
+    if (typeof res === 'string' || !res.taskId) {
+      notes.push(typeof res === 'string' ? res : 'Chưa có agent cho tài liệu này.')
+      continue
+    }
+    const parts = await partsOf(res)
+    const approved = parts.filter((p) => p.state === 'ok').map((p) => p.title)
+    let queued = 0
+    for (const it of items) {
+      const part = parts.find((p) => p.title === it.part) ?? (it.part ? parts.find((p) => p.title.toLowerCase().includes(it.part.toLowerCase())) : undefined)
+      // A part that is not there (yet): its text goes with the part listed before it in the item, else the last part.
+      const host = part ?? parts[parts.length - 1]
+      if (!host) continue
+      const text = `[${cr.id}] ${it.title}\n${it.note}${part ? '' : `\n(Phần «${it.part}» chưa có — thêm nó thành một mục mới ngay sau phần này.)`}`
+      insertMessage({ taskId: res.taskId, role: 'user', body: sectionMessage(host.title, text, approved.filter((t) => t !== host.title)), state: 'queued' })
+      setReview(res, host.id, { hash: host.hash, state: 'fix' })
+      sent.push(it.n)
+      queued++
+    }
+    // Starts the turn now, or it runs after the one in progress (the messages are queued either way).
+    if (queued) {
+      const r = await talkToAgent(res.taskId, '')
+      if (!r.ok && !/đang chạy/.test(r.message)) notes.push(r.message)
+    }
+  }
+  if (sent.length) {
+    const at = new Date().toISOString()
+    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (sent.includes(i.n) ? { ...i, state: 'done' as const, at } : i)) })
+  }
+  revalidatePath(`/m/coding/${f.id}`)
+  return {
+    ok: sent.length > 0,
+    message: [
+      sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
+      missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
+      ...notes,
+    ]
+      .filter(Boolean)
+      .join(' '),
+  }
 }
 
 /**
@@ -882,7 +966,7 @@ export async function historyAction(featureId: number): Promise<Result & { event
   const ev: HistoryEvent[] = []
   for (const c of await listChanges(f.folder)) {
     const done = c.items.filter((i) => i.state !== 'todo').length
-    ev.push({ at: Date.parse(c.created), kind: 'change', title: `${c.id} · ${c.title}`, who: c.owner, detail: c.items.length ? `${done}/${c.items.length} mục đã xử lý` : c.status === 'scanning' ? 'đang phân tích ảnh hưởng' : '', rel: `changes/${c.base}.md` })
+    ev.push({ at: Date.parse(c.created), kind: 'change', title: `${c.id} · ${c.title}`, who: c.owner, detail: c.items.length ? `${done}/${c.items.length} mục đã xử lý` : c.status === 'scanning' ? 'đang phân tích ảnh hưởng' : '', href: `/m/coding/${f.id}/changes/${c.base}` })
   }
   const dir = async (sub: string) => (await fs.readdir(path.join(f.folder, sub)).catch(() => [] as string[])).filter((n) => n.endsWith('.md'))
   for (const n of await dir('decisions')) {
@@ -1568,11 +1652,22 @@ export async function stopAction(taskId: number): Promise<Result> {
   return { ok: true, message: 'Đã dừng agent.' }
 }
 
-export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[] }> {
-  if (!on()) return { task: null, turns: [] }
+export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string }> {
+  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '' }
   ensureCodingTicker()
   const row = getTaskRow(taskId)
-  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [] }
+  const pending = row ? pendingReview(taskId) : null
+  // Why the agent did not go on by itself (cost limit…), when that is the last thing that happened.
+  const last = row ? listMessages(taskId).filter((m) => m.role !== 'user').pop() : undefined
+  const blocked = last?.role === 'app' && /^Không tự sửa/.test(last.body) ? last.body : ''
+  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked }
+}
+
+/** The review's points still waiting for a fix: the turn the loop would have started (after raising the cost limit, say). */
+export async function fixReviewAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  ensureCodingTicker()
+  return fixFromReview(taskId)
 }
 
 /** The task's PR into the feature branch, read from GitHub now. */
