@@ -5,7 +5,7 @@
  * Run: npx tsx tests/coding-guard.mts
  */
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { folderIssue, isFeatureBranch, parentRule, parseAgentResult, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { folderIssue, isFeatureBranch, parentRule, parentSyncAdvice, parseAgentResult, prTarget, suggestBranch, taskSyncAdvice } from '@/lib/modules/coding/model'
 import { INVESTIGATE_ALLOWED_TOOLS } from '@/lib/modules/coding/guard'
 
 let n = 0
@@ -102,6 +102,15 @@ eq(prTarget('improve', 'master'), 'ctalk/develop', 'improve PR target')
 eq(prTarget('bugfix', 'ctalk/bugfix/VT-245'), 'ctalk/bugfix/VT-245', 'bug task PR into bugfix branch')
 eq(INVESTIGATE_ALLOWED_TOOLS.some((t) => ['Edit', 'Write', 'MultiEdit'].includes(t)), false, 'investigation cannot edit')
 eq(folderIssue('investigations/20261205-1430-tankadev-VT-245.md'), '', 'investigation file name')
+
+// Syncing master (rules v6 §2).
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 0, mergedToIntegration: false, openSubtasks: 0 }).action, 'none', 'master not ahead')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: false, openSubtasks: 0 }).action, 'rebase', 'never merged → rebase')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: true, openSubtasks: 2 }).action, 'merge', 'merged to ctalk/develop → merge')
+eq(parentSyncAdvice({ branch: 'ctalk/feature/VT-1_x', masterAhead: 3, mergedToIntegration: false, openSubtasks: 1 }).action, 'wait', 'open subtasks → wait')
+eq(parentSyncAdvice({ branch: 'b', masterAhead: 1, mergedToIntegration: false, openSubtasks: 0 }).commands.includes('--force-with-lease'), true, 'rebase uses force-with-lease')
+eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'ctalk/feature/VT-1_x', parentAhead: 2, parentBehindMaster: 0 }).commands.includes('git rebase origin/ctalk/feature/VT-1_x'), true, 'task rebases from parent')
+eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'p', parentAhead: 0, parentBehindMaster: 5 }).action, 'none', 'task up to date with parent')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

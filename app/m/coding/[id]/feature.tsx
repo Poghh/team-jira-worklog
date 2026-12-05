@@ -8,11 +8,12 @@ import { isTaskBranch } from '@/lib/modules/coding/guard'
 import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
-import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, type JiraRow, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
+import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, syncAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
+import { DocSections } from '../sections'
 
 export interface FeatureInfo {
   id: number
@@ -142,6 +143,8 @@ export function FeatureView({
           </div>
           <p className="-mt-2 text-[12.5px] text-ink-3">{STEP_HINT[step]}</p>
 
+          <SyncBanner feature={f} />
+
           {status[step] === 'skipped' && (
             <SkippedBanner featureId={f.id} step={step} info={steps.skipped?.[step]} />
           )}
@@ -202,6 +205,79 @@ const STEP_TODO: Record<StepId, string> = {
   env: 'đưa code lên các môi trường',
   release: 'đánh dấu đã release',
   report: 'có báo cáo điều tra',
+}
+
+/** Master moved on past the work's branches: what the team's rules say to do (rebase / merge / wait), and a scan of what the new code means here. */
+function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
+  const router = useRouter()
+  const [rows, setRows] = useState<SyncRow[] | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(
+    () =>
+      start(async () => {
+        const r = await syncAction(f.id)
+        setRows(r.rows ?? [])
+      }),
+    [f.id],
+  )
+  useEffect(() => {
+    // After the page's own data: server actions run one at a time, and this one fetches every repo.
+    const t = setTimeout(load, 2500)
+    return () => clearTimeout(t)
+  }, [load])
+  const todo = (rows ?? []).filter((r) => r.advice.action !== 'none')
+  if (!todo.length) return null
+  const repoId = (name: string) => f.repos.find((r) => r.name === name)?.repoId ?? ''
+  return (
+    <section aria-labelledby="sync-h" className="flex flex-col gap-2.5 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-3">
+      <div className="flex items-center gap-2">
+        <h3 id="sync-h" className="text-[13.5px] font-semibold">
+          Có code mới cần đồng bộ (quy tắc Git v6 §2)
+        </h3>
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={busy} onClick={load}>
+          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+        </button>
+      </div>
+      {todo.map((r) => (
+        <div key={`${r.repo}-${r.branch}`} className="flex flex-col gap-1.5 border-t border-warn/20 pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="font-medium">{r.repo}</span>
+            <span className="font-mono text-[11.5px] text-ink-2">{r.branch}</span>
+            <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.advice.action === 'wait' ? 'bg-surface-2 text-ink-2' : 'bg-crit-soft text-crit')}>
+              {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
+            </span>
+            {r.level === 'parent' && (
+              <button
+                type="button"
+                className={BTN + ' ml-auto'}
+                disabled={busy}
+                title="Agent chỉ đọc: code mới trên master có đụng tới chỗ việc này đang làm không, cần xử lý thêm gì"
+                onClick={() =>
+                  start(async () => {
+                    const res = await impactAction(f.id, repoId(r.repo))
+                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                    else setMsg(res.message)
+                  })
+                }
+              >
+                Quét ảnh hưởng của code mới
+              </button>
+            )}
+          </div>
+          <span className="text-ink">{r.advice.text}</span>
+          {r.advice.commands && (
+            <div className="flex items-start gap-2">
+              <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{r.advice.commands}</pre>
+              <CopyButton text={r.advice.commands} label="Copy lệnh" />
+            </div>
+          )}
+        </div>
+      ))}
+      <span className="text-[11.5px] text-ink-2">App không tự rebase / merge hay push force — bạn chạy lệnh trong repo (hoặc “Mở trong Terminal” ở màn task). Sau khi sync nên quét ảnh hưởng để biết có phải sửa thêm gì không.</span>
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </section>
+  )
 }
 
 function SkipButton({ featureId, step }: { featureId: number; step: StepId }) {
@@ -410,6 +486,14 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const a = tasks.find((t) => t.mode === 'analyze')
+  const [left, setLeft] = useState<number | null>(null)
+  const agentBusy = a?.state === 'running'
+  // Follow the agent while it rewrites a part (the task list comes from the server).
+  useEffect(() => {
+    if (!agentBusy) return
+    const t = setInterval(() => router.refresh(), 6000)
+    return () => clearInterval(t)
+  }, [agentBusy, router])
   const run = () =>
     start(async () => {
       const r = await analyzeAction(f.id)
@@ -429,20 +513,22 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
               {a.state === 'running' ? 'Xem agent đang phân tích' : 'Mở trang phân tích (trao đổi với agent)'}
             </Link>
             {a.state !== 'running' && (
-              <button type="button" className={BTN} disabled={busy} onClick={run} title="Đọc lại docs/refs/ (có thể có thông tin mới) và viết lại bản phân tích">
+              <button type="button" className={BTN} disabled={busy} onClick={run} title="Đọc lại docs/refs/ (có thể có thông tin mới) và viết lại cả bản phân tích — phần nào chữ không đổi vẫn giữ trạng thái duyệt">
                 Phân tích lại
               </button>
             )}
             {a.state === 'reported' &&
               (approved ? (
-                <span className="text-[12.5px] text-good">
+                <span className={'text-[12.5px] ' + (left ? 'text-warn' : 'text-good')}>
                   ✓ Đã duyệt{approved.by ? ` bởi ${approved.by}` : ''}
+                  {left ? ` — sau đó ${left} phần đã đổi / chưa duyệt lại` : ''}
                 </span>
               ) : (
                 <button
                   type="button"
                   className={BTN_PRI}
-                  disabled={busy}
+                  disabled={busy || left !== 0}
+                  title={left ? `Còn ${left} phần chưa duyệt` : ''}
                   onClick={() =>
                     start(async () => {
                       const r = await approveAnalysisAction(f.id)
@@ -454,7 +540,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
                     })
                   }
                 >
-                  Duyệt bản phân tích
+                  {left ? `Duyệt bản phân tích (còn ${left} phần)` : 'Duyệt bản phân tích'}
                 </button>
               ))}
             <StatePill s={a.state} mode={a.mode} />
@@ -472,7 +558,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
           hoặc bổ sung ở bước 1 rồi phân tích lại.
         </div>
       )}
-      {a?.result && a.state !== 'running' && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} />}
+      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} />} />}
     </>
   )
 }

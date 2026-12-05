@@ -205,6 +205,34 @@ export async function contains(repoPath: string, b: string, a: string): Promise<
   }
 }
 
+/** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
+export async function aheadCount(repoPath: string, a: string, b: string): Promise<number | null> {
+  try {
+    return Number((await git(repoPath, ['rev-list', '--count', `${a}..${b}`])).trim()) || 0
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Code master has that the branch lacks, by content: files master changed
+ * since they split whose master version differs from the branch's. Commit
+ * counts mislead when history was merged along another path (the same
+ * changes, other commits).
+ */
+export async function newOnMaster(repoPath: string, branchRef: string, masterRef: string): Promise<{ files: string[]; commits: number } | null> {
+  try {
+    const mb = (await git(repoPath, ['merge-base', branchRef, masterRef])).trim()
+    const changed = (await git(repoPath, ['diff', '--name-only', '--no-renames', mb, masterRef])).split('\n').filter(Boolean)
+    if (!changed.length) return { files: [], commits: 0 }
+    const differ = new Set((await git(repoPath, ['diff', '--name-only', '--no-renames', branchRef, masterRef])).split('\n').filter(Boolean))
+    const files = changed.filter((f) => differ.has(f))
+    return { files, commits: files.length ? (await aheadCount(repoPath, branchRef, masterRef)) ?? 0 : 0 }
+  } catch {
+    return null
+  }
+}
+
 export async function removeWorktreeDir(repoPath: string, dir: string) {
   await withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'remove', dir], { timeout: 60_000 })

@@ -26,7 +26,7 @@ export function isTaskBranch(ref: string): boolean {
   return /^ctalk\/task\/[A-Z][A-Z0-9]+-\d+(_[A-Za-z0-9._-]+)?$/.test(ref) && !SHARED_BRANCHES.includes(ref) && !ref.includes('..')
 }
 
-const READS = new Set(['rev-parse', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file'])
+const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file'])
 
 /**
  * Every git command the app runs for this module. `approved` is set only by

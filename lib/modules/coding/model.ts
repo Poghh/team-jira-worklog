@@ -44,8 +44,8 @@ export const KIND_DIR: Record<ItemKind, string> = {
 }
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
-export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan'
-export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan'
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact'
 
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
@@ -148,6 +148,8 @@ export interface AgentResult {
   /** done = code + tests ready for review; question = needs the user; blocked = cannot go on. */
   status: 'done' | 'question' | 'blocked'
   summary: string
+  /** The answer to the feedback just read (analysis parts). */
+  reply: string
   question: string
   options: string[]
   tests: { command: string; passed: number; failed: number; note: string } | null
@@ -172,6 +174,8 @@ export interface AgentResult {
   replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
   /** Plan mode: the Jira breakdown — parent tasks and their subtasks. */
   jiraPlan: { epicKey: string; tasks: JiraPlanTask[] } | null
+  /** Impact mode: what the new master commits mean for this work. */
+  followups: Array<{ repo: string; title: string; note: string; kind: 'task' | 'update' | 'doc' }>
   /** Lessons mode: what the next reviews of each repo should catch. */
   lessons: Array<{ repo: string; text: string; why: string }>
 }
@@ -231,6 +235,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
   return {
     status,
     summary: String(r.summary ?? '').trim(),
+    reply: String(r.reply ?? '').trim(),
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
     tests: t && typeof t === 'object' ? { command: String(t.command ?? ''), passed: Number(t.passed) || 0, failed: Number(t.failed) || 0, note: String(t.note ?? '') } : null,
@@ -292,6 +297,12 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             .slice(0, 10),
         }
       : null,
+    followups: Array.isArray(r.followups)
+      ? (r.followups as Array<Record<string, unknown>>)
+          .map((x) => ({ repo: String(x?.repo ?? '').trim(), title: String(x?.title ?? '').trim(), note: String(x?.note ?? '').trim(), kind: (x?.kind === 'update' || x?.kind === 'doc' ? x.kind : 'task') as 'task' | 'update' | 'doc' }))
+          .filter((x) => x.title)
+          .slice(0, 15)
+      : [],
     lessons: Array.isArray(r.lessons)
       ? (r.lessons as Array<Record<string, unknown>>).map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim(), why: String(x?.why ?? '').trim() })).filter((x) => x.text).slice(0, 20)
       : [],
@@ -376,6 +387,7 @@ export const DOC_SCHEMA = {
   properties: {
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = tài liệu viết xong · question = cần người cung cấp / quyết định thêm · blocked = không viết được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: lượt này viết / sửa gì.' },
+    reply: { type: 'string', description: 'Trả lời ngắn (tiếng Việt) cho góp ý theo phần vừa nhận — đã sửa gì, hoặc vì sao giữ nguyên; trống nếu không có.' },
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
     doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
@@ -465,6 +477,38 @@ export const PLAN_SCHEMA = {
   additionalProperties: false,
 } as const
 
+/** New master commits against this work: what they touch, what it means, what to do. Read-only. */
+export const IMPACT_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'] },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: code mới có ảnh hưởng tới việc này không, mức nào.' },
+    question: { type: 'string' },
+    options: { type: 'array', items: { type: 'string' } },
+    report: {
+      type: 'string',
+      description:
+        'Báo cáo (markdown tiếng Việt): Các commit mới (tóm tắt theo nhóm) · Chạm vào vùng việc này đang làm (commit → file / màn / API, ảnh hưởng gì) · Đổi API / model / hành vi cần biết · Chỗ dễ conflict khi sync · Không ảnh hưởng (nói ngắn để người đọc yên tâm).',
+    },
+    followups: {
+      type: 'array',
+      description: 'Việc cần xử lý thêm do code mới (trống nếu không có).',
+      items: {
+        type: 'object',
+        properties: {
+          repo: { type: 'string', description: 'Tên repo đúng như danh sách.' },
+          title: { type: 'string' },
+          note: { type: 'string', description: 'Vì sao, làm gì, commit nào gây ra.' },
+          kind: { type: 'string', enum: ['task', 'update', 'doc'], description: 'task = việc mới cần làm · update = task đang làm phải sửa theo · doc = tài liệu (phân tích / mô tả chức năng / TDD) phải cập nhật.' },
+        },
+        required: ['repo', 'title', 'note', 'kind'],
+      },
+    },
+  },
+  required: ['status', 'summary'],
+  additionalProperties: false,
+} as const
+
 /** Closing a work item: what its reviews, decisions and journals teach the next reviews. Read-only. */
 export const LESSONS_SCHEMA = {
   type: 'object',
@@ -499,6 +543,7 @@ export const ANALYZE_SCHEMA = {
     summary: { type: 'string', description: 'Tiếng Việt, 2-4 câu: yêu cầu là gì, mỗi nền tảng cần làm gì.' },
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
+    reply: { type: 'string', description: 'Trả lời ngắn (tiếng Việt) cho góp ý vừa nhận — đã sửa gì, hoặc vì sao giữ nguyên; trống nếu không có góp ý.' },
     analysis: {
       type: 'string',
       description:
@@ -689,6 +734,8 @@ export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'ji
 
 export interface FeatureSteps {
   approvedAnalysis?: { at: string; by: string }
+  /** Per-part reviews of a document ('analysis' …): part id → approved / feedback sent, at which version. */
+  sectionReviews?: Record<string, Record<string, import('./sections').SectionReview>>
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
   jiraPlan?: { batchId: number; repoByItem: Record<string, string> }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
@@ -806,4 +853,56 @@ export function docImages(md: string): Array<{ alt: string; rel: string }> {
   const out: Array<{ alt: string; rel: string }> = []
   for (const m of md.matchAll(/!\[([^\]]*)\]\(((?:mockups|refs)\/[^)\s]+\.(?:png|jpe?g|svg))\)/gi)) if (!out.some((x) => x.rel === m[2])) out.push({ alt: m[1], rel: m[2] })
   return out
+}
+
+/* ── syncing master into the working branches (rules v6 §2) ──────────── */
+
+export interface SyncAdvice {
+  /** rebase / merge = do it now; wait = not yet (subtasks still open); none = up to date. */
+  action: 'rebase' | 'merge' | 'wait' | 'none'
+  text: string
+  commands: string
+}
+
+/**
+ * What the team's rules say to do when master moved on and the work's own
+ * branch (feature / bugfix / hotfix parent, or an improve task) lacks it:
+ * never merged into ctalk/develop → rebase master; already merged → merge
+ * master; a parent with subtasks still open → wait (or merge, with the Tech
+ * Lead's OK). Pure, for tests.
+ */
+export function parentSyncAdvice(input: { branch: string; masterAhead: number; mergedToIntegration: boolean; openSubtasks: number; files?: number; integration?: string }): SyncAdvice {
+  const { branch, masterAhead } = input
+  if (masterAhead <= 0) return { action: 'none', text: 'Đã có đủ code mới của master.', commands: '' }
+  const n = `master có code mới chưa có trong ${branch}${input.files ? ` (${input.files} file khác)` : ` (${masterAhead} commit)`}`
+  if (input.mergedToIntegration) {
+    return {
+      action: 'merge',
+      text: `${n}. Nhánh đã từng merge vào ${input.integration ?? 'ctalk/develop'} → theo quy tắc: MERGE master (không rebase).`,
+      commands: ['git fetch origin', `git checkout ${branch}`, 'git merge origin/master', 'git push'].join('\n'),
+    }
+  }
+  if (input.openSubtasks > 0) {
+    return {
+      action: 'wait',
+      text: `${n}. Nhánh cha chưa merge vào ${input.integration ?? 'ctalk/develop'} và còn ${input.openSubtasks} task con đang làm → CHƯA rebase: đợi merge hết task con vào nhánh cha rồi mới rebase master. Ngoại lệ: task con cần code mới trên master / kéo dài qua nhiều lần release thì nhánh cha được MERGE master khi Tech Lead hoặc Team Lead đồng ý (task con sau đó rebase từ nhánh cha).`,
+      commands: ['# Chỉ khi Tech Lead / Team Lead đồng ý:', 'git fetch origin', `git checkout ${branch}`, 'git merge origin/master', 'git push'].join('\n'),
+    }
+  }
+  return {
+    action: 'rebase',
+    text: `${n}. Nhánh chưa từng merge vào ${input.integration ?? 'ctalk/develop'} → theo quy tắc: REBASE master. Chỉ rebase nhánh của mình; dùng --force-with-lease, không dùng --force.`,
+    commands: ['git fetch origin', `git checkout ${branch}`, 'git rebase origin/master', 'git push --force-with-lease'].join('\n'),
+  }
+}
+
+/** A subtask behind its parent (the parent synced master and pushed): rebase from the parent. */
+export function taskSyncAdvice(input: { branch: string; parent: string; parentAhead: number; parentBehindMaster: number }): SyncAdvice {
+  if (input.parentAhead <= 0) return { action: 'none', text: 'Đã có đủ code mới của nhánh cha.', commands: '' }
+  const note = input.parentBehindMaster > 0 ? ` (nhánh cha cũng đang thiếu ${input.parentBehindMaster} commit của master — nếu nhánh cha sắp sync master thì đợi xong rồi rebase một lần)` : ''
+  return {
+    action: 'rebase',
+    text: `Nhánh cha ${input.parent} có ${input.parentAhead} commit mới chưa có trong task${note}. Theo quy tắc: task con REBASE từ nhánh cha, dùng --force-with-lease.`,
+    commands: ['git fetch origin', `git checkout ${input.branch}`, `git rebase origin/${input.parent}`, 'git push --force-with-lease'].join('\n'),
+  }
 }

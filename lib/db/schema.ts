@@ -351,8 +351,6 @@ export const reviewItems = sqliteTable(
     templateId: text("template_id").notNull().default(""),
     /** JSON: Confluence pages (doc reviews) re-fetched by every round. */
     sources: text("sources").notNull().default("[]"),
-  /** JSON FeatureSteps: analysis approved, steps skipped (with the user's reason). */
-  steps: text("steps").notNull().default("{}"),
     /** JSON {keys, auto}: Jira tickets a PR review reads; '' = none pasted, auto-detect on. */
     jira: text("jira").notNull().default(""),
     /** JSON [{prNumber, url, at}]: PRs this review followed before (member closed one, reopened as another). */

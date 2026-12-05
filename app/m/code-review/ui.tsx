@@ -716,11 +716,12 @@ function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
     } else blocks.push({ line: lines[i] })
   }
   return (
-    <div className="flex flex-col gap-1">
+    // One base size for the whole document: headings step up from it, never below it.
+    <div className="flex flex-col gap-1 text-[13.5px] leading-relaxed">
       {blocks.map((b, i) =>
         'table' in b ? (
           <div key={i} className="my-1 overflow-x-auto">
-            <table className="w-full border-collapse text-[12.5px]">
+            <table className="w-full border-collapse text-[13px]">
               <thead>
                 <tr>
                   {b.table[0].map((c, k) => (
@@ -762,15 +763,24 @@ function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
       </figure>
     )
   }
-  const h = /^(#{1,4})\s+(.*)$/.exec(line)
+  const h = /^(#{1,6})\s+(.*?)\s*#*\s*$/.exec(line)
   if (h) {
-    const size = h[1].length <= 2 ? 'text-[14.5px] mt-2' : 'text-[13.5px] mt-1.5'
+    const size = h[1].length === 1 ? 'mt-3 text-[18px]' : h[1].length === 2 ? 'mt-3 text-[16px]' : h[1].length === 3 ? 'mt-2 text-[14.5px]' : 'mt-1.5 text-[13.5px]'
     return (
       <div className={'font-semibold ' + size}>
         <Inline text={h[2]} />
       </div>
     )
   }
+  const quote = /^\s*>\s?(.*)$/.exec(line)
+  if (quote) {
+    return quote[1].trim() ? (
+      <div className="border-l-2 border-line-strong pl-3 text-ink-2">
+        <Inline text={quote[1]} />
+      </div>
+    ) : null
+  }
+  if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(line)) return <hr className="my-2 border-line" />
   const li = /^(\s*)([-*]|\d+[.)])\s+(.*)$/.exec(line)
   if (li) {
     return (

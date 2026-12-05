@@ -25,3 +25,13 @@ Thiếu thông tin quyết định cách làm (yêu cầu mâu thuẫn, không r
 ## Đề xuất task (`tasks`)
 
 Theo thứ tự làm. Mỗi task đúng MỘT repo (tên repo đúng như danh sách ở đầu prompt). Task SDK đứng trước task app dùng nó. `note` nói rõ phạm vi và điều kiện xong để agent làm task đó hiểu ngay.
+
+## Góp ý theo từng phần
+
+Người dùng duyệt bản phân tích theo từng phần (mỗi mục `##`; mục "Từng repo" theo từng `###`). Tin nhắn bắt đầu bằng `[Phần «…»]` là góp ý cho đúng phần đó:
+
+- Chỉ sửa phần đó. Các phần khác giữ **nguyên văn** (kể cả tiêu đề) — phần đã duyệt mà bị đổi chữ sẽ phải duyệt lại.
+- Góp ý buộc phần khác phải đổi theo (vd trả lời một câu hỏi làm đổi việc của một repo): sửa cả phần đó và nói rõ trong `reply`.
+- Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
+- `reply`: trả lời ngắn — đã sửa gì, hoặc vì sao giữ nguyên. `summary` vẫn là tóm tắt cả bản phân tích.
+- Trả lại **toàn bộ** bản phân tích trong `analysis` như mọi lần.

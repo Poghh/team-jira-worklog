@@ -19,7 +19,8 @@ import { docFingerprint, folderExists, writeStatus } from './drive'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
-import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { sectionState, splitSections } from './sections'
+import { AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, DOC_SCHEMA, IMPACT_SCHEMA, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
 import { stripFrontMatter } from './doc-storage'
@@ -139,7 +140,8 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base)
       } else {
         // Read-only: the branches as they are on origin now, nothing created.
-        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, scope.base)
+        // An impact scan reads master as it is now; everything else reads the work's parent branch.
+        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? 'master' : scope.base)
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
         if (mode === 'analyze' || mode === 'lessons' || mode === 'plan') {
           // Every repo of the work, and the reference clones, readable side by side.
@@ -176,7 +178,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -286,7 +288,7 @@ async function firstPrompt(
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
   const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
-    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
+    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : mode === 'impact' ? 'Quét ảnh hưởng code mới trên master' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
     mode === 'doc' && isSpec(task)
       ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho app **${repoName}** — khách hàng và QC đọc. Bám theo UI / thiết kế của CHÍNH app này (app khác có thể khác) — chỉ đọc code và ảnh màn hình của app này. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`${specFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó; mô tả chức năng của app khác (\`docs/spec-*.md\`) chỉ để giữ cùng phạm vi, không chép UI. Hình minh hoạ: \`docs/mockups/\`, tên file của app này bắt đầu bằng \`${slugify(repoName, 30)}-\` (ảnh người dùng đưa vào — xem bằng Read; chưa có thì xin ảnh / tự vẽ wireframe SVG trong \`mockups\`, đặt tên cùng tiền tố). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
       : mode === 'doc'
@@ -304,6 +306,17 @@ async function firstPrompt(
       ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
+    mode === 'impact'
+      ? [
+          `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/master\` (mới nhất). Code mới cần quét: \`git log origin/${base}..origin/master\` (commit master có mà nhánh của việc \`${base}\` chưa có).`,
+          `- Nhánh task của việc này trong repo (đọc thay đổi bằng \`git diff origin/${base}...<nhánh>\`): ${
+            listTasks(feature.id)
+              .filter((t) => t.mode === 'code' && t.branch && t.repoId === (task.repoId || featureRepos(feature)[0]?.repoId))
+              .map((t) => `\`${t.branch}\` (${t.title})`)
+              .join(', ') || 'chưa có'
+          }`,
+        ].join('\n')
+      : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
@@ -320,6 +333,7 @@ async function firstPrompt(
 function stageFile(mode: TaskMode, kind: string, bug = false): string {
   if (mode === 'lessons') return 'lessons.md'
   if (mode === 'plan') return 'plan.md'
+  if (mode === 'impact') return 'impact.md'
   if (mode === 'doc') return 'doc.md'
   if (mode === 'analyze') return 'analyze.md'
   if (mode === 'investigate') return 'investigate.md'
@@ -382,7 +396,7 @@ async function finalize(m: MessageRow) {
     if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: 'failed', costUsd: task.costUsd + cost })
     return
   }
-  if (!finishMessage(m.id, 'done', { body: out.summary, result: JSON.stringify(out), costUsd: cost })) return
+  if (!finishMessage(m.id, 'done', { body: out.reply || out.summary, result: JSON.stringify(out), costUsd: cost })) return
   // Files the agent asked to delete, inside its worktree only.
   for (const rel of out.remove) {
     const full = path.resolve(task.worktree, rel)
@@ -392,6 +406,7 @@ async function finalize(m: MessageRow) {
   const mode = feature ? modeOf(task, feature) : 'code'
   if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
+  if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
@@ -567,9 +582,12 @@ async function finalizeReview(m: MessageRow) {
     .map((f, i) => `${i + 1}. [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : '(chung)'} — ${f.title}\n   ${f.comment.replace(/\n/g, '\n   ')}`)
     .join('\n')
   if (isDoc) {
+    const kept = feature ? await approvedParts(feature, task) : []
     await startTurn(
       task.id,
-      `Reviewer tài liệu (một phiên Claude khác, chỉ đọc) nêu các điểm cần sửa trong TDD:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.`,
+      `Reviewer tài liệu (một phiên Claude khác, chỉ đọc) nêu các điểm cần sửa trong tài liệu:\n\n${list}\n\nSửa những điểm bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary. Trả lại TOÀN BỘ tài liệu đã sửa trong \`doc\`.${
+        kept.length ? `\n\nNgười dùng đã duyệt các phần: ${kept.map((t) => `«${t}»`).join(', ')} — giữ nguyên văn; chỉ sửa phần đó khi điểm review là lỗi thật, và nói rõ trong summary (phần đó sẽ phải duyệt lại).` : ''
+      }`,
     )
     return
   }
@@ -577,6 +595,16 @@ async function finalizeReview(m: MessageRow) {
     task.id,
     `Reviewer (một phiên Claude khác, chỉ đọc) vừa review thay đổi chưa commit của bạn và nêu các điểm cần sửa:\n\n${list}\n\nSửa những điểm bạn đồng ý (kèm test nếu là hành vi), chạy lại test. Điểm nào bạn KHÔNG đồng ý thì không sửa, giải thích ngắn có dẫn chứng (file:dòng) trong summary. Kết thúc như thường lệ: commits phủ toàn bộ thay đổi chưa commit.`,
   )
+}
+
+/** Titles of the parts of a doc task's document the user approved as they read now. */
+async function approvedParts(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>): Promise<string[]> {
+  const reviews = parseSteps(feature.steps).sectionReviews?.[`doc:${task.id}`] ?? {}
+  if (!Object.keys(reviews).length) return []
+  const text = stripFrontMatter(await fs.readFile(docPath(feature, task), 'utf8').catch(() => ''))
+  return splitSections(text)
+    .filter((p) => sectionState(p, reviews[p.id]) === 'ok')
+    .map((p) => p.title)
 }
 
 /** The investigation report, as this member's own file in the shared folder. */
@@ -598,6 +626,19 @@ export function docPath(feature: NonNullable<ReturnType<typeof getFeature>>, tas
   const name = taskScope(task, feature).repo?.name ?? 'repo'
   if (task.docKind === 'spec') return path.join(feature.folder, specFileFor(name))
   return path.join(feature.folder, docFileFor(name))
+}
+
+/** The impact report, as this member's note in docs/refs/ — later agents of this work read it. */
+async function saveImpact(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, report: string) {
+  const cfg = getCodingConfig()
+  if (!feature.folder || !cfg.member || !(await folderExists(feature.folder))) return
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  const repo = slugify(taskScope(task, feature).repo?.name ?? 'repo', 30)
+  const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: impact', `feature: ${feature.jiraKey}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', '', '# Ảnh hưởng của code mới trên master', ''].join('\n')
+  await fs.mkdir(path.join(feature.folder, 'docs', 'refs'), { recursive: true })
+  await fs.writeFile(path.join(feature.folder, 'docs', 'refs', `${stamp}-${memberSlug(cfg.member)}-impact-${repo}.md`), `${head}${report}\n`)
 }
 
 /**

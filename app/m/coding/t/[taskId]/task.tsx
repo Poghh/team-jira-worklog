@@ -10,8 +10,9 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, syncAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
+import { DocSections } from '../../sections'
 import { StatePill } from '../../home'
 
 type Data = { task: TaskView | null; turns: TurnView[] }
@@ -19,10 +20,11 @@ type Data = { task: TaskView | null; turns: TurnView[] }
 export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
-  const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons'
+  const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact'
   const analyzing = initial.task?.mode === 'analyze'
   const documenting = initial.task?.mode === 'doc'
   const lessoning = initial.task?.mode === 'lessons'
+  const impacting = initial.task?.mode === 'impact'
   /** Starting the agent creates the branch: confirmed in a dialog first. `text` = a message waiting on it. */
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
@@ -96,7 +98,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                   })
                 }
               >
-                {lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Cho agent viết tiếp') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
+                {impacting ? 'Quét lại' : lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Cho agent viết tiếp') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
               </button>
             )}
           </div>
@@ -119,6 +121,8 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             <DocPanel task={t} review={lastReview} onChanged={load} />
           ) : running && lastAgent ? (
             <Activity turn={lastAgent} />
+          ) : result && impacting ? (
+            <ImpactCard result={result} feature={feature} />
           ) : result && lessoning ? (
             <LessonsCard result={result} feature={feature} />
           ) : result && analyzing ? (
@@ -140,6 +144,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           )}
 
           {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
+          {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {t.uiMockup && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
               <span>Task UI mockup: ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt — dùng ở bước Mô tả chức năng.</span>
@@ -239,6 +244,8 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
   const [planErr, setPlanErr] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  /** Parts of the document the user has not approved yet; publishing waits for them. */
+  const [left, setLeft] = useState<number | null>(null)
 
   const load = useCallback(async () => {
     const r = await docAction(t.id)
@@ -310,7 +317,7 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
           </div>
         </div>
         <div className="font-mono text-[11.5px] text-ink-3">{doc.file}</div>
-        {doc.text ? <Markdown text={doc.text} doc imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
+        {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} onChange={setLeft} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={doc.hash} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
@@ -334,7 +341,7 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
               </a>
             )}
           </div>
-          <p className="text-[12px] text-ink-3">Chỉ đăng khi bản hiện tại đã review sạch. Trước khi ghi, app đọc trang trên Confluence: ai đó sửa sau lần đăng trước thì KHÔNG ghi đè, chỉ báo và cho kéo bản đó về để agent gộp.</p>
+          <p className="text-[12px] text-ink-3">Chỉ đăng khi bản hiện tại đã review sạch và bạn đã duyệt đủ từng phần. Trước khi ghi, app đọc trang trên Confluence: ai đó sửa sau lần đăng trước thì KHÔNG ghi đè, chỉ báo và cho kéo bản đó về để agent gộp.</p>
           <div className="flex flex-wrap gap-2">
             <button type="button" aria-pressed={mode === 'update'} onClick={() => setMode('update')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'update' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
               Cập nhật trang có sẵn
@@ -350,10 +357,11 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
             <input value={rename} onChange={(e) => setRename(e.target.value)} placeholder="Giữ tiêu đề hiện tại của trang (điền nếu muốn đổi tên)" className={INPUT} aria-label="Đổi tên trang" />
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || doc.published} onClick={check}>
+            <button type="button" className={BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || doc.published || left !== 0} onClick={check}>
               Kiểm tra trang &amp; đăng…
             </button>
             {!doc.reviewed && <span className="text-[12px] text-warn">Cần review sạch bản hiện tại trước.</span>}
+            {doc.reviewed && left ? <span className="text-[12px] text-warn">Còn {left} phần bạn chưa duyệt.</span> : null}
             {doc.published && <span className="text-[12px] text-ink-3">Không có gì mới để đăng.</span>}
             {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
           </div>
@@ -384,7 +392,7 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
               { label: 'Tiêu đề', value: plan.title },
               { label: plan.mode === 'create' ? 'Trang cha' : 'Trang', value: plan.url, mono: true },
               ...(plan.mode === 'update' ? [{ label: 'Bản hiện tại', value: `${plan.version} — ${plan.editedBy || '?'} sửa lúc ${plan.editedAt ? new Date(plan.editedAt).toLocaleString('vi-VN') : '?'}` }] : []),
-              { label: 'Nội dung', value: `${doc.text.length.toLocaleString('vi-VN')} ký tự, đã review sạch` },
+              { label: 'Nội dung', value: `${doc.text.length.toLocaleString('vi-VN')} ký tự, đã review sạch, bạn đã duyệt từng phần` },
             ]}
             notes={[plan.mode === 'update' ? 'Nếu trang bị sửa trong lúc bạn xác nhận, Confluence từ chối và app không ghi đè.' : 'Trang mới tạo dưới trang cha trên.']}
             warnings={[
@@ -404,6 +412,78 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
             )}
           </ConfirmDialog>
         ))}
+    </div>
+  )
+}
+
+/** This task's branch is behind its parent (or master, for improve): rebase as the rules say. */
+function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: number }) {
+  const [row, setRow] = useState<SyncRow | null>(null)
+  useEffect(() => {
+    void syncAction(featureId).then((r) => setRow((r.rows ?? []).find((x) => x.taskId === taskId && x.advice.action !== 'none') ?? null))
+  }, [featureId, taskId])
+  if (!row) return null
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5 text-[12.5px]">
+      <span className="font-semibold">Nhánh task cần đồng bộ ({row.advice.action === 'merge' ? 'MERGE' : row.advice.action === 'wait' ? 'chưa sync' : 'REBASE'})</span>
+      <span>{row.advice.text}</span>
+      {row.advice.commands && (
+        <div className="flex items-start gap-2">
+          <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{row.advice.commands}</pre>
+          <CopyButton text={row.advice.commands} label="Copy lệnh" />
+        </div>
+      )}
+      <span className="text-[11.5px] text-ink-2">Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh trên (--force-with-lease) — nút push của app không push force.</span>
+    </div>
+  )
+}
+
+function ImpactCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
+  const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
+  const KIND = { task: 'Việc mới', update: 'Sửa task đang làm', doc: 'Cập nhật tài liệu' } as const
+  return (
+    <div className="flex flex-col gap-4">
+      <section aria-labelledby="imp-h" className={CARD + ' flex flex-col gap-2.5'}>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="imp-h" className="text-[14px] font-semibold">
+            Ảnh hưởng của code mới trên master
+          </h2>
+          <span className="text-[12px] text-ink-3">đã lưu vào docs/refs/ — các agent sau đọc được</span>
+          <CopyButton text={r.report || r.summary} label="Copy" className="ml-auto" />
+        </div>
+        <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{r.summary}</div>
+        {r.report && <Markdown text={r.report} doc />}
+      </section>
+      <section aria-labelledby="fu-h" className={CARD + ' flex flex-col gap-2'}>
+        <h2 id="fu-h" className="text-[14px] font-semibold">
+          Cần xử lý thêm · {r.followups.length}
+        </h2>
+        {r.followups.length === 0 ? (
+          <span className="text-[12.5px] text-good">Không có việc phát sinh.</span>
+        ) : (
+          r.followups.map((x, i) => (
+            <div key={i} className="flex flex-wrap items-start gap-3 border-t border-line pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+              <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (x.kind === 'task' ? 'bg-accent-soft text-accent-ink' : x.kind === 'update' ? 'bg-warn-soft text-warn' : 'bg-blue-soft text-blue-ink')}>{KIND[x.kind]}</span>
+              <div className="min-w-0 flex-1">
+                <div className="font-medium">
+                  {x.title} <span className="font-normal text-ink-3">· {x.repo}</span>
+                </div>
+                <div className="whitespace-pre-wrap text-ink-2">{x.note}</div>
+              </div>
+              {x.kind === 'task' && (
+                <a href={`/m/coding/${feature.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoOf(x.repo), title: x.title, note: x.note })}`} className={BTN}>
+                  Tạo task
+                </a>
+              )}
+              {x.kind === 'update' && (
+                <a href={`/m/coding/${feature.id}?step=tasks`} className={BTN}>
+                  Tới danh sách task
+                </a>
+              )}
+            </div>
+          ))
+        )}
+      </section>
     </div>
   )
 }
@@ -688,7 +768,7 @@ function DesignOptions({
   )
 }
 
-export function AnalysisCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
+export function AnalysisCard({ result: r, feature, body }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> }; body?: React.ReactNode }) {
   const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
   return (
     <div className="flex flex-col gap-4">
@@ -700,8 +780,8 @@ export function AnalysisCard({ result: r, feature }: { result: AgentResult; feat
           <span className="text-[12px] text-ink-3">đã lưu docs/analysis.md trong thư mục chung — sửa tay ở đó nếu cần</span>
           <CopyButton text={r.analysis || r.summary} label="Copy" className="ml-auto" />
         </div>
-        <div className="font-medium">{r.summary}</div>
-        {r.analysis && <Markdown text={r.analysis} doc />}
+        <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{r.summary}</div>
+        {body ?? (r.analysis && <Markdown text={r.analysis} doc />)}
       </section>
       {r.tasks.length > 0 && (
         <section aria-labelledby="plan-h" className={CARD + ' flex flex-col gap-2'}>
