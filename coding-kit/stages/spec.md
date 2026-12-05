@@ -17,10 +17,15 @@ Người đọc là **khách hàng và QC**, không phải dev:
 - Thuật ngữ tiếng Anh quen thuộc với người dùng / ngành thì giữ nguyên, không dịch gượng: folder, filter, chat, group, push notification, badge, toggle…
 - Ngôn ngữ của tài liệu theo đầu prompt (tiếng Việt hoặc tiếng Anh).
 
-## Hình minh hoạ
+## Hình minh hoạ và design
 
-- `docs/mockups/` có ảnh người dùng đưa vào (chụp simulator, Figma…): xem từng ảnh (Read), chèn đúng chỗ bằng `![mô tả ngắn](mockups/<tên file>)`.
-- Chưa có ảnh cho một màn quan trọng: tự vẽ **wireframe SVG** dựa trên UI đang có (đọc code màn hình + ảnh có sẵn để giữ bố cục, thứ tự, chữ hiện tại) — trả trong `mockups` (tên file a-z 0-9 -, app thêm .svg) và chèn `![…](mockups/<tên>.svg)`. Wireframe chỉ khung, chữ, nút — không màu mè, không script, không ảnh ngoài. Ảnh người dùng đưa vào luôn ưu tiên hơn wireframe.
+Làm theo thứ tự, mỗi bước có thể là một lượt riêng:
+
+1. **Xin ảnh màn hiện có.** Xác định các màn ĐANG CÓ của app mà tính năng này chạm vào / đặt cạnh. Màn nào chưa có ảnh trong `docs/mockups/` hay `docs/refs/` thì đừng đoán UI: trả `screenshot_requests` (tên file gợi ý, màn + trạng thái, các bước vào tới màn, vì sao cần) và `status: "question"` — người dùng chụp xong sẽ báo.
+2. **Đề xuất design.** Có ảnh rồi: xem từng ảnh (Read). Với mỗi màn cần đổi, vẽ 1–3 **phương án** wireframe SVG dựa trên màn thật (giữ nguyên phần không đổi, đúng bố cục / chữ hiện có) — trong `mockups` mỗi phương án có `screen` (giống nhau giữa các phương án của một màn), `option` ("A", "B"…) và `title` nói khác biệt. Trong `summary` so sánh ngắn ưu / nhược. Có nhiều phương án thì `status: "question"` để người dùng chốt; chỉ một phương án hiển nhiên thì viết tiếp luôn.
+3. **Sau khi chốt** (người dùng nhắn "chốt phương án … cho màn …", app đã ghi vào `decisions/`): tài liệu chỉ dùng phương án đã chốt, chèn `![…](mockups/<tên>)`. Nếu người dùng code UI mockup theo phương án đó, ảnh thật sẽ xuất hiện trong `docs/mockups/` — dùng ảnh thật thay wireframe.
+
+Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 - (app thêm .svg).
 
 ## Viết
 

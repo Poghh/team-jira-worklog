@@ -1,6 +1,7 @@
 'use client'
 
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 
 import { cleanCommitMessage } from '@/lib/modules/coding/guard'
@@ -9,7 +10,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { StatePill } from '../../home'
 
@@ -312,7 +313,7 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
         {doc.text ? <Markdown text={doc.text} doc imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
-      <MockupsPanel featureId={t.featureId} onChanged={load} />
+      <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
 
       {review && review.findings.length > 0 && (
         <details className={CARD + ' text-[12.5px]'} open={fixes > 0}>
@@ -462,7 +463,7 @@ function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { i
 }
 
 /** Illustrations for the document: screenshots from the simulator, uploaded images, the agent's wireframes. */
-function MockupsPanel({ featureId, onChanged }: { featureId: number; onChanged: () => Promise<void> }) {
+function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onChanged: () => Promise<void>; task?: TaskView }) {
   const [files, setFiles] = useState<string[] | null>(null)
   const [name, setName] = useState('')
   const [msg, setMsg] = useState('')
@@ -472,11 +473,12 @@ function MockupsPanel({ featureId, onChanged }: { featureId: number; onChanged: 
   useEffect(() => {
     void load()
   }, [load])
-  const upload = (list: FileList | File[]) =>
+  const upload = (list: FileList | File[], asName = '') =>
     start(async () => {
       const form = new FormData()
       form.set('featureId', String(featureId))
       form.set('dir', 'mockups')
+      if (asName) form.set('name', asName)
       for (const x of Array.from(list)) form.append('files', x)
       const r = (await fetch('/api/coding/upload', { method: 'POST', body: form }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Không gửi được file.' }))) as { ok: boolean; message: string }
       setMsg(r.message)
@@ -523,6 +525,44 @@ function MockupsPanel({ featureId, onChanged }: { featureId: number; onChanged: 
         <input ref={input} type="file" multiple accept=".png,.jpg,.jpeg,.svg" className="hidden" onChange={(e) => e.target.files && upload(e.target.files)} />
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
+      {task?.result && task.result.screenshotRequests.length > 0 && (
+        <ScreenshotRequests
+          requests={task.result.screenshotRequests}
+          have={files ?? []}
+          busy={busy}
+          onShoot={(n) =>
+            start(async () => {
+              const r = await simScreenshotAction(featureId, n)
+              setMsg(r.message)
+              await load()
+            })
+          }
+          onUpload={(n, list) => upload(list, n)}
+          onDone={() =>
+            start(async () => {
+              const got = task.result!.screenshotRequests.map((q) => (files ?? []).find((f) => f.replace(/\.[a-z]+$/i, '').replace(/-\d+$/, '') === q.name)).filter(Boolean)
+              const r = await talkAction(task.id, `Đã chụp ảnh các màn hiện có: ${got.map((g) => `docs/mockups/${g}`).join(', ')}. Xem ảnh rồi đề xuất design (phương án) như hướng dẫn.`)
+              setMsg(r.message)
+              await onChanged()
+            })
+          }
+        />
+      )}
+      {task?.result && task.result.mockups.some((m) => m.option) && (
+        <DesignOptions
+          task={task}
+          featureId={featureId}
+          options={task.result.mockups.filter((m) => m.option)}
+          busy={busy}
+          onChoose={(screen, option, file) =>
+            start(async () => {
+              const r = await chooseDesignAction(task.id, screen, option, file)
+              setMsg(r.ok ? `Đã chốt phương án ${option} — agent đang cập nhật tài liệu.` : r.message)
+              await onChanged()
+            })
+          }
+        />
+      )}
       {files && files.length > 0 && (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
           {files.map((f) => (
@@ -540,6 +580,111 @@ function MockupsPanel({ featureId, onChanged }: { featureId: number; onChanged: 
         </div>
       )}
     </section>
+  )
+}
+
+function ScreenshotRequests({
+  requests,
+  have,
+  busy,
+  onShoot,
+  onUpload,
+  onDone,
+}: {
+  requests: AgentResult['screenshotRequests']
+  have: string[]
+  busy: boolean
+  onShoot: (name: string) => void
+  onUpload: (name: string, files: FileList) => void
+  onDone: () => void
+}) {
+  const has = (n: string) => have.some((f) => f.replace(/\.[a-z]+$/i, '').replace(/-\d+$/, '') === n)
+  const done = requests.filter((q) => has(q.name)).length
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5">
+      <span className="text-[13px] font-semibold">
+        Agent cần ảnh các màn hiện có · {done}/{requests.length}
+      </span>
+      {requests.map((q) => (
+        <div key={q.name} className="flex flex-wrap items-start gap-2 border-t border-warn/20 pt-2 text-[12.5px] first:border-t-0 first:pt-0">
+          <span className={'mt-0.5 ' + (has(q.name) ? 'text-good' : 'text-ink-3')}>{has(q.name) ? '✓' : '○'}</span>
+          <div className="min-w-0 flex-1">
+            <div className="font-medium">
+              {q.screen} <span className="font-mono text-[11.5px] font-normal text-ink-3">→ {q.name}.png</span>
+            </div>
+            <div className="text-ink-2">Vào: {q.howToReach}</div>
+            {q.why && <div className="text-ink-3">Để: {q.why}</div>}
+          </div>
+          <button type="button" className={BTN} disabled={busy} onClick={() => onShoot(q.name)}>
+            Chụp simulator
+          </button>
+          <label className={BTN + ' cursor-pointer'}>
+            Tải lên
+            <input type="file" accept=".png,.jpg,.jpeg" className="hidden" onChange={(e) => e.target.files?.length && onUpload(q.name, e.target.files)} />
+          </label>
+        </div>
+      ))}
+      <div>
+        <button type="button" className={BTN_PRI} disabled={busy || done === 0} onClick={onDone}>
+          Báo agent đã đủ ảnh{done < requests.length ? ` (${done}/${requests.length})` : ''}
+        </button>
+      </div>
+    </div>
+  )
+}
+
+function DesignOptions({
+  task,
+  featureId,
+  options,
+  busy,
+  onChoose,
+}: {
+  task: TaskView
+  featureId: number
+  options: AgentResult['mockups']
+  busy: boolean
+  onChoose: (screen: string, option: string, file: string) => void
+}) {
+  const router = useRouter()
+  const screens = [...new Set(options.map((o) => o.screen || 'Màn hình'))]
+  return (
+    <div className="flex flex-col gap-3 rounded-md border border-accent/40 px-3 py-2.5">
+      <span className="text-[13px] font-semibold">Phương án design agent đề xuất — chốt một phương án cho mỗi màn</span>
+      {screens.map((sc) => (
+        <div key={sc} className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-medium">{sc}</span>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(190px,1fr))] gap-3">
+            {options
+              .filter((o) => (o.screen || 'Màn hình') === sc)
+              .map((o) => (
+                <figure key={o.name} className="flex flex-col gap-1.5 rounded-md border border-line p-2">
+                  {/* eslint-disable-next-line @next/next/no-img-element */}
+                  <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${o.name}.svg`)}`} alt={o.title} className="h-[300px] w-full rounded bg-white object-contain" />
+                  <figcaption className="text-[12px]">
+                    <b>Phương án {o.option}</b> — {o.title}
+                  </figcaption>
+                  <button type="button" className={BTN_PRI} disabled={busy} onClick={() => onChoose(sc, o.option, `${o.name}.svg`)}>
+                    Chốt phương án này
+                  </button>
+                  <button
+                    type="button"
+                    className={BTN}
+                    disabled={busy}
+                    title="Tạo task code UI thật theo phương án này rồi chụp ảnh"
+                    onClick={async () => {
+                      const r = await uiMockupTaskAction(featureId, task.repoId, `Code UI theo phương án ${o.option} cho màn "${sc}": ${o.title}. Wireframe tham khảo: docs/mockups/${o.name}.svg (bố cục / thành phần), dùng đúng component và style của app.`)
+                      if (r.id) router.push(`/m/coding/t/${r.id}?start=1`)
+                    }}
+                  >
+                    Code UI mockup theo phương án này
+                  </button>
+                </figure>
+              ))}
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }
 

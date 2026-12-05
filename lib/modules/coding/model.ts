@@ -158,8 +158,10 @@ export interface AgentResult {
   /** Document only: the whole document (markdown) and its page title. */
   doc: string
   docTitle: string
-  /** Document only: wireframes the agent drew (SVG), saved under docs/mockups/. */
-  mockups: Array<{ name: string; title: string; svg: string }>
+  /** Document only: wireframes the agent drew (SVG), saved under docs/mockups/; design options carry screen + option. */
+  mockups: Array<{ name: string; title: string; svg: string; screen: string; option: string }>
+  /** Document only: screenshots of existing screens the agent asks the user for. */
+  screenshotRequests: Array<{ name: string; screen: string; howToReach: string; why: string }>
   /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
   replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
   /** Lessons mode: what the next reviews of each repo should catch. */
@@ -238,9 +240,15 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     docTitle: String(r.doc_title ?? '').trim(),
     mockups: Array.isArray(r.mockups)
       ? (r.mockups as Array<Record<string, unknown>>)
-          .map((m) => ({ name: slugify(String(m?.name ?? ''), 60), title: String(m?.title ?? '').trim(), svg: String(m?.svg ?? '').trim() }))
+          .map((m) => ({ name: slugify(String(m?.name ?? ''), 60), title: String(m?.title ?? '').trim(), svg: String(m?.svg ?? '').trim(), screen: String(m?.screen ?? '').trim(), option: String(m?.option ?? '').trim().slice(0, 12) }))
           .filter((m) => m.name && m.svg.startsWith('<svg'))
           .slice(0, 12)
+      : [],
+    screenshotRequests: Array.isArray(r.screenshot_requests)
+      ? (r.screenshot_requests as Array<Record<string, unknown>>)
+          .map((x) => ({ name: slugify(String(x?.name ?? ''), 60), screen: String(x?.screen ?? '').trim(), howToReach: String(x?.how_to_reach ?? '').trim(), why: String(x?.why ?? '').trim() }))
+          .filter((x) => x.name && x.screen)
+          .slice(0, 15)
       : [],
     replies: Array.isArray(r.replies)
       ? (r.replies as Array<Record<string, unknown>>)
@@ -339,14 +347,30 @@ export const DOC_SCHEMA = {
     options: { type: 'array', items: { type: 'string' } },
     doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
     doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
+    screenshot_requests: {
+      type: 'array',
+      description: 'Ảnh MÀN HIỆN CÓ của app bạn cần người dùng chụp trước khi đề xuất design / vẽ mockup (chưa có trong docs/mockups/ hay docs/refs/). Có yêu cầu thì status = "question".',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tên file gợi ý a-z 0-9 -, vd "current-folder-edit" (người dùng lưu thành <name>.png).' },
+          screen: { type: 'string', description: 'Màn nào, trạng thái nào (vd "Chỉnh sửa thư mục — đã có 2 phòng ở Bao gồm").' },
+          how_to_reach: { type: 'string', description: 'Các bước vào tới màn đó trên app.' },
+          why: { type: 'string', description: 'Cần ảnh này để làm gì.' },
+        },
+        required: ['name', 'screen', 'how_to_reach'],
+      },
+    },
     mockups: {
       type: 'array',
       description: 'Chỉ khi cần hình minh hoạ mà docs/mockups/ chưa có: wireframe bạn tự vẽ dạng SVG (chỉ hình, chữ, khung — không script, không ảnh ngoài).',
       items: {
         type: 'object',
         properties: {
-          name: { type: 'string', description: 'Tên file không dấu, a-z 0-9 -, ví dụ "folder-edit-filter" (app thêm .svg).' },
+          name: { type: 'string', description: 'Tên file không dấu, a-z 0-9 -, ví dụ "folder-edit-filter-a" (app thêm .svg).' },
           title: { type: 'string', description: 'Màn / trạng thái minh hoạ.' },
+          screen: { type: 'string', description: 'Khi đề xuất nhiều phương án: màn mà các phương án cùng thuộc về (giống hệt nhau giữa các phương án của một màn).' },
+          option: { type: 'string', description: 'Khi đề xuất nhiều phương án: "A", "B", "C"… kèm mô tả ngắn khác biệt trong title.' },
           svg: { type: 'string', description: 'Toàn bộ mã SVG, khung 390x844 kiểu iPhone (hoặc kích thước hợp lý).' },
         },
         required: ['name', 'svg'],

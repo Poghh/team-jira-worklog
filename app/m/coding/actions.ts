@@ -524,6 +524,17 @@ export async function uiMockupTaskAction(featureId: number, repoId: string, note
   return { ok: true, message: '', id }
 }
 
+/** The user picked one design option for a screen: kept as a decision, and the document agent is told to use only it. */
+export async function chooseDesignAction(taskId: number, screen: string, option: string, file: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  await decisionFile(f, `chot-design-${slugify(screen, 30) || 'man'}`, `# Chốt design: ${screen}\n\nPhương án ${option} — \`docs/mockups/${file}\`.`)
+  ensureCodingTicker()
+  return talkToAgent(taskId, `Chốt phương án ${option} (docs/mockups/${file}) cho màn "${screen}". Cập nhật tài liệu chỉ dùng phương án này (chèn ảnh đó), bỏ các phương án khác của màn này khỏi tài liệu.`)
+}
+
 /** Screenshots a UI-mockup task left in its worktree, moved into docs/mockups/ now. */
 export async function collectMockupsAction(taskId: number): Promise<Result> {
   if (!on()) return OFF

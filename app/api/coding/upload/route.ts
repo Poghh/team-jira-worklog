@@ -39,7 +39,9 @@ export async function POST(request: Request) {
   const saved: string[] = []
   for (const file of files) {
     const ext = path.extname(file.name).toLowerCase()
-    const base = slugify(path.basename(file.name, ext), 50) || 'file'
+    // name=: the file name an agent asked for (screenshot request), single file only.
+    const asked = mockups && files.length === 1 ? slugify(String(form.get('name') ?? ''), 60) : ''
+    const base = asked || slugify(path.basename(file.name, ext), 50) || 'file'
     const stem = mockups ? base : `${stamp}-${cfg.member}-${base}`
     let name = `${stem}${ext}`
     for (let i = 2; await fs.stat(path.join(dir, name)).then(() => true, () => false); i++) name = `${stem}-${i}${ext}`
