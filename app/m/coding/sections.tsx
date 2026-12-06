@@ -60,6 +60,44 @@ export function DocSections({
     was.current = editing
   }, [editing, onAgentDone])
 
+  // Which parts are open: the next one to review (and any changed after approval) at first; approving a part
+  // folds it and opens the next unreviewed one below it, scrolled into view.
+  const [opened, setOpened] = useState<Set<string> | null>(null)
+  const seen = useRef<Record<string, string>>({})
+  useEffect(() => {
+    if (!parts) return
+    setOpened((cur) => {
+      const next = new Set(cur ?? [])
+      if (!cur) {
+        const first = parts.find((x) => x.state !== 'ok')
+        if (first) next.add(first.id)
+      }
+      // A part rewritten / sent back since last seen opens again.
+      for (const x of parts) if ((x.state === 'changed' || x.state === 'fix') && seen.current[x.id] !== x.hash) next.add(x.id)
+      for (const x of parts) seen.current[x.id] = x.hash
+      return next
+    })
+  }, [parts])
+  const toggle = (id: string) =>
+    setOpened((cur) => {
+      const n = new Set(cur ?? [])
+      if (n.has(id)) n.delete(id)
+      else n.add(id)
+      return n
+    })
+  const approved = (id: string) => {
+    if (!parts) return
+    const i = parts.findIndex((x) => x.id === id)
+    const next = parts.slice(i + 1).find((x) => x.state !== 'ok') ?? parts.find((x, j) => j !== i && x.state !== 'ok')
+    setOpened((cur) => {
+      const n = new Set(cur ?? [])
+      n.delete(id)
+      if (next) n.add(next.id)
+      return n
+    })
+    if (next) setTimeout(() => document.getElementById(`part-${next.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+  }
+
   if (!parts) return <span className="text-[12.5px] text-ink-3">{msg || 'Đang tải…'}</span>
   if (!parts.length) return null
   const done = parts.filter((p) => p.state === 'ok').length
@@ -75,28 +113,41 @@ export function DocSections({
         <span className="text-ink-3">Góp ý ở phần nào thì agent chỉ sửa phần đó; phần đã duyệt giữ nguyên.</span>
       </div>
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} first={i === parts.findIndex((x) => x.state !== 'ok')} agentBusy={agentBusy} reload={load} imageBase={imageBase} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} imageBase={imageBase} />
       ))}
     </div>
   )
 }
 
-function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target: SectionTarget; part: SectionView; first: boolean; agentBusy: boolean; reload: () => Promise<void>; imageBase?: string }) {
-  // One part open at a time: the next one to review, plus any with feedback in flight or changed after approval.
-  const shouldOpen = first || p.state === 'changed' || p.state === 'fix'
-  const [open, setOpen] = useState(shouldOpen)
+function Part({
+  target,
+  part: p,
+  open,
+  onToggle,
+  onApproved,
+  agentBusy,
+  reload,
+  imageBase,
+}: {
+  target: SectionTarget
+  part: SectionView
+  open: boolean
+  onToggle: () => void
+  onApproved: () => void
+  agentBusy: boolean
+  reload: () => Promise<void>
+  imageBase?: string
+}) {
   // A part changed since it was last reviewed opens on what changed.
   const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
   const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
-  // Folds when approved; the next part opens; a part rewritten after approval opens again.
-  useEffect(() => setOpen(shouldOpen), [shouldOpen, p.hash])
   const pill = PILL[p.state]
   const running = p.thread.some((x) => x.running)
   return (
-    <section className={'rounded-[9px] border bg-surface ' + (p.state === 'ok' ? 'border-line' : p.state === 'changed' ? 'border-crit/40' : 'border-line-strong')}>
-      <button type="button" className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left" onClick={() => setOpen(!open)} aria-expanded={open}>
+    <section id={`part-${p.id}`} className={'scroll-mt-4 rounded-[9px] border bg-surface ' + (p.state === 'ok' ? 'border-line' : p.state === 'changed' ? 'border-crit/40' : 'border-line-strong')}>
+      <button type="button" className="flex w-full items-center gap-2 px-3.5 py-2.5 text-left" onClick={onToggle} aria-expanded={open}>
         <span className="text-ink-3">{open ? '▾' : '▸'}</span>
         <span className="min-w-0 flex-1 truncate text-[14px] font-semibold">{p.title}</span>
         {p.thread.length > 0 && <span className="text-[11.5px] text-ink-3">{p.thread.filter((x) => x.role === 'user').length} góp ý</span>}
@@ -168,6 +219,7 @@ function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target
                     const r = await reviewSectionAction(target, p.id, p.hash, true)
                     setMsg(r.message)
                     await reload()
+                    if (r.ok) onApproved()
                   })
                 }
               >

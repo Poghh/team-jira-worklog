@@ -1874,6 +1874,14 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: F
  */
 function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; onMockup: (repoId: string, note: string) => void }) {
   const router = useRouter()
+  const [opened, setOpened] = useState<Set<string>>(new Set())
+  const toggle = (k: string) =>
+    setOpened((cur) => {
+      const n = new Set(cur)
+      if (n.has(k)) n.delete(k)
+      else n.add(k)
+      return n
+    })
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const analysis = tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []
@@ -1902,27 +1910,33 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
           {screens.map((sc, i) => {
             const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
             return (
-              <div key={i} className="flex flex-wrap items-start gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
-                <span className={'mt-0.5 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
+              <div key={i} className="flex flex-wrap items-center gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
+                <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
                 <div className="min-w-0 flex-1">
-                  <div className="flex flex-wrap items-center gap-1.5 font-medium">
-                    {sc.name}
+                  {/* Name and state only; what the screen shows, its states and how to reach it open on click. */}
+                  <button type="button" aria-expanded={opened.has(`${app.repoId}:${i}`)} className="flex w-full min-w-0 items-center gap-1.5 text-left font-medium" title={sc.what} onClick={() => toggle(`${app.repoId}:${i}`)}>
+                    <span aria-hidden className="shrink-0 text-[10px] text-ink-3">{opened.has(`${app.repoId}:${i}`) ? '▾' : '▸'}</span>
+                    <span className="min-w-0 truncate">{sc.name}</span>
                     {source === 'spec' &&
                       (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
-                        <span className="rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
+                        <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
                       ) : (noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? (
-                        <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
+                        <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
                       ) : (
-                        <span className="rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">✓ có mockup trong tài liệu</span>
+                        <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">✓ có mockup</span>
                       ))}
-                  </div>
-                  <div className="text-ink-2">{sc.what}</div>
-                  {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
-                  {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
+                  </button>
+                  {opened.has(`${app.repoId}:${i}`) && (
+                    <div className="mt-1 flex flex-col gap-0.5 pl-4">
+                      <div className="text-ink-2">{sc.what}</div>
+                      {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
+                      {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
-                  className={BTN_PRI}
+                  className={BTN_PRI + ' !py-1 text-[12px]'}
                   disabled={busy}
                   title="Agent tự đề xuất 2–3 cách bố trí, code thật trên nhánh mockup, tự chụp bằng test — bạn xem, trao đổi và chốt"
                   onClick={() =>
@@ -1938,7 +1952,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
                 {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
                   <button
                     type="button"
-                    className={BTN}
+                    className={BTN + ' !py-1 text-[12px]'}
                     disabled={busy}
                     title="Màn này không cần hình (chỉ đổi logic / một chữ trên màn đang có) — ghi quyết định, không tính thiếu nữa"
                     onClick={() =>
