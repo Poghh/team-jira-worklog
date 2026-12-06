@@ -595,6 +595,18 @@ function RepoSettingsDialog({ feature: f, onClose }: { feature: FeatureInfo; onC
               <div className="flex items-center gap-2">
                 <span className="text-[13.5px] font-semibold">{x.name}</span>
                 <span className="text-[11.5px] text-ink-3">quy ước: {c.rule.hint}</span>
+                <button
+                  type="button"
+                  className={BTN_GHOST + ' ml-auto text-[12px]'}
+                  disabled={!c.loaded}
+                  title="Lấy nhánh mới nhất trên origin (nhánh vừa push)"
+                  onClick={() => {
+                    setBranches((cur) => ({ ...cur, [x.repoId]: null }))
+                    void branchesAction(x.repoId).then((r) => setBranches((cur) => ({ ...cur, [x.repoId]: r.branches ?? [] })))
+                  }}
+                >
+                  {c.loaded ? '↻ Fetch' : 'Đang fetch…'}
+                </button>
               </div>
               {f.kind !== 'improve' && (
                 <>

@@ -685,6 +685,8 @@ function RepoRow({
   const [branches, setBranches] = useState<string[]>([])
   const [loadedFor, setLoadedFor] = useState('')
   const [reload, setReload] = useState(0)
+  /** The last fetch: when, and what went wrong if it did (a branch just pushed shows up after a fetch). */
+  const [fetched, setFetched] = useState<{ at: number; error: string } | null>(null)
   useEffect(() => {
     let live = true
     setLoadedFor('')
@@ -692,6 +694,7 @@ function RepoRow({
       if (!live) return
       setBranches(r.branches ?? [])
       setLoadedFor(x.repoId)
+      setFetched({ at: Date.now(), error: r.ok ? '' : r.message })
     })
     return () => {
       live = false
@@ -727,7 +730,20 @@ function RepoRow({
             Tách thẳng từ <span className="font-mono">master</span>, PR vào <span className="font-mono">ctalk/develop</span>
           </span>
         ) : (
-          <BranchPicker value={x.base} onChange={(v) => onChange({ base: v, touched: true })} options={loaded ? options : []} loading={!loaded} placeholder={rule.hint} ariaLabel="Nhánh cha" />
+          <span className="flex min-w-0 items-center gap-1.5">
+            <span className="min-w-0 flex-1">
+              <BranchPicker value={x.base} onChange={(v) => onChange({ base: v, touched: true })} options={loaded ? options : []} loading={!loaded} placeholder={rule.hint} ariaLabel="Nhánh cha" />
+            </span>
+            <button
+              type="button"
+              className={BTN + ' shrink-0'}
+              disabled={!loaded}
+              title={fetched ? `Fetch lần cuối ${new Date(fetched.at).toLocaleTimeString('vi-VN')} — bấm để lấy nhánh mới nhất trên origin` : 'Lấy nhánh mới nhất trên origin'}
+              onClick={() => setReload((n) => n + 1)}
+            >
+              {loaded ? '↻ Fetch' : 'Đang fetch…'}
+            </button>
+          </span>
         )}
         {onRemove ? (
           <button type="button" className={BTN} onClick={onRemove}>
@@ -737,6 +753,10 @@ function RepoRow({
           <span />
         )}
       </div>
+      {fetched?.error && <span className="text-[12px] text-crit">Không fetch được origin: {fetched.error}</span>}
+      {loaded && kind !== 'investigate' && !options.length && (
+        <span className="text-[12px] text-ink-3">Chưa thấy nhánh nào dạng {rule.hint} trên origin — tạo và push rồi bấm “↻ Fetch”.</span>
+      )}
       {base && (
         <div className="flex flex-col gap-1.5 text-[12.5px]">
           {!rule.matches(base) ? (
