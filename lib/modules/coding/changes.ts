@@ -58,6 +58,16 @@ export interface ChangeRequest {
   auto?: boolean
   /** Set when the items were updated by the hands-off flow: apply them once that turn is done. */
   applyNext?: boolean
+  /** The agreed outcomes the items were last updated with (outcomesKey): nothing new to fold in while they match. */
+  syncedOutcomes?: string
+}
+
+/** What was agreed with the teams, as one comparable string. */
+export function outcomesKey(threads: Array<{ id: string; status: string; outcome: string }>): string {
+  return threads
+    .filter((t) => t.status === 'agreed')
+    .map((t) => `${t.id}:${t.outcome}`)
+    .join('\n')
 }
 
 export interface TeamMessage {

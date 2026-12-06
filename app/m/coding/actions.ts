@@ -854,6 +854,8 @@ export interface ChangeView extends ChangeRequest {
   scan: { id: number; state: string } | null
   /** Documents this request changed that "Hoàn tác" can put back. */
   undo: string[]
+  /** The work's code tasks here, for "Gộp vào task code…". */
+  codeTasks: Array<{ id: number; repo: string; branch: string; title: string }>
 }
 
 export async function changeRequestsAction(featureId: number): Promise<Result & { changes?: ChangeView[] }> {
@@ -866,7 +868,8 @@ export async function changeRequestsAction(featureId: number): Promise<Result & 
     (await listChanges(f.folder)).map(async (c) => {
       const t = c.owner === me ? tasks.find((x) => x.id === c.taskId) : undefined
       const undo = c.owner === me ? (await backupsOf(f.folder, c.base)).map((b) => path.relative(f.folder, b.file)) : []
-      return { ...c, threads: threadsOf(c), mine: c.owner === me, scan: t ? { id: t.id, state: t.state } : null, undo }
+      const codeTasks = tasks.filter((x) => x.mode === 'code' && x.branch && x.state !== 'merged').map((x) => ({ id: x.id, repo: getRepo(x.repoId)?.name ?? x.repoId, branch: x.branch, title: x.title }))
+      return { ...c, threads: threadsOf(c), mine: c.owner === me, scan: t ? { id: t.id, state: t.state } : null, undo, codeTasks }
     }),
   )
   return { ok: true, message: '', changes }
@@ -963,7 +966,7 @@ export async function pendingChangesAction(featureId: number, doc?: { kind: 'ana
 }
 
 // The hands-off flow (runner) applies a request's document items through the same path as the button.
-setChangeApplier((featureId, base) => applyAllDocItemsAction(featureId, base))
+setChangeApplier((featureId, base) => applyChange(featureId, base))
 
 /** Hands-off on / off for one change request (agent agrees settled threads, then items are updated and applied). */
 export async function setChangeAutoAction(featureId: number, base: string, auto: boolean): Promise<Result> {
@@ -1116,6 +1119,24 @@ export async function undoChangeAction(featureId: number, base: string): Promise
   return { ok: true, message: `Đã trả ${backups.length} tài liệu về như trước ${cr.id}. Các mục tài liệu chuyển lại "chưa làm".` }
 }
 
+/** New code work of a request folded into a code task that already exists: the change goes to that task's chat. */
+export async function mergeItemIntoTaskAction(featureId: number, base: string, n: number, taskId: number): Promise<Result & { href?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const cr = await ownChange(f, base)
+  if (typeof cr === 'string') return { ok: false, message: cr }
+  const it = cr.items.find((i) => i.n === n)
+  const t = listTasks(f.id).find((x) => x.id === taskId && x.mode === 'code')
+  if (!it || !t) return { ok: false, message: 'Không thấy mục / task.' }
+  ensureCodingTicker()
+  const r = await talkToAgent(t.id, `[${cr.id}] Thêm vào phạm vi task này: ${it.title}\n${it.note}`)
+  if (!r.ok && !r.needsBranch) return { ok: false, message: r.message }
+  if (r.needsBranch) await updateTaskNoteAction(t.id, `${t.note}\n\n[${cr.id}] ${it.title}\n${it.note}`.trim())
+  await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state: 'done' as const, why: `Gộp vào task ${t.branch}`, at: new Date().toISOString() } : i)) })
+  return { ok: true, message: r.needsBranch ? `Đã ghi vào mô tả task ${t.branch} (task chưa bắt đầu — agent đọc khi chạy).` : `Đã gửi cho task ${t.branch}.`, href: `/m/coding/t/${t.id}` }
+}
+
 /** Tick an item off by hand (done elsewhere) or skip it, with the reason. */
 export async function setChangeItemAction(featureId: number, base: string, n: number, state: 'todo' | 'done' | 'skipped', why = ''): Promise<Result> {
   if (!on()) return OFF
@@ -1146,12 +1167,23 @@ const openThreads = (cr: ChangeRequest) => threadsOf(cr).filter((t) => t.status 
  */
 export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result> {
   if (!on()) return OFF
+  const r = await applyChange(featureId, base)
+  revalidatePath(`/m/coding/${featureId}`)
+  return r
+}
+
+/**
+ * The work of applying a request, with no page refresh in it: the hands-off
+ * flow runs it from the ticker, which may be in the middle of rendering a page
+ * (where Next refuses revalidatePath).
+ */
+async function applyChange(featureId: number, base: string): Promise<Result> {
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const cr = await ownChange(f, base)
   if (typeof cr === 'string') return { ok: false, message: cr }
   const todo = cr.items.filter((i) => i.kind === 'doc' && i.state === 'todo')
-  if (!todo.length) return { ok: false, message: 'Không còn mục tài liệu nào chưa làm.' }
+  if (!cr.items.some((i) => i.state === 'todo')) return { ok: false, message: 'Không còn mục nào chưa áp dụng.' }
   const waiting = openThreads(cr)
   if (waiting.length) return { ok: false, message: `Còn ${waiting.length} cuộc trao đổi với team chưa chốt (${waiting.map((t) => `${t.id} · ${t.to}`).join(', ')}) — chốt rồi cập nhật danh sách mục trước khi áp dụng.` }
   const tasks = listTasks(f.id)
@@ -1202,15 +1234,33 @@ export async function applyAllDocItemsAction(featureId: number, base: string): P
       if (!r.ok && !/đang chạy/.test(r.message)) notes.push(r.message)
     }
   }
-  if (sent.length) {
-    const at = new Date().toISOString()
-    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (sent.includes(i.n) ? { ...i, state: 'done' as const, at } : i)) })
+  // The rest of the request, by kind — nothing for the user to click item by item:
+  // new code work goes to the Jira breakdown (the analysis carries it); changes to code already made go to that task.
+  const why = new Map<number, string>()
+  for (const i of sent) why.set(i, 'Đã gửi agent tài liệu')
+  for (const it of cr.items.filter((i) => i.state === 'todo' && i.kind === 'task')) why.set(it.n, 'Sẽ chia ở bước Chia task Jira (bản phân tích đã có việc này)')
+  for (const it of cr.items.filter((i) => i.state === 'todo' && i.kind === 'update')) {
+    const t = tasks.find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
+    if (!t) {
+      why.set(it.n, `Task ${it.task} không có trên máy này — người làm task đó xử lý`)
+      continue
+    }
+    const r = await talkToAgent(t.id, `[${cr.id}] ${it.title}\n${it.note}`)
+    if (r.ok) why.set(it.n, `Đã gửi cho task ${t.branch}`)
+    else if (r.needsBranch) {
+      await updateTaskNoteAction(t.id, `${t.note}\n\n[${cr.id}] ${it.title}\n${it.note}`.trim())
+      why.set(it.n, `Ghi vào mô tả task ${t.branch} (agent đọc khi bắt đầu)`)
+    } else notes.push(`${t.branch}: ${r.message}`)
   }
-  revalidatePath(`/m/coding/${f.id}`)
+  if (why.size) {
+    const at = new Date().toISOString()
+    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (why.has(i.n) ? { ...i, state: 'done' as const, why: why.get(i.n)!, at } : i)) })
+  }
   return {
-    ok: sent.length > 0,
+    ok: why.size > 0,
     message: [
       sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
+      why.size > sent.length ? `${why.size - sent.length} mục code đã chuyển đúng chỗ (bước Chia task Jira / task đang làm).` : '',
       missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
       ...notes,
     ]
@@ -1234,10 +1284,11 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
   if (!it) return { ok: false, message: 'Không thấy mục này.' }
   if (it.kind === 'doc' && openThreads(cr).length) return { ok: false, message: `Còn ${openThreads(cr).length} cuộc trao đổi với team chưa chốt — chốt rồi cập nhật danh sách mục trước khi sửa tài liệu.` }
   const text = `[${cr.id}] ${it.title}\n${it.note}`
-  const done = async () => saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state: 'done' as const, at: new Date().toISOString() } : i)) })
+  const done = async (why = '') => saveChange(f.folder, { ...cr, items: cr.items.map((i) => (i.n === n ? { ...i, state: 'done' as const, why, at: new Date().toISOString() } : i)) })
   if (it.kind === 'task') {
-    const q = new URLSearchParams({ step: 'tasks', add: '1', repo: localRepoId(it.repo), title: it.title, note: `${cr.id}: ${it.note}` })
-    return { ok: true, message: 'Mở form task đã điền sẵn — thêm xong thì đánh dấu mục này đã làm.', href: `/m/coding/${f.id}?${q}` }
+    // New code work goes through the Jira breakdown like the rest (the analysis already carries it).
+    await done('Để bước Chia task Jira')
+    return { ok: true, message: 'Đã chuyển sang bước Chia task Jira — agent chia task đọc bản phân tích (đã có việc này).', href: `/m/coding/${f.id}?step=jira` }
   }
   const tasks = listTasks(f.id)
   if (it.kind === 'update') {
@@ -1246,7 +1297,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
     ensureCodingTicker()
     const r = await talkToAgent(t.id, text)
     if (!r.ok) return { ok: false, message: r.message, href: `/m/coding/t/${t.id}` }
-    await done()
+    await done(`Đã gửi cho task ${t.branch}`)
     return { ok: true, message: `Đã gửi cho task ${t.branch}.`, href: `/m/coding/t/${t.id}` }
   }
   // A part of a document.
@@ -1275,7 +1326,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
     const r = await talkToAgent(res.taskId, `${text}\n\n(Thay đổi yêu cầu ${cr.id}${it.part ? ` — phần «${it.part}»` : ''}: sửa thẳng nội dung tài liệu cho đúng, viết như thể từ đầu đã vậy — không ghi lại quyết định cũ / mã CR / ngày thay đổi.)`)
     if (!r.ok) return { ok: false, message: r.message, href }
   }
-  await done()
+  await done(`Đã gửi agent tài liệu${part ? ` — phần «${part.title}»` : ''}`)
   return { ok: true, message: `Đã gửi cho agent của tài liệu${part ? ` — phần «${part.title}»` : ''}.`, href }
 }
 

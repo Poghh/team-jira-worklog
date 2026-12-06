@@ -17,7 +17,7 @@ import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayL
 import { getCodingConfig, memberSlug, syncOf } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
-import { UPDATE_ITEMS_TAG, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
+import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
@@ -597,6 +597,8 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
   await saveChange(feature.folder, {
     ...cr,
     applyNext: false,
+    // The items now carry these outcomes.
+    syncedOutcomes: out && out.status !== 'blocked' ? outcomesKey(threads) : cr.syncedOutcomes,
     threads,
     drafts: [],
     // A failed follow-up turn does not undo a scan that already gave its items.
