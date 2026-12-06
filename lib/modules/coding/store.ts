@@ -155,6 +155,17 @@ export function runningAgents(): MessageRow[] {
 }
 
 /** What the user said while the agent was busy, oldest first. */
+/** Tasks with something the user said still waiting for an agent turn, oldest first. */
+export function tasksWithQueue(): number[] {
+  const rows = db
+    .select({ taskId: codingMessages.taskId, id: codingMessages.id })
+    .from(codingMessages)
+    .where(and(eq(codingMessages.role, 'user'), eq(codingMessages.state, 'queued')))
+    .orderBy(asc(codingMessages.id))
+    .all()
+  return [...new Set(rows.map((r) => r.taskId))]
+}
+
 export function queuedMessages(taskId: number): MessageRow[] {
   return db
     .select()

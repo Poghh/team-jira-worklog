@@ -3,6 +3,8 @@ import 'server-only'
 import os from 'node:os'
 import path from 'node:path'
 
+import { taskPrefixes } from './guard'
+
 import { eq } from 'drizzle-orm'
 
 import { db } from '@/lib/db'
@@ -45,6 +47,8 @@ export interface CodingConfig {
    * iOS Classic rebases develop.
    */
   repoSync: Record<string, RepoSync>
+  /** Per repo: the prefix of its branches ('ctalk/' by default; iOS Classic uses none: feature/…, task/…). */
+  repoBranchPrefix: Record<string, string>
   /** After the agent finishes a task, a read-only reviewer checks the change and the agent fixes it — up to this many rounds (0 = off). */
   reviewRounds: number
   /** Code review template (Cấu hình → Mẫu tài liệu) the functional description (US–AC) follows; '' = none. */
@@ -100,6 +104,7 @@ export const DEFAULTS: CodingConfig = {
   refRepos: [],
   repoTests: {},
   repoSync: {},
+  repoBranchPrefix: {},
   reviewRounds: 2,
   specTemplateId: '',
   specLang: 'vi',
@@ -140,3 +145,12 @@ export function isShared(cfg: Pick<CodingConfig, 'driveRoot'>, folder: string): 
   const root = path.resolve(cfg.driveRoot)
   return path.resolve(folder).startsWith(root + path.sep)
 }
+
+/** A repo's branch prefix: 'ctalk/' unless set ('' = none). */
+export const branchPrefixOf = (cfg: Pick<CodingConfig, 'repoBranchPrefix'>, repoId: string): string => {
+  const v = cfg.repoBranchPrefix?.[repoId]
+  return typeof v === 'string' ? v.trim().replace(/^\/+/, '').replace(/([^/])$/, '$1/') : 'ctalk/'
+}
+
+/** The task branch prefixes the guard allows for this repo (ctalk/, plus its own: none for iOS Classic → task/…). */
+export const taskPrefixesOf = (cfg: Pick<CodingConfig, 'repoBranchPrefix'>, repoId: string): string[] => taskPrefixes(branchPrefixOf(cfg, repoId))

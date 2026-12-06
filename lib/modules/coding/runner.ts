@@ -14,10 +14,10 @@ import { pointRulesText } from '@/lib/ai/claude'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
-import { getCodingConfig, memberSlug, syncOf } from './config'
+import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
-import { UPDATE_ITEMS_TAG, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
+import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
@@ -41,6 +41,7 @@ import {
   patchTask,
   queuedMessages,
   runningAgents,
+  tasksWithQueue,
   updateMessage,
 } from './store'
 
@@ -76,6 +77,8 @@ export async function codingTick() {
     await reap()
     // Documents reviewed by the Code review module: a finished round's findings go to the document's agent.
     await pollDocReviews((taskId, text) => talkToAgent(taskId, text))
+    // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
+    await drainQueue()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -83,7 +86,10 @@ export async function codingTick() {
   }
 }
 
-type Started = { ok: boolean; message: string; needsBranch?: boolean }
+type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: boolean }
+
+/** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
+const REVIEW_MARK = '[[tự review]]'
 
 /**
  * The user's message to the task's agent (or none: start / continue). While
@@ -124,11 +130,19 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   if (!repo) return { ok: false, message: 'Repo của task không còn trong Cấu hình Code review.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình Coding.' }
   if (cfg.maxCostUsd > 0 && featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
-  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — đợi một agent xong hoặc tăng số agent trong Cấu hình.` }
+  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
+    // Full: wait in line instead of refusing — it starts by itself when an agent is free (drainQueue).
+    const waiting = queuedMessages(taskId).filter((q) => q.body !== REVIEW_MARK)
+    if (extra || !waiting.length) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
+    const ahead = tasksWithQueue().indexOf(taskId)
+    return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — đã xếp hàng${ahead > 0 ? ` (thứ ${ahead + 1})` : ''}, tự chạy khi có agent rảnh.` }
+  }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
 
   preparing.add(taskId)
+  // A turn of the agent supersedes a self-review that was waiting in line.
+  for (const q of queuedMessages(taskId).filter((x) => x.body === REVIEW_MARK)) updateMessage(q.id, { state: 'done' })
   const queued = queuedMessages(taskId)
   const replyId = insertMessage({ taskId, role: 'agent', state: 'running', bootAt: await bootTime() })
   for (const q of queued) updateMessage(q.id, { state: 'done' })
@@ -144,7 +158,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
       let workdir: string
       const others: Array<{ name: string; dir: string; base: string }> = []
       if (mode === 'code') {
-        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base)
+        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
         addDirs.push(...peer.dirs)
         peerText = peer.text
@@ -221,6 +235,32 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
     }
   })()
   return { ok: true, message: 'Agent bắt đầu làm.' }
+}
+
+/**
+ * Feedback queued while the agent limit was reached (or while the task's agent
+ * was busy) starts by itself when there is room — nobody has to come back and
+ * press "viết tiếp". A code task whose branch was never confirmed waits for the user.
+ */
+async function drainQueue() {
+  const cfg = getCodingConfig()
+  for (const id of tasksWithQueue()) {
+    if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return
+    if (preparing.has(id) || listMessages(id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) continue
+    const task = getTaskRow(id)
+    const feature = task ? getFeature(task.featureId) : undefined
+    if (!task || !feature || feature.status === 'released') continue
+    if (modeOf(task, feature) === 'code' && !(task.worktree && (await folderExists(task.worktree)))) continue
+    const q = queuedMessages(id)
+    if (q.length && q.every((m) => m.body === REVIEW_MARK)) {
+      for (const m of q) updateMessage(m.id, { state: 'done' })
+      const r = await startReview(id)
+      if (!r.ok || r.queued) return
+      continue
+    }
+    const r = await startTurn(id)
+    if (!r.ok || r.queued) return
+  }
 }
 
 /** What a task does: an investigation item's tasks investigate; otherwise the task's own mode. */
@@ -449,7 +489,7 @@ async function finalize(m: MessageRow) {
   if (task.uiMockup && feature) await collectMockups(feature, task).catch((err) => console.error('[coding] collect mockups', err))
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
-  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < getCodingConfig().reviewRounds) await startReview(task.id)
+  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */
@@ -464,7 +504,7 @@ function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): s
   return [
     '## Việc đang làm dở — phân tích theo hiện trạng',
     'Việc này đã có tài liệu (docs/refs/) và đã code một phần trước khi vào module này. Đừng phân tích như làm từ đầu:',
-    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
+    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*" "origin/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
     '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
     '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
     '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
@@ -597,6 +637,8 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
   await saveChange(feature.folder, {
     ...cr,
     applyNext: false,
+    // The items now carry these outcomes.
+    syncedOutcomes: out && out.status !== 'blocked' ? outcomesKey(threads) : cr.syncedOutcomes,
     threads,
     drafts: [],
     // A failed follow-up turn does not undo a scan that already gave its items.
@@ -726,6 +768,16 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
 
+/**
+ * How many review ↔ fix rounds run by themselves: the configured number for
+ * code; a document keeps going until a review finds nothing to fix (at most 5,
+ * so a disagreement cannot loop forever). 0 in the config turns both off.
+ */
+function reviewCap(mode: TaskMode): number {
+  const n = getCodingConfig().reviewRounds
+  return mode === 'doc' && n > 0 ? Math.max(n, 5) : n
+}
+
 /** Review turns since the user last said something or approved a commit — the loop's round count. */
 function reviewsSinceUser(taskId: number): number {
   let n = 0
@@ -748,7 +800,11 @@ export async function startReview(taskId: number): Promise<Started> {
   if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
-  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent.` }
+  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
+    // Full: the review waits in line (a marker the queue drain turns back into a review).
+    if (!queuedMessages(taskId).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'queued' })
+    return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — vòng tự review đã xếp hàng.` }
+  }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
   const scope = taskScope(task, feature)
@@ -882,7 +938,7 @@ async function finalizeReview(m: MessageRow) {
   if (!fix.length) return
   const cfg = getCodingConfig()
   // The last allowed review stops the loop: what is left goes to the user.
-  if (reviewsSinceUser(task.id) >= cfg.reviewRounds) return
+  if (reviewsSinceUser(task.id) >= reviewCap(feature ? modeOf(task, feature) : 'code')) return
   const r = await startTurn(task.id, await reviewFixText(task, out))
   // Refused (cost limit, too many agents…): say so where the user looks, and leave the fix to a button.
   if (!r.ok) insertMessage({ taskId: task.id, role: 'app', body: `Không tự sửa theo review được: ${r.message}`, state: 'done' })
@@ -1094,7 +1150,8 @@ export interface TurnView {
 }
 
 export async function listTurns(taskId: number): Promise<TurnView[]> {
-  const rows = listMessages(taskId)
+  // Line-keeping markers (an empty start, a review waiting) are not something anyone said.
+  const rows = listMessages(taskId).filter((m) => !(m.role === 'user' && (m.body === REVIEW_MARK || !m.body.trim())))
   return Promise.all(
     rows.map(async (m) => {
       let result: AgentResult | null = null

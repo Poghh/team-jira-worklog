@@ -21,6 +21,12 @@ Nhánh cố định (bảo vệ, không push trực tiếp): `ctalk/develop` →
 - **Riêng module Coding: chỉ được tạo, commit và push nhánh `ctalk/task/*`** (`ctalk/task/<MÃ-TASK>`, không có mã thì `ctalk/task/<MÃ-NHÁNH-CHA>_<mo-ta-ngan>`). Nhánh feature / bugfix / hotfix / resolve và các nhánh cố định do người làm tay.
 - **Thứ tự trong một feature:** nhánh task tách từ nhánh feature `ctalk/feature/*` và PR vào lại đó. Làm xong một cụm chức năng → PR vào nhánh feature → review ok → merge, rồi mới tách nhánh task tiếp theo (từ nhánh feature mới nhất).
 
+### Tiền tố nhánh theo từng repo
+
+- **iOS Lite, Lite SDK**: `ctalk/feature/…`, `ctalk/bugfix/…`, `ctalk/hotfix/…`, nhánh task `ctalk/task/<MÃ>…`.
+- **iOS Classic**: không có tiền tố, tức `feature/…`, `bugfix/…`, `task/<MÃ>…`. Nhánh `ctalk/…` vẫn được nhận.
+- Module chỉ tạo / commit / push **nhánh task**: `ctalk/task/*`, và với repo Classic thêm `task/*`.
+
 ### Đồng bộ code mới theo từng repo
 
 - **iOS Lite, Lite SDK**: lấy code mới từ `master` theo quy tắc §2 (nhánh chưa từng merge vào `ctalk/develop` thì rebase, đã merge thì merge).

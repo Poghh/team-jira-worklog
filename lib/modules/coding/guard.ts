@@ -21,10 +21,24 @@ export const SHARED_BRANCHES = ['master', 'main', 'staging', 'develop', 'ctalk/d
 /** The only branches this module may create, commit to or push: the user's rule. */
 export const COMMIT_PREFIX = 'ctalk/task/'
 
-/** ctalk/task/<KEY> or ctalk/task/<KEY>_<desc> — the work always starts with a task key (VT-123). */
-export function isTaskBranch(ref: string): boolean {
-  return /^ctalk\/task\/[A-Z][A-Z0-9]+-\d+(_[A-Za-z0-9._-]+)?$/.test(ref) && !SHARED_BRANCHES.includes(ref) && !ref.includes('..')
+/**
+ * Branch prefixes a repo's task branches may use: always ctalk/, plus the
+ * repo's own when the user set one (iOS Classic: none → task/<KEY>…). Only
+ * the task/ form under them — never feature/, develop, master…
+ */
+export function taskPrefixes(repoPrefix = 'ctalk/'): string[] {
+  const p = repoPrefix.trim()
+  return [...new Set(['ctalk/', p])]
 }
+
+/** <prefix>task/<KEY> or <prefix>task/<KEY>_<desc> — the work always starts with a task key (VT-123); prefix ctalk/ unless the repo allows its own. */
+export function isTaskBranch(ref: string, prefixes: string[] = ['ctalk/']): boolean {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const re = new RegExp(`^(?:${prefixes.map(esc).join('|')})task/[A-Z][A-Z0-9]+-\\d+(_[A-Za-z0-9._-]+)?$`)
+  return re.test(ref) && !SHARED_BRANCHES.includes(ref) && !ref.includes('..')
+}
+
+const allowed = (prefixes?: string[]) => (prefixes ?? ['ctalk/']).map((p) => `${p}task/*`).join(' / ')
 
 const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file'])
 
@@ -33,7 +47,7 @@ const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff'
  * the commit / push actions the user clicked; everything else is reads,
  * fetches into remote-tracking refs, and worktrees.
  */
-export function assertCodingGit(args: string[], approved: { commit?: string; push?: string } = {}) {
+export function assertCodingGit(args: string[], approved: { commit?: string; push?: string; prefixes?: string[] } = {}) {
   const [cmd, sub] = args
   if (READS.has(cmd)) return
   if (cmd === 'config') {
@@ -54,7 +68,7 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     if (sub === 'add') {
       // `add [-b <task branch>] <dir> <start>` — a new branch only for a task.
       const b = args.indexOf('-b')
-      if (b >= 0 && !isTaskBranch(args[b + 1] ?? '')) throw new ForbiddenAction(`Chặn tạo nhánh "${args[b + 1]}" — chỉ được tạo nhánh ${COMMIT_PREFIX}<MÃ-TASK>.`)
+      if (b >= 0 && !isTaskBranch(args[b + 1] ?? '', approved.prefixes)) throw new ForbiddenAction(`Chặn tạo nhánh "${args[b + 1]}" — chỉ được tạo nhánh ${allowed(approved.prefixes)} (<MÃ-TASK>).`)
       if (args.includes('-B') || args.includes('--force') || args.includes('-f')) throw new ForbiddenAction('Chặn "worktree add" có ép buộc.')
       return
     }
@@ -63,14 +77,14 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
   if (cmd === 'add') {
     // Exactly the files the user approved, after `--`.
     if (!approved.commit) throw new ForbiddenAction('Chặn "git add" — chỉ chạy khi bạn duyệt commit.')
-    if (!isTaskBranch(approved.commit)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${COMMIT_PREFIX}*.`)
+    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
     const dd = args.indexOf('--')
     if (dd !== 1 || args.length < 3) throw new ForbiddenAction('Chặn "git add" không liệt kê file.')
     return
   }
   if (cmd === 'commit') {
     if (!approved.commit) throw new ForbiddenAction('Chặn "git commit" — chỉ chạy khi bạn duyệt.')
-    if (!isTaskBranch(approved.commit)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${COMMIT_PREFIX}*.`)
+    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
     const rest = args.slice(1)
     if (!(rest.length === 2 && rest[0] === '-F')) throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>".')
     return
@@ -80,7 +94,7 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     // push -u origin <branch>:<branch> — the approved branch, nothing else.
     const want = `${approved.push}:refs/heads/${approved.push}`
     if (!(args.length === 4 && args[1] === '-u' && args[2] === 'origin' && args[3] === want)) throw new ForbiddenAction('Chặn "git push" ngoài dạng push nhánh task lên origin.')
-    if (!isTaskBranch(approved.push)) throw new ForbiddenAction(`Chặn push lên "${approved.push}" — chỉ push nhánh ${COMMIT_PREFIX}*.`)
+    if (!isTaskBranch(approved.push, approved.prefixes)) throw new ForbiddenAction(`Chặn push lên "${approved.push}" — chỉ push nhánh ${allowed(approved.prefixes)}.`)
     return
   }
   throw new ForbiddenAction(`Chặn lệnh git "${cmd}".`)

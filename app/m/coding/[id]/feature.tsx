@@ -5,11 +5,11 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -22,7 +22,7 @@ export interface FeatureInfo {
   id: number
   kind: ItemKind
   status: string
-  repos: Array<{ repoId: string; baseRef: string; name: string; scope?: string }>
+  repos: Array<{ repoId: string; baseRef: string; name: string; scope?: string; prefix?: string }>
   sources: SourceRef[]
   jiraKey: string
   title: string
@@ -120,9 +120,18 @@ export function FeatureView({
             {f.shared ? 'Chung với team' : 'Riêng (máy này)'}
           </span>
           {steps.inProgress && <InProgressChip featureId={f.id} note={steps.inProgress.note} />}
+          {/* Compact: one chip per repo (branch on hover); branches and scopes are edited in one dialog. */}
           {f.repos.map((r) => (
-            <RepoScope key={r.repoId} featureId={f.id} repo={r} kind={f.kind} />
+            <span
+              key={r.repoId}
+              className={'rounded border px-1.5 py-[1px] text-[12px] ' + (r.scope ? 'border-warn/60 text-ink' : 'border-line text-ink-2')}
+              title={`${f.kind === 'investigate' ? 'đọc ' : ''}${r.baseRef}${r.scope ? `\nPhạm vi riêng: ${r.scope}` : ''}`}
+            >
+              {r.name}
+              {r.scope ? ' *' : ''}
+            </span>
           ))}
+          {f.kind !== 'investigate' && <RepoSettings feature={f} />}
           <span>Chi phí ${f.cost.toFixed(2)}</span>
           {f.status === 'released' && <span className="text-good">Đã release</span>}
         </div>
@@ -515,51 +524,114 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
   )
 }
 
-/** One repo of the work in the header: its branch, and its own scope when it does only part of the work (editable). */
-function RepoScope({ featureId, repo: r, kind }: { featureId: number; repo: FeatureInfo['repos'][number]; kind: ItemKind }) {
-  const router = useRouter()
-  const [edit, setEdit] = useState(false)
-  const [text, setText] = useState(r.scope ?? '')
-  const [busy, start] = useTransition()
+/**
+ * The work's repos — parent branch and own scope of each — edited in one
+ * dialog: every branch typed is checked as you type (the repo's naming rule,
+ * there on origin), and saved repo by repo.
+ */
+function RepoSettings({ feature: f }: { feature: FeatureInfo }) {
+  const [open, setOpen] = useState(false)
   return (
-    <span className="inline-flex flex-wrap items-center gap-1.5">
-      <span className={'rounded border px-1.5 py-[1px] text-[12px] ' + (r.scope ? 'border-warn/60 text-ink' : 'border-line text-ink-2')} title={r.scope ? `Phạm vi riêng: ${r.scope}` : ''}>
-        {r.name}
-        {r.scope ? ' *' : ''}
-      </span>
-      <span className="font-mono">{kind === 'investigate' ? `đọc ${r.baseRef}` : kind === 'improve' ? 'master → ctalk/develop' : r.baseRef}</span>
-      {kind !== 'investigate' && !edit && (
-        <button type="button" className="text-[11.5px] text-accent-ink hover:underline" onClick={() => setEdit(true)}>
-          {r.scope ? 'phạm vi' : '+ phạm vi'}
-        </button>
-      )}
-      {edit && (
-        <span className="flex w-full min-w-[420px] flex-col gap-1">
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} autoFocus className={INPUT + ' text-[12.5px]'} placeholder={`${r.name} chỉ làm phần nào của việc này (trống = làm đủ)`} />
-          <span className="flex gap-2">
-            <button
-              type="button"
-              className={BTN_PRI}
-              disabled={busy}
-              onClick={() =>
-                start(async () => {
-                  const res = await setRepoScopeAction(featureId, r.repoId, text)
-                  if (res.ok) {
-                    setEdit(false)
-                    router.refresh()
-                  }
-                })
-              }
-            >
-              Lưu
-            </button>
-            <button type="button" className={BTN_GHOST} onClick={() => setEdit(false)}>
-              Huỷ
-            </button>
-          </span>
-        </span>
-      )}
-    </span>
+    <>
+      <button type="button" className="text-[12px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
+        Nhánh &amp; phạm vi…
+      </button>
+      {open && <RepoSettingsDialog feature={f} onClose={() => setOpen(false)} />}
+    </>
+  )
+}
+
+function RepoSettingsDialog({ feature: f, onClose }: { feature: FeatureInfo; onClose: () => void }) {
+  const router = useRouter()
+  const [rows, setRows] = useState(() => f.repos.map((r) => ({ repoId: r.repoId, name: r.name, prefix: r.prefix ?? 'ctalk/', was: r.baseRef, base: r.baseRef, scopeWas: r.scope ?? '', scope: r.scope ?? '' })))
+  const [branches, setBranches] = useState<Record<string, string[] | null>>({})
+  const [msg, setMsg] = useState<Record<string, string>>({})
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    for (const r of f.repos) {
+      setBranches((cur) => ({ ...cur, [r.repoId]: null }))
+      void branchesAction(r.repoId).then((x) => setBranches((cur) => ({ ...cur, [r.repoId]: x.branches ?? [] })))
+    }
+  }, [f.repos])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => e.key === 'Escape' && !busy && onClose()
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [busy, onClose])
+  const set = (repoId: string, patch: Partial<(typeof rows)[number]>) => setRows((cur) => cur.map((x) => (x.repoId === repoId ? { ...x, ...patch } : x)))
+  const check = (x: (typeof rows)[number]) => {
+    const rule = parentRule(f.kind, x.prefix)
+    const list = branches[x.repoId]
+    const base = f.kind === 'improve' ? 'master' : x.base.trim()
+    return { rule, base, ok: rule.matches(base), loaded: list !== null && list !== undefined, exists: Boolean(list?.includes(base)) }
+  }
+  const changed = rows.filter((x) => x.base.trim() !== x.was || x.scope.trim() !== x.scopeWas.trim())
+  const canSave = changed.length > 0 && changed.every((x) => x.base.trim() === x.was || (check(x).ok && check(x).exists))
+  const save = () =>
+    start(async () => {
+      const out: Record<string, string> = {}
+      for (const x of changed) {
+        if (x.base.trim() !== x.was) out[x.repoId] = (await setRepoBaseAction(f.id, x.repoId, x.base)).message
+        if (x.scope.trim() !== x.scopeWas.trim()) out[x.repoId] = [out[x.repoId], (await setRepoScopeAction(f.id, x.repoId, x.scope)).message].filter(Boolean).join(' ')
+      }
+      setMsg(out)
+      router.refresh()
+      if (Object.values(out).every((m) => !/không|Chưa|phải dạng/i.test(m))) onClose()
+    })
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4" onMouseDown={(e) => e.target === e.currentTarget && !busy && onClose()}>
+      <div role="dialog" aria-modal="true" aria-labelledby="repos-h" className="flex max-h-[90vh] w-full max-w-[760px] flex-col gap-3 overflow-y-auto rounded-[12px] border border-line-strong bg-surface p-5 shadow-2xl">
+        <h2 id="repos-h" className="text-[16px] font-semibold">
+          Nhánh &amp; phạm vi từng repo
+        </h2>
+        <p className="text-[12.5px] text-ink-2">
+          Nhánh cha: bạn tự tạo và push; app chỉ đọc. Đổi nhánh thì task chưa bắt đầu đi theo, task đã bắt đầu giữ nhánh cũ. Phạm vi riêng: repo chỉ làm một phần của việc — mọi agent của repo đó làm theo.
+        </p>
+        {rows.map((x) => {
+          const c = check(x)
+          const list = (branches[x.repoId] ?? []).filter((b) => f.kind === 'improve' || b.includes(`${f.kind}/`))
+          return (
+            <section key={x.repoId} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2.5">
+              <div className="flex items-center gap-2">
+                <span className="text-[13.5px] font-semibold">{x.name}</span>
+                <span className="text-[11.5px] text-ink-3">quy ước: {c.rule.hint}</span>
+              </div>
+              {f.kind !== 'improve' && (
+                <>
+                  <input
+                    value={x.base}
+                    onChange={(e) => set(x.repoId, { base: e.target.value })}
+                    list={`repos-br-${x.repoId}`}
+                    className={INPUT + ' font-mono text-[12.5px]'}
+                    aria-label={`Nhánh cha ${x.name}`}
+                  />
+                  <datalist id={`repos-br-${x.repoId}`}>
+                    {list.map((b) => (
+                      <option key={b} value={b} />
+                    ))}
+                  </datalist>
+                  <span className="flex flex-wrap gap-3 text-[12px]">
+                    <span className={c.ok ? 'text-good' : 'text-crit'}>{c.ok ? '✓ đúng quy ước' : `✗ phải dạng ${c.rule.hint}`}</span>
+                    <span className={!c.loaded ? 'text-ink-3' : c.exists ? 'text-good' : 'text-crit'}>{!c.loaded ? 'đang đọc nhánh trên origin…' : c.exists ? '✓ có trên origin' : '✗ chưa có trên origin — tạo và push trước'}</span>
+                    {x.base.trim() !== x.was && <span className="text-warn">đổi từ {x.was}</span>}
+                  </span>
+                </>
+              )}
+              <textarea value={x.scope} onChange={(e) => set(x.repoId, { scope: e.target.value })} rows={2} className={INPUT + ' text-[12.5px]'} placeholder={`Phạm vi riêng (trống = ${x.name} làm đủ việc)`} aria-label={`Phạm vi riêng ${x.name}`} />
+              {msg[x.repoId] && <span className="text-[12px] text-ink-2">{msg[x.repoId]}</span>}
+            </section>
+          )
+        })}
+        <div className="flex justify-end gap-2">
+          <button type="button" className={BTN} disabled={busy} onClick={onClose}>
+            Đóng
+          </button>
+          <button type="button" className={BTN_PRI} disabled={busy || !canSave} onClick={save}>
+            {busy ? 'Đang lưu…' : changed.length ? `Lưu ${changed.length} repo` : 'Chưa đổi gì'}
+          </button>
+        </div>
+      </div>
+    </div>
   )
 }
 
@@ -1968,11 +2040,14 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
     if (q && f.repos.some((r) => r.repoId === q)) setRepoId(q)
   }, [f.repos])
   const base = f.repos.find((r) => r.repoId === repoId)?.baseRef ?? f.baseRef
+  // The repo's own branch prefix (iOS Classic: none → task/…); ctalk/ always allowed.
+  const prefix = f.repos.find((r) => r.repoId === repoId)?.prefix ?? 'ctalk/'
+  const prefixes = [...new Set(['ctalk/', prefix])]
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
 
   useEffect(() => {
-    if (!branchTouched && (key || title)) setBranch(f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title) : suggestBranch(base, key, title, f.jiraKey))
+    if (!branchTouched && (key || title)) setBranch(f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title, '', prefix) : suggestBranch(base, key, title, f.jiraKey, prefix))
   }, [key, title, base, branchTouched, f.jiraKey, f.kind])
 
   const read = () =>
@@ -1993,7 +2068,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
       onAdded(r.id, run)
     })
   const investigating = f.kind === 'investigate'
-  const ruleBranch = f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title) : suggestBranch(base, key, title, f.jiraKey)
+  const ruleBranch = f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title, '', prefix) : suggestBranch(base, key, title, f.jiraKey, prefix)
 
   return (
     <section className={CARD + ' flex flex-col gap-3'}>
@@ -2031,7 +2106,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
       {!investigating && (
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
-          <span className="text-[12px] text-ink-2">Nhánh của task (chỉ {"ctalk/task/<MÃ-TASK>"}, sửa được)</span>
+          <span className="text-[12px] text-ink-2">Nhánh của task (chỉ {prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}, sửa được)</span>
           <input
             value={branch}
             onChange={(e) => {
@@ -2078,7 +2153,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
                   { label: 'Task', value: `${key || '(không có mã)'} · ${title || '—'}` },
                   { label: 'Repo', value: f.repos.find((r) => r.repoId === repoId)?.name ?? repoId },
                   { label: 'Tên nhánh', value: branch, mono: true },
-                  { label: 'Theo quy tắc', value: isTaskBranch(branch) ? (branch === ruleBranch ? '✓ ctalk/task/*, đúng quy tắc v6' : `đúng dạng ctalk/task, nhưng quy tắc gợi ý: ${ruleBranch}`) : '✗ chỉ được dùng nhánh ctalk/task/<MÃ-TASK>' },
+                  { label: 'Theo quy tắc', value: isTaskBranch(branch, prefixes) ? (branch === ruleBranch ? `✓ ${prefix}task/*, đúng quy tắc` : `đúng dạng nhánh task, nhưng quy tắc gợi ý: ${ruleBranch}`) : `✗ chỉ được dùng nhánh ${prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}` },
                   { label: 'Tách từ', value: base, mono: true },
                   { label: 'PR vào', value: prTarget(f.kind, base), mono: true },
                   ...(note ? [{ label: 'Dặn agent', value: note }] : []),
@@ -2092,10 +2167,10 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
                   f.kind === 'improve' ? '' : `PR của task này vào ${f.baseRef}; merge xong mới tách được task tiếp theo.`,
                 ].filter(Boolean)
           }
-          warnings={[!investigating && isTaskBranch(branch) && branch !== ruleBranch ? 'Tên nhánh khác gợi ý theo quy tắc — kiểm tra lại trước khi lưu.' : ''].filter(Boolean)}
+          warnings={[!investigating && isTaskBranch(branch, prefixes) && branch !== ruleBranch ? 'Tên nhánh khác gợi ý theo quy tắc — kiểm tra lại trước khi lưu.' : ''].filter(Boolean)}
           error={askErr}
           busy={busy}
-          actions={[{ label: investigating ? (ask.run ? 'Lưu & cho agent điều tra' : 'Lưu') : ask.run ? 'Lưu task, sang bước tạo nhánh' : 'Lưu task', primary: true, onClick: () => add(ask.run), disabled: !investigating && !isTaskBranch(branch) }]}
+          actions={[{ label: investigating ? (ask.run ? 'Lưu & cho agent điều tra' : 'Lưu') : ask.run ? 'Lưu task, sang bước tạo nhánh' : 'Lưu task', primary: true, onClick: () => add(ask.run), disabled: !investigating && !isTaskBranch(branch, prefixes) }]}
           onClose={() => setAsk(null)}
         />
       )}

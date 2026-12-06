@@ -141,15 +141,18 @@ export const featureSources = (f: { sources: string }) => parseJson<SourceRef[]>
  * user creates (the module only ever creates ctalk/task/*); improve tasks split
  * straight from master; an investigation reads any branch and creates none.
  */
-export function parentRule(kind: ItemKind): { userCreates: boolean; hint: string; matches: (ref: string) => boolean; suggest: (key: string, title: string) => string } {
+export function parentRule(kind: ItemKind, prefix = 'ctalk/'): { userCreates: boolean; hint: string; matches: (ref: string) => boolean; suggest: (key: string, title: string) => string } {
   const key = '[A-Z][A-Z0-9]+-\\d+'
+  // The repo's own prefix (iOS Classic: none — feature/…), and the team's ctalk/ which every repo may use too.
+  const p = prefix.trim()
+  const any = `(?:ctalk/${p && p !== 'ctalk/' ? `|${p.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}` : !p ? '|' : ''})`
   switch (kind) {
     case 'feature':
-      return { userCreates: true, hint: 'ctalk/feature/<MÃ>_<mo-ta-ngan>', matches: (r) => new RegExp(`^ctalk/feature/${key}(_[A-Za-z0-9._-]+)?$`).test(r), suggest: (k, t) => `ctalk/feature/${k}${slugify(t, 30) ? `_${slugify(t, 30)}` : ''}` }
+      return { userCreates: true, hint: `${p}feature/<MÃ>_<mo-ta-ngan>`, matches: (r) => new RegExp(`^${any}feature/${key}(_[A-Za-z0-9._-]+)?$`).test(r), suggest: (k, t) => `${p}feature/${k}${slugify(t, 30) ? `_${slugify(t, 30)}` : ''}` }
     case 'bugfix':
-      return { userCreates: true, hint: 'ctalk/bugfix/<MÃ>', matches: (r) => new RegExp(`^ctalk/bugfix/${key}$`).test(r), suggest: (k) => `ctalk/bugfix/${k}` }
+      return { userCreates: true, hint: `${p}bugfix/<MÃ>`, matches: (r) => new RegExp(`^${any}bugfix/${key}$`).test(r), suggest: (k) => `${p}bugfix/${k}` }
     case 'hotfix':
-      return { userCreates: true, hint: 'ctalk/hotfix/<MÃ>', matches: (r) => new RegExp(`^ctalk/hotfix/${key}$`).test(r), suggest: (k) => `ctalk/hotfix/${k}` }
+      return { userCreates: true, hint: `${p}hotfix/<MÃ>`, matches: (r) => new RegExp(`^${any}hotfix/${key}$`).test(r), suggest: (k) => `${p}hotfix/${k}` }
     case 'improve':
       return { userCreates: false, hint: 'master', matches: (r) => r === 'master', suggest: () => 'master' }
     case 'investigate':
@@ -830,14 +833,15 @@ export function featureFolderName(key: string, title: string): string {
  * <team>/task/<KEY>; without one, <team>/task/<PARENT-KEY>_<desc>. The team
  * comes from the base branch (ctalk/feature/… → ctalk).
  */
-export function suggestBranch(base: string, key: string, title: string, parentKey = ''): string {
-  // Only ctalk/task/* may be committed to (the user's rule), whatever the base's team.
-  const team = 'ctalk'
+export function suggestBranch(base: string, key: string, title: string, parentKey = '', prefix = 'ctalk/'): string {
+  // ctalk/task/* (the user's rule), or the repo's own prefix when set (iOS Classic: task/…).
+  const team = prefix.replace(/\/$/, '')
   const parent = /([A-Z][A-Z0-9]+-\d+)/.exec(base)?.[1] ?? parentKey
   // A task with its own key; the parent's own key (a bug fixed in one task) needs a description to differ.
-  if (key && key !== parent) return `${team}/task/${key}`
+  const head = team ? `${team}/task/` : 'task/'
+  if (key && key !== parent) return `${head}${key}`
   const s = slugify(title, 40)
-  return `${team}/task/${parent}${s ? `_${s}` : ''}`
+  return `${head}${parent}${s ? `_${s}` : ''}`
 }
 
 /* ── The shared folder: one writer per file ─────────────────────────────── */

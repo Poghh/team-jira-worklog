@@ -8,9 +8,10 @@ import type { ChangeAttachment } from '@/lib/modules/coding/changes'
 
 import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { ConfirmDialog } from '../confirm'
-import { type ChangeView, type HistoryEvent, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, applyChangeItemAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction, setChangeItemAction } from '../actions'
+import { type ChangeView, type HistoryEvent, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
 
-const KIND = { doc: 'Tài liệu', update: 'Sửa task', task: 'Việc mới' } as const
+const KIND = { doc: 'Sửa tài liệu', update: 'Sửa code đã làm', task: 'Việc code mới' } as const
+
 const DOC = { analysis: 'Bản phân tích', spec: 'Mô tả chức năng', tdd: 'TDD', '': '' } as const
 
 type FeatureHead = { id: number; jiraKey: string; title: string }
@@ -253,6 +254,12 @@ function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeVie
   const open = threads.filter((t) => t.status !== 'agreed').length
   /** The change's agent is at work (reading answers, updating items). */
   const reading = c.scan?.state === 'running' || c.status === 'scanning'
+  /** Every talk agreed and the items already carry exactly these outcomes: nothing to fold in. */
+  const agreedKey = threads
+    .filter((t) => t.status === 'agreed')
+    .map((t) => `${t.id}:${t.outcome}`)
+    .join('\n')
+  const synced = open === 0 && Boolean(c.syncedOutcomes) && agreedKey === c.syncedOutcomes
   /** Threads whose latest answer from the team the agent has not read yet. */
   const fresh = threads.filter((t) => {
     const from = t.messages.map((m) => m.from)
@@ -350,7 +357,12 @@ function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeVie
       {threads.map((t) => (
         <Thread key={t.id} t={t} mine={c.mine} busy={busy} run={run} reading={c.scan?.state === 'running' && ['team', 'note'].includes(t.messages[t.messages.length - 1]?.from ?? '')} />
       ))}
-      {c.mine && c.scan && threads.length > 0 && (
+      {c.mine && c.scan && threads.length > 0 && synced && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md bg-good-soft px-3 py-2 text-[12.5px] text-good">
+          ✓ Các bên đã chốt hết, danh sách mục đã cập nhật theo các kết luận. Mở lại / chốt lại một cuộc trao đổi thì cập nhật lại được.
+        </div>
+      )}
+      {c.mine && c.scan && threads.length > 0 && !synced && !reading && (
         <div className={'flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-[12.5px] ' + (open ? 'bg-surface-2' : 'bg-good-soft')}>
           <span className="min-w-0 flex-1">{open ? `Còn ${open} cuộc trao đổi chưa chốt — chốt hết rồi cập nhật danh sách mục (hoặc cập nhật luôn, phần chưa chốt giữ là câu hỏi mở).` : 'Các bên đã chốt hết.'}</span>
           <button
@@ -478,10 +490,8 @@ function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['th
 }
 
 function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: number; c: ChangeView; reload: () => Promise<void>; defaultOpen?: boolean; detail?: boolean }) {
-  const router = useRouter()
   const [open, setOpen] = useState(defaultOpen || c.items.some((i) => i.state === 'todo') || c.status === 'scanning')
   const [msg, setMsg] = useState('')
-  const [skip, setSkip] = useState<{ n: number; why: string } | null>(null)
   const [undoAsk, setUndoAsk] = useState(false)
   const [busy, start] = useTransition()
   const done = c.items.filter((i) => i.state !== 'todo').length
@@ -534,13 +544,12 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
             </details>
           )}
           <TeamThreads featureId={featureId} c={c} reload={reload} />
-          {c.mine && c.items.some((i) => i.kind === 'doc' && i.state === 'todo') && (
+          {c.mine && c.items.some((i) => i.state === 'todo') && (
             <div className={'flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-line bg-surface-2' : 'border-accent/40 bg-accent-soft')}>
               <span className="min-w-0 flex-1">
-                {c.items.filter((i) => i.kind === 'doc' && i.state === 'todo').length} mục sửa tài liệu chưa áp dụng — tài liệu chỉ đổi khi áp dụng.{' '}
                 {waiting
-                  ? `Còn ${waiting} cuộc trao đổi với team chưa chốt: chốt hết rồi "cập nhật danh sách mục" trước, để tài liệu sửa theo đúng điều đã chốt.`
-                  : 'Áp tất cả: mỗi tài liệu một lượt agent sửa đúng các phần đó (phần đã đổi sẽ cần duyệt lại). Lỡ tay thì “Hoàn tác” được.'}
+                  ? `Còn ${waiting} cuộc trao đổi với team chưa chốt — chốt xong${c.auto !== false ? ', app tự áp dụng' : ' thì áp dụng'}.`
+                  : `${c.items.filter((i) => i.state === 'todo').length} mục chờ áp dụng. Áp dụng: sửa tài liệu → agent sửa đúng các phần; việc code mới → để bước Chia task Jira; sửa code đã làm → gửi cho task đó.${c.auto !== false ? ' (Chế độ tự động: app tự làm khi các bên đã chốt.)' : ''} Lỡ tay thì hoàn tác được.`}
               </span>
               <button
                 type="button"
@@ -554,7 +563,7 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                   })
                 }
               >
-                Áp dụng tất cả mục tài liệu
+                Áp dụng thay đổi
               </button>
             </div>
           )}
@@ -606,62 +615,13 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                   {[it.kind === 'doc' ? `${DOC[it.doc]}${it.repo ? ` ${it.repo}` : ''}${it.part ? ` — phần «${it.part}»` : ''}` : '', it.task ? `task ${it.task}` : '', it.kind === 'task' && it.repo ? it.repo : ''].filter(Boolean).join(' · ')}
                 </div>
                 <div className="whitespace-pre-wrap text-ink-2">{it.note}</div>
-                {it.state === 'skipped' && it.why && <div className="text-[12px] text-ink-3">Bỏ qua: {it.why}</div>}
-                {skip?.n === it.n && (
-                  <div className="mt-1.5 flex gap-2">
-                    <input value={skip.why} onChange={(e) => setSkip({ n: it.n, why: e.target.value })} placeholder="Lý do bỏ qua" className={INPUT + ' flex-1 text-[12.5px]'} autoFocus />
-                    <button
-                      type="button"
-                      className={BTN}
-                      disabled={busy || skip.why.trim().length < 3}
-                      onClick={() =>
-                        start(async () => {
-                          const r = await setChangeItemAction(featureId, c.base, it.n, 'skipped', skip.why)
-                          setMsg(r.message)
-                          setSkip(null)
-                          await reload()
-                        })
-                      }
-                    >
-                      Bỏ qua
-                    </button>
-                  </div>
-                )}
+                {it.state === 'skipped' && it.why && <div className="text-[12px] text-ink-3">Không cần: {it.why}</div>}
+                {it.state === 'done' && it.why && <div className="text-[12px] text-good">✓ {it.why}</div>}
+
               </div>
-              {c.mine && (
-                <div className="flex gap-1.5">
-                  {it.state === 'todo' ? (
-                    <>
-                      <button
-                        type="button"
-                        className={BTN_PRI}
-                        disabled={busy || (it.kind === 'doc' && waiting > 0)}
-                        title={it.kind === 'doc' ? (waiting ? 'Chốt hết trao đổi với các team trước' : 'Gửi cho agent của tài liệu như góp ý ở đúng phần') : it.kind === 'update' ? 'Gửi vào chat của task' : 'Mở form task đã điền sẵn'}
-                        onClick={() =>
-                          start(async () => {
-                            const r = await applyChangeItemAction(featureId, c.base, it.n)
-                            setMsg(r.message)
-                            await reload()
-                            if (r.href && (it.kind === 'task' || r.ok)) router.push(r.href)
-                          })
-                        }
-                      >
-                        {it.kind === 'doc' ? 'Sửa phần này' : it.kind === 'update' ? 'Nhắn cho task' : 'Tạo task'}
-                      </button>
-                      <button type="button" className={BTN_GHOST} disabled={busy} title="Đã làm ở chỗ khác" onClick={() => start(async () => { const r = await setChangeItemAction(featureId, c.base, it.n, 'done'); setMsg(r.message); await reload() })}>
-                        Đã làm
-                      </button>
-                      <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => setSkip({ n: it.n, why: '' })}>
-                        Bỏ qua…
-                      </button>
-                    </>
-                  ) : (
-                    <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => start(async () => { await setChangeItemAction(featureId, c.base, it.n, 'todo'); await reload() })}>
-                      Mở lại
-                    </button>
-                  )}
-                </div>
-              )}
+              <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (it.state === 'done' ? 'bg-good-soft text-good' : it.state === 'skipped' ? 'bg-surface-2 text-ink-3' : waiting ? 'bg-surface-2 text-ink-2' : 'bg-warn-soft text-warn')}>
+                {it.state === 'done' ? 'Đã áp dụng' : it.state === 'skipped' ? 'Không làm' : waiting ? 'Chờ chốt trao đổi' : 'Chờ áp dụng'}
+              </span>
             </div>
           ))}
           {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
