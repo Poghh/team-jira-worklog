@@ -51,7 +51,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
   // What changed up the chain and has not reached the tasks made from it yet (chain.ts): those steps are not current either.
   const chain = await scanChain(f, false).catch(() => [])
-  for (const c of chain) {
+  for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
     const cur = stale[c.step] ?? { count: 0, what: [] }
     stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
   }
