@@ -1,5 +1,6 @@
 'use client'
 
+import type { ChainItem } from '@/lib/modules/coding/chain'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
@@ -9,7 +10,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, mockupScreenAction, acknowledgeChainAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -46,6 +47,8 @@ export function FeatureView({
   tasks,
   teamTasks = [],
   changesPending = 0,
+  stale = {},
+  chain = [],
   steps,
   status,
 }: {
@@ -54,11 +57,27 @@ export function FeatureView({
   teamTasks?: TeamTaskView[]
   /** Items of change requests not applied yet. */
   changesPending?: number
+  /** Steps done once whose document changed since: to review again. */
+  stale?: Partial<Record<StepId, { count: number; what: string[] }>>
+  /** Tasks not following a change up the chain yet: being updated, or waiting on the user. */
+  chain?: ChainItem[]
   steps: FeatureSteps
   status: Record<StepId, StepStatus>
 }) {
   const router = useRouter()
   const [side, setSide] = useState<'history' | null>(null)
+  // Back from the analysis / document page (parts approved there): steps and warnings read again.
+  useEffect(() => {
+    const again = () => document.visibilityState === 'visible' && router.refresh()
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    window.addEventListener('pageshow', again)
+    return () => {
+      window.removeEventListener('focus', again)
+      document.removeEventListener('visibilitychange', again)
+      window.removeEventListener('pageshow', again)
+    }
+  }, [router])
   // ?side=history: opened from elsewhere.
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get('side') === 'history') setSide('history')
@@ -137,6 +156,28 @@ export function FeatureView({
         </div>
       </header>
 
+      {Object.keys(stale).length > 0 && (
+        <section aria-label="Cần duyệt lại" className="flex flex-col gap-1.5 rounded-[10px] border-2 border-crit/50 bg-crit-soft px-4 py-3">
+          <h2 className="text-[14px] font-semibold">⟲ Có thay đổi ở bước trước — các phần làm từ bản cũ cần xem / làm lại trước khi đi tiếp</h2>
+          {order
+            .filter((x) => stale[x])
+            .map((x) => (
+              <div key={x} className="flex flex-wrap items-center gap-2 text-[13px]">
+                <b>{STEP_LABEL[x]}</b>
+                <span className="min-w-0 flex-1 text-ink-2">
+                  {x === 'analyze' ? `${stale[x]!.count} phần đã đổi sau khi duyệt: ${stale[x]!.what.slice(0, 6).join(', ')}${stale[x]!.what.length > 6 ? '…' : ''}` : stale[x]!.what.join(' · ')}
+                </span>
+                <button type="button" className={BTN_PRI} onClick={() => setStep(x)}>
+                  Xem
+                </button>
+              </div>
+            ))}
+          {chain.filter((c) => c.kind === 'act').map((c) => <ChainAct key={`${c.taskId}-${c.what}`} item={c} />)}
+          <span className="text-[12px] text-ink-3">
+            Mọi thay đổi đi xuống theo chuỗi: phân tích → mô tả chức năng → mockup / TDD → chia task → code; code mới từ master đồng bộ vào nhánh → quét ảnh hưởng + từng task kiểm tra lại. Bản trước được duyệt / review sạch thì app tự gửi chỗ đã đổi cho agent của các phần sau; việc chỉ bạn làm được (rebase nhánh task, task đã merge) thì nằm ở đây tới khi xử lý xong.
+          </span>
+        </section>
+      )}
       {/* Change requests in the air: on the document steps, those touching that document; elsewhere, all of them. */}
       <PendingChangesBanner featureId={f.id} doc={step === 'analyze' ? { kind: 'analysis' } : step === 'spec' ? { kind: 'spec' } : step === 'tdd' ? { kind: 'tdd' } : undefined} />
       {side === 'history' && <HistoryPanel featureId={f.id} />}
@@ -146,6 +187,17 @@ export function FeatureView({
           {order.map((x, i) => {
             const st = status[x]
             const locked = blockersOf(f.kind, x, status).length > 0
+            // Something inside to look at again: a changed document, a task following a change, a change request not applied.
+            const mine = chain.filter((c) => c.step === x)
+            const crs = x === 'analyze' && changesPending > 0
+            const flag =
+              stale[x] || crs
+                ? {
+                    loud: mine.some((c) => c.kind === 'act') || (Boolean(stale[x]) && mine.length < (stale[x]?.count ?? 0)),
+                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : 'cần duyệt lại',
+                    tip: [...(stale[x]?.what ?? []), ...(crs ? [`${changesPending} mục thay đổi yêu cầu chưa áp dụng`] : [])].join('\n'),
+                  }
+                : null
             return (
               <button
                 key={x}
@@ -167,10 +219,15 @@ export function FeatureView({
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{STEP_LABEL[x]}</span>
-                  <span className="block text-[11px] font-normal text-ink-3">
-                    {st === 'done' ? 'xong' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
+                  <span className={'block text-[11px] font-normal ' + (flag ? (flag.loud ? 'text-crit' : 'text-warn') : 'text-ink-3')}>
+                    {flag ? flag.label : st === 'done' ? 'xong' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
                   </span>
                 </span>
+                {flag && (
+                  <span aria-label={flag.label} title={flag.tip} className={'shrink-0 text-[14px] leading-none ' + (flag.loud ? 'text-crit' : 'text-warn')}>
+                    ⚠
+                  </span>
+                )}
               </button>
             )
           })}
@@ -595,6 +652,18 @@ function RepoSettingsDialog({ feature: f, onClose }: { feature: FeatureInfo; onC
               <div className="flex items-center gap-2">
                 <span className="text-[13.5px] font-semibold">{x.name}</span>
                 <span className="text-[11.5px] text-ink-3">quy ước: {c.rule.hint}</span>
+                <button
+                  type="button"
+                  className={BTN_GHOST + ' ml-auto text-[12px]'}
+                  disabled={!c.loaded}
+                  title="Lấy nhánh mới nhất trên origin (nhánh vừa push)"
+                  onClick={() => {
+                    setBranches((cur) => ({ ...cur, [x.repoId]: null }))
+                    void branchesAction(x.repoId).then((r) => setBranches((cur) => ({ ...cur, [x.repoId]: r.branches ?? [] })))
+                  }}
+                >
+                  {c.loaded ? '↻ Fetch' : 'Đang fetch…'}
+                </button>
               </div>
               {f.kind !== 'improve' && (
                 <>
@@ -1058,6 +1127,13 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
   const a = tasks.find((t) => t.mode === 'analyze')
   const [left, setLeft] = useState<number | null>(null)
   const agentBusy = a?.state === 'running'
+  // Parts approved / reopened here: the steps (and the "duyệt lại" warning) are worked out on the server — read them again.
+  const seenLeft = useRef<number | null>(null)
+  useEffect(() => {
+    if (left === null) return
+    if (seenLeft.current !== null && seenLeft.current !== left) router.refresh()
+    seenLeft.current = left
+  }, [left, router])
   // Follow the agent while it rewrites a part (the task list comes from the server).
   useEffect(() => {
     if (!agentBusy) return
@@ -1813,26 +1889,21 @@ function ScreensPanel({ feature: f, tasks, onMockup }: { feature: FeatureInfo; t
                   {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
                   {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
                 </div>
-                <div className="flex gap-1.5">
-                  <button
-                    type="button"
-                    className={BTN}
-                    disabled={busy || !spec || spec.state === 'running'}
-                    title={spec ? 'Agent mô tả chức năng xin ảnh màn hiện có (nếu cần) rồi vẽ 1–3 phương án để bạn chốt' : 'Viết mô tả chức năng của app này trước'}
-                    onClick={() =>
-                      start(async () => {
-                        const r = await talkAction(spec!.id, `Đề xuất design cho màn «${sc.name}»:\n${brief}`)
-                        if (r.ok) router.push(`/m/coding/t/${spec!.id}`)
-                        else setMsg(r.message)
-                      })
-                    }
-                  >
-                    Đề xuất design
-                  </button>
-                  <button type="button" className={BTN} disabled={busy} title="Code UI thật cho màn này trên task riêng rồi chụp ảnh" onClick={() => onMockup(app.repoId, brief)}>
-                    Code UI mockup
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  className={BTN_PRI}
+                  disabled={busy}
+                  title="Agent tự đề xuất 2–3 cách bố trí, code thật trên nhánh mockup, tự chụp bằng test — bạn xem, trao đổi và chốt"
+                  onClick={() =>
+                    start(async () => {
+                      const r = await mockupScreenAction(f.id, app.repoId, brief)
+                      if (!r.taskId) return setMsg(r.message)
+                      router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
+                    })
+                  }
+                >
+                  Làm mockup
+                </button>
               </div>
             )
           })}
@@ -2253,5 +2324,36 @@ function ContextPanel({ featureId, folder }: { featureId: number; folder: string
         </>
       )}
     </aside>
+  )
+}
+
+/** A merged task whose inputs changed after it: only the user can tell whether a new task is needed. */
+function ChainAct({ item }: { item: ChainItem }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  return (
+    <div className="flex flex-wrap items-center gap-2 text-[13px]">
+      <span className="min-w-0 flex-1">
+        <b>{item.title}</b> — {item.what}
+      </span>
+      <a href={`/m/coding/t/${item.taskId}`} className={BTN}>
+        Mở task
+      </a>
+      {/đã merge/.test(item.what) && (
+        <button
+          type="button"
+          className={BTN}
+          disabled={busy}
+          onClick={() =>
+            start(async () => {
+              await acknowledgeChainAction(item.taskId)
+              router.refresh()
+            })
+          }
+        >
+          Đã xem — không cần task bổ sung
+        </button>
+      )}
+    </div>
   )
 }

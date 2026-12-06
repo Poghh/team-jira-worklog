@@ -8,6 +8,8 @@ import { type ItemKind, STEPS_OF, type StepId, type StepStatus, featureRepos, is
 import type { TaskView } from './store'
 import { readTeam } from './team'
 import { openTeamTasks } from './team-model'
+import { staleSteps } from './stale'
+import { scanChain } from './chain'
 
 type FeatureRow = Parameters<typeof featureRepos>[0] & { id: number; kind: string; status: string; steps: string; folder: string }
 
@@ -16,7 +18,7 @@ type FeatureRow = Parameters<typeof featureRepos>[0] & { id: number; kind: strin
  * this machine's tasks plus teammates' (their status files), approvals and
  * skips from everyone, the Jira batch.
  */
-export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number }> {
+export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number; reReview: boolean }> {
   const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])
@@ -30,7 +32,13 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const theirs = openTeamTasks(team, tasks.map((t) => t.fromTeam).filter(Boolean)).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
+  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
+  for (const c of await scanChain(f as never, false).catch(() => [])) {
+    const cur = stale[c.step] ?? { count: 0, what: [] }
+    stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
+  }
   const status = stepStatuses({
+    stale,
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
     kind,
     status: f.status,
@@ -46,5 +54,5 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const order = STEPS_OF[kind]
   // The step that needs the user first, else the first not finished — as the work's page opens on.
   const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
-  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length }
+  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length, reReview: Boolean((stale as Partial<Record<StepId, unknown>>)[current]) }
 }

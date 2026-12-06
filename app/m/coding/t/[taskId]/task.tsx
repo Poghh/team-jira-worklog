@@ -10,7 +10,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DocSections } from '../../sections'
 import { PendingChangesBanner } from '../../pending-changes'
@@ -83,6 +83,9 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
 
   const lastAgent = [...data.turns].reverse().find((x) => x.role === 'agent' || x.role === 'review')
   const lastReview = [...data.turns].reverse().find((x) => x.role === 'review' && x.state === 'done')?.review ?? null
+  // The agent changed the document after that review: its points are about an older version.
+  const reviewIdx = data.turns.findLastIndex((x) => x.role === 'review' && x.state === 'done')
+  const reviewOutdated = reviewIdx >= 0 && data.turns.slice(reviewIdx + 1).some((x) => x.role === 'agent' && x.state === 'done')
   const result = t.result
 
   return (
@@ -184,7 +187,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {documenting && running && lastAgent && <Activity turn={lastAgent} />}
           {documenting ? (
-            <DocPanel task={t} review={lastReview} onChanged={load} />
+            <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} />
           ) : running && lastAgent ? (
             <Activity turn={lastAgent} />
           ) : result && changing ? (
@@ -237,6 +240,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
               </button>
             </div>
           )}
+          {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
           {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
           {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
           {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
@@ -331,7 +335,7 @@ function ResultCard({ result: r }: { result: AgentResult }) {
   )
 }
 
-function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: ReviewResult | null; onChanged: () => Promise<void> }) {
+function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task: TaskView; review: ReviewResult | null; reviewOutdated?: boolean; onChanged: () => Promise<void> }) {
   const [doc, setDoc] = useState<DocView | null>(null)
   const [err, setErr] = useState('')
   const [mode, setMode] = useState<'update' | 'create'>('update')
@@ -413,15 +417,22 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
             ) : doc.reviewed ? (
               <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">✓ Review sạch — chờ bạn duyệt đăng</span>
             ) : (
-              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
+              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{t.state === 'reviewing' ? 'Đang tự review…' : reviewOutdated ? 'Đã sửa sau lần review — chờ review lại' : fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
             )
           ) : (
             <span className="text-[12px] text-ink-3">chưa có bản nháp</span>
           )}
           <div className="ml-auto flex gap-2">
             {!doc.external && (
-              <button type="button" className={BTN} disabled={busy || !doc.text || t.state === 'running' || t.state === 'reviewing'} onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onChanged() })}>
-                Review lại
+              <button
+                type="button"
+                // Loud when this version has not been reviewed clean yet — the way on from here.
+                className={doc.text && !doc.published && !doc.reviewed && t.state !== 'running' && t.state !== 'reviewing' ? BTN_PRI : BTN}
+                disabled={busy || !doc.text || t.state === 'running' || t.state === 'reviewing'}
+                title="Agent review bản hiện tại rồi tự sửa theo review cho tới khi sạch"
+                onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onChanged() })}
+              >
+                {reviewOutdated ? 'Review lại bản mới' : 'Review lại'}
               </button>
             )}
             <CopyButton text={doc.text} label="Copy markdown" />
@@ -615,6 +626,93 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
       <p className="text-[12px] text-ink-3">
         Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm cần sửa thì agent của tài liệu này tự sửa theo{r.minor ? ` (${r.minor} góp ý nhỏ để tuỳ agent)` : ''} → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
       </p>
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </section>
+  )
+}
+
+/**
+ * A UI-mockup task's designs, screen by screen: the layouts the agent coded
+ * and shot (A, B, C — each state), to compare and choose; then the final
+ * images of the chosen one. Feedback goes in the chat; the agent re-shoots.
+ */
+function MockupOptions({ task: t, running, onChanged }: { task: TaskView; running: boolean; onChanged: () => Promise<void> }) {
+  const [files, setFiles] = useState<string[]>([])
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void mockupsAction(t.featureId).then((r) => setFiles(r.files ?? []))
+  }, [t.featureId, t.updatedAt, t.state])
+  const opts = t.result?.mockupOptions ?? []
+  const screens = [...new Map(opts.map((o) => [o.slug, o.screen])).entries()]
+  if (!screens.length) return null
+  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
+  return (
+    <section aria-label="Phương án mockup" className={CARD + ' flex flex-col gap-3'}>
+      <h2 className="text-[14px] font-semibold">Mockup từng màn</h2>
+      <p className="text-[12px] text-ink-3">Agent tự đề xuất bố trí, code thật và tự chụp. Góp ý trong khung chat (vd “A nhưng đổi vị trí nút”) — agent sửa và chụp lại. Chốt một phương án: agent giữ phương án đó, chụp bộ ảnh cuối, mô tả chức năng tự chèn ảnh.</p>
+      {screens.map(([slug, screen]) => {
+        const finals = files.filter((n) => !n.includes('--') && (n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`)))
+        const options = [...new Set(opts.filter((o) => o.slug === slug && o.option).map((o) => o.option))]
+        return (
+          <div key={slug} className="flex flex-col gap-2 border-t border-line pt-2 first-of-type:border-t-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[13.5px] font-semibold">{screen}</span>
+              {finals.length > 0 && <span className="rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">Đã chốt · {finals.length} ảnh</span>}
+            </div>
+            {finals.length > 0 && (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
+                {finals.map((n) => (
+                  <figure key={n} className="flex flex-col gap-1 rounded-md border border-good/40 p-1.5">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
+                    <figcaption className="truncate font-mono text-[11px] text-ink-3">{n}</figcaption>
+                  </figure>
+                ))}
+              </div>
+            )}
+            {options.map((o) => {
+              const shots = files.filter((n) => n.startsWith(`${slug}--${o.toLowerCase()}`))
+              const info = opts.find((x) => x.slug === slug && x.option === o)
+              return (
+                <div key={o} className="flex flex-col gap-1.5 rounded-md border border-line px-2.5 py-2">
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                    <b>Phương án {o}</b>
+                    <span className="min-w-0 flex-1 text-ink-2">{info?.title}</span>
+                    <button
+                      type="button"
+                      className={BTN_PRI}
+                      disabled={busy || running}
+                      onClick={() =>
+                        start(async () => {
+                          const r = await chooseMockupAction(t.id, screen, slug, o)
+                          setMsg(r.message)
+                          await onChanged()
+                        })
+                      }
+                    >
+                      Chốt phương án {o}
+                    </button>
+                  </div>
+                  {shots.length ? (
+                    <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
+                      {shots.map((n) => (
+                        <figure key={n} className="flex flex-col gap-1 rounded-md border border-line p-1.5">
+                          {/* eslint-disable-next-line @next/next/no-img-element */}
+                          <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
+                          <figcaption className="truncate font-mono text-[11px] text-ink-3">{n.replace(`${slug}--`, '')}</figcaption>
+                        </figure>
+                      ))}
+                    </div>
+                  ) : (
+                    <span className="text-[12px] text-ink-3">Chưa có ảnh (đã chốt phương án khác, hoặc chưa chụp).</span>
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        )
+      })}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
   )
