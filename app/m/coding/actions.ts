@@ -314,6 +314,23 @@ export async function setInProgressAction(featureId: number, on_: boolean, note 
   return { ok: true, message: '' }
 }
 
+/** "Không cần mockup" for one screen of an app (or back): written down, the description step stops waiting for it. */
+export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const key = screen.trim().toLowerCase()
+  const cur = new Set((steps.noMockup?.[app] ?? []).map((x) => x.toLowerCase()))
+  if (on_) cur.add(key)
+  else cur.delete(key)
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, noMockup: { ...(steps.noMockup ?? {}), [app]: [...cur] } }) })
+  if (on_) await decisionFile(f, `khong-can-mockup-${slugify(screen, 30) || 'man'}`, `# Không cần mockup: ${screen} (${app})\n\nMàn này không cần hình trong mô tả chức năng (người dùng chọn).`)
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '' }
+}
+
 const TEMPLATE_DIR = path.join(process.cwd(), 'data', 'coding', 'templates')
 
 /** A Confluence page as a document template (read only): saved as markdown on this machine, listed in Coding's config. */

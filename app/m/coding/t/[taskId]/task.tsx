@@ -14,6 +14,7 @@ import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, 
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocSections } from '../../sections'
+import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
@@ -148,7 +149,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         {!running && (data.waiting ?? 0) > 0 && (
           <div className="flex items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px] text-blue-ink">
             <span className="size-2 animate-pulse rounded-full bg-blue-ink" aria-hidden />
-            Đang xếp hàng chờ agent (thứ {data.waiting}) — đủ số agent chạy cùng lúc trong Cấu hình; tự chạy khi có agent rảnh, không cần bấm lại.
+            Đang xếp hàng chờ agent (thứ {data.waiting}) — tự chạy khi có agent rảnh
           </div>
         )}
         {!running && data.blocked && (
@@ -163,7 +164,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         )}
         {!running && (data.pendingFix ?? 0) > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
-            <span className="min-w-0 flex-1">Review còn {data.pendingFix} điểm cần sửa chưa ai xử lý (agent không tự chạy, hoặc đã hết số vòng tự review ↔ sửa).</span>
+            <span className="min-w-0 flex-1 truncate" title="Agent không tự chạy, hoặc đã hết số vòng tự review ↔ sửa">⚠ Review còn {data.pendingFix} điểm chưa ai xử lý</span>
             <button
               type="button"
               className={BTN_PRI}
@@ -235,7 +236,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {t.uiMockup && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
-              <span>Task UI mockup: ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt — dùng ở bước Mô tả chức năng.</span>
+              <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
               <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
                 Lấy ảnh lại
               </button>
@@ -445,7 +446,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
 
       {doc.imported && t.state !== 'running' && t.state !== 'reviewing' && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px]">
-          <span className="min-w-0 flex-1">Tài liệu này lấy từ trang Confluence có sẵn, agent chưa đối chiếu. Cho agent so với bản phân tích, phạm vi của repo và code hiện có: cập nhật chỗ thiếu / lệch, giữ nguyên phần còn đúng.</span>
+          <span className="min-w-0 flex-1 truncate" title="Cho agent so với bản phân tích, phạm vi của repo và code hiện có: cập nhật chỗ thiếu / lệch, giữ nguyên phần còn đúng.">Lấy từ trang Confluence có sẵn — agent chưa đối chiếu</span>
           <button
             type="button"
             className={BTN_PRI}
@@ -465,28 +466,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
           </button>
         </div>
       )}
-      {doc.analysisNewer && t.state !== 'running' && t.state !== 'reviewing' && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
-          <span className="min-w-0 flex-1">Bản phân tích đã được cập nhật sau lần cuối agent viết tài liệu này.</span>
-          <button
-            type="button"
-            className={BTN_PRI}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                const r = await talkAction(
-                  t.id,
-                  'Bản phân tích (docs/analysis.md) vừa được cập nhật sau khi bạn viết tài liệu này. Đọc lại bản phân tích (và decisions/ mới nếu có), cập nhật những chỗ liên quan trong tài liệu cho khớp; giữ nguyên phần không liên quan, phần đã duyệt chỉ đổi khi bắt buộc và nói rõ trong summary. Trả lại TOÀN BỘ tài liệu trong `doc`.',
-                )
-                setMsg(r.message)
-                await onChanged()
-              })
-            }
-          >
-            Cập nhật theo bản phân tích mới
-          </button>
-        </div>
-      )}
+
       {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} running={t.state === 'running' || t.state === 'reviewing'} />}
       {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
 
@@ -732,16 +712,8 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   }, [featureId, taskId])
   if (!row) return null
   return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5 text-[12.5px]">
-      <span className="font-semibold">Nhánh task cần đồng bộ ({row.advice.action === 'merge' ? 'MERGE' : row.advice.action === 'wait' ? 'chưa sync' : 'REBASE'})</span>
-      <span>{row.advice.text}</span>
-      {row.advice.commands && (
-        <div className="flex items-start gap-2">
-          <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{row.advice.commands}</pre>
-          <CopyButton text={row.advice.commands} label="Copy lệnh" />
-        </div>
-      )}
-      <span className="text-[11.5px] text-ink-2">Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh trên (--force-with-lease) — nút push của app không push force.</span>
+    <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5" title="Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh (--force-with-lease) — nút push của app không push force.">
+      <SyncLine row={{ ...row, repo: 'Nhánh task' }} />
     </div>
   )
 }
