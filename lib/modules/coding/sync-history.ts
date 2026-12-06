@@ -18,6 +18,9 @@ export interface SyncEntry {
   summary: string
   report: string
   followups: Array<{ repo: string; title: string; note: string; kind: string }>
+  decisions: Array<{ title: string; text: string }>
+  /** Turned into a change request ("Áp dụng vào việc"). */
+  cr?: { id: string; base: string }
   /** The work's code tasks checked against that new code once rebased. */
   checks: Array<{ taskId: number; title: string; at: number; verdict: 'clean' | 'changed' | 'unknown' | 'running'; summary: string }>
 }
@@ -42,7 +45,7 @@ export async function syncHistory(f: FeatureRow): Promise<SyncEntry[]> {
         repos.push({ name: repo?.name ?? fr.repoId, branch: fr.baseRef, source: rg.source, from: rg.from, to: rg.to, count: c?.count ?? 0, subjects: c?.subjects ?? [] })
       }
     else repos.push({ name: getRepo(t.repoId)?.name ?? t.repoId, branch: t.baseRef, source: '', from: '', to: '', count: 0, subjects: [] })
-    out.push({ taskId: t.id, at: row.createdAt, when: ranges ? 'after' : 'before', state: t.state, repos, summary: t.result?.summary ?? '', report: t.result?.report ?? '', followups: t.result?.followups ?? [], checks: [] })
+    out.push({ taskId: t.id, at: row.createdAt, when: ranges ? 'after' : 'before', state: t.state, repos, summary: t.result?.summary ?? '', report: t.result?.report ?? '', followups: t.result?.followups ?? [], decisions: t.result?.decisions ?? [], cr: t.impactCr, checks: [] })
   }
   out.sort((a, b) => b.at - a.at)
   // Code tasks asked to check new code in their branch: under the sync before it.

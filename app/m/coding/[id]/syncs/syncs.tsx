@@ -7,6 +7,7 @@ import { useEffect, useState } from 'react'
 import type { SyncEntry } from '@/lib/modules/coding/sync-history'
 
 import { BACK_BTN, BTN, CARD, Markdown } from '../../../code-review/ui'
+import { ImpactApply } from '../../impact-apply'
 
 const when = (s: number) => new Date(s * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })
 
@@ -28,6 +29,7 @@ const CHECK = {
 /** The list of syncs (newest first); one opened shows what came in, the scan's report and the tasks' checks. */
 export function SyncsScreen({ feature: f, entries }: { feature: { id: number; jiraKey: string; title: string }; entries: SyncEntry[] }) {
   const router = useRouter()
+  const featureId = f.id
   const [open, setOpen] = useState<number | null>(entries[0]?.taskId ?? null)
   // A scan in progress: the page follows it.
   const live = entries.some((e) => e.state === 'running' || e.checks.some((c) => c.verdict === 'running'))
@@ -61,6 +63,7 @@ export function SyncsScreen({ feature: f, entries }: { feature: { id: number; ji
               {e.when === 'after' && <span className="text-[12px] text-ink-3">{commits} commit mới</span>}
               <span className={'rounded-full px-2 py-[1px] text-[12px] font-semibold ' + v.cls}>{v.text}</span>
               {e.checks.length > 0 && <span className="text-[12px] text-ink-3">· {e.checks.length} task kiểm tra lại</span>}
+              {e.cr && <span className="rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink">→ {e.cr.id}</span>}
               <span aria-hidden className="ml-auto text-ink-3">{isOpen ? '▾' : '▸'}</span>
             </button>
             {e.summary && <p className="text-[13px] text-ink-2">{e.summary}</p>}
@@ -119,7 +122,18 @@ export function SyncsScreen({ feature: f, entries }: { feature: { id: number; ji
                     </div>
                   </details>
                 ) : null}
-                <div>
+                {e.decisions.length > 0 && (
+                  <div className="flex flex-col gap-1 rounded-md border border-good/40 bg-good-soft/50 px-3 py-2 text-[12.5px]">
+                    <b>Quyết định đã chốt</b>
+                    {e.decisions.map((x, i) => (
+                      <span key={i}>
+                        • <b>{x.title}</b> — {x.text}
+                      </span>
+                    ))}
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  {(e.followups.length > 0 || e.decisions.length > 0 || e.cr) && e.state === 'reported' && <ImpactApply featureId={featureId} taskId={e.taskId} cr={e.cr} />}
                   <Link href={`/m/coding/t/${e.taskId}`} className={BTN}>
                     Mở task quét
                   </Link>

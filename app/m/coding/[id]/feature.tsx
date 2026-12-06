@@ -17,6 +17,7 @@ import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
 import { PendingChangesBanner } from '../pending-changes'
+import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 
 export interface FeatureInfo {
@@ -2429,6 +2430,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
             <a href={`/m/coding/t/${t.id}`} className={live ? BTN : BTN_PRI}>
               {live ? 'Xem tiến độ' : 'Xem kết quả'}
             </a>
+            {!live && ((t.result?.followups.length ?? 0) > 0 || (t.result?.decisions.length ?? 0) > 0 || t.impactCr) && <ImpactApply featureId={t.featureId} taskId={t.id} cr={t.impactCr} />}
             {!live && (
               <button
                 type="button"
