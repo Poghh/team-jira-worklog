@@ -85,6 +85,8 @@ function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target
   // One part open at a time: the next one to review, plus any with feedback in flight or changed after approval.
   const shouldOpen = first || p.state === 'changed' || p.state === 'fix'
   const [open, setOpen] = useState(shouldOpen)
+  // A part changed since it was last reviewed opens on what changed.
+  const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
   const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
@@ -102,7 +104,17 @@ function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target
       </button>
       {open && (
         <div className="flex flex-col gap-3 border-t border-line px-3.5 py-3">
-          <Markdown text={p.body} doc imageBase={imageBase} />
+          {p.before !== undefined && (
+            <div className="flex items-center gap-2 text-[12px]">
+              <span className={p.state === 'ok' ? 'text-ink-3' : 'text-warn'}>
+                {p.state === 'ok' ? `Có bản trước (${p.beforeAt})` : `Đã đổi kể từ lần bạn duyệt / góp ý (so với bản ${p.beforeAt})`}
+              </span>
+              <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setShowDiff(!showDiff)}>
+                {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
+              </button>
+            </div>
+          )}
+          {showDiff && p.before !== undefined ? <LineDiff before={p.before} after={p.body} /> : <Markdown text={p.body} doc imageBase={imageBase} />}
           {p.thread.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2">
               {p.thread.map((x, i) => (
@@ -167,5 +179,39 @@ function Part({ target, part: p, first, agentBusy, reload, imageBase }: { target
         </div>
       )}
     </section>
+  )
+}
+
+/** Lines removed (red, struck) and added (green) between two versions of a part; unchanged lines kept for context. */
+function LineDiff({ before, after }: { before: string; after: string }) {
+  const a = before.split('\n')
+  const b = after.split('\n')
+  // Longest common subsequence of lines — parts are short, the table is small.
+  const n = a.length
+  const m = b.length
+  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
+  const rows: Array<{ k: ' ' | '-' | '+'; t: string }> = []
+  let i = 0
+  let j = 0
+  while (i < n && j < m) {
+    if (a[i] === b[j]) {
+      rows.push({ k: ' ', t: a[i] })
+      i++
+      j++
+    } else if (dp[i + 1][j] >= dp[i][j + 1]) rows.push({ k: '-', t: a[i++] })
+    else rows.push({ k: '+', t: b[j++] })
+  }
+  while (i < n) rows.push({ k: '-', t: a[i++] })
+  while (j < m) rows.push({ k: '+', t: b[j++] })
+  return (
+    <div className="overflow-x-auto rounded-md border border-line font-mono text-[12px] leading-relaxed">
+      {rows.map((r, x) => (
+        <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
+          <span className="mr-2 select-none opacity-60">{r.k}</span>
+          {r.t || ' '}
+        </div>
+      ))}
+    </div>
   )
 }

@@ -39,8 +39,11 @@ export interface CodingConfig {
   effort: string
   /** Clones of other platforms' code (web, desktop…) the analysis may read — never written to. */
   refRepos: RefRepo[]
-  /** Per repo (Code review preset id): its own xcodebuild scheme / arguments, or a whole command (cargo test… for the Rust SDK); empty = the defaults above. */
-  repoTests: Record<string, { scheme: string; testArgs: string; command?: string }>
+  /**
+   * Per repo (Code review preset id): its own xcodebuild scheme / arguments, or a whole command (cargo test… for the Rust SDK); empty = the defaults above.
+   * `setup`: what the app runs once in a new task worktree before the agent builds (iOS Classic: xcodegen && pod install) — the user's own command.
+   */
+  repoTests: Record<string, { scheme: string; testArgs: string; command?: string; setup?: string }>
   /**
    * Per repo: which branch brings new code into the work's branches, and how.
    * Default master by the team's rule (rebase if never merged into ctalk/develop, else merge);

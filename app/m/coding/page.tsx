@@ -55,7 +55,7 @@ export default async function CodingPage({ searchParams }: { searchParams: Promi
                   return { id: c.id, base: c.base, title: c.title, what }
                 })
                 .filter((c) => c.what),
-          progress: f.status === 'released' ? null : await featureProgress(f, tasks.filter((t) => t.featureId === f.id)).then((p) => ({ current: p.current, index: p.index, total: p.total, state: p.status[p.current] })).catch(() => null),
+          progress: f.status === 'released' ? null : await featureProgress(f, tasks.filter((t) => t.featureId === f.id)).then((p) => ({ current: p.current, index: p.index, total: p.total, state: p.status[p.current], reReview: p.reReview })).catch(() => null),
         })))}
         tasks={tasks}
         view={(await searchParams).view ?? ''}

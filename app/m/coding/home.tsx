@@ -32,7 +32,7 @@ export interface FeatureSummary {
   /** Change requests not settled yet (being analysed, talks open, document items not applied). */
   changes: Array<{ id: string; base: string; title: string; what: string }>
   /** Where it stands in its steps; null when released. */
-  progress: { current: StepId; index: number; total: number; state: StepStatus } | null
+  progress: { current: StepId; index: number; total: number; state: StepStatus; reReview?: boolean } | null
 }
 
 /** Each kind of work its own colour in lists. */
@@ -261,7 +261,13 @@ export function CodingHome({
                               Bước {f.progress.index}/{f.progress.total}:
                             </span>
                             <span className="truncate font-medium">{STEP_LABEL[f.progress.current]}</span>
-                            {f.progress.state === 'waiting' && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">cần bạn</span>}
+                            {f.progress.reReview ? (
+                              <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit" title="Tài liệu của bước này đổi sau khi duyệt (vd thay đổi yêu cầu) — duyệt lại">
+                                cần duyệt lại
+                              </span>
+                            ) : (
+                              f.progress.state === 'waiting' && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">cần bạn</span>
+                            )}
                             {f.progress.state === 'active' && <span className="shrink-0 rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink">agent đang làm</span>}
                           </span>
                         )}
@@ -1120,7 +1126,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <h2 className="text-[14px] font-semibold">Lệnh test riêng từng repo</h2>
         <p className="text-[12px] text-ink-3">Repo lấy từ Cấu hình Code review. Trống = dùng scheme mặc định ở trên. Repo không phải Xcode (SDK Rust) thì điền cả lệnh, vd <span className="font-mono">cargo test -p matrix-sdk</span>.</p>
         {repos.map((r) => {
-          const v = c.repoTests[r.id] ?? { scheme: '', testArgs: '', command: '' }
+          const v = c.repoTests[r.id] ?? { scheme: '', testArgs: '', command: '', setup: '' }
           const put = (patch: Partial<typeof v>) => set('repoTests', { ...c.repoTests, [r.id]: { ...v, ...patch } })
           return (
             <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_1fr_1fr_1.4fr]">
@@ -1128,6 +1134,14 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
               {field('Scheme', '', <input value={v.scheme} onChange={(e) => put({ scheme: e.target.value })} className={INPUT} />)}
               {field('Tham số thêm', '', <input value={v.testArgs} onChange={(e) => put({ testArgs: e.target.value })} className={INPUT + ' font-mono text-[12px]'} />)}
               {field('Hoặc cả lệnh', '', <input value={v.command ?? ''} onChange={(e) => put({ command: e.target.value })} placeholder="cargo test …" className={INPUT + ' font-mono text-[12px]'} />)}
+              <span className="hidden sm:block" />
+              <span className="sm:col-span-3">
+                {field(
+                  'Lệnh chuẩn bị worktree (app chạy một lần khi tạo worktree task)',
+                  'vd iOS Classic: xcodegen && pod install — trống = không cần',
+                  <input value={v.setup ?? ''} onChange={(e) => put({ setup: e.target.value })} className={INPUT + ' font-mono text-[12px]'} />,
+                )}
+              </span>
             </div>
           )
         })}

@@ -564,6 +564,8 @@ export const codingTasks = sqliteTable(
     note: text("note").notNull().default(""),
     /** Taken over from a teammate ("<member>:<their task id>"): their copy is hidden here. */
     fromTeam: text("from_team").notNull().default(""),
+    /** JSON: what this task was last made from — the version of each document / parent branch it read (see chain.ts). */
+    basis: text("basis").notNull().default(""),
     branch: text("branch").notNull().default(""),
     baseRef: text("base_ref").notNull().default(""),
     worktree: text("worktree").notNull().default(""),

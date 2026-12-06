@@ -1,6 +1,7 @@
 import 'server-only'
 
-import { spawn } from 'node:child_process'
+import { execFile, spawn } from 'node:child_process'
+import { promisify } from 'node:util'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
@@ -35,6 +36,7 @@ import {
   getFeature,
   getTaskRow,
   insertMessage,
+  listFeatures,
   listMessages,
   listTasks,
   patchFeature,
@@ -79,6 +81,9 @@ export async function codingTick() {
     await pollDocReviews((taskId, text) => talkToAgent(taskId, text))
     // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
     await drainQueue()
+    // What changed up the chain (documents approved anew, master synced) goes down to the tasks made from it.
+    const { tickChains } = await import('./chain')
+    await tickChains(listFeatures('active'))
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -159,6 +164,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
       const others: Array<{ name: string; dir: string; base: string }> = []
       if (mode === 'code') {
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
+        await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '')
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
         addDirs.push(...peer.dirs)
         peerText = peer.text
@@ -671,9 +677,30 @@ async function snapshot(feature: NonNullable<ReturnType<typeof getFeature>>, fil
   await fs.writeFile(path.join(dir, `${stamp}-${memberSlug(getCodingConfig().member)}.md`), old)
 }
 
+/**
+ * A new task worktree made ready to build, once: the repo's setup command from
+ * Cấu hình (iOS Classic generates its project and pods). Run by the app, not
+ * the agent (its tools stop at xcodebuild); a failure is said in the chat and
+ * the agent goes on (it will report what does not build).
+ */
+async function prepareWorktree(taskId: number, workdir: string, setup: string) {
+  if (!setup.trim()) return
+  const mark = path.join(path.dirname(workdir), `.setup-${path.basename(workdir)}`)
+  if (await fs.stat(mark).then(() => true, () => false)) return
+  try {
+    await run('/bin/bash', ['-lc', setup], { cwd: workdir, timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024 })
+    await fs.writeFile(mark, new Date().toISOString())
+    insertMessage({ taskId, role: 'app', body: `Đã chuẩn bị worktree: ${setup}`, state: 'done' })
+  } catch (err) {
+    const e = err as { stderr?: string; message?: string }
+    insertMessage({ taskId, role: 'app', body: `Chuẩn bị worktree lỗi (${setup}): ${(e.stderr || e.message || '').slice(-600)}`, state: 'done' })
+  }
+}
+
 /* ── part-by-part feedback ─────────────────────────────────────────────── */
 
 const SECTION_LOG = '-section'
+const run = promisify(execFile)
 
 /** The document a part edit works on: the analysis, or the doc task's file. */
 async function docFile(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, mode: TaskMode): Promise<{ file: string; raw: string }> {
@@ -763,7 +790,13 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   // Back to where it was (reported analysis / ready document); a document changed this way needs a new review before publishing.
   patchTask(task.id, { state: mode === 'analyze' ? 'reported' : 'ready', costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
-  if (queuedMessages(task.id).length) await startTurn(task.id)
+  if (queuedMessages(task.id).length) {
+    await startTurn(task.id)
+    return
+  }
+  // A document changed part by part goes through the same review ↔ fix loop as a full write (until Confluence takes over the reviews).
+  const external = Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
+  if (mode === 'doc' && out.parts.length && !external && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
@@ -1076,6 +1109,25 @@ export async function collectMockups(feature: NonNullable<ReturnType<typeof getF
   for (const n of names) await fs.copyFile(path.join(src, n), path.join(dst, n))
   await fs.rm(src, { recursive: true, force: true })
   insertMessage({ taskId: task.id, role: 'app', body: `Đã lấy ${names.length} ảnh mockup vào docs/mockups/: ${names.join(', ')}`, state: 'done' })
+  // Final images of a chosen design (no "--<option>"): the options of that screen go, and the description takes them.
+  const finals = names.filter((n) => !n.includes('--'))
+  const slugs = [...new Set(finals.map((n) => n.replace(/\.(png|jpe?g)$/i, '').split('_')[0]))]
+  if (slugs.length) {
+    for (const n of await fs.readdir(dst).catch(() => [] as string[])) if (slugs.some((sl) => n.startsWith(`${sl}--`))) await fs.rm(path.join(dst, n), { force: true })
+    const fresh = getTaskRow(task.id)
+    let opts: AgentResult['mockupOptions'] = []
+    try {
+      opts = parseAgentResult(JSON.parse(fresh?.result ?? ''))?.mockupOptions ?? []
+    } catch {}
+    const spec = listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)
+    if (spec) {
+      const lines = slugs.map((sl) => `- Màn «${opts.find((o) => o.slug === sl)?.screen ?? sl}»: ${finals.filter((n) => n.split('_')[0].replace(/\.(png|jpe?g)$/i, '') === sl).map((n) => `mockups/${n}`).join(', ')}`)
+      await talkToAgent(
+        spec.id,
+        `[Mockup chốt] Ảnh UI thật đã chốt (docs/mockups/):\n${lines.join('\n')}\n\nChèn đúng các ảnh này vào chỗ ghi chú hình / mục của từng màn trong tài liệu (\`![<màn — trạng thái>](mockups/<file>)\`), thay wireframe hoặc ảnh cũ của màn đó; giữ nguyên mọi phần khác. Trả lại TOÀN BỘ tài liệu trong \`doc\`.`,
+      ).catch(() => {})
+    }
+  }
   return names.length
 }
 

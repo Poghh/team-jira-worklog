@@ -12,6 +12,8 @@ import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { openTeamTasks } from '@/lib/modules/coding/team-model'
+import { staleSteps } from '@/lib/modules/coding/stale'
+import { scanChain } from '@/lib/modules/coding/chain'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -45,7 +47,16 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   // The Jira batch: how many rows, how many already created.
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
+  // Documents changed since they were approved / published (a change request applied…): those steps are to review again.
+  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
+  // What changed up the chain and has not reached the tasks made from it yet (chain.ts): those steps are not current either.
+  const chain = await scanChain(f, false).catch(() => [])
+  for (const c of chain) {
+    const cur = stale[c.step] ?? { count: 0, what: [] }
+    stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
+  }
   const status = stepStatuses({
+    stale,
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
     kind,
     status: f.status,
@@ -66,6 +77,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs }}
         tasks={tasks}
         teamTasks={teamTasks}
+        stale={stale}
+        chain={chain}
         changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo').length, 0)}
       />
     </ModuleGate>

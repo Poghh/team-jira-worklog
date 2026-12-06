@@ -466,6 +466,7 @@ function open() {
   ensureColumn(sqlite, "coding_tasks", "ui_mockup", "ui_mockup INTEGER NOT NULL DEFAULT 0");
   // A task taken over from a teammate: "<member>:<their task id>".
   ensureColumn(sqlite, "coding_tasks", "from_team", "from_team TEXT NOT NULL DEFAULT ''");
+  ensureColumn(sqlite, "coding_tasks", "basis", "basis TEXT NOT NULL DEFAULT ''");
   return drizzle(sqlite, { schema });
 }
 
