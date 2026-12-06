@@ -283,3 +283,14 @@ export async function mergeBase(repoPath: string, a: string, b: string): Promise
     return null
   }
 }
+
+/** Commits in from..to (newest first): how many, and the first `max` subjects. */
+export async function commitsIn(repoPath: string, from: string, to: string, max = 20): Promise<{ count: number; subjects: string[] } | null> {
+  try {
+    const count = Number((await git(repoPath, ['rev-list', '--count', `${from}..${to}`])).trim()) || 0
+    const subjects = count ? (await git(repoPath, ['log', '--no-merges', `--max-count=${max}`, '--format=%h %s', `${from}..${to}`])).split('\n').filter(Boolean) : []
+    return { count, subjects }
+  } catch {
+    return null
+  }
+}

@@ -12,6 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
+import { ImpactApply } from '../../impact-apply'
 import { DocSections } from '../../sections'
 import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
@@ -209,7 +210,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             </section>
             </>
           ) : result && impacting ? (
-            <ImpactCard result={result} feature={feature} />
+            <ImpactCard result={result} feature={feature} task={t} />
           ) : result && lessoning ? (
             <LessonsCard result={result} feature={feature} />
           ) : result && analyzing ? (
@@ -744,8 +745,7 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   )
 }
 
-function ImpactCard({ result: r, feature }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> } }) {
-  const repoOf = (name: string) => feature.repos.find((x) => x.name.toLowerCase() === name.toLowerCase())?.repoId ?? feature.repos.find((x) => name.toLowerCase().includes(x.name.toLowerCase()))?.repoId ?? ''
+function ImpactCard({ result: r, feature, task }: { result: AgentResult; feature: { id: number; repos: Array<{ repoId: string; name: string }> }; task: TaskView }) {
   const KIND = { task: 'Việc mới', update: 'Sửa task đang làm', doc: 'Cập nhật tài liệu' } as const
   return (
     <div className="flex flex-col gap-4">
@@ -761,9 +761,29 @@ function ImpactCard({ result: r, feature }: { result: AgentResult; feature: { id
         {r.report && <Markdown text={r.report} doc />}
       </section>
       <section aria-labelledby="fu-h" className={CARD + ' flex flex-col gap-2'}>
-        <h2 id="fu-h" className="text-[14px] font-semibold">
-          Cần xử lý thêm · {r.followups.length}
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 id="fu-h" className="text-[14px] font-semibold">
+            Cần xử lý thêm · {r.followups.length}
+          </h2>
+          {(r.followups.length > 0 || r.decisions.length > 0 || task.impactCr) && (
+            <span className="ml-auto">
+              <ImpactApply featureId={feature.id} taskId={task.id} cr={task.impactCr} />
+            </span>
+          )}
+        </div>
+        {(r.followups.length > 0 || r.decisions.length > 0) && !task.impactCr && (
+          <p className="text-[12px] text-ink-3">“Áp dụng vào việc” tạo một thay đổi yêu cầu từ kết quả này, các quyết định và cuộc trao đổi — tài liệu được cập nhật qua đúng quy trình thay đổi yêu cầu (bạn duyệt từng phần), việc code vào bước Chia task.</p>
+        )}
+        {r.decisions.length > 0 && (
+          <div className="flex flex-col gap-1 rounded-md border border-good/40 bg-good-soft/50 px-3 py-2 text-[12.5px]">
+            <b>Quyết định đã chốt (đã ghi vào decisions/)</b>
+            {r.decisions.map((x, i) => (
+              <span key={i}>
+                • <b>{x.title}</b> — {x.text}
+              </span>
+            ))}
+          </div>
+        )}
         {r.followups.length === 0 ? (
           <span className="text-[12.5px] text-good">Không có việc phát sinh.</span>
         ) : (
@@ -776,16 +796,7 @@ function ImpactCard({ result: r, feature }: { result: AgentResult; feature: { id
                 </div>
                 <div className="whitespace-pre-wrap text-ink-2">{x.note}</div>
               </div>
-              {x.kind === 'task' && (
-                <a href={`/m/coding/${feature.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoOf(x.repo), title: x.title, note: x.note })}`} className={BTN}>
-                  Tạo task
-                </a>
-              )}
-              {x.kind === 'update' && (
-                <a href={`/m/coding/${feature.id}?step=tasks`} className={BTN}>
-                  Tới danh sách task
-                </a>
-              )}
+
             </div>
           ))
         )}

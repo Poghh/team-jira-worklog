@@ -17,6 +17,7 @@ import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
 import { PendingChangesBanner } from '../pending-changes'
+import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 
 export interface FeatureInfo {
@@ -124,6 +125,9 @@ export function FeatureView({
             <Link href={`/m/coding/${f.id}/changes`} className={BTN_LG + ' inline-flex items-center'}>
               Thay đổi yêu cầu
               {changesPending > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] font-semibold text-warn">{changesPending} mục chờ</span>}
+            </Link>
+            <Link href={`/m/coding/${f.id}/syncs`} className={BTN_LG + ' inline-flex items-center'}>
+              Lịch sử sync master
             </Link>
             <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
               Lịch sử
@@ -2426,6 +2430,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
             <a href={`/m/coding/t/${t.id}`} className={live ? BTN : BTN_PRI}>
               {live ? 'Xem tiến độ' : 'Xem kết quả'}
             </a>
+            {!live && ((t.result?.followups.length ?? 0) > 0 || (t.result?.decisions.length ?? 0) > 0 || t.impactCr) && <ImpactApply featureId={t.featureId} taskId={t.id} cr={t.impactCr} />}
             {!live && (
               <button
                 type="button"

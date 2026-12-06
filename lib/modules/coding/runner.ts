@@ -28,7 +28,7 @@ import { parseSectionMessage, replaceParts, sectionState, splitSections } from '
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
-import { stripFrontMatter } from './doc-storage'
+import { docHash, stripFrontMatter } from './doc-storage'
 import {
   type MessageRow,
   featureCost,
@@ -492,6 +492,8 @@ async function finalize(m: MessageRow) {
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
   if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out, m.id).catch((err) => console.error('[coding] change', err))
   if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
+  // The scan is read-only: what the user settled in the discussion is written here, once each.
+  if (mode === 'impact' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] impact decisions', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
@@ -1098,7 +1100,39 @@ async function saveImpact(feature: NonNullable<ReturnType<typeof getFeature>>, t
   const repo = slugify(taskScope(task, feature).repo?.name ?? 'repo', 30)
   const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: impact', `feature: ${feature.jiraKey}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', '', '# Ảnh hưởng của code mới trên master', ''].join('\n')
   await fs.mkdir(path.join(feature.folder, 'docs', 'refs'), { recursive: true })
-  await fs.writeFile(path.join(feature.folder, 'docs', 'refs', `${stamp}-${memberSlug(cfg.member)}-impact-${repo}.md`), `${head}${report}\n`)
+  const name = `${stamp}-${memberSlug(cfg.member)}-impact-${repo}.md`
+  await fs.writeFile(path.join(feature.folder, 'docs', 'refs', name), `${head}${report}\n`)
+  patchBasis(task.id, { report: `docs/refs/${name}` })
+}
+
+/** A task's `basis` JSON with some fields set (impact scans keep their report file, decisions written, change request made). */
+export function patchBasis(taskId: number, patch: Record<string, unknown>) {
+  let b: Record<string, unknown> = {}
+  try {
+    b = JSON.parse(getTaskRow(taskId)?.basis || '{}')
+  } catch {}
+  patchTask(taskId, { basis: JSON.stringify({ src: {}, ...b, ...patch }) })
+}
+
+async function saveImpactDecisions(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, decisions: Array<{ title: string; text: string }>) {
+  const cfg = getCodingConfig()
+  if (!feature.folder || !cfg.member || !(await folderExists(feature.folder))) return
+  let done: string[] = []
+  try {
+    done = (JSON.parse(getTaskRow(task.id)?.basis || '{}') as { decisions?: string[] }).decisions ?? []
+  } catch {}
+  const d = new Date()
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  await fs.mkdir(path.join(feature.folder, 'decisions'), { recursive: true })
+  for (const x of decisions) {
+    const key = docHash(x.text)
+    if (done.includes(key)) continue
+    const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: decision', `feature: ${feature.jiraKey}`, `source: ${task.title}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
+    await fs.writeFile(path.join(feature.folder, 'decisions', `${stamp}-${memberSlug(cfg.member)}-${slugify(x.title, 40) || 'quyet-dinh'}.md`), `${head}# ${x.title}\n\n${x.text}\n`)
+    done.push(key)
+  }
+  patchBasis(task.id, { decisions: done })
 }
 
 /**

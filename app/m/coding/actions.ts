@@ -1887,6 +1887,48 @@ export async function fetchScanAction(featureId: number, now: boolean): Promise<
   }
 }
 
+/**
+ * "Áp dụng vào việc": an impact scan's findings, decisions and the discussion
+ * about them become a change request — its flow updates the analysis /
+ * descriptions / TDD (approved part by part) and routes code to the task split.
+ */
+export async function applyImpactAction(taskId: number): Promise<Result & { crId?: string; crBase?: string }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f || t.mode !== 'impact') return { ok: false, message: 'Không phải task quét ảnh hưởng.' }
+  let b: { cr?: string; report?: string } = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  if (b.cr) return { ok: false, message: `Đã chuyển thành ${b.cr}.` }
+  const out = toTask(t).result
+  if (!out) return { ok: false, message: 'Chưa có kết quả quét.' }
+  // The user's words and the agent's answers after the first report: what was discussed and settled.
+  const talk = listMessages(t.id)
+    .filter((m) => (m.role === 'user' && m.body.trim() && !m.body.startsWith('[[')) || (m.role === 'agent' && m.state === 'done'))
+    .slice(1)
+    .map((m) => `- ${m.role === 'user' ? 'Người dùng' : 'Agent'}: ${(m.role === 'agent' ? (() => { try { const r = JSON.parse(m.result || '{}') as { reply?: string; summary?: string }; return r.reply || r.summary || m.body } catch { return m.body } })() : m.body).trim().slice(0, 1500)}`)
+  const text = [
+    `Code mới từ master vào nhánh của việc (${t.title.replace(/^Ảnh hưởng code mới · /, '')}). Kết quả quét ảnh hưởng:`,
+    '',
+    out.summary,
+    out.followups.length ? `\nViệc cần xử lý:\n${out.followups.map((x) => `- [${x.kind === 'doc' ? 'tài liệu' : x.kind === 'update' ? 'sửa task đang làm' : 'việc mới'} · ${x.repo}] ${x.title}${x.note ? ` — ${x.note}` : ''}`).join('\n')}` : '',
+    out.decisions.length ? `\nQuyết định người dùng đã chốt:\n${out.decisions.map((x) => `- ${x.title}: ${x.text}`).join('\n')}` : '',
+    talk.length ? `\nTrao đổi sau báo cáo:\n${talk.join('\n')}` : '',
+  ]
+    .filter((x) => x !== '')
+    .join('\n')
+  const atts = b.report ? [{ label: 'Báo cáo quét ảnh hưởng', rel: b.report }] : []
+  const r = await createChangeAction(f.id, `Theo code mới master · ${t.title.replace(/^Ảnh hưởng code mới · /, '')}`, text, atts)
+  if (r.id) {
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    patchBasis(t.id, { cr: r.id, crBase: r.base })
+  }
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ...r, crId: r.id, crBase: r.base }
+}
+
 /** An impact scan's result looked at: off the work page's banner. */
 export async function seenTaskAction(taskId: number): Promise<Result> {
   if (!on()) return OFF

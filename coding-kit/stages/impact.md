@@ -20,3 +20,5 @@ Master vừa có code mới (release, hotfix, việc của người khác) mà n
 
 - `report`: theo các mục trong schema.
 - `followups`: việc phải xử lý thêm — `task` (việc mới), `update` (task đang làm phải sửa theo — nêu task / nhánh nào), `doc` (tài liệu phải cập nhật). Không có thì để trống.
+- `decisions`: quyết định người dùng đã nói rõ trong trao đổi, ví dụ "iOS Lite theo cách đếm unread mới, Classic giữ nguyên". App tự ghi vào `decisions/`, bạn KHÔNG cần ghi file. Đừng viết kiểu "phiên này không ghi được file". Trả lại đủ các quyết định đã chốt ở mọi lượt, app tự bỏ trùng.
+- Bạn không tự sửa tài liệu hay code. Người dùng bấm **"Áp dụng vào việc"** thì app tạo một **thay đổi yêu cầu** từ báo cáo, `followups`, `decisions` và cuộc trao đổi. Quy trình thay đổi yêu cầu sẽ cập nhật phân tích / mô tả chức năng / TDD (người dùng duyệt) và đưa việc code vào bước Chia task. Vì vậy `followups` phải ghi đủ cụ thể: tài liệu nào, mục nào, sửa thành gì.
