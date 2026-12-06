@@ -36,6 +36,8 @@ export interface TaskView {
   fromTeam: string
   /** Its result was looked at (impact scans: the banner on the work page goes). */
   seen: boolean
+  /** Impact scan turned into a change request: its id and file base. */
+  impactCr?: { id: string; base: string }
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -64,6 +66,10 @@ export function toTask(r: TaskRow): TaskView {
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
     seen: /"seen":true/.test(r.basis ?? ''),
+    impactCr: (() => {
+      const m = /"cr":"([^"]+)"(?:,"crBase":"([^"]*)")?/.exec(r.basis ?? '')
+      return m ? { id: m[1], base: m[2] ?? '' } : undefined
+    })(),
   }
 }
 

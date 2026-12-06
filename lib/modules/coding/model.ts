@@ -239,6 +239,8 @@ export interface AgentResult {
   jiraPlan: { epicKey: string; tasks: JiraPlanTask[] } | null
   /** Impact mode: what the new master commits mean for this work. */
   followups: Array<{ repo: string; title: string; note: string; kind: 'task' | 'update' | 'doc' }>
+  /** Impact scan: decisions the user settled in the discussion (the app writes them to decisions/). */
+  decisions: Array<{ title: string; text: string }>
   /** Lessons mode: what the next reviews of each repo should catch. */
   lessons: Array<{ repo: string; text: string; why: string }>
 }
@@ -421,6 +423,9 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           .map((x) => ({ repo: String(x?.repo ?? '').trim(), title: String(x?.title ?? '').trim(), note: String(x?.note ?? '').trim(), kind: (x?.kind === 'update' || x?.kind === 'doc' ? x.kind : 'task') as 'task' | 'update' | 'doc' }))
           .filter((x) => x.title)
           .slice(0, 15)
+      : [],
+    decisions: Array.isArray(r.decisions)
+      ? (r.decisions as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), text: String(x?.text ?? '').trim() })).filter((x) => x.text).slice(0, 10)
       : [],
     lessons: Array.isArray(r.lessons)
       ? (r.lessons as Array<Record<string, unknown>>).map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim(), why: String(x?.why ?? '').trim() })).filter((x) => x.text).slice(0, 20)
@@ -722,6 +727,15 @@ export const IMPACT_SCHEMA = {
           kind: { type: 'string', enum: ['task', 'update', 'doc'], description: 'task = việc mới cần làm · update = task đang làm phải sửa theo · doc = tài liệu (phân tích / mô tả chức năng / TDD) phải cập nhật.' },
         },
         required: ['repo', 'title', 'note', 'kind'],
+      },
+    },
+    decisions: {
+      type: 'array',
+      description: 'Quyết định người dùng đã chốt trong trao đổi (vd "iOS Lite theo cách đếm unread mới, Classic giữ nguyên") — app ghi vào decisions/ và đưa vào thay đổi yêu cầu khi người dùng bấm áp dụng. Chỉ ghi điều người dùng nói rõ.',
+      items: {
+        type: 'object',
+        properties: { title: { type: 'string', description: 'Ngắn, làm tên file.' }, text: { type: 'string', description: 'Quyết định + lý do + phạm vi (app / tài liệu / code nào).' } },
+        required: ['title', 'text'],
       },
     },
   },
