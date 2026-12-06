@@ -126,6 +126,23 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
 }
 
 async function startTurn(taskId: number, extra = ''): Promise<Started> {
+  // One turn per task. Checked and claimed before anything awaits: a message sent while the queue
+  // drains (or two clicks) would otherwise both pass and start two agents on the same session — the
+  // second with nothing to read, rewriting the whole document on a bare "continue".
+  if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) {
+    if (extra) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
+    return { ok: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
+  }
+  preparing.add(taskId)
+  try {
+    return await startTurnClaimed(taskId, extra)
+  } finally {
+    // Kept while the turn is set up in the background; released here when it did not start.
+    if (!listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) preparing.delete(taskId)
+  }
+}
+
+async function startTurnClaimed(taskId: number, extra: string): Promise<Started> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature) return { ok: false, message: 'Không thấy task.' }
@@ -135,7 +152,8 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   if (!repo) return { ok: false, message: 'Repo của task không còn trong Cấu hình Code review.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình Coding.' }
   if (cfg.maxCostUsd > 0 && featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
-  if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
+  // This task's own claim is in `preparing`: count the others.
+  if (runningAgents().length + preparing.size - 1 >= Math.max(1, cfg.concurrency)) {
     // Full: wait in line instead of refusing — it starts by itself when an agent is free (drainQueue).
     const waiting = queuedMessages(taskId).filter((q) => q.body !== REVIEW_MARK)
     if (extra || !waiting.length) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
@@ -145,7 +163,6 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
 
-  preparing.add(taskId)
   // A turn of the agent supersedes a self-review that was waiting in line.
   for (const q of queuedMessages(taskId).filter((x) => x.body === REVIEW_MARK)) updateMessage(q.id, { state: 'done' })
   const queued = queuedMessages(taskId)
@@ -872,19 +889,27 @@ export async function startReview(taskId: number): Promise<Started> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
-  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
+  if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
     // Full: the review waits in line (a marker the queue drain turns back into a review).
     if (!queuedMessages(taskId).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'queued' })
     return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — vòng tự review đã xếp hàng.` }
   }
-  const claude = await checkClaude()
-  if (!claude.ok) return { ok: false, message: claude.problem }
+  // Claimed before awaiting, like a turn: a message sent meanwhile waits instead of starting beside it.
+  preparing.add(taskId)
+  let replyId: number
+  let claude: Awaited<ReturnType<typeof checkClaude>>
+  try {
+    claude = await checkClaude()
+    if (!claude.ok) return { ok: false, message: claude.problem }
+    replyId = insertMessage({ taskId, role: 'review', state: 'running', bootAt: await bootTime() })
+  } finally {
+    preparing.delete(taskId)
+  }
   const scope = taskScope(task, feature)
   const reviewCfg = getReviewConfig()
   const round = reviewsSinceUser(taskId) + 1
-  const replyId = insertMessage({ taskId, role: 'review', state: 'running', bootAt: await bootTime() })
   patchTask(taskId, { state: 'reviewing' })
   try {
     const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
