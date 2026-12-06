@@ -492,6 +492,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
             )}
           </div>
           <p className="text-[12px] text-ink-3">Chỉ đăng khi bản hiện tại đã review sạch và bạn đã duyệt đủ từng phần. Trước khi ghi, app đọc trang trên Confluence: ai đó sửa sau lần đăng trước thì KHÔNG ghi đè, chỉ báo và cho kéo bản đó về để agent gộp.</p>
+          <PublishPreview title={doc.title} text={doc.text} />
           <div className="flex flex-wrap gap-2">
             <button type="button" aria-pressed={mode === 'update'} onClick={() => setMode('update')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'update' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
               Cập nhật trang có sẵn
@@ -1906,5 +1907,60 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
         </div>
       ))}
     </section>
+  )
+}
+
+/**
+ * What goes on the Confluence page, at a glance: its title, the outline of
+ * headings (as the page shows them), how many stories / criteria / images.
+ * The whole text after the front matter is published.
+ */
+function PublishPreview({ title, text }: { title: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  const lines = text.split('\n')
+  let fenced = false
+  const heads: Array<{ level: number; text: string; body: number }> = []
+  // Lines before the first heading (links to Jira / web docs…): shown as the page's opening.
+  const intro = lines.findIndex((l) => /^#{1,4}\s/.test(l))
+  const introLines = lines.slice(0, intro < 0 ? lines.length : intro).filter((l) => l.trim()).length
+  for (const l of lines) {
+    if (/^```/.test(l)) fenced = !fenced
+    const h = fenced ? null : /^(#{1,4})\s+(.*?)\s*#*\s*$/.exec(l)
+    if (h) heads.push({ level: h[1].length, text: h[2].replace(/[*_`]/g, ''), body: 0 })
+    else if (heads.length && l.trim()) heads[heads.length - 1].body++
+  }
+  const top = Math.min(...heads.map((h) => h.level), 6)
+  const images = (text.match(/!\[[^\]]*\]\(mockups\/[^)]+\)/g) ?? []).length
+  const stories = heads.filter((h) => /^US-\d+/i.test(h.text)).length
+  const criteria = lines.filter((l) => /^\s*[-*]?\s*\**AC[-\s]?\d/i.test(l)).length
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button type="button" aria-expanded={open} className="flex items-center gap-2 text-left text-[12.5px]" onClick={() => setOpen(!open)}>
+        <span aria-hidden className="text-ink-3">{open ? '▾' : '▸'}</span>
+        <b>Xem trước nội dung đăng</b>
+        <span className="text-ink-3">
+          {heads.filter((h) => h.level === top).length} mục{stories ? ` · ${stories} user story` : ''}
+          {criteria ? ` · ${criteria} AC` : ''} · {images} ảnh
+        </span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-0.5 rounded-md border border-line bg-surface-2 px-3 py-2 text-[12.5px]">
+          <div className="mb-1 text-[13.5px] font-semibold">{title}</div>
+          {introLines > 0 && (
+            <div className="flex items-baseline gap-2 text-ink-2">
+              <span className="italic">(phần mở đầu)</span>
+              <span className="text-[11px] text-ink-3">{introLines} dòng</span>
+            </div>
+          )}
+          {heads.map((h, i) => (
+            <div key={i} className={'flex items-baseline gap-2 ' + (h.level === top ? 'font-medium' : 'text-ink-2')} style={{ paddingLeft: `${(h.level - top) * 16}px` }}>
+              <span className="min-w-0 truncate">{h.text}</span>
+              <span className="shrink-0 text-[11px] text-ink-3">{h.body} dòng</span>
+            </div>
+          ))}
+          <span className="mt-1 text-[11.5px] text-ink-3">Đăng toàn bộ nội dung dưới phần thông tin đầu file (owner, title…); ảnh trong docs/mockups/ được đính kèm vào trang.</span>
+        </div>
+      )}
+    </div>
   )
 }

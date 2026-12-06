@@ -28,7 +28,7 @@ import { parseSectionMessage, replaceParts, sectionState, splitSections } from '
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
-import { docHash, stripFrontMatter } from './doc-storage'
+import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
 import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, asReview, foldRound, isBlocking } from './doc-findings'
 import {
   type MessageRow,
@@ -1354,8 +1354,10 @@ async function saveMockups(feature: NonNullable<ReturnType<typeof getFeature>>, 
 }
 
 /** The TDD draft as this member's write of docs/tdd-<repo>.md; the page title rides in the front matter. */
-async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, doc: string, title: string) {
+export async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, doc: string, title: string) {
   const cfg = getCodingConfig()
+  // No change log in a document, whoever / whatever template put it there.
+  doc = dropChangeLog(doc)
   if (!feature.folder || !(await folderExists(feature.folder))) return
   const head = ['---', `owner: ${memberSlug(cfg.member)}`, `type: ${task.docKind === 'spec' ? 'spec' : 'tdd'}`, `feature: ${feature.jiraKey}`, `title: ${(title || task.title).replace(/\n/g, ' ')}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
   const file = docPath(feature, task)
