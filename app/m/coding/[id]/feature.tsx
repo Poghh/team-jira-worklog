@@ -9,7 +9,7 @@ import { type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE,
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -22,7 +22,7 @@ export interface FeatureInfo {
   id: number
   kind: ItemKind
   status: string
-  repos: Array<{ repoId: string; baseRef: string; name: string }>
+  repos: Array<{ repoId: string; baseRef: string; name: string; scope?: string }>
   sources: SourceRef[]
   jiraKey: string
   title: string
@@ -30,6 +30,10 @@ export interface FeatureInfo {
   repoId: string
   baseRef: string
   folder: string
+  /** In the team's shared folder (else this machine's own). */
+  shared: boolean
+  /** A shared folder is configured: a private work can be moved there. */
+  canShare: boolean
   cost: number
   /** Documents in docs/refs/ (Confluence pages saved, notes). */
   refs: number
@@ -105,16 +109,19 @@ export function FeatureView({
             <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
               Lịch sử
             </button>
+            {!f.shared && f.canShare && <ShareButton featureId={f.id} />}
             <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
-              Mở thư mục Drive
+              {f.shared ? 'Mở thư mục Drive' : 'Mở thư mục'}
             </button>
           </div>
         </div>
-        <div className="flex flex-wrap gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
+          <span className={'rounded border px-1.5 py-[1px] text-[11.5px] font-medium ' + (f.shared ? 'border-blue-ink/40 text-blue-ink' : 'border-line text-ink-3')} title={f.folder}>
+            {f.shared ? 'Chung với team' : 'Riêng (máy này)'}
+          </span>
+          {steps.inProgress && <InProgressChip featureId={f.id} note={steps.inProgress.note} />}
           {f.repos.map((r) => (
-            <span key={r.repoId}>
-              {r.name} <span className="font-mono">{f.kind === 'investigate' ? `· đọc ${r.baseRef}` : f.kind === 'improve' ? '· master → ctalk/develop' : `· ${r.baseRef}`}</span>
-            </span>
+            <RepoScope key={r.repoId} featureId={f.id} repo={r} kind={f.kind} />
           ))}
           <span>Chi phí ${f.cost.toFixed(2)}</span>
           {f.status === 'released' && <span className="text-good">Đã release</span>}
@@ -189,6 +196,9 @@ export function FeatureView({
                   {SKIPPABLE.includes(b) && <SkipButton featureId={f.id} step={b} />}
                 </div>
               ))}
+              {/* A work brought in half-way: what already exists can be brought in before the steps before are done. */}
+              {steps.inProgress && step === 'jira' && <ExistingIssues feature={f} />}
+              {steps.inProgress && step === 'tasks' && <ImportBranches featureId={f.id} />}
             </div>
           ) : (
             <>
@@ -379,20 +389,31 @@ function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feat
     case 'describe':
       return <DescribeStep feature={f} />
     case 'analyze':
-      return <AnalyzeStep feature={f} tasks={tasks} approved={steps.approvedAnalysis} onApproved={() => goTo(STEPS_OF[f.kind][STEPS_OF[f.kind].indexOf('analyze') + 1] ?? 'tasks')} />
+      return (
+        <>
+          {f.kind === 'feature' && !steps.inProgress && !tasks.some((t) => t.mode === 'analyze') && <MarkInProgress featureId={f.id} />}
+          <AnalyzeStep feature={f} tasks={tasks} approved={steps.approvedAnalysis} onApproved={() => goTo(STEPS_OF[f.kind][STEPS_OF[f.kind].indexOf('analyze') + 1] ?? 'tasks')} />
+        </>
+      )
     case 'investigate':
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
     case 'spec':
       return <SpecPanel feature={f} tasks={tasks} />
     case 'jira':
-      return <JiraStep feature={f} tasks={tasks} />
+      return (
+        <>
+          <ExistingIssues feature={f} />
+          <JiraStep feature={f} tasks={tasks} />
+        </>
+      )
     case 'tdd':
       return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
     case 'tasks':
       return (
         <>
           <AddTask feature={f} unmerged={unmerged} onAdded={(id, start) => (start ? router.push(`/m/coding/t/${id}?start=1`) : router.refresh())} />
+          {f.kind !== 'investigate' && <ImportBranches featureId={f.id} />}
           <TaskTable feature={f} tasks={tasks.filter((t) => t.mode === 'code')} />
         </>
       )
@@ -489,6 +510,357 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
           ]}
           onClose={() => setAsk(null)}
         />
+      )}
+    </section>
+  )
+}
+
+/** One repo of the work in the header: its branch, and its own scope when it does only part of the work (editable). */
+function RepoScope({ featureId, repo: r, kind }: { featureId: number; repo: FeatureInfo['repos'][number]; kind: ItemKind }) {
+  const router = useRouter()
+  const [edit, setEdit] = useState(false)
+  const [text, setText] = useState(r.scope ?? '')
+  const [busy, start] = useTransition()
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <span className={'rounded border px-1.5 py-[1px] text-[12px] ' + (r.scope ? 'border-warn/60 text-ink' : 'border-line text-ink-2')} title={r.scope ? `Phạm vi riêng: ${r.scope}` : ''}>
+        {r.name}
+        {r.scope ? ' *' : ''}
+      </span>
+      <span className="font-mono">{kind === 'investigate' ? `đọc ${r.baseRef}` : kind === 'improve' ? 'master → ctalk/develop' : r.baseRef}</span>
+      {kind !== 'investigate' && !edit && (
+        <button type="button" className="text-[11.5px] text-accent-ink hover:underline" onClick={() => setEdit(true)}>
+          {r.scope ? 'phạm vi' : '+ phạm vi'}
+        </button>
+      )}
+      {edit && (
+        <span className="flex w-full min-w-[420px] flex-col gap-1">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} autoFocus className={INPUT + ' text-[12.5px]'} placeholder={`${r.name} chỉ làm phần nào của việc này (trống = làm đủ)`} />
+          <span className="flex gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const res = await setRepoScopeAction(featureId, r.repoId, text)
+                  if (res.ok) {
+                    setEdit(false)
+                    router.refresh()
+                  }
+                })
+              }
+            >
+              Lưu
+            </button>
+            <button type="button" className={BTN_GHOST} onClick={() => setEdit(false)}>
+              Huỷ
+            </button>
+          </span>
+        </span>
+      )}
+    </span>
+  )
+}
+
+/** A private work into the team's shared folder: what will be copied where, then the copy (the old folder stays). */
+function ShareButton({ featureId }: { featureId: number }) {
+  const router = useRouter()
+  const [plan, setPlan] = useState<{ from: string; to: string; files: number; exists: boolean } | null>(null)
+  const [msg, setMsg] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  return (
+    <>
+      <button
+        type="button"
+        className={BTN_LG}
+        disabled={busy}
+        title="Chép thư mục của việc lên thư mục chung trên Drive để member khác tham gia"
+        onClick={() =>
+          start(async () => {
+            const r = await sharePlanAction(featureId)
+            if (r.plan) setPlan(r.plan)
+            else setMsg(r.message)
+          })
+        }
+      >
+        Chia sẻ với team…
+      </button>
+      {msg && <span className="self-center text-[12px] text-ink-2">{msg}</span>}
+      {plan && (
+        <ConfirmDialog
+          title="Chia sẻ việc với team"
+          rows={[
+            { label: 'Từ (máy này)', value: plan.from, mono: true },
+            { label: 'Sang (thư mục chung)', value: plan.to, mono: true },
+            { label: 'Số file', value: String(plan.files) },
+          ]}
+          notes={['App chép cả thư mục (tài liệu, ảnh, thay đổi yêu cầu, quyết định, trạng thái), kiểm tra đủ file rồi mới chuyển việc sang thư mục mới. Thư mục cũ giữ nguyên trên máy — xoá tay khi đã kiểm tra.', 'Member khác tham gia bằng “+ Việc mới → Tham gia từ thư mục Drive”.']}
+          warnings={[plan.exists ? 'Thư mục chung đã có thư mục cùng tên — không chép đè. Đổi tên hoặc tham gia thư mục đó.' : 'Ai có quyền vào thư mục chung (Shared drive của team) sẽ thấy toàn bộ nội dung của việc này.']}
+          error={err}
+          busy={busy}
+          actions={[
+            {
+              label: 'Chép & chia sẻ',
+              primary: true,
+              disabled: plan.exists,
+              onClick: () =>
+                start(async () => {
+                  const r = await shareFeatureAction(featureId)
+                  if (!r.ok) return setErr(r.message)
+                  setPlan(null)
+                  setMsg(r.message)
+                  router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => setPlan(null)}
+        />
+      )}
+    </>
+  )
+}
+
+/** Before the first analysis: say the work is already part-way, so the analysis reads what is done. */
+function MarkInProgress({ featureId }: { featureId: number }) {
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [busy, start] = useTransition()
+  if (!open)
+    return (
+      <button type="button" className="self-start text-[12.5px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
+        Việc này đã làm dở (có tài liệu, đã code một phần)? Đánh dấu để phân tích theo hiện trạng…
+      </button>
+    )
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2 text-[12.5px]">
+      <span className="font-medium">Việc đang làm dở — phân tích lập bảng Đã làm / Đang làm / Chưa làm từng repo, chỉ đề xuất task cho phần còn lại</span>
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className={INPUT + ' text-[12.5px]'} placeholder="Hiện trạng (tuỳ chọn): Lite xong A, B; đang làm C ở nhánh ctalk/task/VT-123; Classic chưa làm…" />
+      <span className="flex gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); router.refresh() })}>
+          Đánh dấu đang làm dở
+        </button>
+        <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
+          Huỷ
+        </button>
+      </span>
+    </div>
+  )
+}
+
+/** "Đang làm dở": brought in half-way — the analysis reads the code for what is done; the note says where things stand. */
+function InProgressChip({ featureId, note }: { featureId: number; note: string }) {
+  const router = useRouter()
+  const [edit, setEdit] = useState(false)
+  const [text, setText] = useState(note)
+  const [busy, start] = useTransition()
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5">
+      <button type="button" className="rounded bg-blue-soft px-1.5 py-[1px] text-[11.5px] font-semibold text-blue-ink" title={note || 'Việc đưa vào giữa chừng: phân tích theo hiện trạng code'} onClick={() => setEdit(!edit)}>
+        Đang làm dở
+      </button>
+      {edit && (
+        <span className="flex w-full min-w-[420px] flex-col gap-1">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} autoFocus className={INPUT + ' text-[12.5px]'} placeholder="Hiện trạng: đã xong gì, đang làm gì ở nhánh nào, app nào chưa làm…" />
+          <span className="flex gap-2">
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); setEdit(false); router.refresh() })}>
+              Lưu
+            </button>
+            <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, false); setEdit(false); router.refresh() })}>
+              Bỏ đánh dấu
+            </button>
+          </span>
+        </span>
+      )}
+    </span>
+  )
+}
+
+/**
+ * Task branches made before the work came into the module: found on origin
+ * (merged into the parent branch, or split from it and still open), picked,
+ * and added as tasks — merged ones count as done, open ones are carried on.
+ */
+function ImportBranches({ featureId }: { featureId: number }) {
+  const router = useRouter()
+  const [rows, setRows] = useState<ExistingBranch[] | null>(null)
+  const [pick, setPick] = useState<Set<string>>(new Set())
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const id = (r: ExistingBranch) => `${r.repoId} ${r.branch}`
+  if (rows === null)
+    return (
+      <button
+        type="button"
+        className={BTN + ' self-start'}
+        disabled={busy}
+        title="Việc đã code một phần trước khi vào module: tìm các nhánh ctalk/task/* của nhánh feature trên origin để nhập thành task"
+        onClick={() =>
+          start(async () => {
+            const r = await existingBranchesAction(featureId)
+            setRows(r.rows ?? [])
+            setPick(new Set((r.rows ?? []).filter((x) => !x.foreign).map(id)))
+            setMsg(r.ok ? '' : r.message)
+          })
+        }
+      >
+        {busy ? 'Đang tìm nhánh trên origin…' : 'Nhập các nhánh task đã có…'}
+      </button>
+    )
+  return (
+    <section aria-labelledby="imp-br-h" className={CARD + ' flex flex-col gap-2'}>
+      <div className="flex items-center gap-2">
+        <h3 id="imp-br-h" className="text-[13.5px] font-semibold">
+          Nhánh task đã có trên origin
+        </h3>
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setRows(null)}>
+          Đóng
+        </button>
+      </div>
+      {!rows.length ? (
+        <span className="text-[12.5px] text-ink-3">Không thấy nhánh ctalk/task/* nào thuộc nhánh feature (hoặc đã nhập hết). Nhánh đã xoá sau khi merge thì không còn trên origin.</span>
+      ) : (
+        <>
+          <p className="text-[12px] text-ink-3">Đã merge vào nhánh feature → task “đã merge” (tính vào tiến độ). Chưa merge → task để làm tiếp: agent bắt đầu từ code đã push, PR (nếu có) đọc như mọi task.</p>
+          {rows.map((r) => (
+            <label key={id(r)} className={'flex items-start gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0 ' + (r.foreign ? 'opacity-60' : '')}>
+              <input
+                type="checkbox"
+                className="mt-[3px]"
+                checked={pick.has(id(r))}
+                disabled={r.foreign}
+                onChange={() =>
+                  setPick((cur) => {
+                    const n = new Set(cur)
+                    if (n.has(id(r))) n.delete(id(r))
+                    else n.add(id(r))
+                    return n
+                  })
+                }
+              />
+              <span className="min-w-0 flex-1">
+                <span className="flex flex-wrap items-center gap-1.5">
+                  <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.merged ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn')}>{r.merged ? 'Đã merge' : `Chưa merge · +${r.ahead} commit`}</span>
+                  <span className="font-mono text-[12px]">{r.branch}</span>
+                  <span className="text-ink-3">· {r.repo} · {r.date}</span>
+                </span>
+                <span className="block truncate text-ink-2">{r.subject}</span>
+                {r.foreign && <span className="text-[11.5px] text-crit">Tên nhánh không theo quy tắc ctalk/task/&lt;MÃ&gt; — module không commit / push được, không nhập.</span>}
+              </span>
+            </label>
+          ))}
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy || !pick.size}
+              onClick={() =>
+                start(async () => {
+                  const res = await importBranchesAction(
+                    featureId,
+                    rows.filter((r) => pick.has(id(r))).map((r) => ({ repoId: r.repoId, branch: r.branch })),
+                  )
+                  setMsg(res.message)
+                  if (res.ok) {
+                    setRows(null)
+                    router.refresh()
+                  }
+                })
+              }
+            >
+              Nhập {pick.size} nhánh
+            </button>
+            {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+          </div>
+        </>
+      )}
+    </section>
+  )
+}
+
+/**
+ * Jira issues already under the work's ticket (made before it came into the
+ * module): their status, whether a code task carries them, a code task from
+ * one — and, when they already cover the work, skipping the breakdown.
+ */
+function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
+  const router = useRouter()
+  const [list, setList] = useState<ExistingIssue[] | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (list === null)
+    return (
+      <button
+        type="button"
+        className={BTN + ' self-start'}
+        disabled={busy}
+        onClick={() =>
+          start(async () => {
+            const r = await existingIssuesAction(f.id)
+            setList(r.issues ?? [])
+            setMsg(r.ok ? '' : r.message)
+          })
+        }
+      >
+        {busy ? 'Đang đọc Jira…' : `Task / subtask đã có dưới ${f.jiraKey}…`}
+      </button>
+    )
+  const open = list.filter((i) => !/done|closed|resolved|xong|hoàn thành/i.test(i.status))
+  return (
+    <section aria-labelledby="ex-iss-h" className={CARD + ' flex flex-col gap-2'}>
+      <div className="flex items-center gap-2">
+        <h3 id="ex-iss-h" className="text-[13.5px] font-semibold">
+          Đã có trên Jira dưới {f.jiraKey} · {list.length}
+        </h3>
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setList(null)}>
+          Đóng
+        </button>
+      </div>
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      {!list.length ? (
+        <span className="text-[12.5px] text-ink-3">Chưa có task / subtask nào dưới {f.jiraKey}.</span>
+      ) : (
+        <>
+          {list.map((i) => (
+            <div key={i.key} className={'flex flex-wrap items-center gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0 ' + (i.parentKey && i.parentKey !== f.jiraKey ? 'pl-5' : '')}>
+              <span className="font-mono text-ink-3">{i.key}</span>
+              <span className="min-w-0 flex-1 truncate">{i.summary}</span>
+              <span className="text-[11.5px] text-ink-3">
+                {i.type} · {i.status}
+                {i.points != null ? ` · ${i.points} pt` : ''}
+                {i.assignee ? ` · ${i.assignee}` : ''}
+              </span>
+              {i.taskId ? (
+                <Link href={`/m/coding/t/${i.taskId}`} className={BTN_GHOST + ' text-[12px]'}>
+                  Task code ↗
+                </Link>
+              ) : (
+                <a href={`/m/coding/${f.id}?${new URLSearchParams({ step: 'tasks', add: '1', key: i.key, title: i.summary, note: '' })}`} className={BTN + ' text-[12px]'}>
+                  Tạo task code
+                </a>
+              )}
+            </div>
+          ))}
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2 text-[12px] text-ink-2">
+            <span className="min-w-0 flex-1">{open.length} chưa xong. Đã đủ cho phần còn lại thì khỏi chia task mới — bỏ qua bước này (ghi lại quyết định).</span>
+            <button
+              type="button"
+              className={BTN}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await skipStepAction(f.id, 'jira', `Dùng task / subtask Jira đã có dưới ${f.jiraKey}: ${list.map((i) => i.key).join(', ')}`)
+                  setMsg(r.message)
+                  if (r.ok) router.refresh()
+                })
+              }
+            >
+              Dùng các task đã có, bỏ qua chia task
+            </button>
+          </div>
+        </>
       )}
     </section>
   )
@@ -996,6 +1368,47 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   )
 }
 
+/** A document already on Confluence (written before this module): use that page instead of writing a new one. */
+function ImportDocPage({ featureId, repoId, kind }: { featureId: number; repoId: string; kind: 'spec' | 'tdd' }) {
+  const router = useRouter()
+  const [open, setOpen] = useState(false)
+  const [url, setUrl] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (!open)
+    return (
+      <button type="button" className={BTN_GHOST} onClick={() => setOpen(true)} title="Tài liệu đã viết sẵn trên Confluence: lấy trang đó làm tài liệu này, cập nhật sau ghi vào chính trang đó">
+        Dùng trang Confluence có sẵn…
+      </button>
+    )
+  return (
+    <div className="flex w-full flex-col gap-1.5 rounded-md border border-line px-2.5 py-2 text-[12.5px]">
+      <input value={url} onChange={(e) => setUrl(e.target.value)} autoFocus placeholder={`Link trang ${kind === 'spec' ? 'mô tả chức năng' : 'TDD'} có sẵn trên Confluence`} className={INPUT + ' text-[12.5px]'} aria-label="Link trang Confluence" />
+      <span className="text-[11.5px] text-ink-3">App đọc trang (không ghi gì), lấy làm bản hiện tại của tài liệu và nhớ trang này là nơi đăng. Sau đó agent đối chiếu với bản phân tích &amp; code để cập nhật chỗ thiếu / lệch; đăng lại vẫn qua review, duyệt từng phần và xác nhận.</span>
+      <div className="flex items-center gap-2">
+        <button
+          type="button"
+          className={BTN_PRI}
+          disabled={busy || !url.trim()}
+          onClick={() =>
+            start(async () => {
+              const r = await importDocPageAction(featureId, repoId, kind, url)
+              setMsg(r.message)
+              if (r.ok && r.taskId) router.push(`/m/coding/t/${r.taskId}`)
+            })
+          }
+        >
+          {busy ? 'Đang đọc trang…' : 'Dùng trang này'}
+        </button>
+        <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => setOpen(false)}>
+          Huỷ
+        </button>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+    </div>
+  )
+}
+
 /**
  * Where a document goes on Confluence, set any time (before it is written,
  * too): a page to update, or the parent of a new page. Publishing still waits
@@ -1271,6 +1684,7 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 Viết mô tả chức năng
               </button>
             )}
+            {!t && <ImportDocPage featureId={f.id} repoId={r.repoId} kind="spec" />}
             {t && <DocTarget task={t} />}
           </div>
         )
@@ -1479,6 +1893,7 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 Viết TDD
               </button>
             )}
+            {!t && <ImportDocPage featureId={f.id} repoId={r.repoId} kind="tdd" />}
             {t && <DocTarget task={t} />}
           </div>
         )

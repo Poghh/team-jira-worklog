@@ -47,7 +47,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     kind: f.kind,
     title: f.title,
     updatedAt: new Date().toISOString(),
-    repos: featureRepos(f).map((r) => ({ name: repoName(r.repoId), baseRef: r.baseRef })),
+    repos: featureRepos(f).map((r) => ({ name: repoName(r.repoId), baseRef: r.baseRef, ...(r.scope ? { scope: r.scope } : {}) })),
     approvedAnalysis: steps.approvedAnalysis,
     skipped: steps.skipped as TeamFile['skipped'],
     reviews,

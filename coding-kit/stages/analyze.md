@@ -32,6 +32,13 @@ Việc làm cho từ hai app trở lên (vd iOS Lite và iOS Classic) thì bản
 
 Chỗ đang lệch đưa vào **Rủi ro** hoặc **Câu hỏi chưa rõ**. Xem `team/products.md`.
 
+## Việc đang làm dở và phạm vi riêng
+
+- Đầu prompt có mục "Việc đang làm dở" khi việc đã có tài liệu và đã code một phần trước khi vào module. Lúc đó:
+  - bản phân tích phải có mục `## Hiện trạng`, theo từng repo;
+  - chỉ đề xuất task cho phần còn lại.
+- Đầu prompt có mục "Phạm vi riêng của từng repo" thì repo đó chỉ làm đúng phần ghi ở đó. Ví dụ: iOS Classic chỉ đối ứng một phần.
+
 ## Màn hình (`screens`)
 
 Từ yêu cầu và code, liệt kê mọi màn của TỪNG app cần **thiết kế mới** hoặc **chỉnh sửa** (kể cả thành phần nhỏ: dòng chữ phụ, icon, trạng thái mờ…): tên màn người dùng hiểu, cần làm gì, các trạng thái cần hình, các bước vào tới màn đang có. Đây là gốc để làm mockup sau khi có mô tả chức năng.
