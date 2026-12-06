@@ -125,6 +125,9 @@ export function FeatureView({
               Thay đổi yêu cầu
               {changesPending > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] font-semibold text-warn">{changesPending} mục chờ</span>}
             </Link>
+            <Link href={`/m/coding/${f.id}/syncs`} className={BTN_LG + ' inline-flex items-center'}>
+              Lịch sử sync master
+            </Link>
             <button type="button" aria-pressed={side === 'history'} className={BTN_LG + (side === 'history' ? ' border-accent text-accent-ink' : '')} onClick={() => setSide(side === 'history' ? null : 'history')}>
               Lịch sử
             </button>
