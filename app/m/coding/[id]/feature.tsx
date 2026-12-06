@@ -2377,7 +2377,8 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
       setMsg(r.message)
       router.refresh()
     })
-  const scans = tasks.filter((t) => t.mode === 'impact' && !t.seen && t.state !== 'stopped')
+  // Read (opened / "Đã xem") or turned into a change request: handled, off the banner.
+  const scans = tasks.filter((t) => t.mode === 'impact' && !t.seen && !t.impactCr && t.state !== 'stopped')
   const running = scans.some((t) => t.state === 'running')
   // The page follows the scan by itself.
   useEffect(() => {

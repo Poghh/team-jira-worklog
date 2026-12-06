@@ -5,6 +5,7 @@ import { getReviewConfig } from '@/lib/modules/code-review/config'
 import { featureRepos, isItemKind } from '@/lib/modules/coding/model'
 import { codingTick, ensureCodingTicker, listTurns } from '@/lib/modules/coding/runner'
 import { getFeature, getTaskRow, toTask } from '@/lib/modules/coding/store'
+import { patchBasis } from '@/lib/modules/coding/runner'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -17,6 +18,8 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   await codingTick()
   const row = getTaskRow(Number((await params).taskId))
   if (!row) notFound()
+  // An impact scan's result opened: read — it leaves the work page's banner.
+  if (row.mode === 'impact' && row.state === 'reported' && !/"seen":true/.test(row.basis)) patchBasis(row.id, { seen: true })
   const f = getFeature(row.featureId)
   if (!f) notFound()
   return (
