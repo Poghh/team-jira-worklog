@@ -15,8 +15,10 @@ import { settings } from '@/lib/db/schema'
 const KEY = 'mod:coding:config'
 
 export interface CodingConfig {
-  /** Folder (Google Drive for desktop) holding one sub-folder per feature. */
+  /** Shared folder (Google Drive for desktop, the team's Shared drive) holding one sub-folder per work the team shares. */
   driveRoot: string
+  /** Folder on this machine only, for work kept private ('' = none: every work goes to the shared folder). */
+  localRoot: string
   /** Where task worktrees go — outside this app's tree, and not in a temp dir that a reboot clears. */
   worktreeRoot: string
   /** Name this machine's member writes under: status/<member>.md, journal/…-<member>.md. */
@@ -85,6 +87,7 @@ export interface RefRepo {
 
 export const DEFAULTS: CodingConfig = {
   driveRoot: '',
+  localRoot: '',
   worktreeRoot: path.join(os.homedir(), 'jira-logwork-coding'),
   member: '',
   scheme: '',
@@ -129,4 +132,11 @@ export function memberSlug(name: string): string {
     .replace(/[^a-z0-9]+/g, '-')
     .replace(/^-+|-+$/g, '')
     .slice(0, 40)
+}
+
+/** A work's folder is in the shared folder (the team sees it), not this machine's own. */
+export function isShared(cfg: Pick<CodingConfig, 'driveRoot'>, folder: string): boolean {
+  if (!cfg.driveRoot || !folder) return false
+  const root = path.resolve(cfg.driveRoot)
+  return path.resolve(folder).startsWith(root + path.sep)
 }

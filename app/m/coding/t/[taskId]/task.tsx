@@ -416,6 +416,28 @@ function DocPanel({ task: t, review, onChanged }: { task: TaskView; review: Revi
         {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} onChange={setLeft} onAgentDone={() => void onChanged()} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={doc.hash} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
+      {doc.imported && t.state !== 'running' && t.state !== 'reviewing' && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px]">
+          <span className="min-w-0 flex-1">Tài liệu này lấy từ trang Confluence có sẵn, agent chưa đối chiếu. Cho agent so với bản phân tích, phạm vi của repo và code hiện có: cập nhật chỗ thiếu / lệch, giữ nguyên phần còn đúng.</span>
+          <button
+            type="button"
+            className={BTN_PRI}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await talkAction(
+                  t.id,
+                  'Tài liệu hiện tại được lấy từ trang Confluence đã có trước khi việc vào module này. Đối chiếu nó với bản phân tích (docs/analysis.md, mục Hiện trạng nếu có), phạm vi riêng của repo (nếu có), quyết định trong decisions/ và code hiện có: cập nhật chỗ thiếu / lệch / đã đổi, giữ nguyên cấu trúc, câu chữ và phần còn đúng của trang. Trả lại TOÀN BỘ tài liệu trong `doc`; trong summary liệt kê đã đổi gì.',
+                )
+                setMsg(r.message)
+                await onChanged()
+              })
+            }
+          >
+            Cho agent đối chiếu &amp; cập nhật
+          </button>
+        </div>
+      )}
       {doc.analysisNewer && t.state !== 'running' && t.state !== 'reviewing' && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
           <span className="min-w-0 flex-1">Bản phân tích đã được cập nhật sau lần cuối agent viết tài liệu này.</span>

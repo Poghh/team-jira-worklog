@@ -24,3 +24,12 @@ Người đọc là cả team (dev, QC, PO):
 ## Kết thúc
 
 `jira_tasks` theo thứ tự làm; `epic_key` nếu ticket thuộc epic; `summary` 1–3 câu nói chia thế nào.
+
+## Việc đang làm dở
+
+Ticket có thể đã có task / subtask từ trước khi việc vào module. Ticket Jira ở cuối prompt liệt kê chúng; xem cả mục "Hiện trạng" trong bản phân tích.
+
+Khi đó:
+- KHÔNG tạo lại các task / subtask đã có sẵn.
+- Treo subtask mới vào task có sẵn bằng `existingKey`.
+- Chỉ chia phần còn lại, kể cả phần của repo có phạm vi riêng.

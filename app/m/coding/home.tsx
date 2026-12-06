@@ -26,6 +26,8 @@ export interface FeatureSummary {
   baseRef: string
   updatedAt: number
   cost: number
+  /** In the team's shared folder (else this machine's own). */
+  shared: boolean
   /** Change requests not settled yet (being analysed, talks open, document items not applied). */
   changes: Array<{ id: string; base: string; title: string; what: string }>
   /** Where it stands in its steps; null when released. */
@@ -109,7 +111,7 @@ export function CodingHome({
 
   const [show, setShow] = useState<'active' | 'released'>('active')
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
-  const needsConfig = !config.driveRoot || !config.member || !repos.length
+  const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
   const waiting = tasks.filter((t) => WAITING.includes(t.state))
   const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
 
@@ -139,8 +141,8 @@ export function CodingHome({
       {needsConfig && tab !== 'config' && (
         <div className="rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px] text-ink">
           {!repos.length ? 'Chưa có repo nào — thêm clone repo trong Cấu hình của module Code review trước. ' : ''}
-          {!config.driveRoot || !config.member ? 'Chọn thư mục Google Drive và tên member trong ' : ''}
-          {(!config.driveRoot || !config.member) && (
+          {!(config.driveRoot || config.localRoot) || !config.member ? 'Chọn thư mục làm việc và tên member trong ' : ''}
+          {(!(config.driveRoot || config.localRoot) || !config.member) && (
             <button type="button" className="font-semibold underline" onClick={() => go('config')}>
               Cấu hình
             </button>
@@ -223,6 +225,9 @@ export function CodingHome({
                       <div className="flex min-w-0 flex-col gap-1">
                         <Link href={`/m/coding/${f.id}`} className="truncate text-[14px] font-semibold hover:text-accent-ink">
                           <span className={'mr-1.5 rounded px-1.5 py-[1px] align-middle text-[11px] font-semibold ' + KIND_TONE[f.kind]}>{KIND_LABEL[f.kind]}</span>
+                          <span className={'mr-1.5 rounded border px-1.5 py-[1px] align-middle text-[11px] font-medium ' + (f.shared ? 'border-blue-ink/40 text-blue-ink' : 'border-line text-ink-3')} title={f.shared ? 'Trong thư mục chung — team thấy' : 'Thư mục riêng trên máy này'}>
+                            {f.shared ? 'Chung' : 'Riêng'}
+                          </span>
                           <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {f.title}
                         </Link>
                         <span className="flex min-w-0 flex-wrap items-center gap-1 text-[12px] text-ink-3">
@@ -307,6 +312,8 @@ export function CodingHome({
 function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; name: string }>; config: CodingConfig; onCreated: (id: number) => void }) {
   const [kind, setKind] = useState<ItemKind>('feature')
   const [mode, setMode] = useState<'new' | 'join'>('new')
+  /** Kept on this machine only (thư mục riêng) instead of the team's shared folder. */
+  const [priv, setPriv] = useState(!config.driveRoot)
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   // Opened from an investigation ("Chuyển thành fix bug"): ?kind=bugfix&key=…&title=…
@@ -321,6 +328,9 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
   /** Every repo the work touches (iOS Lite = ios-lite + sdk…), each with its parent branch. */
   const [rows, setRows] = useState<RepoChoice[]>(repos[0] ? [{ id: 1, repoId: repos[0].id, base: '', touched: false, ok: false }] : [])
   const [refs, setRefs] = useState<Set<string>>(new Set())
+  /** A feature already part-way: documents written, some code done. */
+  const [midway, setMidway] = useState(false)
+  const [midwayNote, setMidwayNote] = useState('')
   const [folders, setFolders] = useState<string[] | null>(null)
   const [folder, setFolder] = useState('')
   const [msg, setMsg] = useState('')
@@ -354,7 +364,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
       if (r.title) setTitle(r.title)
       const known = (r.repos ?? []).filter((x) => x.repoId)
       const missing = (r.repos ?? []).filter((x) => !x.repoId).map((x) => x.name)
-      if (known.length) setRows(known.map((x, i) => ({ id: i + 1, repoId: x.repoId, base: x.baseRef, touched: true, ok: false })))
+      if (known.length) setRows(known.map((x, i) => ({ id: i + 1, repoId: x.repoId, base: x.baseRef, scope: x.scope ?? '', touched: true, ok: false })))
       setJoinNote(
         [
           r.members?.length ? `Đang làm: ${r.members.join(', ')} — đã điền repo và nhánh cha theo việc của họ.` : 'Chưa có member nào ghi trạng thái trong thư mục này.',
@@ -373,7 +383,9 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         kind,
         key,
         title,
-        repos: rows.map((x) => ({ repoId: x.repoId, baseRef: kind === 'improve' ? 'master' : x.base })),
+        repos: rows.map((x) => ({ repoId: x.repoId, baseRef: kind === 'improve' ? 'master' : x.base, scope: x.scope ?? '' })),
+        inProgress: kind === 'feature' && midway ? { note: midwayNote } : undefined,
+        private: mode === 'new' && priv,
         refRepos: [...refs],
         folderName: mode === 'join' ? folder : undefined,
       })
@@ -411,10 +423,32 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         <button type="button" aria-pressed={mode === 'new'} onClick={() => setMode('new')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'new' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
           Tạo mới
         </button>
-        <button type="button" aria-pressed={mode === 'join'} onClick={() => setMode('join')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'join' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
-          Tham gia việc có sẵn trên Drive
-        </button>
+        {config.driveRoot && (
+          <button type="button" aria-pressed={mode === 'join'} onClick={() => setMode('join')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'join' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+            Tham gia việc có sẵn trên Drive
+          </button>
+        )}
       </div>
+
+      {mode === 'new' && (
+        <div className="flex flex-wrap gap-2" role="radiogroup" aria-label="Chia sẻ">
+          {([false, true] as const).map((p) => (
+            <button
+              key={String(p)}
+              type="button"
+              role="radio"
+              aria-checked={priv === p}
+              disabled={p ? !config.localRoot : !config.driveRoot}
+              title={p && !config.localRoot ? 'Chọn “Thư mục riêng” trong Cấu hình trước' : !p && !config.driveRoot ? 'Chưa có thư mục chung — điền “Thư mục chung” trong Cấu hình khi team có thư mục share' : ''}
+              onClick={() => setPriv(p)}
+              className={'flex flex-col items-start rounded-md border px-3 py-1.5 text-left ' + (priv === p ? 'border-accent bg-accent-soft' : 'border-line disabled:opacity-50')}
+            >
+              <span className="text-[12.5px] font-semibold">{p ? 'Làm riêng' : 'Làm chung với team'}</span>
+              <span className="text-[11.5px] text-ink-3">{p ? 'Thư mục trên máy này — chia sẻ sau được' : 'Thư mục chung trên Drive — member khác tham gia được'}</span>
+            </button>
+          ))}
+        </div>
+      )}
 
       {mode === 'join' && (
         <Step n={1} title="Thư mục trên Drive">
@@ -475,6 +509,22 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
           </button>
         )}
         <p className="text-[12px] text-ink-3">{KIND_BRANCH_NOTE[kind]}</p>
+        {kind === 'feature' && (
+          <div className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2">
+            <label className="flex items-center gap-2 text-[12.5px] font-medium">
+              <input type="checkbox" checked={midway} onChange={(e) => setMidway(e.target.checked)} />
+              Việc đang làm dở — đã có tài liệu và đã code một phần
+            </label>
+            {midway && (
+              <>
+                <p className="text-[12px] text-ink-3">
+                  Bước phân tích đọc code trên nhánh feature và các nhánh task để lập bảng Đã làm / Đang làm / Chưa làm cho từng repo, chỉ đề xuất task cho phần còn lại. Tài liệu Confluence đã có thì dùng lại ở bước Mô tả chức năng / TDD (“Dùng trang Confluence có sẵn”); nhánh task đã có nhập ở bước Task &amp; code.
+                </p>
+                <textarea value={midwayNote} onChange={(e) => setMidwayNote(e.target.value)} rows={3} className={INPUT + ' text-[12.5px]'} placeholder="Hiện trạng (tuỳ chọn): Lite xong A, B; đang làm C ở nhánh ctalk/task/VT-123; Classic chưa làm…" />
+              </>
+            )}
+          </div>
+        )}
       </Step>
 
       {(kind === 'feature' || kind === 'investigate') && (
@@ -531,7 +581,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
               mono: true,
             })),
             ...(refs.size ? [{ label: 'Tham khảo', value: config.refRepos.filter((r) => refs.has(r.id)).map((r) => r.name).join(', ') }] : []),
-            { label: 'Thư mục Drive', value: `${config.driveRoot}/${KIND_DIR[kind]}/${folderName}`, mono: true },
+            { label: mode === 'new' && priv ? 'Thư mục riêng (máy này)' : 'Thư mục chung (team thấy)', value: `${mode === 'new' && priv ? config.localRoot : config.driveRoot}/${KIND_DIR[kind]}/${folderName}`, mono: true },
           ]}
           notes={[
             mode === 'join'
@@ -553,6 +603,8 @@ interface RepoChoice {
   id: number
   repoId: string
   base: string
+  /** This repo does only part of the work: what, for every agent ('' = everything). */
+  scope?: string
   touched: boolean
   /** The parent is valid and on origin (or not needed). */
   ok: boolean
@@ -656,7 +708,25 @@ function RepoRow({
           )}
         </div>
       )}
+      {kind !== 'investigate' && <ScopeField value={x.scope ?? ''} onChange={(v) => onChange({ scope: v })} />}
     </div>
+  )
+}
+
+/** A repo that does only part of the work (e.g. iOS Classic): one line every agent of that repo goes by. */
+function ScopeField({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [open, setOpen] = useState(Boolean(value))
+  if (!open)
+    return (
+      <button type="button" className="self-start text-[12px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
+        + Phạm vi riêng (repo này chỉ làm một phần)
+      </button>
+    )
+  return (
+    <label className="flex flex-col gap-1 text-[12px]">
+      <span className="text-ink-2">Phạm vi riêng — mọi agent của repo này chỉ làm đúng phần này (trống = làm đủ)</span>
+      <textarea value={value} onChange={(e) => onChange(e.target.value)} rows={2} className={INPUT + ' text-[12.5px]'} placeholder="Vd: Classic chỉ đối ứng bộ lọc theo loại phòng (A, B); KHÔNG làm picker mới (C) và Mute all (D); màn chọn giữ UI cũ, chỉ thêm 3 option." />
+    </label>
   )
 }
 
@@ -877,9 +947,14 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
       <section className={CARD + ' flex flex-col gap-3'}>
         <h2 className="text-[14px] font-semibold">Ngữ cảnh dùng chung</h2>
         {field(
-          'Thư mục Google Drive chứa các feature',
-          'Đường dẫn trên máy của Google Drive for desktop, vd ~/Library/CloudStorage/GoogleDrive-…/My Drive/CTALK Features. Nên bật “Available offline”.',
+          'Thư mục chung (Google Drive — team thấy)',
+          'Thư mục trên Shared drive của team qua Google Drive for desktop, vd ~/Library/CloudStorage/GoogleDrive-…/Shared drives/CXP_CTalk Drive/Coding. Member khác trỏ cùng thư mục này. Nên bật “Có sẵn khi không có mạng”.',
           <input value={c.driveRoot} onChange={(e) => set('driveRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />,
+        )}
+        {field(
+          'Thư mục riêng (chỉ máy này)',
+          'Việc làm riêng để ở đây — không ai khác thấy. Chia sẻ sau được bằng nút “Chia sẻ với team” trên màn việc. Trống = mọi việc vào thư mục chung.',
+          <input value={c.localRoot ?? ''} onChange={(e) => set('localRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} placeholder="~/Work/coding-private" />,
         )}
         {field('Tên member của bạn', 'Dùng trong tên file: status/<member>.md, journal/…-<member>.md. Chữ thường, không dấu — nên dùng tên GitHub.', <input value={c.member} onChange={(e) => set('member', e.target.value)} className={INPUT + ' w-60'} />)}
       </section>

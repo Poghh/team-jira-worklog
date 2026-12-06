@@ -24,7 +24,7 @@ import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { parseSectionMessage, replaceParts, sectionState, splitSections } from './sections'
-import { isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { scopeLines, isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
 import { stripFrontMatter } from './doc-storage'
@@ -324,6 +324,8 @@ async function firstPrompt(
       : '',
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
+    workScope(feature),
+    mode === 'analyze' ? inProgressLines(feature) : '',
     mode === 'impact'
       ? [
           `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (mới nhất — repo này lấy code mới từ nhánh đó). Code mới cần quét: \`git log origin/${base}..origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (commit nhánh đó có mà nhánh của việc \`${base}\` chưa có).`,
@@ -448,6 +450,28 @@ async function finalize(m: MessageRow) {
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
   if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < getCodingConfig().reviewRounds) await startReview(task.id)
+}
+
+/** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */
+function workScope(feature: NonNullable<ReturnType<typeof getFeature>>): string {
+  return scopeLines(featureRepos(feature).map((r) => ({ name: getRepo(r.repoId)?.name ?? r.repoId, scope: r.scope })))
+}
+
+/** A work brought in half-way: the analysis says what is done, in progress and left, from the code itself. */
+function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): string {
+  const ip = parseSteps(feature.steps).inProgress
+  if (!ip) return ''
+  return [
+    '## Việc đang làm dở — phân tích theo hiện trạng',
+    'Việc này đã có tài liệu (docs/refs/) và đã code một phần trước khi vào module này. Đừng phân tích như làm từ đầu:',
+    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
+    '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
+    '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
+    '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    ip.note ? `- Người dùng mô tả hiện trạng: ${ip.note}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
 }
 
 /* ── the other app (iOS Lite ↔ iOS Classic) ─────────────────────────────── */
@@ -653,6 +677,8 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '## Danh sách phần (tên dùng trong `parts.title`)',
     ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? ' — ĐÃ DUYỆT, không đổi' : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}`),
     '',
+    workScope(feature),
+    '',
     '## Quy tắc',
     '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
     '- Chỉ thêm phần khác vào `parts` khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
@@ -743,6 +769,7 @@ export async function startReview(taskId: number): Promise<Started> {
         : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       isSpec(task) ? '' : await notesLine([scope.repo?.name ?? '']),
+      workScope(feature),
       templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
       '',
@@ -764,6 +791,7 @@ export async function startReview(taskId: number): Promise<Started> {
       '',
       await notesLine([scope.repo?.name ?? '']),
       peer.text ? `${peer.text}\n- Reviewer: lệch logic dùng chung giữa hai app là lỗi \`major\` trở lên.` : '',
+      workScope(feature),
       `Quy tắc team: ${KIT}/team/ (đọc git-rules.md, conventions.md). Thư mục dùng chung của việc: ${feature.folder} (decisions/ là điều đã chốt — đừng nêu ngược lại).`,
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
       scope.repo?.rules ? `## Quy tắc review của repo ${scope.repo.name}\n${scope.repo.rules}` : '',
