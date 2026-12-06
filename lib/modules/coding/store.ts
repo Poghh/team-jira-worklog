@@ -1,3 +1,4 @@
+import type { DocFinding } from './doc-findings'
 import 'server-only'
 
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
@@ -38,6 +39,8 @@ export interface TaskView {
   seen: boolean
   /** Impact scan turned into a change request: its id and file base. */
   impactCr?: { id: string; base: string }
+  /** Document self-review points followed across rounds (doc-findings.ts). */
+  docFindings: DocFinding[]
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -66,6 +69,14 @@ export function toTask(r: TaskRow): TaskView {
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
     seen: /"seen":true/.test(r.basis ?? ''),
+    docFindings: (() => {
+      try {
+        const rv = (JSON.parse(r.basis || '{}') as { rv?: { items?: DocFinding[] } }).rv
+        return Array.isArray(rv?.items) ? rv.items : []
+      } catch {
+        return []
+      }
+    })(),
     impactCr: (() => {
       const m = /"cr":"([^"]+)"(?:,"crBase":"([^"]*)")?/.exec(r.basis ?? '')
       return m ? { id: m[1], base: m[2] ?? '' } : undefined

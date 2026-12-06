@@ -487,6 +487,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
           </button>
         </div>
       )}
+      {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} running={t.state === 'running' || t.state === 'reviewing'} />}
       {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
@@ -1884,5 +1885,54 @@ function Check({ ok, title, note, warnOnly }: { ok: boolean | null; title: strin
       </div>
       <div className="text-[11.5px] text-ink-3">{note}</div>
     </div>
+  )
+}
+
+const FINDING_TONE = {
+  open: { cls: 'bg-crit-soft text-crit', text: 'còn mở' },
+  partial: { cls: 'bg-warn-soft text-warn', text: 'sửa một phần' },
+  fixed: { cls: 'bg-good-soft text-good', text: 'đã sửa' },
+  minor: { cls: 'bg-surface-2 text-ink-2', text: 'góp ý nhỏ' },
+} as const
+
+/**
+ * The self-review points of this document, followed across rounds like a PR
+ * in Code review: each with its id and where it stands now.
+ */
+function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; running: boolean }) {
+  const [all, setAll] = useState(false)
+  const rounds = Math.max(...items.map((x) => x.round))
+  const open = items.filter((x) => (x.status === 'open' || x.status === 'partial') && (x.severity === 'blocker' || x.severity === 'major'))
+  const fixed = items.filter((x) => x.status === 'fixed').length
+  const shown = all ? items : items.filter((x) => x.status !== 'minor' || x.round === rounds)
+  return (
+    <section aria-labelledby="dfp-h" className={CARD + ' flex flex-col gap-2'}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="dfp-h" className="text-[14px] font-semibold">
+          Điểm tự review · {rounds} vòng
+        </h2>
+        <span className={'rounded-full px-2 py-[1px] text-[12px] font-semibold ' + (open.length ? 'bg-warn-soft text-warn' : 'bg-good-soft text-good')}>
+          {open.length ? `còn mở ${open.length}` : 'không còn điểm phải sửa'}
+        </span>
+        <span className="text-[12px] text-ink-3">· đã sửa {fixed}</span>
+        {running && <span className="text-[12px] text-accent-ink">· đang chạy vòng tiếp…</span>}
+        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAll(!all)}>
+          {all ? 'Ẩn góp ý nhỏ cũ' : 'Xem tất cả'}
+        </button>
+      </div>
+      <p className="text-[12px] text-ink-3">Mỗi vòng reviewer chấm lại từng điểm còn mở (đã sửa / một phần / chưa sửa / rút lại) rồi mới nêu điều bỏ sót. Tối đa 3 vòng; từ vòng 3 chỉ lỗi nghiêm trọng mới bắt sửa tiếp — còn lại để bạn quyết.</p>
+      {shown.map((x) => (
+        <div key={x.id} className="flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px]">
+          <span className="w-9 shrink-0 font-mono text-ink-3">{x.id}</span>
+          <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + FINDING_TONE[x.status].cls}>{FINDING_TONE[x.status].text}</span>
+          <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}</span>
+          <div className="min-w-0 flex-1">
+            <div className={'font-medium ' + (x.status === 'fixed' ? 'text-ink-3 line-through' : '')}>{x.title}</div>
+            {x.status !== 'fixed' && <div className="whitespace-pre-wrap text-ink-2">{x.comment}</div>}
+            {x.note && <div className="text-[12px] text-ink-3">Vòng sau: {x.note}</div>}
+          </div>
+        </div>
+      ))}
+    </section>
   )
 }
