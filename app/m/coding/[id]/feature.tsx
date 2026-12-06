@@ -386,7 +386,7 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
           )}
         </div>
       ))}
-      <span className="text-[11.5px] text-ink-2">App không tự rebase / merge hay push force — bạn chạy lệnh trong repo (hoặc “Mở trong Terminal” ở màn task). Sau khi sync nên quét ảnh hưởng để biết có phải sửa thêm gì không.</span>
+      <span className="text-[11.5px] text-ink-2">App không tự rebase / merge hay push force — bạn chạy lệnh trong repo (hoặc “Mở trong Terminal” ở màn task). Sync và push xong thì app tự nhận ra (trong khoảng 1 phút) rồi tự quét ảnh hưởng — các repo còn code mới thì chờ sync hết để quét một lượt.</span>
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </section>
   )
