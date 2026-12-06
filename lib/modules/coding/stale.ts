@@ -1,0 +1,52 @@
+import 'server-only'
+
+import fs from 'node:fs/promises'
+import path from 'node:path'
+
+import { stripFrontMatter } from './doc-storage'
+import { docFingerprint } from './drive'
+import type { StepId } from './model'
+import { docPath } from './runner'
+import { sectionState, splitSections } from './sections'
+import type { TaskView, getFeature } from './store'
+import { reviewsFor, sharedDocKey } from './team'
+
+type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
+
+export interface StaleStep {
+  /** How many parts / documents need reading again. */
+  count: number
+  /** Said to the user: what changed since it was approved / published. */
+  what: string[]
+}
+
+/**
+ * Steps that were done but whose document changed since (a change request
+ * applied, feedback, a teammate's edit): the analysis with parts no longer as
+ * approved; a functional description / TDD whose text is not what was
+ * published. Such a step is to be reviewed again before the next ones go on.
+ */
+export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnalysis: boolean): Promise<Partial<Record<StepId, StaleStep>>> {
+  const out: Partial<Record<StepId, StaleStep>> = {}
+  if (!f.folder) return out
+  if (approvedAnalysis) {
+    const raw = await fs.readFile(path.join(f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => '')
+    if (raw) {
+      const reviews = await reviewsFor(f, 'analysis', 'analysis')
+      const parts = splitSections(raw).filter((p) => sectionState(p, reviews[p.id]) !== 'ok')
+      if (parts.length) out.analyze = { count: parts.length, what: parts.map((p) => p.title) }
+    }
+  }
+  for (const t of tasks.filter((x) => x.mode === 'doc' && x.publish?.pageId && x.publish.hash)) {
+    const file = docPath(f, t as never)
+    const text = stripFrontMatter(await fs.readFile(file, 'utf8').catch(() => '')).trim()
+    if (!text) continue
+    if ((await docFingerprint(f.folder, text)) === t.publish!.hash) continue
+    const reviews = await reviewsFor(f, `doc:${t.id}`, sharedDocKey(f, file))
+    const parts = splitSections(text).filter((p) => sectionState(p, reviews[p.id]) !== 'ok')
+    const step: StepId = t.docKind === 'spec' ? 'spec' : 'tdd'
+    const cur = out[step] ?? { count: 0, what: [] }
+    out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence`] }
+  }
+  return out
+}

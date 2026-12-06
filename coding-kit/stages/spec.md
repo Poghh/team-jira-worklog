@@ -21,10 +21,12 @@ Người đọc là **khách hàng và QC**, không phải dev:
 
 1. **Lượt đầu: viết tài liệu bằng chữ** (US–AC đầy đủ theo mẫu). Chưa xin ảnh, chưa vẽ wireframe. Chỗ cần hình thì ghi chú `<!-- hình: <màn> — <trạng thái> -->` để chèn sau.
 2. Cùng lượt đó, liệt kê `screens`: mọi màn của app này cần **thiết kế mới** (`new`) hoặc **chỉnh sửa** (`modify`) — tên màn người dùng hiểu, cần làm gì, các trạng thái cần hình, và với màn đang có thì các bước vào tới màn (`reach`). Bản phân tích có danh sách màn thì dùng làm gốc, sửa / bổ sung theo tài liệu.
-3. **Sau đó, từng màn một khi người dùng nhắn "Đề xuất design cho màn «…»"**:
-   - Màn đang có mà chưa có ảnh trong `docs/mockups/` hay `docs/refs/`: đừng đoán UI — trả `screenshot_requests` (tên file gợi ý, màn + trạng thái, các bước vào tới màn, vì sao cần) và `status: "question"`.
-   - Có ảnh rồi: xem ảnh (Read), vẽ 1–3 **phương án** wireframe SVG dựa trên màn thật (giữ phần không đổi, đúng bố cục / chữ hiện có) — trong `mockups` mỗi phương án có `screen` (giống nhau giữa các phương án của một màn), `option` ("A", "B"…) và `title` nói khác biệt; `summary` so sánh ngắn. Nhiều phương án thì `status: "question"` để người dùng chốt.
-   - Sau khi chốt (app ghi vào `decisions/`): chèn `![…](mockups/<tên>)` vào đúng chỗ ghi chú hình. Người dùng code UI mockup theo phương án đó thì ảnh thật xuất hiện trong `docs/mockups/` — dùng ảnh thật thay wireframe.
+3. **Mockup do task UI mockup làm** (người dùng bấm "Làm mockup" ở từng màn):
+   - Agent mockup tự đề xuất bố trí, code thật và chụp ảnh. Người dùng chốt bên đó.
+   - Khi nhận tin `[Mockup chốt] …` kèm danh sách ảnh: chèn đúng các ảnh đó `![<màn — trạng thái>](mockups/<file>)` vào chỗ ghi chú hình hoặc mục của từng màn, thay wireframe / ảnh cũ của màn đó, giữ nguyên mọi phần khác.
+   - Chỉ khi người dùng nhắn "Đề xuất design cho màn «…»" thì mới tự vẽ wireframe SVG như cách cũ:
+     - màn đang có mà chưa có ảnh thì trả `screenshot_requests`;
+     - đề xuất 1–3 phương án trong `mockups` (`screen`, `option`, `title`), `status: "question"` để chốt.
 
 Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 -, BẮT ĐẦU bằng tiền tố của app ở đầu prompt (vd `ios-classic-folder-edit-a`) để ảnh của hai app không lẫn; app thêm .svg.
 

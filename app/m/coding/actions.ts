@@ -71,7 +71,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
-    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim() }])),
+    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim() }])),
     repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
     repoBranchPrefix: Object.fromEntries(Object.entries(input.repoBranchPrefix ?? {}).map(([k, v]) => [k, branchPrefixOf({ repoBranchPrefix: { [k]: String(v ?? '') } }, k)])),
   })
@@ -777,6 +777,10 @@ export async function approveAnalysisAction(featureId: number): Promise<Result> 
 
 export interface SectionView extends DocSection {
   state: SectionState
+  /** The part's previous different version — the one last approved / commented on when it changed since (to show what changed). */
+  before?: string
+  /** When that earlier version was saved (hh:mm dd/mm). */
+  beforeAt?: string
   reviewedBy: string
   thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean }>
 }
@@ -838,10 +842,46 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
       }
     }
   }
-  return splitSections(r.md).map((p) => {
+  const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
-    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] }
+    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] } as SectionView
   })
+  // Each part's previous version (docs/history/): the one it was last reviewed at when it changed since, else the last different one.
+  const file = r.key === 'analysis' ? path.join(r.f.folder, 'docs', 'analysis.md') : (() => {
+    const t = getTaskRow(r.taskId)
+    return t ? docPath(r.f, t) : ''
+  })()
+  const dir = file ? path.join(r.f.folder, 'docs', 'history', path.basename(file, '.md')) : ''
+  const versions = dir ? (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.md')).sort().reverse().slice(0, 30) : []
+  const reviewedAt = new Map(parts.filter((p) => p.state !== 'ok' && reviews[p.id] && reviews[p.id].hash !== p.hash).map((p) => [p.id, reviews[p.id].hash]))
+  const stamp = (v: string) => {
+    const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(v)
+    return m ? `${m[4]}:${m[5]} ${m[3]}/${m[2]}` : v
+  }
+  const todo = new Set(parts.map((p) => p.id))
+  for (const v of versions) {
+    if (!todo.size) break
+    const old = splitSections(await fs.readFile(path.join(dir, v), 'utf8').catch(() => ''))
+    for (const p of parts) {
+      if (!todo.has(p.id)) continue
+      const o = old.find((x) => x.id === p.id)
+      if (!o || o.hash === p.hash) continue
+      const want = reviewedAt.get(p.id)
+      // Changed since reviewed: keep looking for the reviewed version; the first different one meanwhile.
+      if (p.before === undefined) {
+        p.before = o.body
+        p.beforeAt = stamp(v)
+      }
+      if (!want || o.hash === want) {
+        if (want) {
+          p.before = o.body
+          p.beforeAt = stamp(v)
+        }
+        todo.delete(p.id)
+      }
+    }
+  }
+  return parts
 }
 
 async function analysisParts(f: FeatureRow): Promise<SectionView[]> {
@@ -1538,6 +1578,44 @@ export async function chooseDesignAction(taskId: number, screen: string, option:
   return talkToAgent(taskId, `Chốt phương án ${option} (docs/mockups/${file}) cho màn "${screen}". Cập nhật tài liệu chỉ dùng phương án này (chèn ảnh đó), bỏ các phương án khác của màn này khỏi tài liệu.`)
 }
 
+/**
+ * "Làm mockup" for one screen: the app's UI-mockup task gets it (made the
+ * first time — its branch is confirmed on its page), the agent proposes 2–3
+ * layouts, codes and shoots them.
+ */
+export async function mockupScreenAction(featureId: number, repoId: string, brief: string): Promise<Result & { taskId?: number; needsStart?: boolean }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const text = `[Mockup] ${brief.trim()}`
+  const t = listTasks(f.id).find((x) => x.uiMockup && x.repoId === repoId && x.state !== 'merged')
+  if (!t) {
+    const r = await uiMockupTaskAction(featureId, repoId, text)
+    return r.id ? { ok: true, message: '', taskId: r.id, needsStart: true } : r
+  }
+  if (!t.worktree) {
+    await updateTaskNoteAction(t.id, `${t.note}\n\n${text}`.trim())
+    return { ok: true, message: '', taskId: t.id, needsStart: true }
+  }
+  ensureCodingTicker()
+  const r = await talkToAgent(t.id, text)
+  return { ...r, taskId: t.id }
+}
+
+/** One layout chosen for a screen: written down, and the agent keeps just that one and shoots the final images. */
+export async function chooseMockupAction(taskId: number, screen: string, slug: string, option: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  await decisionFile(f, `chot-mockup-${slugify(slug, 40) || 'man'}`, `# Chốt mockup: ${screen}\n\nPhương án ${option} (ảnh docs/mockups/${slug}--${option.toLowerCase()}*.png).`)
+  ensureCodingTicker()
+  return talkToAgent(
+    t.id,
+    `[Chốt mockup] Màn «${screen}» (${slug}): chốt phương án ${option}. Giữ đúng phương án này, bỏ code các phương án khác và biến chọn phương án; chụp lại bộ ảnh cuối tên ${slug}[_<trạng-thái>].png (không có --). App sẽ chèn ảnh vào mô tả chức năng.`,
+  )
+}
+
 /** Screenshots a UI-mockup task left in its worktree, moved into docs/mockups/ now. */
 export async function collectMockupsAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
@@ -1783,6 +1861,16 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
 }
 
 /** A read-only scan of master's new commits against this work in one repo (a new scan each time). */
+/** A merged task's changed inputs looked at: no follow-up task needed. */
+export async function acknowledgeChainAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const { acknowledgeChain } = await import('@/lib/modules/coding/chain')
+  await acknowledgeChain(taskId)
+  const t = getTaskRow(taskId)
+  if (t) revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: '' }
+}
+
 export async function impactAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
   if (!on()) return OFF
   const f = getFeature(featureId)

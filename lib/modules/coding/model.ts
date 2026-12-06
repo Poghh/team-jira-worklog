@@ -201,6 +201,8 @@ export interface AgentResult {
   summary: string
   /** The answer to the feedback just read (analysis parts). */
   reply: string
+  /** UI mockup task: the layout options it coded and shot, per screen. */
+  mockupOptions: Array<{ screen: string; slug: string; option: string; title: string }>
   /** A change request scanned: what to update, item by item. */
   changeItems: ChangeItemOut[]
   /** Reading of each talk with another team, by thread id. */
@@ -267,6 +269,20 @@ export const AGENT_SCHEMA = {
       },
     },
     remove: { type: 'array', items: { type: 'string' }, description: 'File cần xoá (đường dẫn tương đối) — bạn không có quyền xoá, app sẽ xoá giúp.' },
+    mockup_options: {
+      type: 'array',
+      description: 'Chỉ task UI mockup: các phương án đã code và chụp ở lượt này — mỗi màn × mỗi phương án một dòng.',
+      items: {
+        type: 'object',
+        properties: {
+          screen: { type: 'string', description: 'Tên màn người dùng hiểu (giống danh sách màn của mô tả chức năng).' },
+          slug: { type: 'string', description: 'Tiền tố tên ảnh của màn: <app>-<màn>, a-z 0-9 -.' },
+          option: { type: 'string', description: '"A", "B", "C"… ("" khi là bản đã chốt).' },
+          title: { type: 'string', description: 'Ý tưởng bố trí / khác biệt chính của phương án, 1 câu.' },
+        },
+        required: ['screen', 'slug', 'option', 'title'],
+      },
+    },
     replies: {
       type: 'array',
       description: 'Chỉ khi được nhờ xử lý comment trên PR: một mục cho MỖI comment được nêu.',
@@ -299,6 +315,12 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     reply: String(r.reply ?? '').trim(),
     threadNotes: Array.isArray(r.thread_notes)
       ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
+      : [],
+    mockupOptions: Array.isArray(r.mockup_options)
+      ? (r.mockup_options as Array<Record<string, unknown>>)
+          .map((x) => ({ screen: String(x?.screen ?? '').trim(), slug: slugify(String(x?.slug ?? ''), 60), option: String(x?.option ?? '').trim().toUpperCase().slice(0, 2), title: String(x?.title ?? '').trim() }))
+          .filter((x) => x.slug)
+          .slice(0, 30)
       : [],
     drafts: Array.isArray(r.drafts)
       ? (r.drafts as Array<Record<string, unknown>>).map((x) => ({ to: String(x?.to ?? '').trim(), title: String(x?.title ?? '').trim(), body: String(x?.body ?? '').trim(), thread: String(x?.thread ?? '').trim() })).filter((x) => x.body).slice(0, 10)
@@ -991,6 +1013,8 @@ export function stepStatuses(input: {
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
   jira?: { total: number; created: number }
+  /** Steps whose document changed since it was approved / published: no longer done. */
+  stale?: Partial<Record<StepId, unknown>>
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
@@ -1046,6 +1070,8 @@ export function stepStatuses(input: {
         out[id] = input.status === 'released' ? 'done' : 'todo'
         break
     }
+    // Done once, changed since (a change request, feedback): to review again — and the steps after it wait.
+    if (out[id] === 'done' && input.stale?.[id]) out[id] = 'waiting'
   }
   return out
 }

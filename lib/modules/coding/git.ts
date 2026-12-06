@@ -274,3 +274,12 @@ export async function removeWorktreeDir(repoPath: string, dir: string) {
     await git(repoPath, ['worktree', 'prune'])
   })
 }
+
+/** The commit two refs share last (null when one is missing). */
+export async function mergeBase(repoPath: string, a: string, b: string): Promise<string | null> {
+  try {
+    return (await git(repoPath, ['merge-base', a, b])).trim() || null
+  } catch {
+    return null
+  }
+}
