@@ -2,6 +2,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { getFeature } from '@/lib/modules/coding/store'
+import { isItemKind } from '@/lib/modules/coding/model'
+import { teamWorkDir } from '@/lib/modules/coding/team-works'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 export const runtime = 'nodejs'
@@ -12,7 +14,10 @@ const TYPES: Record<string, string> = { '.png': 'image/png', '.jpg': 'image/jpeg
 export async function GET(request: Request) {
   if (!isModuleEnabled('coding')) return new Response('off', { status: 403 })
   const q = new URL(request.url).searchParams
-  const f = getFeature(Number(q.get('featureId')))
+  // A work of this machine (featureId), or one in the team's shared folder viewed read-only (team=<kind>/<name>).
+  const team = (q.get('team') ?? '').split('/')
+  const folder = q.get('team') ? (isItemKind(team[0]) ? teamWorkDir(team[0], team.slice(1).join('/')) : null) : (getFeature(Number(q.get('featureId')))?.folder ?? null)
+  const f = folder ? { folder } : null
   const rel = q.get('rel') ?? ''
   if (!f?.folder || !/^docs\/(mockups|refs)\/[^/]+\.(png|jpe?g|svg)$/i.test(rel)) return new Response('not found', { status: 404 })
   const full = path.join(f.folder, rel)

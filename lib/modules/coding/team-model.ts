@@ -42,6 +42,8 @@ export interface TeamFile {
   feature: string
   kind: string
   title: string
+  /** The work's status on that member's machine: active / released / archived. */
+  status?: string
   updatedAt: string
   repos: Array<{ name: string; baseRef: string; scope?: string }>
   approvedAnalysis?: { at: string; by: string }
@@ -61,6 +63,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       feature: String(v.feature ?? ''),
       kind: String(v.kind ?? ''),
       title: String(v.title ?? ''),
+      status: typeof v.status === 'string' ? v.status : undefined,
       updatedAt: String(v.updatedAt ?? ''),
       repos: Array.isArray(v.repos) ? v.repos.filter((r) => r && typeof r.name === 'string').map((r) => ({ name: r.name, baseRef: String(r.baseRef ?? ''), ...(r.scope ? { scope: String(r.scope) } : {}) })) : [],
       approvedAnalysis: v.approvedAnalysis,

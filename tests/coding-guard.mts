@@ -4,7 +4,7 @@
  *
  * Run: npx tsx tests/coding-guard.mts
  */
-import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
+import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isTaskBranch, secretsIn, taskPrefixes } from '@/lib/modules/coding/guard'
 import { folderIssue, isFeatureBranch, parentRule, parentSyncAdvice, parseAgentResult, prTarget, suggestBranch, taskSyncAdvice } from '@/lib/modules/coding/model'
 import { INVESTIGATE_ALLOWED_TOOLS } from '@/lib/modules/coding/guard'
 
@@ -17,7 +17,7 @@ function eq(a: unknown, b: unknown, m: string) {
     console.log('FAIL', m, '\n  got: ', JSON.stringify(a), '\n  want:', JSON.stringify(b))
   }
 }
-const blocked = (args: string[], approved?: { commit?: string; push?: string }) => {
+const blocked = (args: string[], approved?: { commit?: string; push?: string; prefixes?: string[] }) => {
   try {
     assertCodingGit(args, approved)
     return false
@@ -114,6 +114,28 @@ eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, o
 eq(parentSyncAdvice({ branch: 'b', masterAhead: 2, mergedToIntegration: false, openSubtasks: 0, how: 'merge' }).action, 'merge', 'always merge')
 eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'ctalk/feature/VT-1_x', parentAhead: 2, parentBehindMaster: 0 }).commands.includes('git rebase origin/ctalk/feature/VT-1_x'), true, 'task rebases from parent')
 eq(taskSyncAdvice({ branch: 'ctalk/task/VT-2', parent: 'p', parentAhead: 0, parentBehindMaster: 5 }).action, 'none', 'task up to date with parent')
+
+// Branch prefix per repo (iOS Classic: none).
+eq(parentRule('feature', '').matches('feature/VT-4551_fr-per'), true, 'classic: feature/<KEY>_x')
+eq(parentRule('feature', '').matches('ctalk/feature/VT-6845_chat'), true, 'classic: ctalk/feature still ok')
+eq(parentRule('feature').matches('feature/VT-4551_fr-per'), false, 'default: feature/ without ctalk refused')
+eq(parentRule('feature', '').suggest('VT-9', 'Chat folder'), 'feature/VT-9_chat-folder', 'classic suggestion')
+eq(parentRule('bugfix', '').matches('bugfix/VT-1'), true, 'classic: bugfix/<KEY>')
+
+// Task branches per repo prefix: Classic (no prefix) may use task/<KEY>, others only ctalk/task/.
+eq(isTaskBranch('task/VT-12_x'), false, 'default refuses task/ without ctalk')
+eq(isTaskBranch('task/VT-12_x', taskPrefixes('')), true, 'classic: task/<KEY>')
+eq(isTaskBranch('ctalk/task/VT-12', taskPrefixes('')), true, 'classic: ctalk/task still ok')
+eq(isTaskBranch('feature/VT-12', taskPrefixes('')), false, 'classic: feature/ never')
+eq(isTaskBranch('develop', taskPrefixes('')), false, 'classic: develop never')
+eq(suggestBranch('feature/VT-1_x', 'VT-2', 't', 'VT-1', ''), 'task/VT-2', 'classic suggestion')
+eq(suggestBranch('ctalk/feature/VT-1_x', 'VT-2', 't', 'VT-1'), 'ctalk/task/VT-2', 'default suggestion')
+eq(blocked(['commit', '-F', 'm'], { commit: 'task/VT-2' }), true, 'commit task/ without the repo allowing it')
+eq(blocked(['commit', '-F', 'm'], { commit: 'task/VT-2', prefixes: taskPrefixes('') }), false, 'classic: commit task/ allowed')
+eq(blocked(['push', '-u', 'origin', 'feature/VT-2:refs/heads/feature/VT-2'], { push: 'feature/VT-2', prefixes: taskPrefixes('') }), true, 'classic: push feature/ blocked')
+eq(blocked(['push', '-u', 'origin', 'task/VT-2:refs/heads/task/VT-2'], { push: 'task/VT-2', prefixes: taskPrefixes('') }), false, 'classic: push task/ allowed')
+eq(blocked(['worktree', 'add', '-b', 'task/VT-2', '/tmp/x', 'origin/feature/VT-1'], { prefixes: taskPrefixes('') }), false, 'classic: new task/ worktree')
+eq(blocked(['worktree', 'add', '-b', 'task/VT-2', '/tmp/x', 'origin/feature/VT-1']), true, 'default: task/ worktree blocked')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

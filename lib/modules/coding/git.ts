@@ -15,7 +15,7 @@ const run = promisify(execFile)
  * Git for the Coding module. Every command passes `assertCodingGit`; commit
  * and push pass only with the approval the user's click carries.
  */
-async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string }; okCodes?: number[] } = {}): Promise<string> {
+async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string; prefixes?: string[] }; okCodes?: number[] } = {}): Promise<string> {
   assertCodingGit(args, opts.approved)
   try {
     const { stdout } = await run('git', ['-C', cwd, ...args], {
@@ -51,7 +51,7 @@ async function refExists(repoPath: string, ref: string): Promise<boolean> {
  * from the branch (local, or origin's if someone pushed it), or a new branch
  * from origin/<base>.
  */
-export async function ensureWorktree(repoPath: string, root: string, name: string, branch: string, base: string): Promise<string> {
+export async function ensureWorktree(repoPath: string, root: string, name: string, branch: string, base: string, prefixes?: string[]): Promise<string> {
   const dir = path.join(root, name)
   try {
     const top = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
@@ -67,10 +67,10 @@ export async function ensureWorktree(repoPath: string, root: string, name: strin
     if (await refExists(repoPath, `refs/heads/${branch}`)) {
       await git(repoPath, ['worktree', 'add', dir, branch], { timeout: 300_000 })
     } else if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) {
-      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${branch}`], { timeout: 300_000 })
+      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${branch}`], { timeout: 300_000, approved: { prefixes } })
     } else {
       if (!(await refExists(repoPath, `refs/remotes/origin/${base}`))) throw new Error(`origin không có nhánh "${base}".`)
-      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${base}`], { timeout: 300_000 })
+      await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${base}`], { timeout: 300_000, approved: { prefixes } })
     }
     return fs.realpath(dir)
   })
@@ -169,14 +169,14 @@ export async function authorOf(dir: string): Promise<{ name: string; email: stri
 }
 
 /** Approved by the user: stage exactly these files and commit with this message. */
-export async function commitFiles(dir: string, files: string[], message: string): Promise<string> {
+export async function commitFiles(dir: string, files: string[], message: string, prefixes?: string[]): Promise<string> {
   const msgFile = path.join(os.tmpdir(), `jira-logwork-commit-${process.pid}-${Date.now()}.txt`)
   await fs.writeFile(msgFile, `${message}\n`)
   try {
     // The branch the worktree really is on — the guard refuses anything but ctalk/task/*.
     const branch = await currentBranch(dir)
-    await git(dir, ['add', '--', ...files], { approved: { commit: branch } })
-    await git(dir, ['commit', '-F', msgFile], { approved: { commit: branch }, timeout: 120_000 })
+    await git(dir, ['add', '--', ...files], { approved: { commit: branch, prefixes } })
+    await git(dir, ['commit', '-F', msgFile], { approved: { commit: branch, prefixes }, timeout: 120_000 })
   } finally {
     await fs.rm(msgFile, { force: true })
   }
@@ -184,8 +184,8 @@ export async function commitFiles(dir: string, files: string[], message: string)
 }
 
 /** Approved by the user: push the task branch to origin, never forced. */
-export async function pushBranch(dir: string, branch: string): Promise<void> {
-  await git(dir, ['push', '-u', 'origin', `${branch}:refs/heads/${branch}`], { approved: { push: branch }, timeout: 180_000 })
+export async function pushBranch(dir: string, branch: string, prefixes?: string[]): Promise<void> {
+  await git(dir, ['push', '-u', 'origin', `${branch}:refs/heads/${branch}`], { approved: { push: branch, prefixes }, timeout: 180_000 })
 }
 
 /** Commits on the branch not yet on origin (or not on base, before the first push). */
@@ -210,12 +210,12 @@ export async function contains(repoPath: string, b: string, a: string): Promise<
  * into it (and not just carried in from master), or split from it after it
  * left master and not merged yet. For bringing a half-done work in.
  */
-export async function taskBranchesOf(repoPath: string, parent: string, mainline: string): Promise<Array<{ branch: string; merged: boolean; subject: string; date: string; ahead: number }>> {
+export async function taskBranchesOf(repoPath: string, parent: string, mainline: string, prefixes: string[] = ['ctalk/']): Promise<Array<{ branch: string; merged: boolean; subject: string; date: string; ahead: number }>> {
   const fb = `refs/remotes/origin/${parent}`
   const ml = `refs/remotes/origin/${mainline}`
   const mb0 = (await git(repoPath, ['merge-base', fb, ml]).catch(() => '')).trim()
   const rows = (
-    await git(repoPath, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)%09%(committerdate:short)%09%(subject)', 'refs/remotes/origin/ctalk/task/'])
+    await git(repoPath, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)%09%(committerdate:short)%09%(subject)', ...prefixes.map((p) => `refs/remotes/origin/${p}task/`)])
   )
     .split('\n')
     .filter(Boolean)

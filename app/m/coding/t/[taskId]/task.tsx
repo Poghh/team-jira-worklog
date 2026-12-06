@@ -17,7 +17,7 @@ import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 
-type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string }
+type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
 export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
   const [data, setData] = useState<Data>(initial)
@@ -64,11 +64,13 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
       await load()
     })
   }, [autoStart, investigating, initial.task, load])
+  // Follow the agent at work, and a task waiting in line until its turn comes.
+  const inLine = (data.waiting ?? 0) > 0
   useEffect(() => {
-    if (!running) return
-    const id = setInterval(() => void load(), 2500)
+    if (!running && !inLine) return
+    const id = setInterval(() => void load(), running ? 2500 : 5000)
     return () => clearInterval(id)
-  }, [running, load])
+  }, [running, inLine, load])
 
   if (!t) return <div className={CARD}>Không thấy task.</div>
 
@@ -93,7 +95,11 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           <h1 className="text-[21px] font-semibold tracking-tight">
             <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
           </h1>
-          <StatePill s={t.state} mode={t.mode} />
+          {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
+            <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
+          ) : (
+            <StatePill s={t.state} mode={t.mode} />
+          )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
               Mở trong Terminal
@@ -105,6 +111,9 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
               <button type="button" className={BTN_LG + ' border-crit/50 text-crit'} disabled={busy} onClick={() => act(() => stopAction(t.id))}>
                 Dừng
               </button>
+            ) : documenting && !['new', 'failed', 'stopped'].includes(t.state) ? (
+              // A document finished (or asking, or waiting for its turn) needs no "write on": feedback goes per part, answers via the chat.
+              null
             ) : (
               <button
                 type="button"
@@ -118,7 +127,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                   })
                 }
               >
-                {changing ? 'Phân tích lại' : impacting ? 'Quét lại' : lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Cho agent viết tiếp') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
+                {changing ? 'Phân tích lại' : impacting ? 'Quét lại' : lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Chạy lại agent') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
               </button>
             )}
           </div>
@@ -132,6 +141,12 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           <span>Chi phí ${t.costUsd.toFixed(2)}</span>
         </div>
         {msg && <div className="text-[12.5px] text-ink-2">{msg}</div>}
+        {!running && (data.waiting ?? 0) > 0 && (
+          <div className="flex items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px] text-blue-ink">
+            <span className="size-2 animate-pulse rounded-full bg-blue-ink" aria-hidden />
+            Đang xếp hàng chờ agent (thứ {data.waiting}) — đủ số agent chạy cùng lúc trong Cấu hình; tự chạy khi có agent rảnh, không cần bấm lại.
+          </div>
+        )}
         {!running && data.blocked && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
             <span className="min-w-0 flex-1">{data.blocked}</span>
