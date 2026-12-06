@@ -76,6 +76,8 @@ export interface DocPublish {
    * findings went to the agent, and the last round that found nothing to fix.
    */
   review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number }
+  /** Brought in from a page that already existed (not written here): the agent has not checked it yet. */
+  imported?: boolean
 }
 
 export function parsePublish(raw: string): DocPublish | null {
@@ -91,6 +93,19 @@ export function parsePublish(raw: string): DocPublish | null {
 export interface FeatureRepo {
   repoId: string
   baseRef: string
+  /** What this repo does of the work when it is not all of it (e.g. iOS Classic only a part); '' = everything. */
+  scope?: string
+}
+
+/** Each repo's own scope, as every agent of the work is told it ('' when no repo has one). */
+export function scopeLines(repos: Array<{ name: string; scope?: string }>): string {
+  const withScope = repos.filter((r) => r.scope?.trim())
+  if (!withScope.length) return ''
+  return [
+    '## Phạm vi riêng của từng repo (BẮT BUỘC theo)',
+    ...withScope.map((r) => `- **${r.name}**: ${r.scope!.trim()}`),
+    'Repo có phạm vi riêng chỉ làm đúng phần đó: không phân tích / viết tài liệu / chia task / code phần ngoài phạm vi. Ở "Logic dùng chung giữa các app", phần một app không làm theo phạm vi ghi là "không làm (phạm vi)", KHÔNG coi là lệch logic.',
+  ].join('\n')
 }
 
 /** A Confluence page the user pointed at, saved as markdown into the shared folder (docs/refs/). */
@@ -112,7 +127,9 @@ function parseJson<T>(raw: string, fallback: T): T {
 }
 
 export function featureRepos(f: { repos: string; repoId: string; baseRef: string }): FeatureRepo[] {
-  const list = parseJson<FeatureRepo[]>(f.repos, []).filter((r) => r && typeof r.repoId === 'string' && typeof r.baseRef === 'string')
+  const list = parseJson<FeatureRepo[]>(f.repos, [])
+    .filter((r) => r && typeof r.repoId === 'string' && typeof r.baseRef === 'string')
+    .map((r) => ({ repoId: r.repoId, baseRef: r.baseRef, ...(typeof r.scope === 'string' && r.scope.trim() ? { scope: r.scope.trim() } : {}) }))
   return list.length ? list : f.repoId ? [{ repoId: f.repoId, baseRef: f.baseRef }] : []
 }
 
@@ -934,6 +951,8 @@ export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'ji
 
 export interface FeatureSteps {
   approvedAnalysis?: { at: string; by: string }
+  /** A work brought in half-way (documents written, part of the code done): the analysis checks what is done and what is left. */
+  inProgress?: { note: string; at: string }
   /** Per-part reviews of a document ('analysis' …): part id → approved / feedback sent, at which version. */
   sectionReviews?: Record<string, Record<string, import('./sections').SectionReview>>
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */

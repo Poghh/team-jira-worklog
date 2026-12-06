@@ -43,7 +43,7 @@ export interface TeamFile {
   kind: string
   title: string
   updatedAt: string
-  repos: Array<{ name: string; baseRef: string }>
+  repos: Array<{ name: string; baseRef: string; scope?: string }>
   approvedAnalysis?: { at: string; by: string }
   skipped?: Record<string, { reason: string; at: string; by: string }>
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
@@ -62,7 +62,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       kind: String(v.kind ?? ''),
       title: String(v.title ?? ''),
       updatedAt: String(v.updatedAt ?? ''),
-      repos: Array.isArray(v.repos) ? v.repos.filter((r) => r && typeof r.name === 'string').map((r) => ({ name: r.name, baseRef: String(r.baseRef ?? '') })) : [],
+      repos: Array.isArray(v.repos) ? v.repos.filter((r) => r && typeof r.name === 'string').map((r) => ({ name: r.name, baseRef: String(r.baseRef ?? ''), ...(r.scope ? { scope: String(r.scope) } : {}) })) : [],
       approvedAnalysis: v.approvedAnalysis,
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},

@@ -205,6 +205,41 @@ export async function contains(repoPath: string, b: string, a: string): Promise<
   }
 }
 
+/**
+ * Task branches on origin (ctalk/task/*) that belong to a parent branch: merged
+ * into it (and not just carried in from master), or split from it after it
+ * left master and not merged yet. For bringing a half-done work in.
+ */
+export async function taskBranchesOf(repoPath: string, parent: string, mainline: string): Promise<Array<{ branch: string; merged: boolean; subject: string; date: string; ahead: number }>> {
+  const fb = `refs/remotes/origin/${parent}`
+  const ml = `refs/remotes/origin/${mainline}`
+  const mb0 = (await git(repoPath, ['merge-base', fb, ml]).catch(() => '')).trim()
+  const rows = (
+    await git(repoPath, ['for-each-ref', '--sort=-committerdate', '--format=%(refname:short)%09%(committerdate:short)%09%(subject)', 'refs/remotes/origin/ctalk/task/'])
+  )
+    .split('\n')
+    .filter(Boolean)
+    .slice(0, 400)
+  const out: Array<{ branch: string; merged: boolean; subject: string; date: string; ahead: number }> = []
+  for (const row of rows) {
+    const [ref, date, subject] = row.split('\t')
+    const branch = ref.replace(/^origin\//, '')
+    const r = `refs/remotes/origin/${branch}`
+    const inParent = await contains(repoPath, fb, r)
+    const inMain = await contains(repoPath, ml, r)
+    if (inParent && !inMain) {
+      out.push({ branch, merged: true, subject: subject ?? '', date: date ?? '', ahead: 0 })
+      continue
+    }
+    if (inParent || inMain) continue
+    // Split from the parent after it left the mainline: their meeting point is a commit of the parent's own.
+    const mb = (await git(repoPath, ['merge-base', r, fb]).catch(() => '')).trim()
+    if (!mb || mb === mb0 || (await contains(repoPath, ml, mb))) continue
+    out.push({ branch, merged: false, subject: subject ?? '', date: date ?? '', ahead: (await aheadCount(repoPath, fb, r)) ?? 0 })
+  }
+  return out
+}
+
 /** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
 export async function aheadCount(repoPath: string, a: string, b: string): Promise<number | null> {
   try {
