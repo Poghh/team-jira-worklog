@@ -138,6 +138,8 @@ export async function createFeatureAction(input: { kind: ItemKind; key: string; 
   const key = input.key.trim().toUpperCase()
   if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
   // Private work (not joined from the shared folder) lives in this machine's own folder; everything else in the shared one.
+  // A feature is the team's: it needs the shared folder configured (kept private only when asked).
+  if (input.kind === 'feature' && !input.folderName && !cfg.driveRoot) return { ok: false, message: 'Feature làm chung với team — điền Thư mục chung (Shared drive) trong Cấu hình trước.' }
   const root = input.private && !input.folderName ? cfg.localRoot : cfg.driveRoot
   if (!root) return { ok: false, message: input.private ? 'Chưa chọn thư mục riêng trong Cấu hình.' : 'Chưa chọn thư mục chung (Drive) trong Cấu hình.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }

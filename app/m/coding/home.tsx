@@ -313,7 +313,9 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
   const [kind, setKind] = useState<ItemKind>('feature')
   const [mode, setMode] = useState<'new' | 'join'>('new')
   /** Kept on this machine only (thư mục riêng) instead of the team's shared folder. */
-  const [priv, setPriv] = useState(!config.driveRoot)
+  /** Default by kind: a feature is the team's (shared folder); a bug fix, hotfix, improvement or investigation is kept on this machine. */
+  const defaultPrivate = (k: ItemKind) => (k === 'feature' ? false : Boolean(config.localRoot) || !config.driveRoot)
+  const [priv, setPriv] = useState(defaultPrivate('feature'))
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   // Opened from an investigation ("Chuyển thành fix bug"): ?kind=bugfix&key=…&title=…
@@ -336,6 +338,12 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const rule = parentRule(kind)
+  useEffect(() => {
+    setPriv(defaultPrivate(kind))
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [kind])
+  /** A feature is the team's: it needs the shared folder (a private one is the exception, said so). */
+  const featureNeedsShare = kind === 'feature' && !config.driveRoot
 
   useEffect(() => {
     if (mode !== 'join') return
@@ -443,11 +451,23 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
               onClick={() => setPriv(p)}
               className={'flex flex-col items-start rounded-md border px-3 py-1.5 text-left ' + (priv === p ? 'border-accent bg-accent-soft' : 'border-line disabled:opacity-50')}
             >
-              <span className="text-[12.5px] font-semibold">{p ? 'Làm riêng' : 'Làm chung với team'}</span>
+              <span className="text-[12.5px] font-semibold">
+                {p ? 'Làm riêng' : 'Làm chung với team'}
+                {!p && kind === 'feature' ? ' (quy định cho feature)' : ''}
+                {p && kind !== 'feature' ? ' (mặc định cho loại này)' : ''}
+              </span>
               <span className="text-[11.5px] text-ink-3">{p ? 'Thư mục trên máy này — chia sẻ sau được' : 'Thư mục chung trên Drive — member khác tham gia được'}</span>
             </button>
           ))}
         </div>
+      )}
+      {mode === 'new' && featureNeedsShare && (
+        <p className="rounded-md border border-warn/50 bg-warn-soft px-3 py-2 text-[12.5px]">
+          Feature làm chung với team: điền <b>Thư mục chung</b> (Shared drive của team) trong Cấu hình trước khi tạo feature.
+        </p>
+      )}
+      {mode === 'new' && kind === 'feature' && priv && !featureNeedsShare && (
+        <p className="text-[12px] text-warn">Feature thường làm chung với team — chỉ làm riêng khi là thử nghiệm cá nhân; muốn làm chung sau thì bấm “Chia sẻ với team…” trên màn việc.</p>
       )}
 
       {mode === 'join' && (
@@ -556,7 +576,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder)} onClick={() => (setMsg(''), setAsk(true))}>
+        <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder) || (mode === 'new' && featureNeedsShare)} onClick={() => (setMsg(''), setAsk(true))}>
           {mode === 'join' ? 'Tham gia' : `Tạo ${KIND_LABEL[kind].toLowerCase()}`}
         </button>
         {folderName && (
