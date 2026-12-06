@@ -173,12 +173,12 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
         // An impact scan reads master as it is now; everything else reads the work's parent branch.
         // A scan after syncing (ranges): the work's branch as it is now, in every repo synced; before syncing: master as it is now.
         const ranges = impactRanges(task.basis)
-        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? (ranges ? `origin/${scope.base}` : syncOf(cfg, repo.id).from) : scope.base)
+        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? (ranges ? scope.base : syncOf(cfg, repo.id).from) : scope.base)
         if (mode === 'impact' && ranges)
           for (const fr of featureRepos(feature)) {
             const r = getRepo(fr.repoId)
             if (!r || r.id === repo.id || !ranges[r.id]) continue
-            const dir = await ensureDetachedWorktree(r.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${r.id}`, `origin/${fr.baseRef}`)
+            const dir = await ensureDetachedWorktree(r.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${r.id}`, fr.baseRef)
             others.push({ name: r.name, dir, base: fr.baseRef })
             addDirs.push(dir)
           }
