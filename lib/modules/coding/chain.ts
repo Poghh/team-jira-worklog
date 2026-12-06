@@ -7,7 +7,7 @@ import { getRepo } from '../code-review/config'
 import { getCodingConfig, syncOf } from './config'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
-import { contains, mergeBase } from './git'
+import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'
 import { type StepId, featureRepos, parsePublish } from './model'
 import { docPath, talkToAgent } from './runner'
 import { sectionState, splitSections } from './sections'
@@ -33,6 +33,12 @@ interface Basis {
   src: Record<string, string>
   /** inputs sent to its agent and not answered yet */
   pending?: { at: number; what: string[] }
+  /** analysis task: repos synced with master since the last impact scan, waiting for the others (one scan for all) */
+  wait?: { since: number; ranges: Record<string, { from: string; to: string; source: string }> }
+  /** "Quét ngay": do not wait for the other repos */
+  scanNow?: boolean
+  /** The agent's answer to the last follow-up: no impact / updated — shown until looked at */
+  lastCheck?: { at: number; what: string[]; verdict: 'clean' | 'changed' | 'unknown'; summary: string }
 }
 
 interface Input {
@@ -51,8 +57,12 @@ export interface ChainItem {
   title: string
   step: StepId
   /** updating: sent to its agent · act: the user has to do something · wait: will be sent when the agent is free */
-  kind: 'updating' | 'act' | 'wait'
+  kind: 'updating' | 'act' | 'wait' | 'checked'
   what: string
+  /** The impact scan waiting for the other repos to sync. */
+  scanWait?: { synced: string[]; behind: string[]; since: number }
+  /** kind 'checked': the agent looked at a change — no impact / updated / see its answer. */
+  verdict?: 'clean' | 'changed' | 'unknown'
 }
 
 const parseBasis = (s: string): Basis => {
@@ -195,6 +205,9 @@ function messageFor(t: TaskView, labels: string, changes: string): string {
   return `${head}\n\n${changes}\n\nKiểm tra code của task này còn đúng tài liệu mới không. Cần sửa thì sửa + viết / chạy test như thường (người dùng duyệt commit). Không ảnh hưởng thì nói rõ, không đổi code.`
 }
 
+/** How the agent's answer is read back (the work page shows "no impact" / "updated"). */
+const VERDICT = '\n\nMở đầu câu trả lời (summary / reply) bằng đúng một nhãn: `[Không ảnh hưởng]` nếu không phải đổi gì, hoặc `[Đã cập nhật]` nếu đã sửa.'
+
 const SYNC_MSG = (label: string) =>
   `[Nhánh có code mới] ${label}, và nhánh của task này đã rebase / merge theo. Build + chạy test của task; đọc code mới đụng tới phần task (API, model, màn hình, logic dùng chung) để xem có gì cần sửa theo. Cần sửa thì sửa (người dùng duyệt commit); không thì nói rõ.`
 
@@ -222,12 +235,23 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
     const busy = t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length > 0
     // A follow-up sent earlier: answered once the agent is idle again with a newer turn.
     if (basis.pending) {
-      const answered = !busy && listMessages(t.id).some((m) => m.role === 'agent' && m.state === 'done' && m.createdAt >= basis.pending!.at)
-      if (answered) {
+      const reply = busy ? undefined : listMessages(t.id).find((m) => m.role === 'agent' && m.state === 'done' && m.createdAt >= basis.pending!.at)
+      if (reply) {
+        // What the agent concluded stays on the work page until looked at — "no impact" is news too.
+        let r: { summary?: string; reply?: string; commits?: unknown[]; doc?: string } = {}
+        try {
+          r = JSON.parse(reply.result || '{}')
+        } catch {}
+        const said = `${r.reply || r.summary || reply.body || ''}`.trim()
+        const clean = /\[Không ảnh hưởng\]/i.test(said) && !(Array.isArray(r.commits) && r.commits.length)
+        const updated = /\[Đã cập nhật\]/i.test(said) || (Array.isArray(r.commits) && r.commits.length > 0)
+        basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: clean ? 'clean' : updated ? 'changed' : 'unknown', summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật)\]\s*/gi, '').slice(0, 300) }
         delete basis.pending
         dirty = true
       } else out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'updating', what: `đang cập nhật theo: ${basis.pending.what.join(', ')}` })
     }
+    if (basis.lastCheck && !basis.pending)
+      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'checked', verdict: basis.lastCheck.verdict, what: `${basis.lastCheck.what.join(', ')} — ${basis.lastCheck.summary}` })
     const changed = keys.filter((k) => inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     const unsettled = keys.filter((k) => !inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     if (unsettled.length && !changed.length && !basis.pending)
@@ -243,17 +267,15 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
       // Not made yet / still being written for the first time: it reads what is there now.
       if (!ran && t.mode !== 'analyze') take(changed)
       else if (t.mode === 'analyze') {
-        // New master code in the work's branch: an impact scan per repo, once per sync.
+        // New master code synced into the work's branch: noted; scanned once, when the other repos are synced too (below).
+        const wait = basis.wait ?? { since: Math.floor(Date.now() / 1000), ranges: {} }
+        const cfg = getCodingConfig()
         for (const k of syncKeys) {
           const repoId = k.slice('sync:'.length)
-          const fr = featureRepos(f).find((r) => r.repoId === repoId)
-          if (act && fr) {
-            const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Ảnh hưởng code mới · ${getRepo(repoId)?.name ?? repoId}`, mode: 'impact', repoId, baseRef: fr.baseRef })
-            await talkToAgent(id, '').catch(() => {})
-          }
-          out.push({ taskId: t.id, title: t.title, step: 'analyze', kind: 'updating', what: `${inputs.get(k)!.label} — quét ảnh hưởng tới việc này` })
+          wait.ranges[repoId] = { from: wait.ranges[repoId]?.from ?? basis.src[k], to: inputs.get(k)!.hash, source: syncOf(cfg, repoId).from }
         }
-        if (act) take(syncKeys)
+        basis.wait = wait
+        take(syncKeys)
       } else if (t.state === 'merged') {
         // Merged code cannot follow by itself: the user decides (a new task) and marks it seen.
         const docs = docKeys.map((k) => inputs.get(k)!.label)
@@ -278,16 +300,51 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
               const parts: string[] = []
               if (docKeys.length) parts.push(messageFor(t, docKeys.map((k) => inputs.get(k)!.label).join(', '), await changeText(f, inputs, docKeys, basis)))
               for (const k of ready) parts.push(SYNC_MSG(inputs.get(k)!.label))
-              const r = await talkToAgent(t.id, parts.join('\n\n---\n\n')).catch(() => null)
+              const r = await talkToAgent(t.id, parts.join('\n\n---\n\n') + VERDICT).catch(() => null)
               if (r?.ok) {
                 take(send)
                 basis.pending = { at: Math.floor(Date.now() / 1000) - 1, what: labels }
+                delete basis.lastCheck
               }
             }
             out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'updating', what: `đang cập nhật theo: ${labels.join(', ')}` })
           }
         }
       }
+    }
+    if (t.mode === 'analyze' && basis.wait && Object.keys(basis.wait.ranges).length) {
+      const w = basis.wait
+      const name = (id: string) => getRepo(id)?.name ?? id
+      const synced = Object.keys(w.ranges)
+      // The other repos of the work: still new master code not synced in? Then wait for them — one scan for all.
+      const cfg = getCodingConfig()
+      const behind: string[] = []
+      for (const fr of featureRepos(f)) {
+        if (w.ranges[fr.repoId]) continue
+        const repo = getRepo(fr.repoId)
+        if (!repo?.localPath) continue
+        const n = await newOnMaster(repo.localPath, `origin/${fr.baseRef}`, `origin/${syncOf(cfg, fr.repoId).from}`)
+        if (n && n.files.length) behind.push(fr.repoId)
+      }
+      const overdue = Date.now() / 1000 - w.since > WAIT_MAX_S
+      if (!behind.length || overdue || basis.scanNow) {
+        if (act) {
+          const first = featureRepos(f).find((r) => w.ranges[r.repoId])!
+          const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Ảnh hưởng code mới · ${synced.map(name).join(' + ')}`, mode: 'impact', repoId: first.repoId, baseRef: first.baseRef, basis: JSON.stringify({ src: {}, ranges: w.ranges }) })
+          await talkToAgent(id, '').catch(() => {})
+          delete basis.wait
+          delete basis.scanNow
+          dirty = true
+        }
+      } else
+        out.push({
+          taskId: t.id,
+          title: 'Quét ảnh hưởng code mới',
+          step: 'analyze',
+          kind: 'wait',
+          what: `đã đồng bộ ${synced.map(name).join(', ')}; còn ${behind.map(name).join(', ')} có code mới chưa đồng bộ — sẽ quét một lượt khi đồng bộ xong`,
+          scanWait: { synced: synced.map(name), behind: behind.map(name), since: w.since },
+        })
     }
     if (dirty && act) patchTask(t.id, { basis: JSON.stringify(basis) })
   }
@@ -305,16 +362,50 @@ export async function acknowledgeChain(taskId: number): Promise<void> {
   const inputs = await inputsOf(f, tasks)
   const basis = parseBasis(row.basis)
   for (const k of keysOf(t, inputs)) basis.src[k] = inputs.get(k)!.hash
+  delete basis.lastCheck
   patchTask(taskId, { basis: JSON.stringify(basis) })
 }
 
+/** A synced repo waits at most this long for the others before its scan runs alone. */
+const WAIT_MAX_S = 24 * 3600
+
 const lastScan = new Map<number, number>()
+const lastFetch = new Map<number, number>()
+
+/** Fetch every repo of a work (to see the others' syncs / new master code). */
+export async function fetchWork(f: FeatureRow): Promise<string[]> {
+  lastFetch.set(f.id, Date.now())
+  const failed: string[] = []
+  for (const r of featureRepos(f)) {
+    const repo = getRepo(r.repoId)
+    if (repo?.localPath) await fetchOrigin(repo.localPath).catch(() => failed.push(repo.name))
+  }
+  return failed
+}
+
+/** "Fetch & quét": fetch now, then the chain at once — `now`: the waiting scan runs without the other repos. */
+export async function fetchAndScan(f: FeatureRow, now: boolean): Promise<{ failed: string[]; items: ChainItem[] }> {
+  const failed = await fetchWork(f)
+  if (now) {
+    const a = listTasks(f.id).find((t) => t.mode === 'analyze')
+    const row = a ? getTaskRow(a.id) : undefined
+    if (row) {
+      const b = parseBasis(row.basis)
+      if (b.wait) patchTask(row.id, { basis: JSON.stringify({ ...b, scanNow: true }) })
+    }
+  }
+  lastScan.set(f.id, Date.now())
+  return { failed, items: await scanChain(f, true) }
+}
 
 /** The ticker: every work's chain, at most once a minute each. */
 export async function tickChains(features: FeatureRow[]): Promise<void> {
   for (const f of features) {
     if (Date.now() - (lastScan.get(f.id) ?? 0) < 60_000) continue
     lastScan.set(f.id, Date.now())
+    // A scan waiting for other repos: fetch now and then (they may be synced from another machine).
+    const a = listTasks(f.id).find((t) => t.mode === 'analyze')
+    if (a && /"wait":/.test(getTaskRow(a.id)?.basis ?? '') && Date.now() - (lastFetch.get(f.id) ?? 0) > 10 * 60_000) await fetchWork(f).catch(() => {})
     await scanChain(f, true).catch((err) => console.error('[coding] chain', f.id, err))
   }
 }

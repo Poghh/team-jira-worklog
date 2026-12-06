@@ -1871,6 +1871,39 @@ export async function acknowledgeChainAction(taskId: number): Promise<Result> {
   return { ok: true, message: '' }
 }
 
+/** "↻ Fetch kiểm tra lại" / "Fetch & quét ngay": every repo of the work fetched, then the chain (and a waiting impact scan) at once. */
+export async function fetchScanAction(featureId: number, now: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  ensureCodingTicker()
+  const { fetchAndScan } = await import('@/lib/modules/coding/chain')
+  const r = await fetchAndScan(f, now)
+  revalidatePath(`/m/coding/${f.id}`)
+  const wait = r.items.find((x) => x.scanWait)
+  return {
+    ok: !r.failed.length,
+    message: `${r.failed.length ? `Fetch lỗi: ${r.failed.join(', ')}. ` : 'Đã fetch. '}${wait ? `Vẫn chờ: ${wait.scanWait!.behind.join(', ')} chưa đồng bộ.` : now ? 'Đã bắt đầu quét.' : 'Không còn repo nào chờ.'}`,
+  }
+}
+
+/** An impact scan's result looked at: off the work page's banner. */
+export async function seenTaskAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  let b: Record<string, unknown> = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  // A follow-up's answer looked at; an impact scan looked at.
+  if (b.lastCheck) delete b.lastCheck
+  else b.seen = true
+  patchTask(taskId, { basis: JSON.stringify({ src: {}, ...b }) })
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: '' }
+}
+
 export async function impactAction(featureId: number, repoId: string): Promise<Result & { taskId?: number }> {
   if (!on()) return OFF
   const f = getFeature(featureId)

@@ -171,7 +171,17 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
       } else {
         // Read-only: the branches as they are on origin now, nothing created.
         // An impact scan reads master as it is now; everything else reads the work's parent branch.
-        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? syncOf(cfg, repo.id).from : scope.base)
+        // A scan after syncing (ranges): the work's branch as it is now, in every repo synced; before syncing: master as it is now.
+        const ranges = impactRanges(task.basis)
+        workdir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${repo.id}`, mode === 'impact' ? (ranges ? `origin/${scope.base}` : syncOf(cfg, repo.id).from) : scope.base)
+        if (mode === 'impact' && ranges)
+          for (const fr of featureRepos(feature)) {
+            const r = getRepo(fr.repoId)
+            if (!r || r.id === repo.id || !ranges[r.id]) continue
+            const dir = await ensureDetachedWorktree(r.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${r.id}`, `origin/${fr.baseRef}`)
+            others.push({ name: r.name, dir, base: fr.baseRef })
+            addDirs.push(dir)
+          }
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
         if (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change') {
           // Every repo of the work, and the reference clones, readable side by side.
@@ -372,7 +382,9 @@ async function firstPrompt(
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
     mode === 'analyze' ? inProgressLines(feature) : '',
-    mode === 'impact'
+    mode === 'impact' && impactRanges(task.basis)
+      ? impactRangeLines(feature, task, workdir, others)
+      : mode === 'impact'
       ? [
           `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (mới nhất — repo này lấy code mới từ nhánh đó). Code mới cần quét: \`git log origin/${base}..origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (commit nhánh đó có mà nhánh của việc \`${base}\` chưa có).`,
           `- Nhánh task của việc này trong repo (đọc thay đổi bằng \`git diff origin/${base}...<nhánh>\`): ${
@@ -675,6 +687,33 @@ async function snapshot(feature: NonNullable<ReturnType<typeof getFeature>>, fil
   const dir = path.join(feature.folder, 'docs', 'history', path.basename(file, '.md'))
   await fs.mkdir(dir, { recursive: true })
   await fs.writeFile(path.join(dir, `${stamp}-${memberSlug(getCodingConfig().member)}.md`), old)
+}
+
+/** Impact scan after a sync: per repo, the new code that came into the work's branch (from..to). */
+export function impactRanges(basis: string): Record<string, { from: string; to: string; source: string }> | null {
+  try {
+    const r = (JSON.parse(basis || '{}') as { ranges?: Record<string, { from: string; to: string; source: string }> }).ranges
+    return r && Object.keys(r).length ? r : null
+  } catch {
+    return null
+  }
+}
+
+function impactRangeLines(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, workdir: string, others: Array<{ name: string; dir: string; base: string }>): string {
+  const ranges = impactRanges(task.basis) ?? {}
+  const lines = ['- Code mới vừa đồng bộ vào nhánh của việc — quét MỘT lượt cho mọi repo dưới đây (bản sao CHỈ ĐỌC của nhánh việc lúc này):']
+  for (const fr of featureRepos(feature)) {
+    const rg = ranges[fr.repoId]
+    if (!rg) continue
+    const name = getRepo(fr.repoId)?.name ?? fr.repoId
+    const dir = fr.repoId === task.repoId ? workdir : others.find((o) => o.name === name)?.dir ?? ''
+    const branches = listTasks(feature.id).filter((t) => t.mode === 'code' && t.branch && t.repoId === fr.repoId)
+    lines.push(
+      `  - **${name}** (\`${dir}\`, nhánh \`${fr.baseRef}\`, lấy code mới từ \`${rg.source}\`): code mới = \`git log ${rg.from.slice(0, 12)}..${rg.to.slice(0, 12)}\` · \`git diff ${rg.from.slice(0, 12)} ${rg.to.slice(0, 12)}\`. Nhánh task: ${branches.map((t) => `\`${t.branch}\` (${t.title})`).join(', ') || 'chưa có'}`,
+    )
+  }
+  if (Object.keys(ranges).length > 1) lines.push('- Nhiều repo: xem cả ảnh hưởng CHÉO (SDK đổi API mà app dùng, logic dùng chung Lite ↔ Classic bị lệch) — nêu riêng trong báo cáo.')
+  return lines.join('\n')
 }
 
 /**

@@ -18,7 +18,7 @@ type FeatureRow = Parameters<typeof featureRepos>[0] & { id: number; kind: strin
  * this machine's tasks plus teammates' (their status files), approvals and
  * skips from everyone, the Jira batch.
  */
-export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number; reReview: boolean }> {
+export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number; reReview: boolean; scanWait: boolean }> {
   const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])
@@ -33,7 +33,9 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
-  for (const c of await scanChain(f as never, false).catch(() => [])) {
+  const chain = await scanChain(f as never, false).catch(() => [])
+  const scanWait = chain.some((c) => c.scanWait)
+  for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
     const cur = stale[c.step] ?? { count: 0, what: [] }
     stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
   }
@@ -54,5 +56,5 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const order = STEPS_OF[kind]
   // The step that needs the user first, else the first not finished — as the work's page opens on.
   const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
-  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length, reReview: Boolean((stale as Partial<Record<StepId, unknown>>)[current]) }
+  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length, reReview: Boolean((stale as Partial<Record<StepId, unknown>>)[current]), scanWait }
 }
