@@ -34,6 +34,8 @@ export interface TaskView {
   updatedAt: number
   /** "<member>:<id>" when taken over from a teammate. */
   fromTeam: string
+  /** Its result was looked at (impact scans: the banner on the work page goes). */
+  seen: boolean
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -61,6 +63,7 @@ export function toTask(r: TaskRow): TaskView {
     costUsd: r.costUsd,
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
+    seen: /"seen":true/.test(r.basis ?? ''),
   }
 }
 

@@ -32,7 +32,7 @@ export interface FeatureSummary {
   /** Change requests not settled yet (being analysed, talks open, document items not applied). */
   changes: Array<{ id: string; base: string; title: string; what: string }>
   /** Where it stands in its steps; null when released. */
-  progress: { current: StepId; index: number; total: number; state: StepStatus; reReview?: boolean } | null
+  progress: { current: StepId; index: number; total: number; state: StepStatus; reReview?: boolean; scan?: 'running' | 'done' | 'wait' | 'clean' } | null
 }
 
 /** Each kind of work its own colour in lists. */
@@ -269,6 +269,11 @@ export function CodingHome({
                               f.progress.state === 'waiting' && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">cần bạn</span>
                             )}
                             {f.progress.state === 'active' && <span className="shrink-0 rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink">agent đang làm</span>}
+                            {f.progress.scan && (
+                              <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (f.progress.scan === 'clean' ? 'bg-good-soft text-good' : f.progress.scan === 'done' ? 'bg-warn-soft text-warn' : 'bg-blue-soft text-blue')} title="Code mới từ master vào nhánh việc: agent quét ảnh hưởng">
+                                {f.progress.scan === 'running' ? 'đang quét code mới master' : f.progress.scan === 'wait' ? 'chờ quét code mới (repo khác chưa sync)' : f.progress.scan === 'clean' ? '✓ code mới master không ảnh hưởng' : 'code mới master: có việc cần xử lý'}
+                              </span>
+                            )}
                           </span>
                         )}
                         {f.changes.map((c) => (

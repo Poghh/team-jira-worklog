@@ -10,7 +10,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, mockupScreenAction, acknowledgeChainAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, mockupScreenAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -179,6 +179,7 @@ export function FeatureView({
         </section>
       )}
       {/* Change requests in the air: on the document steps, those touching that document; elsewhere, all of them. */}
+      <ImpactScans featureId={f.id} tasks={tasks} wait={chain.find((c) => c.scanWait)?.scanWait} checked={chain.filter((c) => c.kind === 'checked')} />
       <PendingChangesBanner featureId={f.id} doc={step === 'analyze' ? { kind: 'analysis' } : step === 'spec' ? { kind: 'spec' } : step === 'tdd' ? { kind: 'tdd' } : undefined} />
       {side === 'history' && <HistoryPanel featureId={f.id} />}
 
@@ -2355,5 +2356,126 @@ function ChainAct({ item }: { item: ChainItem }) {
         </button>
       )}
     </div>
+  )
+}
+
+/**
+ * New code from master scanned for impact on this work: while the agent reads
+ * it, and its result until looked at — so a sync never passes unnoticed.
+ */
+function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: number; tasks: TaskView[]; wait?: ChainItem['scanWait']; checked?: ChainItem[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const fetchScan = (now: boolean) =>
+    start(async () => {
+      const r = await fetchScanAction(featureId, now)
+      setMsg(r.message)
+      router.refresh()
+    })
+  const scans = tasks.filter((t) => t.mode === 'impact' && !t.seen && t.state !== 'stopped')
+  const running = scans.some((t) => t.state === 'running')
+  // The page follows the scan by itself.
+  useEffect(() => {
+    if (!running) return
+    const id = setInterval(() => router.refresh(), 8000)
+    return () => clearInterval(id)
+  }, [running, router])
+  if (!scans.length && !wait && !checked.length) return null
+  return (
+    <section aria-label="Quét ảnh hưởng code mới" className="flex flex-col gap-2 rounded-[10px] border-2 border-blue/50 bg-blue-soft/60 px-4 py-3">
+      {wait && (
+        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+          <span aria-hidden>⏳</span>
+          <span className="min-w-0 flex-1">
+            <b>Chờ quét ảnh hưởng code mới</b> — đã đồng bộ <b>{wait.synced.join(', ')}</b> (từ {new Date(wait.since * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}); còn <b>{wait.behind.join(', ')}</b> có code master mới chưa đồng bộ. Đồng bộ xong là agent quét một lượt cho tất cả (tối đa chờ 24 giờ; app tự fetch 10 phút một lần).
+          </span>
+          <button type="button" className={BTN} disabled={busy} title="Fetch mọi repo của việc rồi kiểm tra lại (vd vừa đồng bộ từ máy khác)" onClick={() => fetchScan(false)}>
+            {busy ? 'Đang fetch…' : '↻ Fetch kiểm tra lại'}
+          </button>
+          <button type="button" className={BTN_PRI} disabled={busy} title="Fetch rồi quét ngay các repo đã đồng bộ, không chờ repo còn lại" onClick={() => fetchScan(true)}>
+            Fetch & quét ngay
+          </button>
+        </div>
+      )}
+      {scans.map((t) => {
+        const live = t.state === 'running'
+        const follow = t.result?.followups.length ?? 0
+        return (
+          <div key={t.id} className="flex flex-wrap items-center gap-2 text-[13px]">
+            {live ? <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" /> : <span aria-hidden className={follow ? 'text-warn' : 'text-good'}>{follow ? '⚠' : '✓'}</span>}
+            <span className="min-w-0 flex-1">
+              <b>{t.title}</b>
+              {' — '}
+              {live
+                ? 'agent đang đọc code mới từ master và quét ảnh hưởng tới việc này…'
+                : t.state === 'question'
+                  ? 'agent đang hỏi bạn'
+                  : t.state === 'failed'
+                    ? 'quét lỗi — mở task để xem / chạy lại'
+                    : follow
+                      ? `${follow} việc cần xử lý thêm — ${t.result?.summary ?? ''}`
+                      : ''}
+              {!live && t.state !== 'question' && t.state !== 'failed' && !follow && (
+                <>
+                  <span className="font-semibold text-good">Không ảnh hưởng tới việc đang làm</span>
+                  {t.result?.summary ? <span className="text-ink-2"> — {t.result.summary}</span> : null}
+                </>
+              )}
+            </span>
+            <a href={`/m/coding/t/${t.id}`} className={live ? BTN : BTN_PRI}>
+              {live ? 'Xem tiến độ' : 'Xem kết quả'}
+            </a>
+            {!live && (
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    await seenTaskAction(t.id)
+                    router.refresh()
+                  })
+                }
+              >
+                Đã xem
+              </button>
+            )}
+          </div>
+        )
+      })}
+      {checked.map((c) => (
+        <div key={c.taskId} className="flex flex-wrap items-center gap-2 text-[13px]">
+          <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-3'}>
+            {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : '•'}
+          </span>
+          <span className="min-w-0 flex-1">
+            <b>{c.title}</b>
+            {' — '}
+            <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-2')}>
+              {c.verdict === 'clean' ? 'Đã kiểm tra: không ảnh hưởng' : c.verdict === 'changed' ? 'Đã cập nhật theo thay đổi — chờ bạn duyệt' : 'Agent đã trả lời — xem task'}
+            </span>
+            <span className="text-ink-2"> · {c.what}</span>
+          </span>
+          <a href={`/m/coding/t/${c.taskId}`} className={c.verdict === 'changed' ? BTN_PRI : BTN}>
+            Mở task
+          </a>
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                await seenTaskAction(c.taskId)
+                router.refresh()
+              })
+            }
+          >
+            Đã xem
+          </button>
+        </div>
+      ))}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </section>
   )
 }
