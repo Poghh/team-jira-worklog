@@ -6,12 +6,13 @@ import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
+import type { TeamWork } from '@/lib/modules/coding/team-works'
 import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { teamWorksAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -109,7 +110,7 @@ export function CodingHome({
     return () => clearInterval(t)
   }, [running, router])
 
-  const [show, setShow] = useState<'active' | 'released'>('active')
+  const [show, setShow] = useState<'active' | 'released' | 'team'>('active')
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
   const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
   const waiting = tasks.filter((t) => WAITING.includes(t.state))
@@ -201,7 +202,21 @@ export function CodingHome({
                 {k === 'active' ? 'Đang làm' : 'Đã release'} {features.filter((f) => (k === 'released' ? f.status === 'released' : f.status !== 'released')).length}
               </button>
             ))}
+            {config.driveRoot && (
+              <button
+                type="button"
+                aria-pressed={show === 'team'}
+                onClick={() => setShow('team')}
+                className={'h-[30px] rounded-full border px-3 text-[12.5px] ' + (show === 'team' ? 'border-blue-ink bg-blue-soft font-semibold text-blue-ink' : 'border-line text-ink-2')}
+                title="Mọi việc trong thư mục chung của team — kể cả việc bạn chưa tham gia (đã release thì không hiện)"
+              >
+                Của team
+              </button>
+            )}
           </div>
+          {show === 'team' ? (
+            <TeamWorksList />
+          ) : (
           <section aria-label="Feature" className="overflow-x-auto rounded-[9px] border border-line bg-surface">
             {shown.length === 0 && show === 'released' ? (
               <div className="p-5 text-[13px] text-ink-2">Chưa có việc nào đã release.</div>
@@ -301,6 +316,7 @@ export function CodingHome({
               </div>
             )}
           </section>
+          )}
         </>
       )}
     </div>
@@ -325,7 +341,15 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
     if (isItemKind(k)) setKind(k)
     if (q.get('key')) setKey(q.get('key') ?? '')
     if (q.get('title')) setTitle(q.get('title') ?? '')
+    // From a work's read-only view ("Tham gia làm chung"): ?join=<kind>/<folder>
+    const j = (q.get('join') ?? '').split('/')
+    if (isItemKind(j[0]) && j[1]) {
+      setKind(j[0])
+      setMode('join')
+      setJoinTarget(j.slice(1).join('/'))
+    }
   }, [])
+  const [joinTarget, setJoinTarget] = useState('')
   const [ticketMsg, setTicketMsg] = useState('')
   /** Every repo the work touches (iOS Lite = ios-lite + sdk…), each with its parent branch. */
   const [rows, setRows] = useState<RepoChoice[]>(repos[0] ? [{ id: 1, repoId: repos[0].id, base: '', touched: false, ok: false }] : [])
@@ -350,6 +374,11 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
     setFolders(null)
     void driveFoldersAction(kind).then((r) => (r.ok ? setFolders(r.folders ?? []) : setMsg(r.message)))
   }, [mode, kind])
+  // Opened to join one work: pick its folder once the list is in.
+  useEffect(() => {
+    if (joinTarget && folders?.includes(joinTarget) && !folder) pickFolder(joinTarget)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [joinTarget, folders])
 
   const readTicket = () =>
     start(async () => {
@@ -515,6 +544,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
             ticketKey={key}
             title={title}
             value={x}
+            prefix={config.repoBranchPrefix?.[x.repoId] ?? 'ctalk/'}
             onChange={(patch) => update(x.id, patch)}
             onRemove={rows.length > 1 ? () => setRows((rs) => rs.filter((y) => y.id !== x.id)) : undefined}
           />
@@ -637,6 +667,7 @@ function RepoRow({
   ticketKey,
   title,
   value: x,
+  prefix,
   onChange,
   onRemove,
 }: {
@@ -645,10 +676,12 @@ function RepoRow({
   ticketKey: string
   title: string
   value: RepoChoice
+  /** The repo's branch prefix (Cấu hình): ctalk/ by default, none for iOS Classic. */
+  prefix: string
   onChange: (patch: Partial<RepoChoice>) => void
   onRemove?: () => void
 }) {
-  const rule = parentRule(kind)
+  const rule = parentRule(kind, prefix)
   const [branches, setBranches] = useState<string[]>([])
   const [loadedFor, setLoadedFor] = useState('')
   const [reload, setReload] = useState(0)
@@ -668,7 +701,7 @@ function RepoRow({
   useEffect(() => {
     if (!x.touched) onChange({ base: ticketKey || !rule.userCreates ? rule.suggest(ticketKey, title) : '' })
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [kind, ticketKey, title, x.touched])
+  }, [kind, ticketKey, title, x.touched, prefix])
   const loaded = loadedFor === x.repoId
   const base = kind === 'improve' ? 'master' : x.base
   const exists = loaded && branches.includes(base)
@@ -1028,16 +1061,26 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>
-        <h2 className="text-[14px] font-semibold">Đồng bộ code mới từng repo</h2>
+        <h2 className="text-[14px] font-semibold">Nhánh &amp; đồng bộ code mới từng repo</h2>
         <p className="text-[12px] text-ink-3">
-          Nhánh mang code mới vào nhánh của việc (cảnh báo sync và quét ảnh hưởng dùng nhánh này). “Theo quy tắc” = §2: chưa từng merge vào ctalk/develop thì rebase, đã merge thì merge. Hiện team: iOS Lite và Lite SDK lấy từ master; iOS Classic rebase develop.
+          Nhánh mang code mới vào nhánh của việc (cảnh báo sync và quét ảnh hưởng dùng nhánh này). “Theo quy tắc” = §2: chưa từng merge vào ctalk/develop thì rebase, đã merge thì merge. Hiện team: iOS Lite và Lite SDK lấy từ master; iOS Classic rebase develop. Tiền tố nhánh: iOS Lite, Lite SDK dùng ctalk/ (ctalk/feature/…); iOS Classic không có tiền tố (feature/…) — nhánh ctalk/… vẫn được nhận ở mọi repo.
         </p>
         {repos.map((r) => {
           const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
           const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
           return (
-            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_1fr_1fr]">
+            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_140px_1fr_1fr]">
               <span className="pb-1.5 text-[12.5px] font-medium">{r.name}</span>
+              {field(
+                'Tiền tố nhánh',
+                'ctalk/ hoặc trống',
+                <input
+                  value={c.repoBranchPrefix?.[r.id] ?? 'ctalk/'}
+                  onChange={(e) => set('repoBranchPrefix', { ...(c.repoBranchPrefix ?? {}), [r.id]: e.target.value })}
+                  placeholder="(không có)"
+                  className={INPUT + ' font-mono text-[12px]'}
+                />,
+              )}
               {field('Lấy code mới từ nhánh', 'Trống = master', <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" className={INPUT + ' font-mono text-[12px]'} />)}
               {field(
                 'Cách đồng bộ',
@@ -1092,7 +1135,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <h2 className="text-[14px] font-semibold">Agent</h2>
         <div className="grid gap-3 sm:grid-cols-5">
           {field('Chi phí tối đa / feature (USD)', '0 = không giới hạn', <input type="number" min={0} value={c.maxCostUsd} onChange={(e) => set('maxCostUsd', Number(e.target.value))} className={INPUT} />)}
-          {field('Agent chạy cùng lúc', '1–4', <input type="number" min={1} max={4} value={c.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} className={INPUT} />)}
+          {field('Agent chạy cùng lúc', '1–8 · thừa thì xếp hàng, tự chạy khi rảnh', <input type="number" min={1} max={8} value={c.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} className={INPUT} />)}
           {field('Vòng tự review ↔ sửa', '0 = tắt; tối đa 5', <input type="number" min={0} max={5} value={c.reviewRounds} onChange={(e) => set('reviewRounds', Number(e.target.value))} className={INPUT} />)}
           {field('Model', 'Trống = như Code review', <input value={c.model} onChange={(e) => set('model', e.target.value)} className={INPUT} />)}
           {field(
@@ -1120,5 +1163,80 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
       </div>
     </div>
+  )
+}
+
+/**
+ * "Của team": every work in the team's shared folder, joined here or not, read
+ * from the members' status files — who is on it, the step, code merged,
+ * change requests in the air. Released works are not listed. Opening one shows
+ * it read-only; nothing is created on this machine until "Tham gia làm chung".
+ */
+function TeamWorksList() {
+  const [works, setWorks] = useState<TeamWork[] | null>(null)
+  const [msg, setMsg] = useState('')
+  useEffect(() => {
+    void teamWorksAction().then((r) => (r.works ? setWorks(r.works) : setMsg(r.message)))
+  }, [])
+  if (!works) return <div className="rounded-[9px] border border-line bg-surface p-5 text-[13px] text-ink-3">{msg || 'Đang đọc thư mục chung…'}</div>
+  if (!works.length) return <div className="rounded-[9px] border border-line bg-surface p-5 text-[13px] text-ink-2">Thư mục chung chưa có việc nào đang làm.</div>
+  return (
+    <section aria-label="Việc của team" className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+      <div className="min-w-[880px]">
+        <div className="grid grid-cols-[minmax(300px,1fr)_260px_220px] gap-4 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
+          <span>Việc</span>
+          <span>Tiến độ</span>
+          <span>Ai đang làm</span>
+        </div>
+        {works.map((w) => (
+          <Link
+            key={`${w.kind}/${w.name}`}
+            href={`/m/coding/team/${w.kind}/${encodeURIComponent(w.name)}`}
+            className="grid grid-cols-[minmax(300px,1fr)_260px_220px] items-center gap-4 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2/40"
+          >
+            <div className="flex min-w-0 flex-col gap-1">
+              <span className="truncate text-[14px] font-semibold">
+                <span className={'mr-1.5 rounded px-1.5 py-[1px] align-middle text-[11px] font-semibold ' + KIND_TONE[w.kind]}>{KIND_LABEL[w.kind]}</span>
+                <span className="font-mono font-normal text-ink-3">{w.key}</span> {w.title}
+              </span>
+              <span className="flex flex-wrap items-center gap-1 text-[12px] text-ink-3">
+                {w.repos.map((r) => (
+                  <span key={r.name} className={'rounded border px-1.5 py-[1px] text-[11.5px] ' + (r.scope ? 'border-warn/60 text-ink' : 'border-line text-ink-2')} title={r.scope ? `Phạm vi riêng: ${r.scope}` : ''}>
+                    {r.name}
+                    {r.scope ? ' *' : ''}
+                  </span>
+                ))}
+                {w.localId ? <span className="ml-1 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">Bạn đã tham gia</span> : null}
+              </span>
+            </div>
+            <div className="flex min-w-0 flex-col gap-1 text-[12px]">
+              {w.progress ? (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <span className="shrink-0 text-ink-3">
+                    Bước {w.progress.index}/{w.progress.total}:
+                  </span>
+                  <span className="truncate font-medium">{STEP_LABEL[w.progress.current]}</span>
+                </span>
+              ) : (
+                <span className="text-ink-3">chưa có ai bắt đầu</span>
+              )}
+              {w.code.total > 0 && <span className="text-ink-2">Code: {w.code.merged}/{w.code.total} task đã merge</span>}
+              {w.changes > 0 && <span className="w-fit rounded border border-warn/50 bg-warn-soft px-1.5 py-[1px] text-[11.5px]">⚑ {w.changes} thay đổi yêu cầu đang dở</span>}
+            </div>
+            <div className="flex min-w-0 flex-col gap-0.5 text-[12px]">
+              {w.members.length ? (
+                w.members.map((m) => (
+                  <span key={m.member} className="truncate">
+                    <span className="font-medium">{m.member}</span> <span className="text-ink-3">· {m.tasks} việc · {m.updatedAt ? new Date(m.updatedAt).toLocaleDateString('vi-VN') : ''}</span>
+                  </span>
+                ))
+              ) : (
+                <span className="text-ink-3">—</span>
+              )}
+            </div>
+          </Link>
+        ))}
+      </div>
+    </section>
   )
 }

@@ -16,7 +16,7 @@ import { findByJql } from '@/lib/jira/find'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
-import { type CodingConfig, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
+import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
@@ -30,10 +30,11 @@ import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
+import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, fixFromReview, pendingReview, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
-import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, toTask, updateMessage } from '@/lib/modules/coding/store'
+import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 const run = promisify(execFile)
@@ -64,7 +65,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     member: memberSlug(input.member),
     // 0 = no limit.
     maxCostUsd: Math.max(0, Number(input.maxCostUsd) || 0),
-    concurrency: Math.min(4, Math.max(1, Math.round(Number(input.concurrency) || 2))),
+    concurrency: Math.min(8, Math.max(1, Math.round(Number(input.concurrency) || 4))),
     specLang: input.specLang === 'en' ? 'en' : 'vi',
     reviewRounds: Number.isFinite(Number(input.reviewRounds)) ? Math.min(5, Math.max(0, Math.round(Number(input.reviewRounds)))) : 2,
     refRepos: (input.refRepos ?? [])
@@ -72,9 +73,21 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
       .filter((r) => r.name && r.path),
     repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim() }])),
     repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
+    repoBranchPrefix: Object.fromEntries(Object.entries(input.repoBranchPrefix ?? {}).map(([k, v]) => [k, branchPrefixOf({ repoBranchPrefix: { [k]: String(v ?? '') } }, k)])),
   })
   revalidatePath('/m/coding')
   return { ok: true, message: 'Đã lưu.' }
+}
+
+/** Every work in the team's shared folder (joined here or not), released ones left out. Reads only. */
+export async function teamWorksAction(): Promise<Result & { works?: TeamWork[] }> {
+  if (!on()) return OFF
+  if (!getCodingConfig().driveRoot) return { ok: false, message: 'Chưa cấu hình thư mục chung.' }
+  try {
+    return { ok: true, message: '', works: await listTeamWorks() }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
 }
 
 /* ── features ───────────────────────────────────────────────────────────── */
@@ -144,11 +157,12 @@ export async function createFeatureAction(input: { kind: ItemKind; key: string; 
   if (!root) return { ok: false, message: input.private ? 'Chưa chọn thư mục riêng trong Cấu hình.' : 'Chưa chọn thư mục chung (Drive) trong Cấu hình.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình.' }
   const kind: ItemKind = isItemKind(input.kind) ? input.kind : 'feature'
-  const rule = parentRule(kind)
   const repos: FeatureRepo[] = []
   for (const r of input.repos) {
     const repo = getRepo(r.repoId)
     if (!repo) return { ok: false, message: 'Có repo không còn trong Cấu hình Code review.' }
+    // Each repo's own branch naming (iOS Classic: feature/… without ctalk/).
+    const rule = parentRule(kind, branchPrefixOf(cfg, repo.id))
     if (repos.some((x) => x.repoId === repo.id)) continue
     const baseRef = (kind === 'improve' ? 'master' : r.baseRef).trim()
     if (!rule.matches(baseRef)) return { ok: false, message: `${repo.name}: nhánh cha phải dạng ${rule.hint}.` }
@@ -231,6 +245,47 @@ export async function shareFeatureAction(featureId: number): Promise<Result> {
   revalidatePath(`/m/coding/${f.id}`)
   revalidatePath('/m/coding')
   return { ok: true, message: `Đã chia sẻ: ${copied} file trong thư mục chung. Thư mục cũ vẫn còn trên máy (${p.plan.from}) — xoá tay khi đã kiểm tra.` }
+}
+
+/**
+ * Change a repo's parent branch after the work was created (renamed, or the
+ * wrong one picked). It must follow the repo's naming and exist on origin.
+ * Tasks not started yet follow it; started ones keep the branch they were cut
+ * from (their PR target is theirs) — said in the message.
+ */
+export async function setRepoBaseAction(featureId: number, repoId: string, baseRef: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const list = featureRepos(f)
+  const fr = list.find((r) => r.repoId === repoId)
+  const repo = getRepo(repoId)
+  if (!fr || !repo) return { ok: false, message: 'Repo không thuộc việc này.' }
+  const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
+  const want = (kind === 'improve' ? 'master' : baseRef).trim()
+  const rule = parentRule(kind, branchPrefixOf(getCodingConfig(), repoId))
+  if (!rule.matches(want)) return { ok: false, message: `Nhánh cha phải dạng ${rule.hint}.` }
+  if (want === fr.baseRef) return { ok: true, message: 'Không đổi gì.' }
+  await fetchOrigin(repo.localPath).catch(() => {})
+  if (!(await listRemoteBranches(repo.localPath).catch(() => [] as string[])).includes(want)) return { ok: false, message: `Chưa thấy "${want}" trên origin — tạo và push nhánh đó trước.` }
+  const next = list.map((r) => (r.repoId === repoId ? { ...r, baseRef: want } : r))
+  patchFeature(f.id, { repos: JSON.stringify(next), ...(f.repoId === repoId ? { baseRef: want } : {}) })
+  const tasks = listTasks(f.id).filter((t) => t.repoId === repoId)
+  let moved = 0
+  for (const t of tasks.filter((x) => x.state === 'new' && !x.worktree)) {
+    patchTask(t.id, { baseRef: want })
+    moved++
+  }
+  const kept = tasks.filter((x) => x.mode === 'code' && (x.worktree || x.state !== 'new') && x.state !== 'merged')
+  await decisionFile(f, 'doi-nhanh-cha', `# Đổi nhánh cha ${repo.name}\n\n${fr.baseRef} → ${want}`)
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return {
+    ok: true,
+    message: [`Đã đổi nhánh cha ${repo.name} → ${want}.`, moved ? `${moved} task chưa bắt đầu đi theo.` : '', kept.length ? `${kept.length} task đã bắt đầu vẫn tách / PR vào nhánh cũ (${kept.map((x) => x.branch).join(', ')}) — rebase / đổi base PR nếu cần.` : '']
+      .filter(Boolean)
+      .join(' '),
+  }
 }
 
 /** What one repo does of the work, when not all of it (e.g. iOS Classic only a part); '' = everything. */
@@ -1464,8 +1519,9 @@ export async function uiMockupTaskAction(featureId: number, repoId: string, note
   if (!f || !fr) return { ok: false, message: 'Không thấy repo của việc này.' }
   if (!note.trim()) return { ok: false, message: 'Mô tả màn / trạng thái cần mockup.' }
   const tasks = listTasks(f.id)
-  let branch = `ctalk/task/${f.jiraKey}_ui-mockup`
-  for (let i = 2; tasks.some((t) => t.branch === branch && t.repoId === fr.repoId); i++) branch = `ctalk/task/${f.jiraKey}_ui-mockup-${i}`
+  const head = `${branchPrefixOf(getCodingConfig(), fr.repoId)}task/`
+  let branch = `${head}${f.jiraKey}_ui-mockup`
+  for (let i = 2; tasks.some((t) => t.branch === branch && t.repoId === fr.repoId); i++) branch = `${head}${f.jiraKey}_ui-mockup-${i}`
   const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Code UI mockup', note: note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: 'code', uiMockup: true })
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: '', id }
@@ -1806,6 +1862,8 @@ export async function releaseAction(featureId: number): Promise<Result> {
     if (repo) await removeWorktreeDir(repo.localPath, path.join(root, name)).catch(() => {})
   }
   patchFeature(f.id, { status: 'released' })
+  // Teammates' "Của team" drops it once this member's status file says released.
+  await refreshStatus(f.id)
   revalidatePath('/m/coding')
   return { ok: true, message: kept.length ? `Đã đánh dấu release. Giữ lại worktree: ${kept.join(', ')}.` : 'Đã đánh dấu release và dọn worktree.' }
 }
@@ -1813,6 +1871,7 @@ export async function releaseAction(featureId: number): Promise<Result> {
 export async function reopenAction(featureId: number): Promise<Result> {
   if (!on()) return OFF
   patchFeature(featureId, { status: 'active' })
+  await refreshStatus(featureId)
   revalidatePath('/m/coding')
   return { ok: true, message: 'Đã mở lại.' }
 }
@@ -1941,7 +2000,8 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   const fr = featureRepos(f).find((r) => r.repoId === input.repoId) ?? featureRepos(f)[0]
   if (!fr) return { ok: false, message: 'Việc này chưa có repo.' }
   const branch = investigating ? '' : input.branch.trim()
-  if (!investigating && !isTaskBranch(branch)) return { ok: false, message: `"${branch}" không được phép: module chỉ tạo / commit / push nhánh ctalk/task/<MÃ-TASK>.` }
+  const prefixes = taskPrefixesOf(getCodingConfig(), fr.repoId)
+  if (!investigating && !isTaskBranch(branch, prefixes)) return { ok: false, message: `"${branch}" không được phép: module chỉ tạo / commit / push nhánh ${prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}.` }
   if (!investigating && listTasks(f.id).some((t) => t.branch === branch && t.repoId === fr.repoId)) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này.` }
   const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
   const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
@@ -2021,7 +2081,8 @@ export async function existingBranchesAction(featureId: number): Promise<Result 
     const repo = getRepo(fr.repoId)
     if (!repo) continue
     await fetchOrigin(repo.localPath).catch(() => {})
-    const list = await taskBranchesOf(repo.localPath, fr.baseRef, syncOf(getCodingConfig(), fr.repoId).from).catch(() => [])
+    const prefixes = taskPrefixesOf(getCodingConfig(), fr.repoId)
+    const list = await taskBranchesOf(repo.localPath, fr.baseRef, syncOf(getCodingConfig(), fr.repoId).from, prefixes).catch(() => [])
     for (const b of list) {
       if (have.has(`${fr.repoId} ${b.branch}`)) continue
       // Squash-merged PRs leave the branch looking open: GitHub knows.
@@ -2029,7 +2090,7 @@ export async function existingBranchesAction(featureId: number): Promise<Result 
         const prs = await pullsForHead(repo.githubRepo, b.branch, fr.baseRef).catch(() => [])
         if (prs.some((p) => p.merged)) b.merged = true
       }
-      rows.push({ repoId: fr.repoId, repo: repo.name, branch: b.branch, key: /ctalk\/task\/([A-Z][A-Z0-9]+-\d+)/.exec(b.branch)?.[1] ?? '', merged: b.merged, subject: b.subject, date: b.date, ahead: b.ahead, foreign: !isTaskBranch(b.branch) })
+      rows.push({ repoId: fr.repoId, repo: repo.name, branch: b.branch, key: /(?:^|\/)task\/([A-Z][A-Z0-9]+-\d+)/.exec(b.branch)?.[1] ?? '', merged: b.merged, subject: b.subject, date: b.date, ahead: b.ahead, foreign: !isTaskBranch(b.branch, prefixes) })
     }
   }
   return { ok: true, message: '', rows }
@@ -2160,15 +2221,18 @@ export async function stopAction(taskId: number): Promise<Result> {
   return { ok: true, message: 'Đã dừng agent.' }
 }
 
-export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string }> {
-  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '' }
+export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string; waiting: number }> {
+  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '', waiting: 0 }
   ensureCodingTicker()
   const row = getTaskRow(taskId)
   const pending = row ? pendingReview(taskId) : null
   // Why the agent did not go on by itself (cost limit…), when that is the last thing that happened.
   const last = row ? listMessages(taskId).filter((m) => m.role !== 'user').pop() : undefined
   const blocked = last?.role === 'app' && /^Không tự sửa/.test(last.body) ? last.body : ''
-  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked }
+  // In line for an agent (the limit was reached): its place among the tasks waiting.
+  const line = tasksWithQueue()
+  const waiting = row && line.includes(taskId) ? line.indexOf(taskId) + 1 : 0
+  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked, waiting }
 }
 
 /** The review's points still waiting for a fix: the turn the loop would have started (after raising the cost limit, say). */
@@ -2229,7 +2293,7 @@ export async function changesAction(taskId: number): Promise<Result & { changes?
       message: '',
       changes: {
         branch,
-        branchOk: branch === t.branch && isTaskBranch(branch),
+        branchOk: branch === t.branch && isTaskBranch(branch, taskPrefixesOf(getCodingConfig(), t.repoId)),
         branchNote: branch !== t.branch ? `Worktree đang ở "${branch}", không phải "${t.branch}".` : planPr(branch, f ? taskScope(t, f).target : t.baseRef).warnings.join(' '),
         author: await authorOf(t.worktree),
         files,
@@ -2274,12 +2338,12 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
     if (secretsIn(diff).length && !secretsChecked) return { ok: false, message: 'Có dòng trông như token / key trong thay đổi — kiểm tra rồi tick xác nhận trước khi commit.' }
     const made: string[] = []
     for (const c of groups) {
-      const sha = await commitFiles(t.worktree, c.files, c.message)
+      const sha = await commitFiles(t.worktree, c.files, c.message, taskPrefixesOf(getCodingConfig(), t.repoId))
       made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}`)
     }
     insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
     if (push) {
-      await pushBranch(t.worktree, t.branch)
+      await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
       insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     }
     const left = await changes(t.worktree)
@@ -2297,7 +2361,7 @@ export async function pushAction(taskId: number): Promise<Result> {
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
-    await pushBranch(t.worktree, t.branch)
+    await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
     insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     if ((await changes(t.worktree)).length === 0) patchTask(taskId, { state: 'pushed' })
     await refreshStatus(t.featureId)

@@ -46,6 +46,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     feature: f.jiraKey,
     kind: f.kind,
     title: f.title,
+    status: f.status,
     updatedAt: new Date().toISOString(),
     repos: featureRepos(f).map((r) => ({ name: repoName(r.repoId), baseRef: r.baseRef, ...(r.scope ? { scope: r.scope } : {}) })),
     approvedAnalysis: steps.approvedAnalysis,
@@ -87,10 +88,10 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
   await fs.rename(`${file}.tmp`, file)
 }
 
-/** Teammates' files for this work (not this member's own). */
-export async function readTeam(folder: string): Promise<TeamFile[]> {
+/** Teammates' files for this work (not this member's own, unless `all`). */
+export async function readTeam(folder: string, all = false): Promise<TeamFile[]> {
   if (!folder) return []
-  const me = memberSlug(getCodingConfig().member)
+  const me = all ? '\u0000' : memberSlug(getCodingConfig().member)
   let names: string[] = []
   try {
     names = (await fs.readdir(path.join(folder, 'status'))).filter((n) => n.endsWith('.json'))
