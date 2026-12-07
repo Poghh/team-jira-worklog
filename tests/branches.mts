@@ -875,6 +875,13 @@ eq(cardLadder(two[0].prs, [], S).map((r) => r.pr?.number ?? 0), [1, 0, 0],
 eq(cardLadder(two[1].prs, [], S).map((r) => r.pr?.number ?? 0), [0, 2, 0],
    'and the other side its own')
 
+// PR đóng không merge vào nhánh không phải môi trường: không thành hàng treo.
+eq(cardLadder([{ number: 2065, url: 'u', state: 'CLOSED', base: 'ctalk/task/VT-4551-copilot_review' }], [], S).some((r) => r.pr?.number === 2065), false,
+  'PR đóng không merge vào nhánh task không thành hàng')
+eq(cardLadder([{ number: 2065, url: 'u', state: 'CLOSED', base: 'ctalk/task/x', pinned: true }], [], S).some((r) => r.pr?.number === 2065), true,
+  'PR đóng nhưng ghim tay vẫn hiện')
+eq(cardLadder([{ number: 7, url: 'u', state: 'MERGED', base: 'ctalk/feature/VT-1_x' }], [], S).some((r) => r.pr?.number === 7), true,
+  'PR task con đã merge vào nhánh cha vẫn hiện')
 eq(cardLadder([], [{ branch: 'nhánh-cũ', build: 'z', at: 1 }], S).map((r) => r.name),
    ['develop', 'integration', 'staging', 'nhánh-cũ'],
    'a build against a branch the pipeline dropped is appended, never vanishes')

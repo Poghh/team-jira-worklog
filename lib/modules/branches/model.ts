@@ -746,8 +746,12 @@ export function cardLadder(
   const known = new Set(envs.map((e) => e.branch));
   return [
     // A feature branch comes first: that is where it happened in time.
+    // A request closed without merging into a non-environment branch is an
+    // abandoned attempt (#2065 feature → task copilot_review, closed; the work
+    // went in through #2087 instead): no row, or the card reads as stuck there.
+    // Pinned by hand still shows — the user asked for it.
     ...prs
-      .filter((p) => !known.has(p.base))
+      .filter((p) => !known.has(p.base) && (p.state !== "CLOSED" || p.pinned))
       .sort((a, b) => a.number - b.number)
       .map((p) => ({
         name: p.base || "(không rõ)",
