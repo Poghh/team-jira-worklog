@@ -13,6 +13,7 @@ import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyB
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
+import { DocChange } from '../../doc-change'
 import { DocSections } from '../../sections'
 import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
@@ -1234,6 +1235,11 @@ function Chat({
                 <>
                   <div className="whitespace-pre-wrap">{m.body}</div>
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
+                  {m.result?.docChange && (
+                    <div className="mt-1.5">
+                      <DocChange featureId={t.featureId} taskId={t.id} source={`msg:${m.id}`} suggestion={m.result.docChange} done={t.docCrs[`msg:${m.id}`]} />
+                    </div>
+                  )}
                 </>
               ) : (
                 <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
@@ -1243,6 +1249,7 @@ function Chat({
         )}
         <div ref={end} />
       </div>
+      {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" />}
 
       {question && question.options.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">

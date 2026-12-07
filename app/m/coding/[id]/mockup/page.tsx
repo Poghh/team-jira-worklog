@@ -5,6 +5,7 @@ import { connection } from 'next/server'
 
 import { getRepo } from '@/lib/modules/code-review/config'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
+import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
 import { parseSteps } from '@/lib/modules/coding/model'
 import { ensureCodingTicker, sketchSlug, sketchesOf } from '@/lib/modules/coding/runner'
 import { getFeature, getTaskRow, listMessages, listTasks } from '@/lib/modules/coding/store'
@@ -40,8 +41,11 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const slug = tasks.filter((t) => t.uiMockup && t.repoId === repoId).flatMap((t) => t.result?.mockupOptions ?? []).find((o) => low(o.screen) === low(name))?.slug
   const files = slug ? (await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])).filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`) || n.startsWith(`${slug}--`)).sort() : []
   // The layout sketch of this screen (before any code), and whether one is being drawn now.
+  const sketchOf = mockTask ? listMessages(mockTask.id).some((m) => m.role === 'user' && m.state === 'queued' && m.body.includes(`slug=${sketchSlug(app, screen.name)} `)) : false
   const sketch = mockTask ? sketchesOf(getTaskRow(mockTask.id)?.basis ?? '')[sketchSlug(app, screen.name)] ?? null : null
-  const sketching = mockTask ? listMessages(mockTask.id).some((m) => m.role === 'agent' && m.state === 'running' && m.logPath.endsWith('-sketch.jsonl')) || listMessages(mockTask.id).some((m) => m.role === 'user' && m.state === 'queued' && m.body.includes(`slug=${sketchSlug(app, screen.name)} `)) : false
+  // Being drawn / waiting in line (read from the task's messages — the turn's log may not be set up yet).
+  const act = mockupActivity(tasks)[`${repoId}:${low(screen.name)}`]
+  const sketching: false | 'running' | 'queued' = act?.state === 'sketching' ? 'running' : act?.state === 'queued' && sketchOf ? 'queued' : false
   return (
     <ModuleGate id="coding">
       <MockupScreen
@@ -50,7 +54,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         screen={screen}
         status={skipped ? 'skipped' : gap ? 'missing' : 'done'}
         images={files}
-        task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state } : null}
+        task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state, docCrs: mockTask.docCrs } : null}
+        slug={sketchSlug(app, screen.name)}
         sketch={sketch}
         sketching={sketching}
       />
