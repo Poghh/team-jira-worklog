@@ -22,7 +22,7 @@ import { type Change, aheadCount, newOnMaster, taskBranchesOf, authorOf, branchW
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { mustFix, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
-import { type DocSection, type SectionState, parseSectionMessage, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
 import { attachFile, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
@@ -697,6 +697,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   if (view.published) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
   const left = await docPartsLeft(taskId)
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
+  const unchecked = manualEditsOf(taskId)
+  if (unchecked.length) return { ok: false, message: `Còn ${unchecked.length} phần bạn sửa tay chưa nhờ agent check — bấm “Xong — cho agent xem lại” trước khi đăng.` }
   const storage = markdownToStorageDoc(view.text)
   try {
     // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
@@ -798,6 +800,8 @@ export interface SectionView extends DocSection {
   before?: string
   /** When that earlier version was saved (hh:mm dd/mm). */
   beforeAt?: string
+  /** Edited by hand and not checked by the agent yet. */
+  manual?: boolean
   reviewedBy: string
   thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean }>
 }
@@ -912,11 +916,90 @@ async function docPartsLeft(taskId: number): Promise<SectionView[]> {
   return typeof r === 'string' ? [] : (await partsOf(r)).filter((p) => p.state !== 'ok')
 }
 
-export async function sectionsAction(target: SectionTarget): Promise<Result & { parts?: SectionView[] }> {
+export async function sectionsAction(target: SectionTarget): Promise<Result & { parts?: SectionView[]; manualEdits?: number }> {
   if (!on()) return OFF
   const r = await resolveTarget(target)
   if (typeof r === 'string') return { ok: false, message: r }
-  return { ok: true, message: '', parts: await partsOf(r) }
+  const edits = manualEditsOf(r.taskId)
+  const parts = (await partsOf(r)).map((p) => (edits.some((e) => e.title === p.title) ? { ...p, manual: true } : p))
+  return { ok: true, message: '', parts, manualEdits: edits.length }
+}
+
+interface ManualEdit {
+  title: string
+  before: string
+  after: string
+  at: string
+}
+
+function manualEditsOf(taskId: number): ManualEdit[] {
+  if (!taskId) return []
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { manualEdits?: ManualEdit[] }).manualEdits ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * The user rewrote a part by hand: saved into the document as it is (their
+ * words — the part counts as approved by them), and kept as an edit for the
+ * agent to look at when they press "Xong".
+ */
+export async function editPartAction(target: SectionTarget, id: string, hash: string, markdown: string): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const part = (await partsOf(r)).find((p) => p.id === id)
+  if (!part) return { ok: false, message: 'Không thấy phần này (tài liệu vừa đổi?) — tải lại.' }
+  if (part.hash !== hash) return { ok: false, message: 'Phần này vừa được agent / người khác sửa — tải lại rồi sửa tiếp.' }
+  const next = markdown.replace(/\r/g, '').trim()
+  if (!next) return { ok: false, message: 'Phần không được để trống (muốn bỏ cả phần thì nhắn agent).' }
+  if (next === part.body.trim()) return { ok: true, message: 'Không có gì thay đổi.' }
+  const t = r.taskId ? getTaskRow(r.taskId) : undefined
+  if (t && (t.state === 'running' || t.state === 'reviewing')) return { ok: false, message: 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay, để không ghi đè lẫn nhau.' }
+  const { saveAnalysis, saveDoc, patchBasis } = await import('@/lib/modules/coding/runner')
+  const raw = r.key === 'analysis' ? await fs.readFile(path.join(r.f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => r.md) : t ? await fs.readFile(docPath(r.f, t), 'utf8').catch(() => r.md) : r.md
+  const { text, missed } = replaceParts(raw, [{ title: part.title, markdown: next }])
+  if (missed.length) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
+  if (r.key === 'analysis') {
+    await saveAnalysis(r.f, text)
+    if (t) {
+      const prev = t.result ? (JSON.parse(t.result) as Record<string, unknown>) : null
+      if (prev) patchTask(t.id, { result: JSON.stringify({ ...prev, analysis: text }) })
+    }
+  } else if (t) {
+    const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
+    await saveDoc(r.f, t, text, title)
+  }
+  // Their own words: approved as written (the part's id follows a renamed heading).
+  const after = splitSections(text).find((p) => p.title === part.title) ?? splitSections(text).find((p) => p.body === next)
+  if (after) setReview(r, after.id, { hash: after.hash, state: 'ok' })
+  if (t) {
+    const edits = manualEditsOf(t.id)
+    const same = edits.find((e) => e.title === part.title)
+    patchBasis(t.id, { manualEdits: same ? edits.map((e) => (e === same ? { ...e, after: next, at: new Date().toISOString() } : e)) : [...edits, { title: part.title, before: part.body, after: next, at: new Date().toISOString() }] })
+  }
+  revalidatePath(`/m/coding/${r.f.id}`)
+  return { ok: true, message: 'Đã lưu chỉnh sửa của bạn.' }
+}
+
+/** "Xong": the agent looks at the user's edits — what changed, what must follow, what it learns about writing. */
+export async function manualReviewAction(target: SectionTarget, title?: string): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  if (!r.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+  // One part ("Nhờ agent check phần này") or every part edited so far ("Xong").
+  const edits = manualEditsOf(r.taskId).filter((e) => !title || e.title === title)
+  if (!edits.length) return { ok: false, message: 'Chưa có chỉnh sửa nào.' }
+  const { MANUAL_TAG } = await import('@/lib/modules/coding/runner')
+  const { lineDiff } = await import('@/lib/modules/coding/chain')
+  const body = edits.map((e) => `### Phần «${e.title}»\n\`\`\`diff\n${lineDiff(e.before, e.after, 6000) || '(viết lại toàn bộ)'}\`\`\``).join('\n\n')
+  ensureCodingTicker()
+  const res = await talkToAgent(r.taskId, `${MANUAL_TAG}\n${body}`)
+  revalidatePath(`/m/coding/${r.f.id}`)
+  return res.ok ? { ok: true, message: 'Agent đang xem lại chỉnh sửa của bạn — phản hồi hiện trong khung trao đổi.' } : res
 }
 
 function setReview(r: Resolved, id: string, review: { hash: string; state: 'ok' | 'fix' } | null) {
@@ -1582,6 +1665,51 @@ export async function uiMockupTaskAction(featureId: number, repoId: string, note
   const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Code UI mockup', note: note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: 'code', uiMockup: true })
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: '', id }
+}
+
+/**
+ * "Phác thảo" a screen's layout before any code: the app's mockup task (made if
+ * needed — no branch yet) runs a light read-only turn that draws 2–3 wireframes;
+ * the user's feedback in `ask` asks for a revision of the ones there.
+ */
+export async function sketchAction(featureId: number, repoId: string, screen: string, ask: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const app = getRepo(repoId)?.name ?? ''
+  if (!f || !app) return { ok: false, message: 'Không thấy repo của việc này.' }
+  let t = listTasks(f.id).find((x) => x.uiMockup && x.repoId === repoId && x.state !== 'merged')
+  if (!t) {
+    const r = await uiMockupTaskAction(featureId, repoId, `Mockup UI các màn của ${app} (phác thảo trước, chốt rồi mới code).`)
+    if (!r.id) return r
+    t = listTasks(f.id).find((x) => x.id === r.id)
+  }
+  if (!t) return { ok: false, message: 'Không tạo được task mockup.' }
+  ensureCodingTicker()
+  const { SKETCH_TAG, sketchSlug } = await import('@/lib/modules/coding/runner')
+  const r = await talkToAgent(t.id, `${SKETCH_TAG} slug=${sketchSlug(app, screen)} | ${screen}\n${ask.trim()}`)
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  return { ...r, taskId: t.id }
+}
+
+/** A sketch chosen for a screen: written down; the mockup is then coded after it. */
+export async function chooseSketchAction(featureId: number, repoId: string, screen: string, option: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const app = getRepo(repoId)?.name ?? ''
+  const t = f ? listTasks(f.id).find((x) => x.uiMockup && x.repoId === repoId && x.state !== 'merged') : undefined
+  if (!f || !t || !app) return { ok: false, message: 'Không thấy task mockup.' }
+  const { patchBasis, sketchesOf, sketchSlug } = await import('@/lib/modules/coding/runner')
+  const row = getTaskRow(t.id)
+  const all = sketchesOf(row?.basis ?? '')
+  const slug = sketchSlug(app, screen)
+  const st = all[slug]
+  const o = st?.options.find((x) => x.option === option)
+  if (!st || !o) return { ok: false, message: 'Không thấy phác thảo này.' }
+  all[slug] = { ...st, chosen: option }
+  patchBasis(t.id, { sketches: all })
+  await decisionFile(f, `chot-phac-thao-${slugify(screen, 30) || 'man'}`, `# Chốt phác thảo: ${screen} (${app})\n\nPhương án ${option}: ${o.title} — \`${o.file}\`.`)
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  return { ok: true, message: `Đã chốt phác thảo ${option}.` }
 }
 
 /** The user picked one design option for a screen: kept as a decision, and the document agent is told to use only it. */

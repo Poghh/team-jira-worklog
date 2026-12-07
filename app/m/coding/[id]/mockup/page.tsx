@@ -6,8 +6,8 @@ import { connection } from 'next/server'
 import { getRepo } from '@/lib/modules/code-review/config'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { parseSteps } from '@/lib/modules/coding/model'
-import { ensureCodingTicker } from '@/lib/modules/coding/runner'
-import { getFeature, listTasks } from '@/lib/modules/coding/store'
+import { ensureCodingTicker, sketchSlug, sketchesOf } from '@/lib/modules/coding/runner'
+import { getFeature, getTaskRow, listMessages, listTasks } from '@/lib/modules/coding/store'
 import { readTeam } from '@/lib/modules/coding/team'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -39,6 +39,9 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const mockTask = tasks.find((t) => t.uiMockup && t.repoId === repoId && t.state !== 'merged')
   const slug = tasks.filter((t) => t.uiMockup && t.repoId === repoId).flatMap((t) => t.result?.mockupOptions ?? []).find((o) => low(o.screen) === low(name))?.slug
   const files = slug ? (await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])).filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`) || n.startsWith(`${slug}--`)).sort() : []
+  // The layout sketch of this screen (before any code), and whether one is being drawn now.
+  const sketch = mockTask ? sketchesOf(getTaskRow(mockTask.id)?.basis ?? '')[sketchSlug(app, screen.name)] ?? null : null
+  const sketching = mockTask ? listMessages(mockTask.id).some((m) => m.role === 'agent' && m.state === 'running' && m.logPath.endsWith('-sketch.jsonl')) || listMessages(mockTask.id).some((m) => m.role === 'user' && m.state === 'queued' && m.body.includes(`slug=${sketchSlug(app, screen.name)} `)) : false
   return (
     <ModuleGate id="coding">
       <MockupScreen
@@ -48,6 +51,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         status={skipped ? 'skipped' : gap ? 'missing' : 'done'}
         images={files}
         task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state } : null}
+        sketch={sketch}
+        sketching={sketching}
       />
     </ModuleGate>
   )

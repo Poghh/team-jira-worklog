@@ -29,6 +29,7 @@ import { scopeLines, isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResu
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
+import { addDocLessons, docLessonsText } from './doc-lessons'
 import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, asReview, foldRound, isBlocking } from './doc-findings'
 import {
   type MessageRow,
@@ -108,7 +109,9 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   if (!task) return { ok: false, message: 'Không thấy task.' }
   const owner = getFeature(task.featureId)
   const investigating = owner ? modeOf(task, owner) !== 'code' : false
-  if (!investigating && !(task.worktree && (await folderExists(task.worktree)))) {
+  // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
+  const sketching = Boolean(task.uiMockup && text.startsWith(SKETCH_TAG))
+  if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
     if (!branchConfirmed) return { ok: false, needsBranch: true, message: 'Cần xác nhận tạo nhánh và worktree trước khi agent chạy.' }
     // The user's rule: the previous chunk is PR'd into the feature branch and merged before a new task branch is cut.
     const waiting = task.uiMockup ? [] : await unmergedTasks(task.featureId, task.id)
@@ -169,12 +172,14 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
   const queued = queuedMessages(taskId)
   const replyId = insertMessage({ taskId, role: 'agent', state: 'running', bootAt: await bootTime() })
   for (const q of queued) updateMessage(q.id, { state: 'done' })
+  if (task.uiMockup && [extra, ...queued.map((q) => q.body)].some((b) => b.startsWith(SKETCH_TAG))) patchBasis(taskId, { sketchPrev: task.state })
   patchTask(taskId, { state: 'running' })
 
   // Worktrees + spawn after the response: a first fetch / checkout can take minutes.
   void (async () => {
     try {
-      const mode = modeOf(task, feature)
+      const sketchAsk = task.uiMockup ? (extra.startsWith(SKETCH_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(SKETCH_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
+      const mode = sketchAsk ? 'investigate' : modeOf(task, feature)
       const readOnly = mode !== 'code'
       const addDirs = [feature.folder, KIT].filter(Boolean)
       let peerText = ''
@@ -217,7 +222,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
           for (const t of templatesFor(feature)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
         }
       }
-      if (workdir !== task.worktree) patchTask(taskId, { worktree: workdir })
+      // A sketch reads a throwaway copy: the mockup task's own worktree (its branch) is made only when it codes.
+      if (workdir !== task.worktree && !sketchAsk) patchTask(taskId, { worktree: workdir })
 
       const reviewCfg = getReviewConfig()
       const accountGone = Boolean(reviewCfg.claudeAccount) && !findAccount(reviewCfg.claudeAccount)
@@ -227,9 +233,14 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       // …and following a change up the chain ([Đầu vào đổi]): the diff to apply, not the whole document rewritten.
       const light = (b: string) => b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG)
       const fixAsk = mode === 'doc' ? (light(extra) ? extra : queued.length > 0 && queued.every((q) => light(q.body)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
-      const sectionTurn = Boolean(fixAsk) || (!extra && (mode === 'analyze' || mode === 'doc') && queued.length > 0 && queued.every((q) => parseSectionMessage(q.body)))
+      const manualAsk = mode === 'analyze' || mode === 'doc' ? (extra.startsWith(MANUAL_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(MANUAL_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
+      const sectionTurn = Boolean(fixAsk) || Boolean(manualAsk) || (!extra && (mode === 'analyze' || mode === 'doc') && queued.length > 0 && queued.every((q) => parseSectionMessage(q.body)))
       const resume = sectionTurn ? '' : task.sessionId
-      const prompt = fixAsk
+      const prompt = sketchAsk
+        ? await sketchPrompt(task, feature, repo.name, sketchAsk)
+        : manualAsk
+        ? await manualReviewPrompt(task, feature, mode, manualAsk)
+        : fixAsk
         ? await reviewFixPrompt(task, feature, fixAsk)
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
@@ -237,26 +248,29 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
           ? followUpPrompt(queued, extra)
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${extra ? `\n\n${extra}` : ''}`
 
+      // How the user wants documents written (learnt from their own edits): every document turn reads it.
+      const lessons = !sketchAsk && (mode === 'doc' || mode === 'analyze') ? await docLessonsText(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd').catch(() => '') : ''
+      const fullPrompt = `${prompt}${lessons}`
       await fs.mkdir(LOG_DIR, { recursive: true })
-      const logPath = path.join(LOG_DIR, `t${taskId}-m${replyId}${sectionTurn ? SECTION_LOG : ''}.jsonl`)
+      const logPath = path.join(LOG_DIR, `t${taskId}-m${replyId}${sketchAsk ? SKETCH_LOG : sectionTurn ? SECTION_LOG : ''}.jsonl`)
       await fs.writeFile(logPath, '')
       await fs.rm(`${logPath}.status`, { force: true })
       const args = [
         '-p',
-        prompt,
-        ...(resume ? ['--resume', resume] : []),
+        fullPrompt,
+        ...(resume && !sketchAsk ? ['--resume', resume] : []),
         '--output-format',
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
         (readOnly ? INVESTIGATE_DISALLOWED_TOOLS : AGENT_DISALLOWED_TOOLS).join(','),
         ...AGENT_FLAGS,
         ...(cfg.model || reviewCfg.model ? ['--model', cfg.model || reviewCfg.model] : []),
-        ...(sectionTurn || mode === 'change' ? ['--effort', 'medium'] : cfg.effort ? ['--effort', cfg.effort] : []),
+        ...(sketchAsk || sectionTurn || mode === 'change' ? ['--effort', 'medium'] : cfg.effort ? ['--effort', cfg.effort] : []),
         ...addDirs.flatMap((d) => ['--add-dir', d]),
       ]
       const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -290,8 +304,8 @@ async function drainQueue() {
     const task = getTaskRow(id)
     const feature = task ? getFeature(task.featureId) : undefined
     if (!task || !feature || feature.status === 'released') continue
-    if (modeOf(task, feature) === 'code' && !(task.worktree && (await folderExists(task.worktree)))) continue
     const q = queuedMessages(id)
+    if (modeOf(task, feature) === 'code' && !(task.uiMockup && q.length && q.every((m) => m.body.startsWith(SKETCH_TAG))) && !(task.worktree && (await folderExists(task.worktree)))) continue
     if (q.length && q.every((m) => m.body === REVIEW_MARK)) {
       for (const m of q) updateMessage(m.id, { state: 'done' })
       const r = await startReview(id)
@@ -483,6 +497,7 @@ async function finalize(m: MessageRow) {
   const cost = res?.total_cost_usd ?? 0
   const task = getTaskRow(m.taskId)
   if (!task) return
+  if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
   const sectionTurn = m.logPath.endsWith(`${SECTION_LOG}.jsonl`)
   // A part edit ran in a throwaway session: the document's own session stays the one to resume.
   if (res?.session_id && !sectionTurn) patchTask(task.id, { sessionId: res.session_id })
@@ -829,8 +844,120 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
   ].join('\n')
 }
 
+/* ── layout sketches before a mockup is coded ─────────────────────────── */
+
+/** A quick layout sketch for a screen, before any code: "[Phác thảo] slug=<slug> | <screen>". */
+export const SKETCH_TAG = '[Phác thảo]'
+const SKETCH_LOG = '-sketch'
+
+const SKETCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    reply: { type: 'string', description: 'Tiếng Việt, ngắn: ý tưởng từng phương án / đã chỉnh gì theo góp ý.' },
+    options: {
+      type: 'array',
+      description: '2–3 phương án lần đầu; khi chỉnh theo góp ý thì trả lại đủ các phương án còn giữ (cùng chữ cái).',
+      items: {
+        type: 'object',
+        properties: {
+          option: { type: 'string', description: '"A", "B", "C".' },
+          title: { type: 'string', description: 'Ý tưởng bố trí, 1 câu.' },
+          svg: { type: 'string', description: 'Wireframe SVG đầy đủ (<svg …>…</svg>), viewBox="0 0 390 844", nền trắng, xám / đen, chữ thật tiếng Việt như trên app; không script, không ảnh ngoài.' },
+        },
+        required: ['option', 'title', 'svg'],
+      },
+    },
+  },
+  required: ['reply', 'options'],
+  additionalProperties: false,
+} as const
+
+export interface SketchState {
+  screen: string
+  round: number
+  options: Array<{ option: string; title: string; file: string }>
+  reply: string
+  chosen?: string
+  at: string
+}
+
+/** The sketches of every screen of a mockup task (task.basis.sketches). */
+export function sketchesOf(basis: string): Record<string, SketchState> {
+  try {
+    return (JSON.parse(basis || '{}') as { sketches?: Record<string, SketchState> }).sketches ?? {}
+  } catch {
+    return {}
+  }
+}
+
+export const sketchSlug = (app: string, screen: string) => `${slugify(app, 20)}-${slugify(screen, 40)}`
+
+async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, app: string, ask: string): Promise<string> {
+  const m = /^\[Phác thảo\] slug=(\S+) \| (.+)$/m.exec(ask)
+  const prev = m ? sketchesOf(task.basis)[m[1]] : undefined
+  return [
+    `# Phác thảo bố cục — ${prev?.screen ?? m?.[2] ?? ''} (${app}) · ${feature.jiraKey}`,
+    '',
+    'Trước khi code mockup thật, vẽ PHÁC THẢO bố cục (wireframe) để người dùng xem nhanh, góp ý, chỉnh và chốt. Không code gì.',
+    `Bạn ở bản sao CHỈ ĐỌC của repo ${app} (nhánh của việc) và thư mục dùng chung ${feature.folder}. Đọc nhanh: mô tả chức năng của app này trong docs/, decisions/, ảnh / ghi chú người dùng đính kèm (docs/refs/), và các màn đang có gần nhất trong code để phác thảo đúng kiểu của app (thanh tiêu đề, danh sách, nút, khoảng cách). Mỗi lần gọi Bash một lệnh. Đừng phân tích lại cả việc.`,
+    '',
+    '## Yêu cầu',
+    ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
+    prev
+      ? `\n## Phác thảo hiện có (vòng ${prev.round})\n${prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\``).join('\n')}${prev.chosen ? `\nĐã chốt: ${prev.chosen}` : ''}\nNgười dùng góp ý ở trên: chỉnh đúng chỗ đó (đọc file SVG cũ), giữ phần còn lại; trả lại các phương án còn giữ.`
+      : '\nLần đầu: 2–3 phương án khác nhau thật sự (vd danh sách hay lưới, vị trí nút, cách báo trạng thái).',
+    '',
+    '## Wireframe',
+    '- SVG viewBox 390×844 (iPhone), nền trắng, chỉ đen / xám / một màu nhấn; hình khối đơn giản, chữ thật tiếng Việt như trên app.',
+    '- Vẽ trạng thái chính; trạng thái khác quan trọng thì ghi chú nhỏ cạnh hình hoặc vẽ thêm khung nhỏ.',
+    '- Không script, không ảnh ngoài, không font ngoài.',
+  ].join('\n')
+}
+
+async function finalizeSketch(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, res: ReturnType<typeof lastResult>, log: Awaited<ReturnType<typeof readLog>>) {
+  const cost = res?.total_cost_usd ?? 0
+  const prev = (() => {
+    try {
+      return (JSON.parse(task.basis || '{}') as { sketchPrev?: string }).sketchPrev ?? ''
+    } catch {
+      return ''
+    }
+  })()
+  const back = (prev && prev !== 'running' ? prev : task.worktree ? 'ready' : 'new') as TaskState
+  const out = res?.structured_output as { reply?: string; options?: Array<{ option?: string; title?: string; svg?: string }> } | undefined
+  const feature = getFeature(task.featureId)
+  const ask = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.body.startsWith(SKETCH_TAG) && x.createdAt <= m.createdAt + 5)
+  const mm = ask ? /^\[Phác thảo\] slug=(\S+) \| (.+)$/m.exec(ask.body) : null
+  if (!res || res.is_error || !out?.options?.length || !feature?.folder || !mm) {
+    const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả phác thảo.'
+    if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
+    return
+  }
+  const [, slug, screen] = mm
+  const dir = path.join(feature.folder, 'docs', 'mockups', 'sketch')
+  await fs.mkdir(dir, { recursive: true })
+  const options: SketchState['options'] = []
+  for (const o of out.options.slice(0, 4)) {
+    const opt = String(o.option ?? '').trim().toUpperCase().slice(0, 2) || String.fromCharCode(65 + options.length)
+    const svg = cleanSvg(String(o.svg ?? ''))
+    if (!/^\s*<svg[\s>]/i.test(svg)) continue
+    const file = `docs/mockups/sketch/${slug}--${opt.toLowerCase()}.svg`
+    await fs.writeFile(path.join(feature.folder, file), svg)
+    options.push({ option: opt, title: String(o.title ?? '').trim(), file })
+  }
+  const all = sketchesOf(task.basis)
+  const was = all[slug]
+  all[slug] = { screen: screen.trim(), round: (was?.round ?? 0) + 1, options, reply: String(out.reply ?? '').trim(), chosen: was?.chosen && options.some((o) => o.option === was.chosen) ? was.chosen : undefined, at: new Date().toISOString() }
+  patchBasis(task.id, { sketches: all })
+  if (!finishMessage(m.id, 'done', { body: `Phác thảo «${screen.trim()}» vòng ${all[slug].round}: ${options.map((o) => o.option).join(', ')} — ${all[slug].reply}`, costUsd: cost })) return
+  patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
+  if (queuedMessages(task.id).length) await startTurn(task.id)
+}
+
 /** Marks the loop's fix request for a document (a light part-edit turn, not the long writing session). */
 const REVIEW_FIX_TAG = '[Sửa theo review]'
+/** The user edited parts by hand and asks the agent to look: a light turn that checks, follows and learns. */
+export const MANUAL_TAG = '[Người dùng tự sửa]'
 /** What chain.ts sends when an input changed — for a document, also a light part-edit turn. */
 const CHAIN_TAG = '[Đầu vào đổi]'
 
@@ -871,6 +998,47 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
   ].join('\n')
 }
 
+const MANUAL_SCHEMA = {
+  ...SECTION_SCHEMA,
+  properties: {
+    ...SECTION_SCHEMA.properties,
+    lessons: {
+      type: 'array',
+      description: 'Bài học về CÁCH VIẾT tài liệu rút ra từ chỉnh sửa của người dùng (tổng quát, dùng được cho tài liệu sau). Không có thì để trống.',
+      items: { type: 'object', properties: { text: { type: 'string', description: 'Một câu, dạng quy tắc ("Không …", "Viết … thay vì …").' }, why: { type: 'string', description: 'Người dùng đã sửa gì cho thấy điều này.' } }, required: ['text'] },
+    },
+  },
+} as const
+
+async function manualReviewPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, ask: string): Promise<string> {
+  const { raw } = await docFile(feature, task, mode)
+  const text = stripFrontMatter(raw).trim()
+  const parts = splitSections(text)
+  const what = mode === 'analyze' ? `bản phân tích yêu cầu của ${feature.jiraKey}` : `tài liệu "${task.title}" của ${feature.jiraKey}`
+  const fence = '"""'
+  return [
+    `# Người dùng vừa tự sửa ${what}`,
+    '',
+    'Chỗ người dùng sửa là Ý CỦA HỌ — không hoàn tác, không viết lại phần họ đã sửa. Việc của bạn:',
+    '1. `reply` (tiếng Việt, ngắn, theo từng phần): người dùng đã đổi gì — lược bỏ, đổi logic / hành vi, đổi câu chữ, thêm case… — và điều đó kéo theo gì (AC khác, quy tắc dùng chung, câu hỏi cần xác nhận, code / TDD phải theo).',
+    '2. Chỗ họ sửa có mâu thuẫn với phần khác, với bản phân tích, `decisions/` hay code thật không → nói rõ trong `reply` để họ quyết; KHÔNG tự sửa phần họ đã sửa.',
+    '3. Các phần KHÁC phải đổi theo cho khớp (vd quy tắc dùng chung, câu hỏi cần xác nhận, mục liên quan) → trả trong `parts` (toàn bộ nội dung mới của phần, bắt đầu bằng dòng tiêu đề). Không cần thì để trống.',
+    '4. `lessons`: điều người dùng muốn về CÁCH VIẾT tài liệu, tổng quát để lần sau tự làm đúng (vd "Không lặp lại quy tắc trong từng AC", "Bỏ phần giải thích kỹ thuật cho khách"). Chỉ khi chỉnh sửa thể hiện rõ.',
+    `Bạn ở bản sao CHỈ ĐỌC của repo và thư mục dùng chung ${feature.folder}. Cần kiểm chứng thì đọc nhanh đúng chỗ. Mỗi lần gọi Bash một lệnh.`,
+    '',
+    '## Chỗ người dùng sửa',
+    ask.replace(MANUAL_TAG, '').trim(),
+    '',
+    '## Danh sách phần (tên dùng trong `parts.title`)',
+    ...parts.map((p) => `- «${p.title}»`),
+    '',
+    '## Tài liệu hiện tại',
+    fence,
+    text,
+    fence,
+  ].join('\n')
+}
+
 /** A part edit done: splice the rewritten parts into the document; the rest stays byte for byte. */
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
@@ -892,6 +1060,22 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       await saveDoc(feature, task, text, title).catch((err) => console.error('[coding] doc', err))
     }
   }
+  // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
+  const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
+  const manualTurn = Boolean(asked?.body.startsWith(MANUAL_TAG))
+  if (manualTurn && feature) {
+    const lessons = (out.lessons ?? []).map((l) => ({ text: l.text, why: l.why }))
+    const n = lessons.length ? await addDocLessons(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd', feature.jiraKey, lessons).catch(() => 0) : 0
+    if (n) note += `\n\nĐã ghi ${n} bài học cách viết: ${lessons.map((l) => `«${l.text}»`).join('; ')}`
+    // Only the parts this turn looked at leave the list; parts edited (again) meanwhile stay to be checked.
+    const looked = [...(asked?.body ?? '').matchAll(/^### Phần «(.+?)»$/gm)].map((x) => x[1])
+    const at = (asked?.createdAt ?? 0) * 1000
+    let edits: Array<{ title: string; at: string }> = []
+    try {
+      edits = (JSON.parse(getTaskRow(task.id)?.basis || '{}') as { manualEdits?: Array<{ title: string; at: string }> }).manualEdits ?? []
+    } catch {}
+    patchBasis(task.id, { manualEdits: edits.filter((e) => !looked.includes(e.title) || Date.parse(e.at) > at) })
+  }
   const reply = `${out.reply || out.summary || (out.status === 'question' ? out.question : '')}${note}`
   if (!finishMessage(m.id, out.status === 'blocked' ? 'failed' : 'done', { body: reply, message: out.status === 'blocked' ? reply : '', result: JSON.stringify(out), costUsd: cost })) return
   // Back to where it was (reported analysis / ready document); a document changed this way needs a new review before publishing.
@@ -904,7 +1088,7 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   // A document changed part by part goes through the same review ↔ fix loop as a full write (until Confluence takes over the reviews).
   const external = Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
   // After a fix turn, the next round runs even when nothing changed: the reviewer judges the writer's objections.
-  if (mode === 'doc' && (out.parts.length || openFindings(task.id).length) && !external && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  if (mode === 'doc' && (out.parts.length || openFindings(task.id).length || manualTurn) && !external && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
@@ -1038,6 +1222,8 @@ export async function startReview(taskId: number): Promise<Started> {
       'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
       'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
       previousReviews(taskId, round),
+      // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
+      await docLessonsText(isSpec(task) ? 'spec' : 'tdd').catch(() => ''),
     ]
       .filter(Boolean)
       .join('\n')
@@ -1367,7 +1553,7 @@ export async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>
 }
 
 /** docs/analysis.md in the shared folder — the latest analysis, with who wrote it. */
-async function saveAnalysis(feature: NonNullable<ReturnType<typeof getFeature>>, analysis: string) {
+export async function saveAnalysis(feature: NonNullable<ReturnType<typeof getFeature>>, analysis: string) {
   const cfg = getCodingConfig()
   if (!feature.folder || !(await folderExists(feature.folder))) return
   const head = ['---', `owner: ${memberSlug(cfg.member)}`, 'type: analysis', `feature: ${feature.jiraKey}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')

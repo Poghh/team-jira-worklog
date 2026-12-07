@@ -199,7 +199,7 @@ export function FeatureView({
               stale[x] || crs
                 ? {
                     loud: mine.some((c) => c.kind === 'act') || (Boolean(stale[x]) && mine.length < (stale[x]?.count ?? 0)),
-                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : stale[x]?.what.every((w) => w.startsWith('Thiếu mockup')) ? `thiếu mockup ${stale[x]!.count} màn` : 'cần duyệt lại',
+                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : stale[x]?.what.every((w) => w.startsWith('Thiếu mockup')) ? `thiếu mockup ${stale[x]!.count} màn` : stale[x]?.what.every((w) => w.includes('sửa tay chưa nhờ agent check')) ? 'sửa tay chưa check' : 'cần duyệt lại',
                     tip: [...(stale[x]?.what ?? []), ...(crs ? [`${changesPending} mục thay đổi yêu cầu chưa áp dụng`] : [])].join('\n'),
                   }
                 : null
@@ -2367,9 +2367,11 @@ function ContextPanel({ featureId, folder }: { featureId: number; folder: string
 /** What a step has to look at again, in a few words (the full list is in the tooltip and on the step). */
 function staleLine(step: StepId, st: { count: number; what: string[] }): string {
   const gaps = st.what.filter((w) => w.startsWith('Thiếu mockup')).length
-  const rest = st.what.length - gaps
+  const manual = st.what.filter((w) => w.includes('sửa tay chưa nhờ agent check'))
+  const rest = st.what.length - gaps - manual.length
   const parts: string[] = []
   if (gaps) parts.push(`thiếu mockup ${gaps} màn`)
+  if (manual.length) parts.push(`${manual.reduce((n, w) => n + (Number(/: (\d+) phần/.exec(w)?.[1]) || 1), 0)} phần sửa tay chưa nhờ agent check`)
   if (rest) parts.push(step === 'analyze' ? `${rest} phần đổi sau khi duyệt` : `${rest} mục cần xem lại / đang cập nhật`)
   return parts.join(' · ')
 }
@@ -2498,7 +2500,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
  * a note, and images (screenshots, a sketch, a reference from web / Figma),
  * pasted, dropped or picked. Images go to docs/refs/ and are named in the ask.
  */
-export function MockupAsk({ featureId, screen, busy, onSend, onCancel }: { featureId: number; screen: string; busy: boolean; onSend: (extra: string) => void; onCancel?: () => void }) {
+export function MockupAsk({ featureId, screen, busy, onSend, onCancel, label = 'Gửi cho agent mockup', title, placeholder }: { featureId: number; screen: string; busy: boolean; onSend: (extra: string) => void; onCancel?: () => void; label?: string; title?: string; placeholder?: string }) {
   const [note, setNote] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [msg, setMsg] = useState('')
@@ -2536,7 +2538,7 @@ export function MockupAsk({ featureId, screen, busy, onSend, onCancel }: { featu
         add(Array.from(e.dataTransfer.files))
       }}
     >
-      <span className="text-[12.5px] font-medium">Gửi kèm cho agent mockup · {screen}</span>
+      <span className="text-[12.5px] font-medium">{title ?? `Gửi kèm cho agent mockup · ${screen}`}</span>
       <textarea
         value={note}
         onChange={(e) => setNote(e.target.value)}
@@ -2549,7 +2551,7 @@ export function MockupAsk({ featureId, screen, busy, onSend, onCancel }: { featu
         }}
         rows={3}
         className={INPUT + ' text-[12.5px]'}
-        placeholder="Ghi chú (không bắt buộc): muốn bố trí thế nào, giữ / bỏ gì, giống màn nào… Dán ảnh chụp (⌘V) hoặc kéo thả ảnh vào khung này."
+        placeholder={placeholder ?? 'Ghi chú (không bắt buộc): muốn bố trí thế nào, giữ / bỏ gì, giống màn nào… Dán ảnh chụp (⌘V) hoặc kéo thả ảnh vào khung này.'}
         aria-label="Ghi chú cho agent mockup"
       />
       <div className="flex flex-wrap items-center gap-2 text-[12px]">
@@ -2572,7 +2574,7 @@ export function MockupAsk({ featureId, screen, busy, onSend, onCancel }: { featu
             </button>
           )}
           <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
-            {sending ? 'Đang gửi ảnh…' : 'Gửi cho agent mockup'}
+            {sending ? 'Đang gửi ảnh…' : label}
           </button>
         </span>
       </div>
