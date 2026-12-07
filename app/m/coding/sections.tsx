@@ -2,6 +2,8 @@
 
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
+import { lineDiff } from '@/lib/modules/coding/line-diff'
+
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
 
@@ -450,36 +452,37 @@ function DoneBar({ done, onClose }: { done: { at: number; kind: AgentActivity['k
   )
 }
 
-/** Lines removed (red, struck) and added (green) between two versions of a part; unchanged lines kept for context. */
+/** Lines removed (red, struck) and added (green) between two versions of a part, a line only edited shown once with the changed words marked; unchanged lines kept for context. */
 function LineDiff({ before, after }: { before: string; after: string }) {
-  const a = before.split('\n')
-  const b = after.split('\n')
-  // Longest common subsequence of lines — parts are short, the table is small.
-  const n = a.length
-  const m = b.length
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-  const rows: Array<{ k: ' ' | '-' | '+'; t: string }> = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      rows.push({ k: ' ', t: a[i] })
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) rows.push({ k: '-', t: a[i++] })
-    else rows.push({ k: '+', t: b[j++] })
-  }
-  while (i < n) rows.push({ k: '-', t: a[i++] })
-  while (j < m) rows.push({ k: '+', t: b[j++] })
+  const rows = lineDiff(before, after)
   return (
     <div className="overflow-x-auto rounded-md border border-line font-mono text-[12px] leading-relaxed">
-      {rows.map((r, x) => (
-        <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
-          <span className="mr-2 select-none opacity-60">{r.k}</span>
-          {r.t || ' '}
-        </div>
-      ))}
+      {rows.map((r, x) =>
+        r.k === '~' ? (
+          // One line edited: the line once, only the words that changed marked.
+          <div key={x} className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
+            <span className="mr-2 select-none opacity-60">~</span>
+            {r.parts.map((w, y) =>
+              w.k === '-' ? (
+                <del key={y} className="rounded-sm bg-crit-soft text-ink-2">
+                  {w.t}
+                </del>
+              ) : w.k === '+' ? (
+                <ins key={y} className="rounded-sm bg-good-soft no-underline">
+                  {w.t}
+                </ins>
+              ) : (
+                <span key={y}>{w.t}</span>
+              ),
+            )}
+          </div>
+        ) : (
+          <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
+            <span className="mr-2 select-none opacity-60">{r.k}</span>
+            {r.t || ' '}
+          </div>
+        ),
+      )}
     </div>
   )
 }
