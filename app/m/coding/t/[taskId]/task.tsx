@@ -1253,7 +1253,8 @@ function Chat({
   const question = t.state === 'question' ? t.result : null
 
   return (
-    <section aria-labelledby="chat-h" className={CARD + ' flex max-w-[480px] flex-[1_1_380px] flex-col gap-3'}>
+    // Beside the document on a wide screen it stays in view while the page scrolls; the messages scroll inside it.
+    <section aria-labelledby="chat-h" className={CARD + ' flex max-w-[480px] flex-[1_1_380px] flex-col gap-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]'}>
       <div>
         <div className="flex items-center gap-2">
           <h2 id="chat-h" className="text-[14px] font-semibold">
@@ -1265,7 +1266,7 @@ function Chat({
         </div>
         <p className="text-[12px] text-ink-3">Agent đọc tin nhắn khi xong bước đang làm. Cần nói ngay thì bấm Dừng rồi nhắn.</p>
       </div>
-      <div className="flex max-h-[560px] flex-col gap-2 overflow-y-auto">
+      <div className="flex max-h-[560px] flex-col gap-2 overflow-y-auto lg:max-h-none lg:min-h-0 lg:flex-1">
         {turns.length === 0 && <span className="text-[12.5px] text-ink-3">Chưa có trao đổi.</span>}
         {turns.map((m) =>
           m.role === 'user' ? (
