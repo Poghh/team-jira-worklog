@@ -101,13 +101,18 @@ export interface ResolvePlan {
   commands: string;
 }
 
+/** Nhánh làm việc (feature / bugfix / task / hotfix) PR thẳng vào một nhánh môi trường — không phải PR giữa hai môi trường. */
+export const isDirectEnv = (ctx: Pick<ChecklistContext, "route" | "head">) =>
+  ctx.route === "env" && kindOfBranch(ctx.head) !== null && kindOfBranch(ctx.head) !== "resolve";
+
 /**
- * Cách xử lý conflict theo mục 5 — chỉ cho PR làm việc vào môi trường và
- * hotfix. Task con conflict với nhánh cha thì rebase/merge nhánh cha, PR môi
- * trường thì Tech Lead xử lý: không có nhánh resolve.
+ * Cách xử lý conflict theo mục 5 — cho PR làm việc vào môi trường, hotfix, và
+ * nhánh làm việc PR thẳng vào môi trường (develop / staging). Task con
+ * conflict với nhánh cha thì rebase/merge nhánh cha; PR môi trường giữa hai
+ * nhánh môi trường thì Tech Lead xử lý: không có nhánh resolve.
  */
 export function resolvePlan(ctx: Pick<ChecklistContext, "route" | "head" | "base" | "issueKeys">): ResolvePlan | null {
-  if (ctx.route !== "integration" && ctx.route !== "hotfix") return null;
+  if (ctx.route !== "integration" && ctx.route !== "hotfix" && !isDirectEnv(ctx)) return null;
   if (kindOfBranch(ctx.head) === "resolve") return null;
   const team = ctx.head.split("/")[0] || "ctalk";
   const key = ctx.issueKeys[0] || keyInBranch(ctx.head) || "VT-?";
@@ -610,7 +615,7 @@ export function buildChecklist(ctx: ChecklistContext, facts: PrFacts | null): Ch
     const conflictFix =
       route === "parent"
         ? "Rebase/merge nhánh cha vào task con — không cần nhánh resolve."
-        : route === "env"
+        : route === "env" && !isDirectEnv(ctx)
           ? "Xử lý conflict giữa hai môi trường."
           : `Không merge ${base} vào nhánh gốc. Tạo ${resolvePlan(ctx)?.branch ?? "nhánh resolve"} từ ${head}, merge origin/${base} vào đó, đóng PR cũ (nếu có), mở PR mới (giữ tiêu đề cũ) — lệnh ở khung "Conflict" phía trên.`;
     const files = (list: string[]) =>

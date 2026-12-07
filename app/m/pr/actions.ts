@@ -14,6 +14,7 @@ import {
   buildChecklist,
   type ResolvePlan,
   envHead,
+  INTEGRATION,
   isResolveBranch,
   originOfResolve,
   resolvePlan,
@@ -26,8 +27,9 @@ import {
 import { getPrChecks, setPrCheck } from "@/lib/modules/pr/store";
 import { getReviewConfig } from "@/lib/modules/code-review/config";
 import { conflictFiles, withRepoLock } from "@/lib/modules/code-review/git";
-import { carryoverMarkdown } from "@/lib/modules/code-review/model";
-import { earlierPulls, settledOf, settledOfBranch } from "@/lib/modules/code-review/settled";
+import { carryoverMarkdown, trimCarried } from "@/lib/modules/code-review/model";
+import { earlierPulls, mergedChildren, settledOf, settledOfBranch } from "@/lib/modules/code-review/settled";
+import { compareFiles } from "@/lib/modules/code-review/github";
 import { findPrItem } from "@/lib/modules/code-review/store";
 import {
   type IssueRef,
@@ -45,6 +47,12 @@ import { SETTING_KEYS, getSetting } from "@/lib/settings";
 export interface PrGuideView {
   repo: string;
   route: PrRoute;
+  /**
+   * Route `env` mà nguồn là nhánh làm việc (feature, task…) chứ không phải
+   * môi trường trước: vẫn là một việc cụ thể, nên gợi ý tiêu đề, mô tả như PR
+   * làm việc — luật merge, label vẫn của PR môi trường.
+   */
+  direct: boolean;
   head: string;
   base: string;
   items: CheckItem[];
@@ -98,19 +106,22 @@ export interface PrGuideView {
  *    bỏ qua kèm lý do phản biện, điểm Copilot đã chốt "reply" — mọi đường,
  *    kể cả PR task con vào nhánh cha;
  *  - PR trước trên GitHub của cùng việc, khi PR này đưa code đã review sang
- *    nhánh khác: nhánh resolve.
+ *    nhánh khác: nhánh resolve, nhánh làm việc PR thẳng vào môi trường;
+ *  - PR con đã merge vào nhánh này (task → feature, task con → task).
  * PR môi trường của Tech Lead gom nhiều task — không gợi ý. Lỗi thì bỏ qua,
  * mô tả vẫn gợi ý được.
  */
 async function carriedForward(
   repo: string,
-  o: { route: PrRoute; head: string; origin: string; base: string; keys: string[]; current: number | null },
+  o: { route: PrRoute; direct: boolean; head: string; origin: string; base: string; keys: string[]; current: number | null },
 ): Promise<{ markdown: string; replaces: number[] } | null> {
-  if (o.route === "env") return null;
+  if (o.route === "env" && !o.direct) return null;
   try {
     const repoId = getReviewConfig().repos.find((r) => r.githubRepo === repo)?.id ?? "";
     const own = settledOfBranch(repoId, [o.head, o.origin]);
-    const carries = isResolveBranch(o.head);
+    // Nhánh làm việc PR thẳng vào môi trường thường đã có PR vào ctalk/develop
+    // (cùng nhánh): mang các điểm đã chốt ở đó sang.
+    const carries = isResolveBranch(o.head) || o.direct;
     const pulls = carries
       ? await earlierPulls(repo, {
           heads: [o.head, o.origin],
@@ -118,13 +129,23 @@ async function carriedForward(
           exclude: o.current ? [o.current] : [],
         })
       : [];
+    // PR con đã merge vào nhánh này (task → feature): điểm đã chốt ở đó cũng
+    // là của code PR này mang đi.
+    const children = await mergedChildren(repo, [o.head, o.origin], {
+      exclude: [...(o.current ? [o.current] : []), ...pulls.map((p) => p.number)],
+    }).catch(() => []);
     const earlier = await Promise.all(
-      pulls.map((p) => settledOf(repo, p.number, repoId ? (findPrItem(repoId, p.number)?.id ?? null) : null)),
+      [...pulls, ...children].map((p) =>
+        settledOf(repo, p.number, repoId ? (findPrItem(repoId, p.number)?.id ?? null) : null).catch(() => null),
+      ),
     );
-    const prs = [...earlier, ...(own ? [own] : [])];
-    const any = prs.some((p) => p.points.length || p.dismissed.length);
+    const prs = [...earlier.filter((p) => p !== null), ...(own ? [own] : [])];
+    // Chỉ giữ điểm ở file mà diff của PR này có: Copilot chỉ comment trên diff.
+    const files = await compareFiles(repo, o.base, o.head).catch(() => null);
+    const kept = trimCarried(prs, files);
+    const any = kept.some((p) => p.points.length || p.dismissed.length);
     return {
-      markdown: any ? carryoverMarkdown({ base: o.base, prs }) : "",
+      markdown: any ? carryoverMarkdown({ base: o.base, prs: kept }) : "",
       // Dòng `Replaces` của nhánh resolve: PR vào cùng đích đã đóng không merge.
       replaces: pulls.filter((p) => p.closedAs === "closed" && p.baseRef === o.base).map((p) => p.number),
     };
@@ -175,6 +196,11 @@ export async function prGuideAction(input: {
   const envFrom = route === "env" ? envHead(base, envs) : "";
   const head = input.cardId && route === "env" && !envs.includes(branch) ? envFrom : branch;
   if (!head) return { ok: false, message: `Không biết nhánh nào PR vào ${base}` };
+  /* Nhánh làm việc PR thẳng vào môi trường (cảnh báo "nên đi từ …" nhưng team
+     vẫn làm): gợi ý như PR làm việc. PR môi trường của Tech Lead gom nhiều task
+     — không gợi ý mã, FR, mô tả. */
+  const direct = route === "env" && !envs.includes(head) && head !== INTEGRATION && head !== "master";
+  const teamEnv = route === "env" && !direct;
 
   const card = input.cardId ? getTaskNote(input.cardId) : null;
   const side = card?.sides.find((s) => s.repo === repo && s.branch.trim() === branch);
@@ -184,7 +210,7 @@ export async function prGuideAction(input: {
 
   // Mã task của PR. PR môi trường gom nhiều task, không có mã riêng.
   const keys =
-    route === "env" ? [] : card?.issueKeys.length ? card.issueKeys : [keyInBranch(branch)].filter(Boolean);
+    teamEnv ? [] : card?.issueKeys.length ? card.issueKeys : [keyInBranch(branch)].filter(Boolean);
   let issues: IssueRef[] = keys.map((k) => ({ key: k, summary: "", url: urlOf(k, card?.jiraUrls) }));
 
   // Summary thật từ Jira — Jira hỏng thì vẫn gợi ý được, chỉ là bằng tiêu đề card.
@@ -201,7 +227,7 @@ export async function prGuideAction(input: {
       }));
     }
     // FR (Epic) của việc: từ mã task, hoặc — task con không mã — từ nhánh cha.
-    const frFrom = route === "env" ? [] : [...keys, route === "parent" ? keyInBranch(base) : ""].filter(Boolean);
+    const frFrom = teamEnv ? [] : [...keys, route === "parent" ? keyInBranch(base) : ""].filter(Boolean);
     if (frFrom.length) feature = await getFeatureOf(frFrom).catch(() => null);
   }
 
@@ -212,7 +238,7 @@ export async function prGuideAction(input: {
     // review của module Code review (cùng repo), nếu có. Không có clone hay
     // git lỗi thì để trống — checklist hiện "chưa kiểm được".
     let localConflicts: string[] | undefined;
-    if (!gh.facts && gh.headExists && route !== "env") {
+    if (!gh.facts && gh.headExists && !teamEnv) {
       const clone = getReviewConfig().repos.find((r) => r.githubRepo === repo)?.localPath;
       if (clone)
         localConflicts = await withRepoLock(clone, () => conflictFiles(clone, base, head)).catch(() => undefined);
@@ -220,7 +246,7 @@ export async function prGuideAction(input: {
     // Commit của PR; chưa có PR thì so nhánh như trang compare của GitHub.
     // Chưa có PR thì so nhánh như trang compare của GitHub: commit và file.
     const compare = !gh.facts && gh.headExists ? await fetchCompare(cfg.token, repo, base, head).catch(() => null) : null;
-    const commits = route === "env" ? [] : (gh.facts?.commits ?? compare?.commits ?? []);
+    const commits = teamEnv ? [] : (gh.facts?.commits ?? compare?.commits ?? []);
     // PR có đổi project.yml không. Danh sách file bị GitHub cắt (100 file của
     // PR, 300 của compare) thì không kết luận được — để trống.
     const paths = gh.facts
@@ -231,7 +257,7 @@ export async function prGuideAction(input: {
         ? compare.files.map((f) => f.path)
         : null;
     const sdkChanged = paths ? paths.some((p) => /(^|\/)project\.yml$/.test(p)) : undefined;
-    const carried = await carriedForward(repo, { route, head, origin, base, keys, current: gh.facts?.number ?? null });
+    const carried = await carriedForward(repo, { route, direct, head, origin, base, keys, current: gh.facts?.number ?? null });
     const pair = { repo, head, base };
     const ctx = {
       repo,
@@ -240,7 +266,7 @@ export async function prGuideAction(input: {
       route,
       // PR môi trường không phải việc của nhánh card: độ tụt master của nhánh
       // card không nói gì về nó.
-      behind: route === "env" ? null : (side?.behind ?? null),
+      behind: teamEnv ? null : (side?.behind ?? null),
       sdkVersion: gh.sdkVersion,
       issueKeys: issues.map((i) => i.key),
       parentBranch: route === "parent" ? base : undefined,
@@ -250,8 +276,8 @@ export async function prGuideAction(input: {
       sdkChanged,
       envFrom: envFrom || undefined,
     };
-    const titleIn = { route, head, base, parentBranch: ctx.parentBranch, issues, feature, fallback: card?.title };
-    const headline = route === "env" ? null : commitHeadline(commits);
+    const titleIn = { route, direct, head, base, parentBranch: ctx.parentBranch, issues, feature, fallback: card?.title };
+    const headline = teamEnv ? null : commitHeadline(commits);
     const conflicting = gh.facts ? gh.facts.mergeable === "CONFLICTING" : Boolean(localConflicts?.length);
     return {
       ok: true,
@@ -259,6 +285,7 @@ export async function prGuideAction(input: {
       view: {
         repo,
         route,
+        direct,
         head,
         base,
         items: buildChecklist(ctx, gh.facts),
@@ -267,7 +294,7 @@ export async function prGuideAction(input: {
         suggestedTitle: suggestPrTitle(titleIn),
         feature: frRef,
         issues,
-        titleFromBug: route === "env" ? null : bugIssue(issues),
+        titleFromBug: teamEnv ? null : bugIssue(issues),
         conflict: conflicting
           ? { files: localConflicts ?? [], local: !gh.facts, resolve: resolvePlan(ctx) }
           : null,
@@ -294,10 +321,11 @@ export async function prGuideAction(input: {
           : null,
         preferCommit: Boolean(headline && bugIssue(issues)),
         body:
-          route === "env"
+          teamEnv
             ? null
             : {
                 route,
+                direct,
                 head,
                 issues,
                 feature: frRef,

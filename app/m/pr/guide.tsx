@@ -446,7 +446,7 @@ function Guide({ target }: { target: Target }) {
     <div className="text-[13px]">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3">
         <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
-          {ROUTE_LABEL[view.route]}
+          {view.direct ? "Nhánh làm việc PR thẳng vào môi trường" : ROUTE_LABEL[view.route]}
           {/* PR môi trường đi từ môi trường trước, không phải nhánh trên dòng. */}
           {view.route === "env" && (
             <>
