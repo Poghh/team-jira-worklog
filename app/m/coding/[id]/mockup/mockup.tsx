@@ -171,7 +171,7 @@ export function MockupScreen({
                 const talk = (sketch.thread ?? []).filter((t) => t.option === o.option).length
                 return (
                   <figure key={o.option} className={'flex flex-col gap-1.5 rounded-md border p-2 ' + (sketch.chosen === o.option ? 'border-good ring-1 ring-good' : 'border-line')}>
-                    <button type="button" className="group relative cursor-zoom-in" onClick={() => setOpen(o.option)} aria-label={`Xem chi tiết phác thảo ${o.option}`}>
+                    <button type="button" className="group relative cursor-zoom-in" onClick={() => setOpen(`o:${o.option}`)} aria-label={`Xem chi tiết phác thảo ${o.option}`}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
                       <img src={file(o.file)} alt={`Phác thảo ${o.option}`} className="h-[420px] w-full rounded bg-white object-contain" />
                       <span className="absolute right-1.5 top-1.5 rounded bg-black/60 px-1.5 py-[1px] text-[11px] text-white opacity-0 group-hover:opacity-100">Xem lớn</span>
@@ -180,7 +180,7 @@ export function MockupScreen({
                       <b>{o.option}</b> — {o.title}
                     </figcaption>
                     <div className="mt-auto flex gap-1.5">
-                      <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} onClick={() => setOpen(o.option)}>
+                      <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} onClick={() => setOpen(`o:${o.option}`)}>
                         Chi tiết / hỏi{talk ? ` · ${talk}` : ''}
                       </button>
                       {sketch.chosen === o.option ? (

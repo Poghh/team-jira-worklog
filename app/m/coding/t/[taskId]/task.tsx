@@ -10,6 +10,8 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
+import { mockupCodeAction, pickMockupAction } from '../../actions'
+import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
@@ -235,6 +237,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
 
           {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+          {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
           {t.uiMockup && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
               <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
@@ -703,6 +706,72 @@ function MockupOptions({ task: t, running, onChanged }: { task: TaskView; runnin
 }
 
 /** This task's branch is behind its parent (or master, for improve): rebase as the rules say. */
+/**
+ * UI already coded and approved in the app's mockup task: taken onto this
+ * task's branch with one click (cherry-pick), instead of written again.
+ */
+function MockupCodeBanner({ featureId, task: t, onChanged }: { featureId: number; task: TaskView; onChanged: () => Promise<void> }) {
+  const [code, setCode] = useState<MockupCode | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const reload = useCallback(() => void mockupCodeAction(t.id).then((r) => setCode(r.code ?? null)), [t.id])
+  useEffect(reload, [reload, t.worktree, t.state])
+  if (!code || (!code.commits.length && !code.uncommitted)) return null
+  const again = Boolean(code.picked && code.commits.length)
+  return (
+    <div className={'flex flex-col gap-1.5 rounded-md border px-3 py-2 text-[12.5px] ' + (again ? 'border-warn/40 bg-warn-soft' : 'border-blue/40 bg-blue-soft/40')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="min-w-0 flex-1">
+          {again ? <b className="text-warn">⚠ Mockup đổi sau lần lấy trước: </b> : <b>Có code UI mockup đã chốt: </b>}
+          {code.commits.length > 0 && <>{code.commits.length} commit trên {code.branch} chưa có trong nhánh này — lấy về để dùng lại, không code lại UI.</>}
+          {code.uncommitted > 0 && (
+            <>
+              {' '}
+              Task mockup còn {code.uncommitted} file chưa commit —{' '}
+              <Link href={`/m/coding/t/${code.mockupTaskId}`} className="text-accent-ink hover:underline">
+                commit bên task mockup
+              </Link>{' '}
+              trước.
+            </>
+          )}
+        </span>
+        {code.commits.length > 0 && (
+          <button
+            type="button"
+            className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'}
+            disabled={busy || !t.worktree || code.uncommitted > 0 || t.state === 'running'}
+            title={!t.worktree ? 'Bắt đầu task (tạo nhánh) trước' : 'Cherry-pick các commit mockup vào nhánh task rồi nhờ agent nối dữ liệu thật'}
+            onClick={() =>
+              start(async () => {
+                const r = await pickMockupAction(t.id)
+                setMsg(r.message)
+                reload()
+                await onChanged()
+              })
+            }
+          >
+            {busy ? 'Đang lấy…' : again ? 'Lấy phần mockup mới' : 'Lấy code mockup'}
+          </button>
+        )}
+      </div>
+      {code.commits.length > 0 && (
+        <details>
+          <summary className="cursor-pointer text-[12px] text-ink-3">Các commit sẽ lấy</summary>
+          <ul className="ml-4 font-mono text-[11.5px] text-ink-2">
+            {code.commits.map((c) => (
+              <li key={c.sha}>
+                {c.sha.slice(0, 8)} {c.subject}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {!t.worktree && code.commits.length > 0 && <span className="text-[12px] text-ink-3">Bắt đầu task (tạo nhánh) rồi bấm lấy — agent dùng lại UI mockup, chỉ nối dữ liệu / logic thật.</span>}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </div>
+  )
+}
+
 function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: number }) {
   const [row, setRow] = useState<SyncRow | null>(null)
   useEffect(() => {

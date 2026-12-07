@@ -18,7 +18,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { mustFix, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -2158,6 +2158,62 @@ export async function docChangeAction(taskId: number, key: string, text: string)
   revalidatePath(`/m/coding/${f.id}/mockup`)
   revalidatePath(`/m/coding/t/${t.id}`)
   return { ok: r.ok, message: r.message, id: r.id, base: r.base }
+}
+
+/** The UI-mockup code a code task can take (task page banner). */
+export async function mockupCodeAction(taskId: number): Promise<Result & { code?: import('@/lib/modules/coding/mockup-code').MockupCode | null }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const { mockupCodeFor } = await import('@/lib/modules/coding/mockup-code')
+  return { ok: true, message: '', code: await mockupCodeFor(toTask(t)).catch(() => null) }
+}
+
+/**
+ * The user's click "Lấy code mockup": the approved UI-mockup commits
+ * cherry-picked onto the code task's branch, then its agent told to build on
+ * that UI (real data instead of the sample, the snapshot test kept or dropped).
+ */
+export async function pickMockupAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  const view = toTask(t)
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có nhánh / worktree — bấm bắt đầu task trước, rồi lấy code mockup.' }
+  if (listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — dừng hoặc chờ xong rồi lấy code mockup.' }
+  const dirty = await changes(t.worktree).catch(() => [])
+  if (dirty.length) return { ok: false, message: `Nhánh task còn ${dirty.length} file chưa commit — commit (hoặc bỏ) trước khi lấy code mockup.` }
+  const { mockupCodeFor } = await import('@/lib/modules/coding/mockup-code')
+  const m = await mockupCodeFor(view)
+  if (!m) return { ok: false, message: 'Không có code mockup cho app này.' }
+  if (m.uncommitted) return { ok: false, message: `Task mockup còn ${m.uncommitted} file chưa commit — commit bên task mockup trước để lấy đủ.` }
+  if (!m.commits.length) return { ok: false, message: 'Nhánh task đã có đủ code mockup.' }
+  const r = await cherryPick(t.worktree, m.commits.map((c) => c.sha), taskPrefixesOf(getCodingConfig(), t.repoId))
+  if (!r.ok) {
+    insertMessage({ taskId: t.id, role: 'app', body: `Lấy code mockup bị xung đột ở: ${r.files.join(', ') || '(không rõ)'} — đã huỷ, nhánh giữ nguyên.`, state: 'done' })
+    revalidatePath(`/m/coding/t/${t.id}`)
+    return { ok: false, message: `Xung đột ở ${r.files.length ? r.files.join(', ') : 'vài file'} — đã huỷ, nhánh giữ nguyên. Nhánh task đã sửa đúng các file đó; nhờ agent đọc diff mockup và chép tay phần UI.` }
+  }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const shas = m.commits.map((c) => c.sha)
+  patchBasis(t.id, { mockupPicked: { head: shas[shas.length - 1], shas: [...(m.picked?.shas ?? []), ...shas], at: Math.floor(Date.now() / 1000) } })
+  const list = m.commits.map((c) => `- ${c.sha.slice(0, 8)} ${c.subject}`).join('\n')
+  insertMessage({ taskId: t.id, role: 'app', body: `Đã lấy ${shas.length} commit UI mockup từ ${m.branch}:\n${list}`, state: 'done' })
+  const ask = [
+    `[Code mockup] Đã cherry-pick ${shas.length} commit UI mockup đã chốt (từ ${m.branch}) vào nhánh này:`,
+    list,
+    '',
+    'UI các màn đó đã có sẵn và đã được duyệt (ảnh trong docs/mockups/): DÙNG LẠI, không code lại, giữ đúng bố cục.',
+    '- Thay dữ liệu mẫu bằng dữ liệu / logic thật theo task (API, model, trạng thái).',
+    '- Còn biến chọn phương án (vd MockupVariant) hay code chỉ cho DEBUG thì bỏ.',
+    '- Test chụp ảnh (vd UIMockupSnapshotTests): repo có kiểu test UI / snapshot thì giữ và cho chạy với dữ liệu thật; không thì bỏ (đưa vào `remove`).',
+    '- Phần của task không có trong mockup thì làm như bình thường.',
+  ].join('\n')
+  const sent = await talkToAgent(t.id, ask, true)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã lấy ${shas.length} commit code mockup.${sent.ok ? ' Agent đang làm tiếp trên UI đó.' : ` Agent chưa chạy: ${sent.message}`}` }
 }
 
 /** An impact scan's result looked at: off the work page's banner. */

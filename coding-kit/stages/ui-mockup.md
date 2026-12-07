@@ -58,4 +58,8 @@ Ví dụ màn cần dữ liệu thật, cần đăng nhập, hoặc không rende
 
 ## Kết thúc lượt
 
-`commits`: đề xuất commit cho code UI + test (KHÔNG gồm `.mockups/`). Người dùng quyết định giữ hay bỏ nhánh này. Không cần tự review.
+`commits`: đề xuất commit cho code UI + test (KHÔNG gồm `.mockups/`). Không cần tự review.
+
+Code UI đã chốt sẽ được **dùng lại khi implement**: task code của app này lấy các commit của nhánh mockup về bằng cherry-pick, rồi chỉ nối dữ liệu / logic thật. Vì vậy:
+- Code UI viết như code thật: đúng chỗ, đúng tên, dùng component / style / chuỗi của app; dữ liệu mẫu tách riêng (vd một file `…Preview` / `…SampleData`) để dễ thay.
+- Commit gọn theo màn; không lẫn file ngoài UI của màn và test chụp ảnh.
