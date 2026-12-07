@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { teamWorksAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -1200,6 +1200,8 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         </p>
       </section>
 
+      <DocLessonsSection />
+
       <div className="flex items-center gap-3">
         <button type="button" className={BTN_LG_PRI} disabled={busy} onClick={save}>
           Lưu cấu hình
@@ -1207,6 +1209,76 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
       </div>
     </div>
+  )
+}
+
+const LESSON_KIND: Record<string, string> = { spec: 'Mô tả chức năng', tdd: 'TDD', analysis: 'Phân tích', doc: 'Tài liệu' }
+
+/**
+ * Lessons about writing documents, learnt from the user's own edits: every
+ * document agent and reviewer reads them. Looked at and removed here (saved
+ * right away — not part of "Lưu cấu hình").
+ */
+function DocLessonsSection() {
+  const [list, setList] = useState<Awaited<ReturnType<typeof docLessonsAction>>['lessons'] | null>(null)
+  const [kind, setKind] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => {
+    const r = await docLessonsAction()
+    setList(r.lessons ?? [])
+  }, [])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const kinds = [...new Set((list ?? []).map((l) => l.kind))]
+  const shown = (list ?? []).filter((l) => !kind || l.kind === kind).slice().reverse()
+  return (
+    <section className={CARD + ' flex flex-col gap-2'}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-[14px] font-semibold">Bài học cách viết tài liệu{list ? ` · ${list.length}` : ''}</h2>
+        {kinds.length > 1 && (
+          <div className="ml-auto flex gap-1">
+            {['', ...kinds].map((k) => (
+              <button key={k || 'all'} type="button" aria-pressed={kind === k} onClick={() => setKind(k)} className={'h-[26px] rounded-full border px-2.5 text-[12px] ' + (kind === k ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
+                {k ? LESSON_KIND[k] ?? k : 'Tất cả'}
+              </button>
+            ))}
+          </div>
+        )}
+      </div>
+      <p className="text-[12px] text-ink-3">Rút từ chỗ bạn tự sửa tài liệu rồi nhờ agent check. Mọi lượt viết / sửa / review tài liệu sau đều đọc (30 bài mới nhất mỗi loại). Xoá bài nào thì từ lượt sau agent không đọc nữa.</p>
+      {list === null ? (
+        <span className="text-[12.5px] text-ink-3">Đang tải…</span>
+      ) : !shown.length ? (
+        <span className="text-[12.5px] text-ink-3">Chưa có bài học nào.</span>
+      ) : (
+        shown.map((l) => (
+          <div key={l.id} className="flex items-start gap-2 border-t border-line pt-2 text-[12.5px]">
+            <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-2">{LESSON_KIND[l.kind] ?? l.kind}</span>
+            <div className="min-w-0 flex-1">
+              <div>{l.text}</div>
+              <div className="text-[11.5px] text-ink-3">
+                {l.feature}
+                {l.why ? ` · ${l.why}` : ''} · {new Date(l.at).toLocaleDateString('vi-VN')}
+              </div>
+            </div>
+            <button
+              type="button"
+              className={BTN + ' shrink-0 !py-1 text-[12px]'}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  await removeDocLessonAction(l.id)
+                  await load()
+                })
+              }
+            >
+              Xoá
+            </button>
+          </div>
+        ))
+      )}
+    </section>
   )
 }
 
