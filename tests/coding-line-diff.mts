@@ -1,0 +1,61 @@
+/**
+ * What changed in a document part: a paragraph with a few words changed shows
+ * once with only those words marked, not struck whole and written again.
+ *
+ * Run: npx tsx tests/coding-line-diff.mts
+ */
+import { lineDiff, wordDiff } from '@/lib/modules/coding/line-diff'
+
+let n = 0
+let bad = 0
+const eq = (a: unknown, b: unknown, m: string) => {
+  n++
+  if (JSON.stringify(a) !== JSON.stringify(b)) {
+    bad++
+    console.log('FAIL', m, '\n  got: ', JSON.stringify(a), '\n  want:', JSON.stringify(b))
+  }
+}
+
+const before = [
+  '### 2.1 Introduction',
+  '',
+  'Máy giữ quyền truy cập tài khoản cho tới khi người dùng tự đăng xuất.',
+  '',
+  '**Thuật ngữ dùng trong tài liệu**',
+  'Đoạn này giữ nguyên.',
+].join('\n')
+const after = [
+  '### 2.1 Introduction',
+  '',
+  'Máy giữ được quyền vào tài khoản cho tới khi người dùng tự đăng xuất.',
+  '',
+  'App cho tối đa hai tài khoản cùng đăng nhập.',
+  '**Thuật ngữ** — mỗi khái niệm chỉ có một cách gọi:',
+  'Đoạn này giữ nguyên.',
+].join('\n')
+
+const rows = lineDiff(before, after)
+eq(rows.map((r) => r.k), [' ', ' ', '~', ' ', '-', '+', '+', ' '], 'đoạn sửa vài chữ gộp một dòng; dòng khác hẳn vẫn là bỏ + thêm')
+const edited = rows[2]
+eq(
+  edited.k === '~' ? edited.parts.filter((p) => p.k !== ' ').map((p) => `${p.k}${p.t}`) : null,
+  ['+được ', '-truy cập', '+vào'],
+  'chỉ đánh dấu chữ đổi',
+)
+eq(
+  edited.k === '~' ? edited.parts.filter((p) => p.k !== '+').map((p) => p.t).join('') : null,
+  'Máy giữ quyền truy cập tài khoản cho tới khi người dùng tự đăng xuất.',
+  'bỏ phần thêm thì ra đúng dòng cũ',
+)
+eq(
+  edited.k === '~' ? edited.parts.filter((p) => p.k !== '-').map((p) => p.t).join('') : null,
+  'Máy giữ được quyền vào tài khoản cho tới khi người dùng tự đăng xuất.',
+  'bỏ phần xoá thì ra đúng dòng mới',
+)
+eq(wordDiff('một hai ba', 'bốn năm sáu'), null, 'khác hẳn: không ghép')
+eq(lineDiff('a\nb', 'a\nb').every((r) => r.k === ' '), true, 'không đổi gì')
+eq(lineDiff('', 'mới').map((r) => r.k), ['-', '+'], 'dòng rỗng thành có chữ: không ghép')
+eq(lineDiff('| A | B |\n| --- | --- |\n| x | cũ |', '| A | B |\n| --- | --- |\n| x | mới |').map((r) => r.k), [' ', ' ', '~'], 'ô bảng đổi: một dòng ~')
+
+console.log(`${n - bad}/${n} ok`)
+if (bad) process.exit(1)
