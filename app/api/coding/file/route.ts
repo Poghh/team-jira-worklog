@@ -19,7 +19,7 @@ export async function GET(request: Request) {
   const folder = q.get('team') ? (isItemKind(team[0]) ? teamWorkDir(team[0], team.slice(1).join('/')) : null) : (getFeature(Number(q.get('featureId')))?.folder ?? null)
   const f = folder ? { folder } : null
   const rel = q.get('rel') ?? ''
-  if (!f?.folder || !/^docs\/(mockups|refs)\/[^/]+\.(png|jpe?g|svg)$/i.test(rel)) return new Response('not found', { status: 404 })
+  if (!f?.folder || !/^docs\/(mockups(\/sketch)?|refs)\/[^/]+\.(png|jpe?g|svg)$/i.test(rel)) return new Response('not found', { status: 404 })
   const full = path.join(f.folder, rel)
   if (!full.startsWith(path.join(f.folder, 'docs') + path.sep)) return new Response('not found', { status: 404 })
   const bytes = await fs.readFile(full).catch(() => null)

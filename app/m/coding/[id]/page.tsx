@@ -14,6 +14,7 @@ import { listChanges } from '@/lib/modules/coding/changes'
 import { openTeamTasks } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
 import { scanChain } from '@/lib/modules/coding/chain'
+import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -39,6 +40,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     ...own,
     approvedAnalysis: own.approvedAnalysis ?? team.map((t) => t.approvedAnalysis).find(Boolean),
     skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
+    noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
   }
   const teamTasks = openTeamTasks(
     team,
@@ -51,6 +53,9 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
   // What changed up the chain and has not reached the tasks made from it yet (chain.ts): those steps are not current either.
   const chain = await scanChain(f, false).catch(() => [])
+  // Screens of the descriptions with no mockup yet: the description step is not done until they have one (or need none).
+  const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
+  if (gaps.length) stale.spec = { count: gaps.length, what: gaps.map((g) => `Thiếu mockup: «${g.screen}» (${g.app})`) }
   for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
     const cur = stale[c.step] ?? { count: 0, what: [] }
     stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
@@ -79,6 +84,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         teamTasks={teamTasks}
         stale={stale}
         chain={chain}
+        mockupGaps={gaps}
         changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo').length, 0)}
       />
     </ModuleGate>

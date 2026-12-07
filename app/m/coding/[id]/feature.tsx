@@ -1,5 +1,6 @@
 'use client'
 
+import type { MockupGap } from '@/lib/modules/coding/mockup-gaps'
 import type { ChainItem } from '@/lib/modules/coding/chain'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
@@ -10,7 +11,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, mockupScreenAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -50,6 +51,7 @@ export function FeatureView({
   changesPending = 0,
   stale = {},
   chain = [],
+  mockupGaps = [],
   steps,
   status,
 }: {
@@ -62,6 +64,8 @@ export function FeatureView({
   stale?: Partial<Record<StepId, { count: number; what: string[] }>>
   /** Tasks not following a change up the chain yet: being updated, or waiting on the user. */
   chain?: ChainItem[]
+  /** Screens of the descriptions with no mockup yet (the description step waits for them). */
+  mockupGaps?: MockupGap[]
   steps: FeatureSteps
   status: Record<StepId, StepStatus>
 }) {
@@ -161,25 +165,21 @@ export function FeatureView({
       </header>
 
       {Object.keys(stale).length > 0 && (
-        <section aria-label="Cần duyệt lại" className="flex flex-col gap-1.5 rounded-[10px] border-2 border-crit/50 bg-crit-soft px-4 py-3">
-          <h2 className="text-[14px] font-semibold">⟲ Có thay đổi ở bước trước — các phần làm từ bản cũ cần xem / làm lại trước khi đi tiếp</h2>
+        <section aria-label="Cần xem lại" className="flex flex-col gap-1 rounded-[10px] border border-crit/40 bg-crit-soft px-3.5 py-2">
           {order
             .filter((x) => stale[x])
             .map((x) => (
-              <div key={x} className="flex flex-wrap items-center gap-2 text-[13px]">
-                <b>{STEP_LABEL[x]}</b>
-                <span className="min-w-0 flex-1 text-ink-2">
-                  {x === 'analyze' ? `${stale[x]!.count} phần đã đổi sau khi duyệt: ${stale[x]!.what.slice(0, 6).join(', ')}${stale[x]!.what.length > 6 ? '…' : ''}` : stale[x]!.what.join(' · ')}
-                </span>
-                <button type="button" className={BTN_PRI} onClick={() => setStep(x)}>
+              // One short line per step; the details are on the step itself (and in the tooltip).
+              <div key={x} className="flex items-center gap-2 text-[13px]" title={stale[x]!.what.join('\n')}>
+                <span aria-hidden className="text-crit">⚠</span>
+                <b className="shrink-0">{STEP_LABEL[x]}</b>
+                <span className="min-w-0 flex-1 truncate text-ink-2">{staleLine(x, stale[x]!)}</span>
+                <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} onClick={() => setStep(x)}>
                   Xem
                 </button>
               </div>
             ))}
           {chain.filter((c) => c.kind === 'act').map((c) => <ChainAct key={`${c.taskId}-${c.what}`} item={c} />)}
-          <span className="text-[12px] text-ink-3">
-            Mọi thay đổi đi xuống theo chuỗi: phân tích → mô tả chức năng → mockup / TDD → chia task → code; code mới từ master đồng bộ vào nhánh → quét ảnh hưởng + từng task kiểm tra lại. Bản trước được duyệt / review sạch thì app tự gửi chỗ đã đổi cho agent của các phần sau; việc chỉ bạn làm được (rebase nhánh task, task đã merge) thì nằm ở đây tới khi xử lý xong.
-          </span>
         </section>
       )}
       {/* Change requests in the air: on the document steps, those touching that document; elsewhere, all of them. */}
@@ -199,7 +199,7 @@ export function FeatureView({
               stale[x] || crs
                 ? {
                     loud: mine.some((c) => c.kind === 'act') || (Boolean(stale[x]) && mine.length < (stale[x]?.count ?? 0)),
-                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : 'cần duyệt lại',
+                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : stale[x]?.what.every((w) => w.startsWith('Thiếu mockup')) ? `thiếu mockup ${stale[x]!.count} màn` : stale[x]?.what.every((w) => w.includes('sửa tay chưa nhờ agent check')) ? 'sửa tay chưa check' : 'cần duyệt lại',
                     tip: [...(stale[x]?.what ?? []), ...(crs ? [`${changesPending} mục thay đổi yêu cầu chưa áp dụng`] : [])].join('\n'),
                   }
                 : null
@@ -273,7 +273,7 @@ export function FeatureView({
             </div>
           ) : (
             <>
-              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} />
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} />
               <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
             </>
           )}
@@ -346,53 +346,57 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
   if (!todo.length) return null
   const repoId = (name: string) => f.repos.find((r) => r.name === name)?.repoId ?? ''
   return (
-    <section aria-labelledby="sync-h" className="flex flex-col gap-2.5 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-3">
-      <div className="flex items-center gap-2">
-        <h3 id="sync-h" className="text-[13.5px] font-semibold">
-          Có code mới cần đồng bộ (quy tắc Git v6 §2)
-        </h3>
-        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={checking} onClick={() => void load(true)}>
-          {checking ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
+    // One line per repo; the commands open on demand.
+    <section aria-label="Có code mới cần đồng bộ" className="flex flex-col gap-1 rounded-[10px] border border-warn/40 bg-warn-soft px-3.5 py-2">
+      {todo.map((r) => (
+        <SyncLine key={`${r.repo}-${r.branch}`} row={r} busy={busy} onScan={r.level === 'parent' ? () => start(async () => { const res = await impactAction(f.id, repoId(r.repo)); if (res.taskId) router.push(`/m/coding/t/${res.taskId}`); else setMsg(res.message) }) : undefined} />
+      ))}
+      <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
+        <span className="min-w-0 flex-1 truncate" title="App không tự rebase / merge hay push force — bạn chạy lệnh trong repo. Sync và push xong thì app tự nhận ra (khoảng 1 phút) rồi tự quét ảnh hưởng; các repo còn code mới thì chờ sync hết để quét một lượt.">
+          Bạn chạy lệnh trong repo; sync + push xong app tự quét ảnh hưởng.
+        </span>
+        <button type="button" className={BTN_GHOST + ' !py-0.5 text-[11.5px]'} disabled={checking} onClick={() => void load(true)}>
+          {checking ? 'Đang kiểm tra…' : '↻ Kiểm tra lại'}
         </button>
       </div>
-      {todo.map((r) => (
-        <div key={`${r.repo}-${r.branch}`} className="flex flex-col gap-1.5 border-t border-warn/20 pt-2 text-[12.5px] first:border-t-0 first:pt-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="font-medium">{r.repo}</span>
-            <span className="font-mono text-[11.5px] text-ink-2">{r.branch}</span>
-            <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.advice.action === 'wait' ? 'bg-surface-2 text-ink-2' : 'bg-crit-soft text-crit')}>
-              {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
-            </span>
-            {r.level === 'parent' && (
-              <button
-                type="button"
-                className={BTN + ' ml-auto'}
-                disabled={busy}
-                title="Agent chỉ đọc: code mới trên master có đụng tới chỗ việc này đang làm không, cần xử lý thêm gì"
-                onClick={() =>
-                  start(async () => {
-                    const res = await impactAction(f.id, repoId(r.repo))
-                    if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
-                    else setMsg(res.message)
-                  })
-                }
-              >
-                Quét ảnh hưởng của code mới
-              </button>
-            )}
-          </div>
-          <span className="text-ink">{r.advice.text}</span>
-          {r.advice.commands && (
-            <div className="flex items-start gap-2">
-              <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{r.advice.commands}</pre>
-              <CopyButton text={r.advice.commands} label="Copy lệnh" />
-            </div>
-          )}
-        </div>
-      ))}
-      <span className="text-[11.5px] text-ink-2">App không tự rebase / merge hay push force — bạn chạy lệnh trong repo (hoặc “Mở trong Terminal” ở màn task). Sync và push xong thì app tự nhận ra (trong khoảng 1 phút) rồi tự quét ảnh hưởng — các repo còn code mới thì chờ sync hết để quét một lượt.</span>
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </section>
+  )
+}
+
+/** A branch to sync, in one line: repo, branch, what to do; the advice in the tooltip, the commands on demand. */
+export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?: boolean; onScan?: () => void }) {
+  const [open, setOpen] = useState(false)
+  return (
+    <div className="flex flex-col gap-1.5 text-[13px]">
+      <div className="flex items-center gap-2" title={r.advice.text}>
+        <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.advice.action === 'wait' ? 'bg-surface-2 text-ink-2' : 'bg-crit-soft text-crit')}>
+          {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
+        </span>
+        <span className="min-w-0 flex-1 truncate">
+          <b>{r.repo}</b> <span className="font-mono text-[12px] text-ink-2">{r.branch}</span> <span className="text-ink-2">— có code mới cần đồng bộ</span>
+        </span>
+        {r.advice.commands && (
+          <button type="button" aria-expanded={open} className={BTN + ' shrink-0 !py-1 text-[12px]'} onClick={() => setOpen(!open)}>
+            {open ? 'Ẩn lệnh' : 'Lệnh'}
+          </button>
+        )}
+        {onScan && (
+          <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Agent chỉ đọc: code mới đụng tới chỗ việc này đang làm không (trước khi sync)" onClick={onScan}>
+            Quét trước
+          </button>
+        )}
+      </div>
+      {open && r.advice.commands && (
+        <div className="flex flex-col gap-1">
+          <span className="text-[12px] text-ink-2">{r.advice.text}</span>
+          <div className="flex items-start gap-2">
+            <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{r.advice.commands}</pre>
+            <CopyButton text={r.advice.commands} label="Copy lệnh" />
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 
@@ -453,7 +457,7 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
   )
 }
 
-function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void }) {
+function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [] }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[] }) {
   const router = useRouter()
   const unmerged = tasks.filter((t) => t.mode === 'code' && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
   switch (step) {
@@ -470,7 +474,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo }: { step: StepId; feat
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
     case 'spec':
-      return <SpecPanel feature={f} tasks={tasks} />
+      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} />
     case 'jira':
       return (
         <>
@@ -1791,7 +1795,7 @@ function SpecTemplateBox() {
   )
 }
 
-function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]> }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -1844,7 +1848,19 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
       })}
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
       <h3 className="mt-2 text-[13px] font-semibold">2. Màn hình cần thiết kế / chỉnh sửa &amp; mockup</h3>
-      <ScreensPanel feature={f} tasks={tasks} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      {gaps.length > 0 && (
+        // One line: how many, per app; each screen is marked in the list below.
+        <div className="flex items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-1.5 text-[12.5px]" title="Mỗi màn: “Làm mockup” → chốt phương án → ảnh tự chèn vào tài liệu. Màn không cần hình thì bấm “Không cần mockup”.">
+          <span aria-hidden className="text-crit">⚠</span>
+          <span className="min-w-0 flex-1 truncate">
+            <b>Còn {gaps.length} màn chưa có mockup</b>{' '}
+            <span className="text-ink-2">
+              ({[...new Set(gaps.map((g) => g.app))].map((app) => `${app} ${gaps.filter((g) => g.app === app).length}`).join(', ')}) — các bước sau đang khoá mềm
+            </span>
+          </span>
+        </div>
+      )}
+      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
       <UiMockupForm feature={f} tasks={tasks} preset={preset} />
     </section>
   )
@@ -1856,8 +1872,9 @@ function SpecPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
  * analysis. Each one: ask the description's agent for design options, or
  * code a UI mockup for it.
  */
-function ScreensPanel({ feature: f, tasks, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; onMockup: (repoId: string, note: string) => void }) {
+function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; onMockup: (repoId: string, note: string) => void }) {
   const router = useRouter()
+
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const analysis = tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []
@@ -1884,31 +1901,46 @@ function ScreensPanel({ feature: f, tasks, onMockup }: { feature: FeatureInfo; t
             <span className="text-ink-3">{screens.length ? `${screens.length} màn · theo ${source === 'spec' ? 'mô tả chức năng' : 'bản phân tích (mô tả chức năng sẽ chỉnh lại)'}` : 'chưa có'}</span>
           </div>
           {screens.map((sc, i) => {
-            const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
+            const detail = `/m/coding/${f.id}/mockup?${new URLSearchParams({ repo: app.repoId, screen: sc.name })}`
             return (
-              <div key={i} className="flex flex-wrap items-start gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
-                <span className={'mt-0.5 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
+              <div key={i} className="flex flex-wrap items-center gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
+                <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
                 <div className="min-w-0 flex-1">
-                  <div className="font-medium">{sc.name}</div>
-                  <div className="text-ink-2">{sc.what}</div>
-                  {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
-                  {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
+                  {/* Name and state only; what the screen shows, its states and how to reach it open on click. */}
+                  <Link href={detail} className="flex w-full min-w-0 items-center gap-1.5 text-left font-medium hover:text-accent-ink" title={sc.what}>
+                    <span className="min-w-0 truncate">{sc.name}</span>
+                    {source === 'spec' &&
+                      (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
+                        <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
+                      ) : (noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? (
+                        <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
+                      ) : (
+                        <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">✓ có mockup</span>
+                      ))}
+                  </Link>
                 </div>
-                <button
-                  type="button"
-                  className={BTN_PRI}
-                  disabled={busy}
-                  title="Agent tự đề xuất 2–3 cách bố trí, code thật trên nhánh mockup, tự chụp bằng test — bạn xem, trao đổi và chốt"
-                  onClick={() =>
-                    start(async () => {
-                      const r = await mockupScreenAction(f.id, app.repoId, brief)
-                      if (!r.taskId) return setMsg(r.message)
-                      router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
-                    })
-                  }
-                >
+                <Link href={detail} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} title="Mở trang của màn: mô tả đầy đủ, ảnh, ghi chú + ảnh đính kèm gửi cho agent mockup">
                   Làm mockup
-                </button>
+                </Link>
+                {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
+                  <button
+                    type="button"
+                    className={BTN + ' !py-1 text-[12px]'}
+                    disabled={busy}
+                    title="Màn này không cần hình (chỉ đổi logic / một chữ trên màn đang có) — ghi quyết định, không tính thiếu nữa"
+                    onClick={() =>
+                      start(async () => {
+                        const off = (noMockup[app.name] ?? []).some((x) => same(x, sc.name))
+                        const r = await setNoMockupAction(f.id, app.name, sc.name, !off)
+                        if (!r.ok) setMsg(r.message)
+                        router.refresh()
+                      })
+                    }
+                  >
+                    {(noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? 'Cần mockup lại' : 'Không cần mockup'}
+                  </button>
+                )}
+
               </div>
             )
           })}
@@ -2150,8 +2182,8 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
     <section className={CARD + ' flex flex-col gap-3'}>
       <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra mới' : 'Task mới'}</h2>
       {unmerged.length > 0 && f.kind !== 'improve' && !investigating && (
-        <div className="rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]">
-          Còn {unmerged.length} task chưa merge vào <span className="font-mono">{f.baseRef}</span> ({unmerged.map((t) => t.jiraKey || t.title).join(', ')}). Vẫn thêm task để lên kế hoạch được, nhưng chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.
+        <div className="truncate rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]" title={`${unmerged.map((t) => t.jiraKey || t.title).join(', ')} — vẫn thêm task để lên kế hoạch được; chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.`}>
+          ⚠ Còn {unmerged.length} task chưa merge vào <span className="font-mono">{f.baseRef}</span> — task mới chỉ tách nhánh sau khi chúng merge
         </div>
       )}
       {!investigating && (
@@ -2332,22 +2364,35 @@ function ContextPanel({ featureId, folder }: { featureId: number; folder: string
   )
 }
 
+/** What a step has to look at again, in a few words (the full list is in the tooltip and on the step). */
+function staleLine(step: StepId, st: { count: number; what: string[] }): string {
+  const gaps = st.what.filter((w) => w.startsWith('Thiếu mockup')).length
+  const manual = st.what.filter((w) => w.includes('sửa tay chưa nhờ agent check'))
+  const rest = st.what.length - gaps - manual.length
+  const parts: string[] = []
+  if (gaps) parts.push(`thiếu mockup ${gaps} màn`)
+  if (manual.length) parts.push(`${manual.reduce((n, w) => n + (Number(/: (\d+) phần/.exec(w)?.[1]) || 1), 0)} phần sửa tay chưa nhờ agent check`)
+  if (rest) parts.push(step === 'analyze' ? `${rest} phần đổi sau khi duyệt` : `${rest} mục cần xem lại / đang cập nhật`)
+  return parts.join(' · ')
+}
+
 /** A merged task whose inputs changed after it: only the user can tell whether a new task is needed. */
 function ChainAct({ item }: { item: ChainItem }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   return (
-    <div className="flex flex-wrap items-center gap-2 text-[13px]">
-      <span className="min-w-0 flex-1">
-        <b>{item.title}</b> — {item.what}
+    <div className="flex items-center gap-2 text-[13px]" title={item.what}>
+      <span aria-hidden className="text-crit">⚠</span>
+      <span className="min-w-0 flex-1 truncate">
+        <b>{item.title}</b> <span className="text-ink-2">— {item.what}</span>
       </span>
-      <a href={`/m/coding/t/${item.taskId}`} className={BTN}>
+      <a href={`/m/coding/t/${item.taskId}`} className={BTN + ' shrink-0 !py-1 text-[12px]'}>
         Mở task
       </a>
       {/đã merge/.test(item.what) && (
         <button
           type="button"
-          className={BTN}
+          className={BTN + ' shrink-0 !py-1 text-[12px]'}
           disabled={busy}
           onClick={() =>
             start(async () => {
@@ -2388,62 +2433,38 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
   }, [running, router])
   if (!scans.length && !wait && !checked.length) return null
   return (
-    <section aria-label="Quét ảnh hưởng code mới" className="flex flex-col gap-2 rounded-[10px] border-2 border-blue/50 bg-blue-soft/60 px-4 py-3">
+    // One short line per item — what it is and its state; the long text is in the tooltip and on the task.
+    <section aria-label="Quét ảnh hưởng và kiểm tra theo thay đổi" className="flex flex-col gap-1 rounded-[10px] border border-blue/40 bg-blue-soft/50 px-3.5 py-2">
       {wait && (
-        <div className="flex flex-wrap items-center gap-2 text-[13px]">
+        <div className="flex items-center gap-2 text-[13px]" title={`Đã đồng bộ ${wait.synced.join(', ')}; còn ${wait.behind.join(', ')} có code master mới chưa đồng bộ. Đồng bộ xong là quét một lượt cho tất cả (tối đa chờ 24 giờ; app tự fetch 10 phút một lần).`}>
           <span aria-hidden>⏳</span>
-          <span className="min-w-0 flex-1">
-            <b>Chờ quét ảnh hưởng code mới</b> — đã đồng bộ <b>{wait.synced.join(', ')}</b> (từ {new Date(wait.since * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}); còn <b>{wait.behind.join(', ')}</b> có code master mới chưa đồng bộ. Đồng bộ xong là agent quét một lượt cho tất cả (tối đa chờ 24 giờ; app tự fetch 10 phút một lần).
+          <span className="min-w-0 flex-1 truncate">
+            <b>Chờ quét code mới</b> <span className="text-ink-2">— còn {wait.behind.join(', ')} chưa sync</span>
           </span>
-          <button type="button" className={BTN} disabled={busy} title="Fetch mọi repo của việc rồi kiểm tra lại (vd vừa đồng bộ từ máy khác)" onClick={() => fetchScan(false)}>
-            {busy ? 'Đang fetch…' : '↻ Fetch kiểm tra lại'}
+          <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Fetch mọi repo của việc rồi kiểm tra lại" onClick={() => fetchScan(false)}>
+            {busy ? 'Đang fetch…' : '↻ Fetch'}
           </button>
-          <button type="button" className={BTN_PRI} disabled={busy} title="Fetch rồi quét ngay các repo đã đồng bộ, không chờ repo còn lại" onClick={() => fetchScan(true)}>
-            Fetch & quét ngay
+          <button type="button" className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Fetch rồi quét ngay các repo đã đồng bộ, không chờ repo còn lại" onClick={() => fetchScan(true)}>
+            Quét ngay
           </button>
         </div>
       )}
       {scans.map((t) => {
         const live = t.state === 'running'
         const follow = t.result?.followups.length ?? 0
+        const state = live ? 'đang quét…' : t.state === 'question' ? 'agent đang hỏi' : t.state === 'failed' ? 'quét lỗi' : follow ? `${follow} việc cần xử lý` : 'không ảnh hưởng'
         return (
-          <div key={t.id} className="flex flex-wrap items-center gap-2 text-[13px]">
-            {live ? <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" /> : <span aria-hidden className={follow ? 'text-warn' : 'text-good'}>{follow ? '⚠' : '✓'}</span>}
-            <span className="min-w-0 flex-1">
-              <b>{t.title}</b>
-              {' — '}
-              {live
-                ? 'agent đang đọc code mới từ master và quét ảnh hưởng tới việc này…'
-                : t.state === 'question'
-                  ? 'agent đang hỏi bạn'
-                  : t.state === 'failed'
-                    ? 'quét lỗi — mở task để xem / chạy lại'
-                    : follow
-                      ? `${follow} việc cần xử lý thêm — ${t.result?.summary ?? ''}`
-                      : ''}
-              {!live && t.state !== 'question' && t.state !== 'failed' && !follow && (
-                <>
-                  <span className="font-semibold text-good">Không ảnh hưởng tới việc đang làm</span>
-                  {t.result?.summary ? <span className="text-ink-2"> — {t.result.summary}</span> : null}
-                </>
-              )}
+          <div key={t.id} className="flex items-center gap-2 text-[13px]" title={t.result?.summary ?? ''}>
+            {live ? <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" /> : <span aria-hidden className={follow || t.state === 'failed' ? 'text-warn' : 'text-good'}>{follow || t.state === 'failed' ? '⚠' : '✓'}</span>}
+            <span className="min-w-0 flex-1 truncate">
+              <b>{t.title}</b> <span className={'font-semibold ' + (live ? 'text-ink-2' : follow || t.state === 'failed' ? 'text-warn' : 'text-good')}>— {state}</span>
             </span>
-            <a href={`/m/coding/t/${t.id}`} className={live ? BTN : BTN_PRI}>
-              {live ? 'Xem tiến độ' : 'Xem kết quả'}
+            <a href={`/m/coding/t/${t.id}`} className={BTN + ' shrink-0 !py-1 text-[12px]'}>
+              {live ? 'Xem tiến độ' : 'Xem'}
             </a>
-            {!live && ((t.result?.followups.length ?? 0) > 0 || (t.result?.decisions.length ?? 0) > 0 || t.impactCr) && <ImpactApply featureId={t.featureId} taskId={t.id} cr={t.impactCr} />}
+            {!live && (follow > 0 || (t.result?.decisions.length ?? 0) > 0 || t.impactCr) && <ImpactApply featureId={t.featureId} taskId={t.id} cr={t.impactCr} small />}
             {!live && (
-              <button
-                type="button"
-                className={BTN}
-                disabled={busy}
-                onClick={() =>
-                  start(async () => {
-                    await seenTaskAction(t.id)
-                    router.refresh()
-                  })
-                }
-              >
+              <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(t.id); router.refresh() })}>
                 Đã xem
               </button>
             )}
@@ -2451,37 +2472,113 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
         )
       })}
       {checked.map((c) => (
-        <div key={c.taskId} className="flex flex-wrap items-center gap-2 text-[13px]">
+        <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={c.what}>
           <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-3'}>
             {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : '•'}
           </span>
-          <span className="min-w-0 flex-1">
-            <b>{c.title}</b>
-            {' — '}
+          <span className="min-w-0 flex-1 truncate">
+            <b>{c.title}</b>{' '}
             <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-2')}>
-              {c.verdict === 'clean' ? 'Đã kiểm tra: không ảnh hưởng' : c.verdict === 'changed' ? 'Đã cập nhật theo thay đổi — chờ bạn duyệt' : 'Agent đã trả lời — xem task'}
+              — {c.verdict === 'clean' ? 'không ảnh hưởng' : c.verdict === 'changed' ? 'đã cập nhật, chờ bạn duyệt' : 'agent đã trả lời'}
             </span>
-            <span className="text-ink-2"> · {c.what}</span>
           </span>
-          <a href={`/m/coding/t/${c.taskId}`} className={c.verdict === 'changed' ? BTN_PRI : BTN}>
-            Mở task
+          <a href={`/m/coding/t/${c.taskId}`} className={c.verdict === 'changed' ? BTN_PRI + ' shrink-0 !py-1 text-[12px]' : BTN + ' shrink-0 !py-1 text-[12px]'}>
+            Mở
           </a>
-          <button
-            type="button"
-            className={BTN}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                await seenTaskAction(c.taskId)
-                router.refresh()
-              })
-            }
-          >
+          <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(c.taskId); router.refresh() })}>
             Đã xem
           </button>
         </div>
       ))}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
+  )
+}
+
+/**
+ * Before the mockup agent starts on a screen: what the user wants it to know —
+ * a note, and images (screenshots, a sketch, a reference from web / Figma),
+ * pasted, dropped or picked. Images go to docs/refs/ and are named in the ask.
+ */
+export function MockupAsk({ featureId, screen, busy, onSend, onCancel, label = 'Gửi cho agent mockup', title, placeholder }: { featureId: number; screen: string; busy: boolean; onSend: (extra: string) => void; onCancel?: () => void; label?: string; title?: string; placeholder?: string }) {
+  const [note, setNote] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const [msg, setMsg] = useState('')
+  const [sending, setSending] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const add = (list: File[]) => setFiles((cur) => [...cur, ...list.filter((x) => /\.(png|jpe?g)$/i.test(x.name) && !cur.some((c) => c.name === x.name && c.size === x.size))])
+  const send = async () => {
+    setSending(true)
+    setMsg('')
+    try {
+      let rels: string[] = []
+      if (files.length) {
+        const form = new FormData()
+        form.set('featureId', String(featureId))
+        for (const x of files) form.append('files', x)
+        const r = (await fetch('/api/coding/upload', { method: 'POST', body: form }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Không gửi được ảnh.' }))) as { ok: boolean; message: string; files?: string[] }
+        if (!r.ok) return setMsg(r.message)
+        rels = r.files ?? []
+      }
+      const extra = [
+        note.trim() ? `\nNgười dùng ghi chú: ${note.trim()}` : '',
+        rels.length ? `\nẢnh người dùng đính kèm (đọc kỹ trước khi đề xuất — ảnh màn hiện có / phác thảo / tham khảo): ${rels.map((r) => `\`${r}\``).join(', ')} (trong thư mục chung)` : '',
+      ].join('')
+      onSend(extra)
+    } finally {
+      setSending(false)
+    }
+  }
+  return (
+    <div
+      className="flex basis-full flex-col gap-2 rounded-md border border-accent/40 bg-surface px-3 py-2.5"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        add(Array.from(e.dataTransfer.files))
+      }}
+    >
+      <span className="text-[12.5px] font-medium">{title ?? `Gửi kèm cho agent mockup · ${screen}`}</span>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onPaste={(e) => {
+          // A screenshot pasted from the clipboard becomes an attachment.
+          const imgs = Array.from(e.clipboardData.files).filter((x) => x.type.startsWith('image/'))
+          if (!imgs.length) return
+          e.preventDefault()
+          add(imgs.map((x, i) => new File([x], `dan-${Date.now()}-${i}.${x.type.includes('jpeg') ? 'jpg' : 'png'}`, { type: x.type })))
+        }}
+        rows={3}
+        className={INPUT + ' text-[12.5px]'}
+        placeholder={placeholder ?? 'Ghi chú (không bắt buộc): muốn bố trí thế nào, giữ / bỏ gì, giống màn nào… Dán ảnh chụp (⌘V) hoặc kéo thả ảnh vào khung này.'}
+        aria-label="Ghi chú cho agent mockup"
+      />
+      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+        <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => input.current?.click()}>
+          Đính kèm ảnh…
+        </button>
+        <input ref={input} type="file" multiple accept=".png,.jpg,.jpeg" className="hidden" onChange={(e) => { add(Array.from(e.target.files ?? [])); e.target.value = '' }} />
+        {files.map((x) => (
+          <span key={x.name + x.size} className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-[2px]">
+            {x.name}
+            <button type="button" aria-label={`Bỏ ${x.name}`} className="text-ink-3 hover:text-crit" onClick={() => setFiles((cur) => cur.filter((c) => c !== x))}>
+              ×
+            </button>
+          </span>
+        ))}
+        <span className="ml-auto flex gap-2">
+          {onCancel && (
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={onCancel}>
+              Huỷ
+            </button>
+          )}
+          <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
+            {sending ? 'Đang gửi ảnh…' : label}
+          </button>
+        </span>
+      </div>
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </div>
   )
 }

@@ -148,3 +148,26 @@ export function docHash(text: string): string {
   }
   return (h >>> 0).toString(16).padStart(8, '0') + text.length.toString(16)
 }
+
+/**
+ * A document without a change log section ("Lịch sử thay đổi", "Version
+ * history"…): documents state how things are now; history lives in the app
+ * (change requests, decisions/, docs/history/). Whatever a template brought in.
+ */
+export function dropChangeLog(md: string): string {
+  const lines = md.split('\n')
+  const out: string[] = []
+  let skip = 0
+  for (const l of lines) {
+    const h = /^(#{1,6})\s+(.*)$/.exec(l)
+    if (h) {
+      if (skip && h[1].length <= skip) skip = 0
+      if (!skip && /^(lịch sử (thay đổi|cập nhật|chỉnh sửa)|version history|revision history|change ?log|history of changes)\b/i.test(h[2].replace(/[*_`]/g, '').trim())) {
+        skip = h[1].length
+        continue
+      }
+    }
+    if (!skip) out.push(l)
+  }
+  return out.join('\n').replace(/\n{3,}$/, '\n').trimEnd()
+}
