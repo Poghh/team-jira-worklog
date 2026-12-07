@@ -13,6 +13,7 @@ import { docPath, talkToAgent } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
 import { reviewsFor } from './team'
+import { mockupCodeFor } from './mockup-code'
 
 /**
  * The chain of a work: each step is made from the ones before it.
@@ -347,6 +348,11 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         })
     }
     if (dirty && act) patchTask(t.id, { basis: JSON.stringify(basis) })
+  }
+  // Mockup code taken into a code task, and the mockup changed since: the task follows only when the user takes it again.
+  for (const t of tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.state !== 'merged' && /"mockupPicked"/.test(getTaskRow(x.id)?.basis ?? ''))) {
+    const m = await mockupCodeFor(t).catch(() => null)
+    if (m?.picked && m.commits.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: `UI mockup có ${m.commits.length} commit mới sau lần lấy trước — bấm «Lấy phần mockup mới» trên trang task` })
   }
   return out
 }
