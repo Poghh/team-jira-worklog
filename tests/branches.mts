@@ -875,6 +875,13 @@ eq(cardLadder(two[0].prs, [], S).map((r) => r.pr?.number ?? 0), [1, 0, 0],
 eq(cardLadder(two[1].prs, [], S).map((r) => r.pr?.number ?? 0), [0, 2, 0],
    'and the other side its own')
 
+// PR đóng không merge vào nhánh không phải môi trường: không thành hàng treo.
+eq(cardLadder([{ number: 2065, url: 'u', state: 'CLOSED', base: 'ctalk/task/VT-4551-copilot_review' }], [], S).some((r) => r.pr?.number === 2065), false,
+  'PR đóng không merge vào nhánh task không thành hàng')
+eq(cardLadder([{ number: 2065, url: 'u', state: 'CLOSED', base: 'ctalk/task/x', pinned: true }], [], S).some((r) => r.pr?.number === 2065), true,
+  'PR đóng nhưng ghim tay vẫn hiện')
+eq(cardLadder([{ number: 7, url: 'u', state: 'MERGED', base: 'ctalk/feature/VT-1_x' }], [], S).some((r) => r.pr?.number === 7), true,
+  'PR task con đã merge vào nhánh cha vẫn hiện')
 eq(cardLadder([], [{ branch: 'nhánh-cũ', build: 'z', at: 1 }], S).map((r) => r.name),
    ['develop', 'integration', 'staging', 'nhánh-cũ'],
    'a build against a branch the pipeline dropped is appended, never vanishes')
@@ -1895,6 +1902,12 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(env, '[Develop] ctalk/develop → develop 15/11/2026', 'tiêu đề PR môi trường')
   eq(titlePattern({ route: 'env', base: 'develop' }).re.test(env), true, 'PR môi trường đúng format')
 
+  // Nhánh làm việc PR thẳng vào môi trường: gợi ý theo việc, không theo nhánh.
+  const direct = suggestPrTitle({ route: 'env', direct: true, head: 'ctalk/feature/VT-4551_sig', base: 'develop', issues: [iss('VT-4551', 'Per-request Signature For Trusted Device')] })
+  eq(direct, '[Develop] Per-request Signature For Trusted Device (VT-4551)', 'nhánh làm việc vào develop: tiêu đề theo task')
+  eq(titlePattern({ route: 'env', base: 'develop' }).re.test(direct), true, 'nhánh làm việc vào develop đúng format')
+  eq(suggestPrBody({ route: 'env', direct: true, head: 'ctalk/feature/VT-4551_sig', issues: [iss('VT-4551')], changes: ['Sign each request'] }).includes('- Jira: [VT-4551]'), true, 'nhánh làm việc vào môi trường có mô tả')
+
 
 }
 
@@ -2018,7 +2031,11 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(expectedLabel('hotfix', 'ctalk/hotfix/VT-1'), 'type:hotfix', 'hotfix vào staging gắn type:hotfix')
   eq(expectedLabel('integration', head), 'type:feature', 'vào ctalk/develop vẫn type:feature')
   eq(usesSquash('env', head), false, 'PR môi trường dùng Merge commit')
-  eq(resolvePlan(ctx), null, 'PR môi trường không gợi ý nhánh resolve')
+  eq(resolvePlan(ctx)?.branch, 'ctalk/resolve/VT-2323_staging', 'nhánh làm việc PR thẳng vào staging: gợi ý nhánh resolve')
+  eq(resolvePlan({ ...ctx, head: 'ctalk/feature/VT-4551_per-request-signature', base: 'develop', issueKeys: [] })?.branch, 'ctalk/resolve/VT-4551_develop', 'feature PR thẳng vào develop: gợi ý nhánh resolve')
+  eq(resolvePlan({ ...ctx, head: 'ctalk/develop', base: 'develop' }), null, 'PR giữa hai môi trường không gợi ý nhánh resolve')
+  eq(resolvePlan({ ...ctx, head: 'ctalk/resolve/VT-2323_staging' }), null, 'chính nó là nhánh resolve: không gợi ý thêm')
+  eq(buildChecklist({ ...ctx, localConflicts: ['project.yml'] }, null).find((i) => i.id === 'conflict')?.detail?.includes('ctalk/resolve/VT-2323_staging'), true, 'mục conflict trỏ tới nhánh resolve')
 }
 
 /* ── một nhánh, một hàng quét (VT-6444 ra hai card, 03/12) ──────────── */

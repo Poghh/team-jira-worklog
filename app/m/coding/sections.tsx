@@ -3,6 +3,9 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
+import { lineDiff } from '@/lib/modules/coding/line-diff'
+
+import { RichEdit } from './rich-edit'
 import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
@@ -25,9 +28,16 @@ export function DocSections({
   onAgentDone,
   imageBase,
   version,
+  activity,
 }: {
   target: SectionTarget
   agentBusy: boolean
+  /**
+   * What the document's agent is doing right now, when the page knows: reading it over (self-review) or
+   * writing it (a turn, a fix after review). Shown above the parts, so the user reviewing knows the text may
+   * change under them, and when it is done.
+   */
+  activity?: AgentActivity | null
   onChange?: (left: number) => void
   /** The agent finished a part edit: the page around refreshes too (task state, cost, chat). */
   onAgentDone?: () => void
@@ -39,10 +49,20 @@ export function DocSections({
   const [msg, setMsg] = useState('')
   const [edited, setEdited] = useState(0)
   const [sending, startSend] = useTransition()
+  // The parts as they were when the agent started, to say what it changed once it is done.
+  const before = useRef<{ hashes: Map<string, string>; kind: AgentActivity['kind'] } | null>(null)
+  const ended = useRef(false)
+  const [finished, setFinished] = useState<{ at: number; kind: AgentActivity['kind']; changed: string[] } | null>(null)
   const load = useCallback(async () => {
     const r = await sectionsAction(JSON.parse(key) as SectionTarget)
     setEdited(r.manualEdits ?? 0)
     if (r.parts) {
+      if (ended.current && before.current) {
+        const was = before.current
+        setFinished({ at: Date.now(), kind: was.kind, changed: r.parts.filter((p) => was.hashes.get(p.id) !== p.hash).map((p) => p.title) })
+        before.current = null
+        ended.current = false
+      }
       setParts(r.parts)
       onChange?.(r.parts.filter((p) => p.state !== 'ok').length)
     } else setMsg(r.message)
@@ -62,6 +82,19 @@ export function DocSections({
     if (was.current && !editing) onAgentDone?.()
     was.current = editing
   }, [editing, onAgentDone])
+  // Agent started: remember the parts as they read now. Agent ended: the next load says what changed.
+  const kind = activity?.kind ?? null
+  useEffect(() => {
+    if (kind && parts && !before.current) {
+      before.current = { hashes: new Map(parts.map((p) => [p.id, p.hash])), kind }
+      ended.current = false
+      setFinished(null)
+    } else if (kind && before.current) before.current.kind = kind === 'write' ? 'write' : before.current.kind
+    else if (!kind && before.current && !ended.current) {
+      ended.current = true
+      void load()
+    }
+  }, [kind, parts, load])
 
   // Which parts are open: the next one to review (and any changed after approval) at first; approving a part
   // folds it and opens the next unreviewed one below it, scrolled into view.
@@ -138,6 +171,8 @@ export function DocSections({
         </div>
       )}
       {msg && parts.length > 0 && <span className="text-[12px] text-ink-2">{msg}</span>}
+      {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
+      {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
         <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} imageBase={imageBase} />
       ))}
@@ -168,6 +203,8 @@ function Part({
   const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
   const [text, setText] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
+  const [editMode, setEditMode] = useState<'rich' | 'md'>('rich')
+  const readRich = useRef<(() => string) | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const pill = PILL[p.state]
@@ -198,11 +235,33 @@ function Part({
             </div>
           )}
           {editing !== null ? (
-            // The part's markdown, as it is in the document (heading included): the user's own words, saved as written.
+            // Edited as it reads (default), or as the part's markdown (heading included); saved as markdown either way.
             <div className="flex flex-col gap-1.5">
-              <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.min(30, Math.max(8, editing.split('\n').length + 1))} className={INPUT + ' font-mono text-[12.5px] leading-relaxed'} aria-label={`Sửa phần «${p.title}»`} />
+              <div className="flex items-center gap-1 text-[12px]">
+                {(['rich', 'md'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={editMode === m}
+                    className={'rounded px-2 py-0.5 ' + (editMode === m ? 'bg-surface-2 font-semibold' : 'text-ink-3 hover:text-ink')}
+                    onClick={() => {
+                      if (m === editMode) return
+                      // Switching carries what was typed: the rich view read back as markdown, or the markdown drawn again.
+                      if (editMode === 'rich' && readRich.current) setEditing(readRich.current())
+                      setEditMode(m)
+                    }}
+                  >
+                    {m === 'rich' ? 'Trực quan' : 'Markdown'}
+                  </button>
+                ))}
+              </div>
+              {editMode === 'rich' ? (
+                <RichEdit markdown={editing} imageBase={imageBase} read={readRich} label={`Sửa phần «${p.title}»`} />
+              ) : (
+                <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.min(30, Math.max(8, editing.split('\n').length + 1))} className={INPUT + ' font-mono text-[12.5px] leading-relaxed'} aria-label={`Sửa phần «${p.title}»`} />
+              )}
               <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 text-[12px] text-ink-3">Markdown. Lưu bao nhiêu lần cũng được; phần này tính là bạn đã duyệt. Sửa xong thì “Nhờ agent check phần này”, hoặc “Xong — check tất cả” ở đầu danh sách.</span>
+                <span className="min-w-0 flex-1 text-[12px] text-ink-3">{editMode === 'rich' ? 'Gõ thẳng vào nội dung; chữ dán vào giữ dạng chữ thường.' : 'Markdown.'} Lưu bao nhiêu lần cũng được; phần này tính là bạn đã duyệt. Sửa xong thì “Nhờ agent check phần này”, hoặc “Xong — check tất cả” ở đầu danh sách.</span>
                 <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => setEditing(null)}>
                   Huỷ
                 </button>
@@ -213,7 +272,13 @@ function Part({
                   title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong' : ''}
                   onClick={() =>
                     start(async () => {
-                      const r = await editPartAction(target, p.id, p.hash, editing)
+                      const text = editMode === 'rich' && readRich.current ? readRich.current() : editing
+                      if (text === p.body) {
+                        setMsg('Chưa đổi gì.')
+                        setEditing(null)
+                        return
+                      }
+                      const r = await editPartAction(target, p.id, p.hash, text)
                       setMsg(r.message)
                       if (r.ok) setEditing(null)
                       await reload()
@@ -257,7 +322,10 @@ function Part({
               {agentBusy ? 'Gửi (agent đọc khi xong việc đang làm)' : 'Gửi góp ý'}
             </button>
             {editing === null && (
-              <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này (markdown)'} onClick={() => setEditing(p.body)}>
+              <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này — gõ thẳng vào nội dung'} onClick={() => {
+                setEditMode('rich')
+                setEditing(p.body)
+              }}>
                 Sửa tay
               </button>
             )}
@@ -319,36 +387,136 @@ function Part({
   )
 }
 
-/** Lines removed (red, struck) and added (green) between two versions of a part; unchanged lines kept for context. */
+/**
+ * While feedback is in flight: how many parts the agent is rewriting (or that
+ * wait for it), and for how long — a turn over several parts reads the code
+ * again and takes minutes; without this the page looks like nothing happens.
+ */
+function EditProgress({ parts }: { parts: SectionView[] }) {
+  const writing = parts.filter((p) => p.thread.some((x) => x.role === 'agent' && x.running))
+  const waiting = parts.filter((p) => !writing.includes(p) && p.thread.some((x) => x.role === 'user' && x.running))
+  const since = Math.min(...writing.flatMap((p) => p.thread.filter((x) => x.role === 'agent' && x.running).map((x) => x.at)))
+  const elapsed = useElapsed(since)
+  return (
+    <div role="status" className="sticky top-0 z-10 flex flex-col gap-1.5 rounded-md border border-blue/40 bg-blue-soft px-3 py-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" />
+        <span className="min-w-0 flex-1">
+          {writing.length > 0 && (
+            <>
+              <b>Agent đang sửa {writing.length} phần</b> · đã chạy {elapsed}
+            </>
+          )}
+          {writing.length > 0 && waiting.length > 0 && ' · '}
+          {waiting.length > 0 && <>{waiting.length} góp ý chờ agent xong việc đang làm</>}
+          {' — '}xong là các phần tự cập nhật, không cần tải lại.
+        </span>
+      </div>
+      <div className="h-1 w-full overflow-hidden rounded-full bg-surface-2">
+        <div className="h-full w-full animate-pulse rounded-full bg-blue/70" />
+      </div>
+      {writing.length > 1 && <span className="text-ink-3">{writing.map((p) => p.title).join(' · ')}</span>}
+    </div>
+  )
+}
+
+export interface AgentActivity {
+  /** `review`: reading the document over, nothing written yet; `write`: writing it (a turn, a fix after review). */
+  kind: 'review' | 'write'
+  /** When it started (unix seconds). */
+  since: number
+}
+
+function useElapsed(since: number): string {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [])
+  const secs = Number.isFinite(since) ? Math.max(0, Math.floor(now / 1000 - since)) : 0
+  return `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`
+}
+
+/** The document's agent at work (not on feedback to one part): self-review, or writing / fixing. */
+function AgentBar({ activity }: { activity: AgentActivity }) {
+  const elapsed = useElapsed(activity.since)
+  return (
+    <div role="status" className="sticky top-0 z-10 flex flex-col gap-1.5 rounded-md border border-blue/40 bg-blue-soft px-3 py-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" />
+        <span className="min-w-0 flex-1">
+          {activity.kind === 'review' ? (
+            <>
+              <b>Agent đang tự review tài liệu</b> · đã chạy {elapsed} — đang đọc, chưa sửa gì. Còn điểm cần sửa thì agent sửa tiếp ngay sau đó; phần nào bị sửa sẽ mở lại để bạn xem.
+            </>
+          ) : (
+            <>
+              <b>Agent đang sửa tài liệu</b> · đã chạy {elapsed} — các phần có thể đổi trong lúc bạn đọc; nên đợi xong rồi duyệt tiếp.
+            </>
+          )}
+        </span>
+      </div>
+      <div className="h-1 w-full overflow-hidden rounded-full bg-surface-2">
+        <div className="h-full w-full animate-pulse rounded-full bg-blue/70" />
+      </div>
+    </div>
+  )
+}
+
+/** The agent just finished: when, and which parts it changed (they open again on what changed). */
+function DoneBar({ done, onClose }: { done: { at: number; kind: AgentActivity['kind']; changed: string[] }; onClose: () => void }) {
+  const at = new Date(done.at).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <div role="status" className="flex items-start gap-2 rounded-md border border-good/40 bg-good-soft px-3 py-2 text-[12.5px]">
+      <span aria-hidden className="text-good">✓</span>
+      <span className="min-w-0 flex-1">
+        <b>Agent {done.kind === 'review' ? 'tự review' : 'sửa'} xong lúc {at}</b>
+        {done.changed.length ? (
+          <>
+            {' '}— đã sửa {done.changed.length} phần (đã mở lại, có nút xem chỗ đổi): {done.changed.join(' · ')}
+          </>
+        ) : (
+          ' — không đổi phần nào.'
+        )}
+      </span>
+      <button type="button" className={BTN_GHOST + ' !px-1.5 !py-0 text-[12px]'} aria-label="Ẩn" onClick={onClose}>
+        ✕
+      </button>
+    </div>
+  )
+}
+
+/** Lines removed (red, struck) and added (green) between two versions of a part, a line only edited shown once with the changed words marked; unchanged lines kept for context. */
 function LineDiff({ before, after }: { before: string; after: string }) {
-  const a = before.split('\n')
-  const b = after.split('\n')
-  // Longest common subsequence of lines — parts are short, the table is small.
-  const n = a.length
-  const m = b.length
-  const dp: number[][] = Array.from({ length: n + 1 }, () => new Array<number>(m + 1).fill(0))
-  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) dp[i][j] = a[i] === b[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1])
-  const rows: Array<{ k: ' ' | '-' | '+'; t: string }> = []
-  let i = 0
-  let j = 0
-  while (i < n && j < m) {
-    if (a[i] === b[j]) {
-      rows.push({ k: ' ', t: a[i] })
-      i++
-      j++
-    } else if (dp[i + 1][j] >= dp[i][j + 1]) rows.push({ k: '-', t: a[i++] })
-    else rows.push({ k: '+', t: b[j++] })
-  }
-  while (i < n) rows.push({ k: '-', t: a[i++] })
-  while (j < m) rows.push({ k: '+', t: b[j++] })
+  const rows = lineDiff(before, after)
   return (
     <div className="overflow-x-auto rounded-md border border-line font-mono text-[12px] leading-relaxed">
-      {rows.map((r, x) => (
-        <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
-          <span className="mr-2 select-none opacity-60">{r.k}</span>
-          {r.t || ' '}
-        </div>
-      ))}
+      {rows.map((r, x) =>
+        r.k === '~' ? (
+          // One line edited: the line once, only the words that changed marked.
+          <div key={x} className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
+            <span className="mr-2 select-none opacity-60">~</span>
+            {r.parts.map((w, y) =>
+              w.k === '-' ? (
+                <del key={y} className="rounded-sm bg-crit-soft text-ink-2">
+                  {w.t}
+                </del>
+              ) : w.k === '+' ? (
+                <ins key={y} className="rounded-sm bg-good-soft no-underline">
+                  {w.t}
+                </ins>
+              ) : (
+                <span key={y}>{w.t}</span>
+              ),
+            )}
+          </div>
+        ) : (
+          <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
+            <span className="mr-2 select-none opacity-60">{r.k}</span>
+            {r.t || ' '}
+          </div>
+        ),
+      )}
     </div>
   )
 }

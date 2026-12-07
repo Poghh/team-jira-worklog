@@ -846,20 +846,27 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
   const reviews = await reviewsFor(r.f, r.key, sharedKeyOf(r))
   const threads = new Map<string, SectionView['thread']>()
   if (r.taskId) {
-    let open: SectionView['thread'] | null = null
+    // Feedback sent together (several parts at once, e.g. a change request applied) is answered by ONE agent
+    // turn: that turn belongs to every part in the run, not just the last one.
+    let open: SectionView['thread'][] = []
     for (const m of listMessages(r.taskId)) {
+      // Feedback taken back before the agent read it is not part of the thread.
+      if (m.role === 'user' && m.state === 'cancelled') continue
       if (m.role === 'user') {
         const p = parseSectionMessage(m.body)
-        open = null
-        if (!p) continue
+        if (!p) {
+          open = []
+          continue
+        }
         const list = threads.get(p.title) ?? []
         // Queued = waiting for the agent to finish what it is doing: as good as in progress.
         list.push({ role: 'user', text: p.text, at: m.createdAt, running: m.state === 'queued' })
         threads.set(p.title, list)
-        open = list
-      } else if (m.role === 'agent' && open) {
-        open.push({ role: 'agent', text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running' })
-        if (m.state !== 'running') open = null
+        if (!open.includes(list)) open.push(list)
+      } else if (m.role === 'agent' && open.length) {
+        const item = { role: 'agent' as const, text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running' }
+        for (const list of open) list.push(item)
+        if (m.state !== 'running') open = []
       }
     }
   }

@@ -120,6 +120,8 @@ export function suggestSquashMessage(
  */
 export function suggestPrTitle(input: {
   route: PrRoute;
+  /** Nhánh làm việc PR thẳng vào môi trường — tiêu đề theo việc, không theo nhánh. */
+  direct?: boolean;
   head: string;
   base: string;
   parentBranch?: string;
@@ -133,7 +135,7 @@ export function suggestPrTitle(input: {
   date?: Date;
 }): string {
   const { route, head, base, issues } = input;
-  if (route === "env")
+  if (route === "env" && !input.direct)
     return `${envTitlePrefix(base)} ${head} → ${base} ${ddmmyyyy(input.date ?? new Date())}`;
 
   const { text, keys } = titleParts(input);
@@ -147,6 +149,9 @@ export function suggestPrTitle(input: {
     case "parent":
       // Task con không có mã riêng thì tiêu đề không cần mã (mục 4).
       return `${parentTitlePrefix(input.parentBranch ?? base)} ${text}${tail}`;
+    case "env":
+      // Nhánh làm việc vào thẳng môi trường: `[Develop] <Tiêu đề> (VT-…)`.
+      return `${envTitlePrefix(base)} ${text}${tail}`;
   }
 }
 
@@ -161,6 +166,8 @@ export function suggestPrTitle(input: {
  */
 export function suggestPrBody(input: {
   route: PrRoute;
+  /** Nhánh làm việc PR thẳng vào môi trường — mô tả như PR làm việc. */
+  direct?: boolean;
   head: string;
   issues: IssueRef[];
   feature?: IssueRef | null;
@@ -178,7 +185,7 @@ export function suggestPrBody(input: {
    */
   settled?: string;
 }): string {
-  if (input.route === "env") return "";
+  if (input.route === "env" && !input.direct) return "";
   const link = (i: IssueRef) => `[${i.key}](${i.url})`;
   const tasks = input.issues.filter((i) => i.key);
   const fr = input.feature && !tasks.some((i) => i.key === input.feature!.key) ? input.feature : null;

@@ -31,6 +31,7 @@ import {
 } from './git'
 import { type RawFinding, buildFreshRows } from './findings'
 import { getDiscussion, getPull, listPullComments, viewerLogin } from './github'
+import { childReviews } from './settled'
 import { cleanupLinks, linkDirs, prepareLinks } from './links'
 import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, findingChain, ghPrNumber, isCode, isFetched, postedHere, referenceLinks, ticketPlan } from './model'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
@@ -315,6 +316,8 @@ async function prepareAndSpawn(roundId: number) {
         selfReview: true,
         previous,
         comments: [],
+        // PR đã merge vào nhánh đang sửa (task → feature): review ở đó là dữ kiện.
+        childReviews: r.githubRepo ? await childReviews(r.githubRepo, [item.headBranch]).catch(() => []) : [],
         diffStat: await diffStat(r.localPath, baseSha, headSha),
         globalRules: cfg.globalRules,
         repoRules: r.rules,
@@ -326,6 +329,7 @@ async function prepareAndSpawn(roundId: number) {
       let talk: ThreadTalk | undefined
       let comments: Awaited<ReturnType<typeof listPullComments>> = []
       let viewer = ''
+      let resolved: Set<number> | undefined
       if (item.prNumber && r.githubRepo) {
         const pull = await getPull(r.githubRepo, item.prNumber)
         prBody = pull.body
@@ -334,6 +338,12 @@ async function prepareAndSpawn(roundId: number) {
         Object.assign(item, { title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author })
         comments = await listPullComments(r.githubRepo, item.prNumber)
         viewer = await viewerLogin().catch(() => '')
+        // Resolved threads: a Copilot comment the author declined and then
+        // resolved is a settled call the review must not raise again.
+        if (comments.some((c) => c.author === 'Copilot' && c.replyTo === null))
+          resolved = await getDiscussion(r.githubRepo, item.prNumber)
+            .then((d) => new Set(d.threads.filter((t) => t.isResolved && t.comments[0]).map((t) => t.comments[0]!.id)))
+            .catch(() => undefined)
         talk = await threadTalk(r.githubRepo, item.prNumber, previous)
       }
       // Self review: nothing is on GitHub; the conversation is the rebuttals
@@ -418,7 +428,10 @@ async function prepareAndSpawn(roundId: number) {
         previous,
         comments,
         // What this review posted itself is in the previous-findings list already.
-        commentsContext: { viewer, posted: new Set(listItemFindings(item.id).flatMap((f) => [f.ghUrl, f.followSentUrl]).filter(Boolean)) },
+        // PR đã merge vào nhánh của PR này (task → feature): Copilot và người
+        // review đã xem từng phần ở đó.
+        childReviews: item.prNumber && r.githubRepo ? await childReviews(r.githubRepo, [item.headRef], { exclude: [item.prNumber] }).catch(() => []) : [],
+        commentsContext: { viewer, author: item.author, resolved, posted: new Set(listItemFindings(item.id).flatMap((f) => [f.ghUrl, f.followSentUrl]).filter(Boolean)) },
         diffStat: await diffStat(r.localPath, baseSha, headSha),
         globalRules: cfg.globalRules,
         repoRules: r.rules,

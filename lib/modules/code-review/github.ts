@@ -141,6 +141,12 @@ export async function listClosedPulls(repo: string): Promise<PullSummary[]> {
   return rows.map((p) => ({ ...toSummary(p), closedAs: p.merged_at ? 'merged' : 'closed', baseSha: p.base.sha }))
 }
 
+/** PR đã merge vào `base` (task → feature…), mới cập nhật trước. Chỉ đọc. */
+export async function listMergedInto(repo: string, base: string): Promise<PullSummary[]> {
+  const rows = await gh<RawPull[]>(`/repos/${repo}/pulls?state=closed&base=${encodeURIComponent(base)}&per_page=100&sort=updated&direction=desc`)
+  return rows.filter((p) => p.merged_at).map((p) => ({ ...toSummary(p), closedAs: 'merged' as const, baseSha: p.base.sha }))
+}
+
 export async function getPull(repo: string, number: number): Promise<PullDetail> {
   const p = await gh<RawPull>(`/repos/${repo}/pulls/${number}`)
   return { ...toSummary(p), body: p.body ?? '' }
@@ -193,6 +199,19 @@ export async function compareCommits(repo: string, base: string, head: string): 
   const enc = (r: string) => r.split('/').map(encodeURIComponent).join('/')
   const res = await gh<{ commits: RawCommit[] }>(`/repos/${repo}/compare/${enc(base)}...${enc(head)}?per_page=250`)
   return res.commits.map(toCommit)
+}
+
+/**
+ * Files changed on `head` against `base`, for keeping only the settled points
+ * a PR's diff can be commented on. `null` when GitHub cut the list (it stops at
+ * 300 files): a partial list would drop points that still apply.
+ */
+export async function compareFiles(repo: string, base: string, head: string): Promise<string[] | null> {
+  const enc = (r: string) => r.split('/').map(encodeURIComponent).join('/')
+  const res = await gh<{ files?: Array<{ filename: string; previous_filename?: string }> }>(`/repos/${repo}/compare/${enc(base)}...${enc(head)}?per_page=1`)
+  const files = res.files ?? []
+  if (files.length >= 300) return null
+  return files.flatMap((f) => (f.previous_filename ? [f.filename, f.previous_filename] : [f.filename]))
 }
 
 /**
