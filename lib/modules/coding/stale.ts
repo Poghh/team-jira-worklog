@@ -8,7 +8,7 @@ import { docFingerprint } from './drive'
 import type { StepId } from './model'
 import { docPath } from './runner'
 import { sectionState, splitSections } from './sections'
-import type { TaskView, getFeature } from './store'
+import { type TaskView, type getFeature, getTaskRow } from './store'
 import { reviewsFor, sharedDocKey } from './team'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -47,6 +47,17 @@ export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnaly
     const step: StepId = t.docKind === 'spec' ? 'spec' : 'tdd'
     const cur = out[step] ?? { count: 0, what: [] }
     out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence`] }
+  }
+  // Parts the user edited by hand and has not had the agent check yet.
+  for (const t of tasks.filter((x) => x.mode === 'doc' || x.mode === 'analyze')) {
+    let edits: Array<{ title: string }> = []
+    try {
+      edits = (JSON.parse(getTaskRow(t.id)?.basis || '{}') as { manualEdits?: Array<{ title: string }> }).manualEdits ?? []
+    } catch {}
+    if (!edits.length) continue
+    const step: StepId = t.mode === 'analyze' ? 'analyze' : t.docKind === 'spec' ? 'spec' : 'tdd'
+    const cur = out[step] ?? { count: 0, what: [] }
+    out[step] = { count: cur.count + edits.length, what: [...cur.what, `${t.mode === 'analyze' ? 'Bản phân tích' : t.title}: ${edits.length} phần sửa tay chưa nhờ agent check`] }
   }
   return out
 }

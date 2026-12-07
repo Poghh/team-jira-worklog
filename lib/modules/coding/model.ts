@@ -998,6 +998,8 @@ export interface FeatureSteps {
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
   jiraPlan?: { batchId: number; repoByItem: Record<string, string> }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
+  /** Screens the user said need no mockup: app name → screen names (lower case). */
+  noMockup?: Record<string, string[]>
 }
 
 export function parseSteps(raw: string): FeatureSteps {

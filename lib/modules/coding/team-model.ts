@@ -48,6 +48,7 @@ export interface TeamFile {
   repos: Array<{ name: string; baseRef: string; scope?: string }>
   approvedAnalysis?: { at: string; by: string }
   skipped?: Record<string, { reason: string; at: string; by: string }>
+  noMockup?: Record<string, string[]>
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
   reviews: Record<string, Record<string, SectionReview>>
   tasks: TeamTask[]
@@ -68,6 +69,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       repos: Array.isArray(v.repos) ? v.repos.filter((r) => r && typeof r.name === 'string').map((r) => ({ name: r.name, baseRef: String(r.baseRef ?? ''), ...(r.scope ? { scope: String(r.scope) } : {}) })) : [],
       approvedAnalysis: v.approvedAnalysis,
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
+      noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
     }

@@ -14,6 +14,7 @@ import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, 
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocSections } from '../../sections'
+import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
@@ -148,7 +149,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         {!running && (data.waiting ?? 0) > 0 && (
           <div className="flex items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px] text-blue-ink">
             <span className="size-2 animate-pulse rounded-full bg-blue-ink" aria-hidden />
-            Đang xếp hàng chờ agent (thứ {data.waiting}) — đủ số agent chạy cùng lúc trong Cấu hình; tự chạy khi có agent rảnh, không cần bấm lại.
+            Đang xếp hàng chờ agent (thứ {data.waiting}) — tự chạy khi có agent rảnh
           </div>
         )}
         {!running && data.blocked && (
@@ -163,7 +164,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         )}
         {!running && (data.pendingFix ?? 0) > 0 && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
-            <span className="min-w-0 flex-1">Review còn {data.pendingFix} điểm cần sửa chưa ai xử lý (agent không tự chạy, hoặc đã hết số vòng tự review ↔ sửa).</span>
+            <span className="min-w-0 flex-1 truncate" title="Agent không tự chạy, hoặc đã hết số vòng tự review ↔ sửa">⚠ Review còn {data.pendingFix} điểm chưa ai xử lý</span>
             <button
               type="button"
               className={BTN_PRI}
@@ -235,7 +236,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {t.uiMockup && (
             <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
-              <span>Task UI mockup: ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt — dùng ở bước Mô tả chức năng.</span>
+              <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
               <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
                 Lấy ảnh lại
               </button>
@@ -445,7 +446,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
 
       {doc.imported && t.state !== 'running' && t.state !== 'reviewing' && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px]">
-          <span className="min-w-0 flex-1">Tài liệu này lấy từ trang Confluence có sẵn, agent chưa đối chiếu. Cho agent so với bản phân tích, phạm vi của repo và code hiện có: cập nhật chỗ thiếu / lệch, giữ nguyên phần còn đúng.</span>
+          <span className="min-w-0 flex-1 truncate" title="Cho agent so với bản phân tích, phạm vi của repo và code hiện có: cập nhật chỗ thiếu / lệch, giữ nguyên phần còn đúng.">Lấy từ trang Confluence có sẵn — agent chưa đối chiếu</span>
           <button
             type="button"
             className={BTN_PRI}
@@ -465,28 +466,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
           </button>
         </div>
       )}
-      {doc.analysisNewer && t.state !== 'running' && t.state !== 'reviewing' && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
-          <span className="min-w-0 flex-1">Bản phân tích đã được cập nhật sau lần cuối agent viết tài liệu này.</span>
-          <button
-            type="button"
-            className={BTN_PRI}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                const r = await talkAction(
-                  t.id,
-                  'Bản phân tích (docs/analysis.md) vừa được cập nhật sau khi bạn viết tài liệu này. Đọc lại bản phân tích (và decisions/ mới nếu có), cập nhật những chỗ liên quan trong tài liệu cho khớp; giữ nguyên phần không liên quan, phần đã duyệt chỉ đổi khi bắt buộc và nói rõ trong summary. Trả lại TOÀN BỘ tài liệu trong `doc`.',
-                )
-                setMsg(r.message)
-                await onChanged()
-              })
-            }
-          >
-            Cập nhật theo bản phân tích mới
-          </button>
-        </div>
-      )}
+
       {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} running={t.state === 'running' || t.state === 'reviewing'} />}
       {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
 
@@ -512,6 +492,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged }: { task
             )}
           </div>
           <p className="text-[12px] text-ink-3">Chỉ đăng khi bản hiện tại đã review sạch và bạn đã duyệt đủ từng phần. Trước khi ghi, app đọc trang trên Confluence: ai đó sửa sau lần đăng trước thì KHÔNG ghi đè, chỉ báo và cho kéo bản đó về để agent gộp.</p>
+          <PublishPreview title={doc.title} text={doc.text} />
           <div className="flex flex-wrap gap-2">
             <button type="button" aria-pressed={mode === 'update'} onClick={() => setMode('update')} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (mode === 'update' ? 'border-accent text-accent-ink' : 'border-line text-ink-3')}>
               Cập nhật trang có sẵn
@@ -732,16 +713,8 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   }, [featureId, taskId])
   if (!row) return null
   return (
-    <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5 text-[12.5px]">
-      <span className="font-semibold">Nhánh task cần đồng bộ ({row.advice.action === 'merge' ? 'MERGE' : row.advice.action === 'wait' ? 'chưa sync' : 'REBASE'})</span>
-      <span>{row.advice.text}</span>
-      {row.advice.commands && (
-        <div className="flex items-start gap-2">
-          <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-ground px-3 py-2 font-mono text-[12px]">{row.advice.commands}</pre>
-          <CopyButton text={row.advice.commands} label="Copy lệnh" />
-        </div>
-      )}
-      <span className="text-[11.5px] text-ink-2">Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh trên (--force-with-lease) — nút push của app không push force.</span>
+    <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5" title="Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh (--force-with-lease) — nút push của app không push force.">
+      <SyncLine row={{ ...row, repo: 'Nhánh task' }} />
     </div>
   )
 }
@@ -1934,5 +1907,60 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
         </div>
       ))}
     </section>
+  )
+}
+
+/**
+ * What goes on the Confluence page, at a glance: its title, the outline of
+ * headings (as the page shows them), how many stories / criteria / images.
+ * The whole text after the front matter is published.
+ */
+function PublishPreview({ title, text }: { title: string; text: string }) {
+  const [open, setOpen] = useState(false)
+  const lines = text.split('\n')
+  let fenced = false
+  const heads: Array<{ level: number; text: string; body: number }> = []
+  // Lines before the first heading (links to Jira / web docs…): shown as the page's opening.
+  const intro = lines.findIndex((l) => /^#{1,4}\s/.test(l))
+  const introLines = lines.slice(0, intro < 0 ? lines.length : intro).filter((l) => l.trim()).length
+  for (const l of lines) {
+    if (/^```/.test(l)) fenced = !fenced
+    const h = fenced ? null : /^(#{1,4})\s+(.*?)\s*#*\s*$/.exec(l)
+    if (h) heads.push({ level: h[1].length, text: h[2].replace(/[*_`]/g, ''), body: 0 })
+    else if (heads.length && l.trim()) heads[heads.length - 1].body++
+  }
+  const top = Math.min(...heads.map((h) => h.level), 6)
+  const images = (text.match(/!\[[^\]]*\]\(mockups\/[^)]+\)/g) ?? []).length
+  const stories = heads.filter((h) => /^US-\d+/i.test(h.text)).length
+  const criteria = lines.filter((l) => /^\s*[-*]?\s*\**AC[-\s]?\d/i.test(l)).length
+  return (
+    <div className="flex flex-col gap-1.5">
+      <button type="button" aria-expanded={open} className="flex items-center gap-2 text-left text-[12.5px]" onClick={() => setOpen(!open)}>
+        <span aria-hidden className="text-ink-3">{open ? '▾' : '▸'}</span>
+        <b>Xem trước nội dung đăng</b>
+        <span className="text-ink-3">
+          {heads.filter((h) => h.level === top).length} mục{stories ? ` · ${stories} user story` : ''}
+          {criteria ? ` · ${criteria} AC` : ''} · {images} ảnh
+        </span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-0.5 rounded-md border border-line bg-surface-2 px-3 py-2 text-[12.5px]">
+          <div className="mb-1 text-[13.5px] font-semibold">{title}</div>
+          {introLines > 0 && (
+            <div className="flex items-baseline gap-2 text-ink-2">
+              <span className="italic">(phần mở đầu)</span>
+              <span className="text-[11px] text-ink-3">{introLines} dòng</span>
+            </div>
+          )}
+          {heads.map((h, i) => (
+            <div key={i} className={'flex items-baseline gap-2 ' + (h.level === top ? 'font-medium' : 'text-ink-2')} style={{ paddingLeft: `${(h.level - top) * 16}px` }}>
+              <span className="min-w-0 truncate">{h.text}</span>
+              <span className="shrink-0 text-[11px] text-ink-3">{h.body} dòng</span>
+            </div>
+          ))}
+          <span className="mt-1 text-[11.5px] text-ink-3">Đăng toàn bộ nội dung dưới phần thông tin đầu file (owner, title…); ảnh trong docs/mockups/ được đính kèm vào trang.</span>
+        </div>
+      )}
+    </div>
   )
 }
