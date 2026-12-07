@@ -1173,6 +1173,52 @@ export interface CarryPr {
 const carrySource = (p: CarryPr, en: boolean) =>
   p.number ? `[#${p.number}](${p.url})${p.base ? ` (→ \`${p.base}\`)` : ''}` : (p.label ?? (en ? 'an earlier review' : 'review trước'))
 
+/** A point's file, from `path` or a `where` like `a/b.swift:12-14`; '' when it has none. */
+const fileOf = (where: string) => where.replace(/:\d+(-\d+)?$/, '')
+
+/** The decision as words, so the same answer pasted on two PRs reads the same. */
+const sameDecision = (s: string) => s.replace(SETTLED_NOTE, ' ').replace(/\s+/g, ' ').trim().toLowerCase()
+
+/**
+ * The points worth carrying into a PR's description:
+ * - only in the files its diff has (`files`; `null`/absent keeps all) — Copilot
+ *   comments on diff lines only, so a point elsewhere can't stop a thread. A
+ *   point with no file stays;
+ * - each once: the same decision on the same file, carried by several earlier
+ *   PRs (a task PR, then the feature PR that brought it up), is kept on the
+ *   latest of them — a branch review counts as the latest.
+ */
+export function trimCarried(prs: CarryPr[], files?: string[] | null): CarryPr[] {
+  const inDiff = (file: string) => !files || !file || files.includes(file)
+  const latestFirst = [...prs.keys()].sort((a, b) => (prs[b]!.number ?? Infinity) - (prs[a]!.number ?? Infinity))
+  const seen = new Set<string>()
+  const keep = new Map<number, { points: Set<number>; dismissed: Set<number> }>()
+  for (const i of latestFirst) {
+    const pr = prs[i]!
+    const k = { points: new Set<number>(), dismissed: new Set<number>() }
+    pr.points.forEach((p, j) => {
+      if (!inDiff(p.path)) return
+      const key = `p|${p.path}|${sameDecision(p.decision) || sameDecision(p.raised)}`
+      if (seen.has(key)) return
+      seen.add(key)
+      k.points.add(j)
+    })
+    pr.dismissed.forEach((d, j) => {
+      if (!inDiff(fileOf(d.where))) return
+      const key = `d|${fileOf(d.where)}|${sameDecision(d.title)}`
+      if (seen.has(key)) return
+      seen.add(key)
+      k.dismissed.add(j)
+    })
+    keep.set(i, k)
+  }
+  return prs.map((pr, i) => ({
+    ...pr,
+    points: pr.points.filter((_, j) => keep.get(i)!.points.has(j)),
+    dismissed: pr.dismissed.filter((_, j) => keep.get(i)!.dismissed.has(j)),
+  }))
+}
+
 /**
  * Markdown for the description of a PR that carries already-reviewed code to
  * another branch: each point settled on the earlier PRs, where it is, what was
@@ -1182,9 +1228,9 @@ const carrySource = (p: CarryPr, en: boolean) =>
  * loses its "only when …" reads as a blanket claim, and the next review raises
  * the case the premise excluded.
  */
-export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en' }): string {
+export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en'; files?: string[] | null }): string {
   const en = o.lang === 'en'
-  const prs = o.prs.filter((p) => p.points.length || p.dismissed.length)
+  const prs = trimCarried(o.prs, o.files).filter((p) => p.points.length || p.dismissed.length)
   const refs = prs.map((p) => carrySource(p, en)).join(', ')
   const out = [
     en ? SETTLED_HEADING_EN : SETTLED_HEADING,
@@ -1197,13 +1243,14 @@ export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi'
     out.push('')
     for (const p of pr.points) {
       const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : en ? 'General comment' : 'Comment chung'
-      out.push(`- ${at} — ${p.raisedBy}: ${gist(p.raised, 160)}`)
+      out.push(`- ${at} — ${defuseMentions(`${p.raisedBy}: ${gist(p.raised, 160)}`)}`)
       const settled = en ? 'Settled' : 'Đã chốt'
-      out.push(`  → ${settled}${p.decision ? `${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}` : en ? ': resolved' : ': đã resolve'}${p.url ? ` ([thread](${p.url}))` : ''}`)
+      const decision = p.decision ? defuseMentions(`${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}`) : en ? ': resolved' : ': đã resolve'
+      out.push(`  → ${settled}${decision}${p.url ? ` ([thread](${p.url}))` : ''}`)
     }
     if (pr.dismissed.length) {
       out.push('', `${prs.length > 1 ? '####' : '###'} ${en ? 'Considered and kept as is' : 'Đã cân nhắc và giữ nguyên'}`)
-      for (const d of pr.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${d.title}`)
+      for (const d of pr.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${defuseMentions(d.title)}`)
     }
   }
   return out.join('\n')

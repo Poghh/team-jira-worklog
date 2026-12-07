@@ -202,6 +202,19 @@ export async function compareCommits(repo: string, base: string, head: string): 
 }
 
 /**
+ * Files changed on `head` against `base`, for keeping only the settled points
+ * a PR's diff can be commented on. `null` when GitHub cut the list (it stops at
+ * 300 files): a partial list would drop points that still apply.
+ */
+export async function compareFiles(repo: string, base: string, head: string): Promise<string[] | null> {
+  const enc = (r: string) => r.split('/').map(encodeURIComponent).join('/')
+  const res = await gh<{ files?: Array<{ filename: string; previous_filename?: string }> }>(`/repos/${repo}/compare/${enc(base)}...${enc(head)}?per_page=1`)
+  const files = res.files ?? []
+  if (files.length >= 300) return null
+  return files.flatMap((f) => (f.previous_filename ? [f.filename, f.previous_filename] : [f.filename]))
+}
+
+/**
  * What people have already said on the PR, so the review does not repeat it:
  * comments on code lines, comments in the Conversation tab, and the summary
  * of every submitted review. Bots (CI, coverage…) are left out — they raise

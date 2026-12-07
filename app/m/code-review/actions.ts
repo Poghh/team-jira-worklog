@@ -38,6 +38,7 @@ import {
   checkAccess,
   type CommitRow,
   compareCommits,
+  compareFiles,
   getPull,
   listPullCommits,
   type PullSummary,
@@ -68,7 +69,7 @@ import { type PrPlan, type PrSize, type ResolveAdvice, countsForSize, resolveAdv
 import { buildFreshRows } from '@/lib/modules/code-review/findings'
 import { ForbiddenAction } from '@/lib/modules/code-review/guard'
 import { type TicketPreview, previewTickets } from '@/lib/modules/code-review/jira'
-import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where, carryoverMarkdown, gist, detectJiraKeys, isCopilot } from '@/lib/modules/code-review/model'
+import { type ConfluenceRef, type JiraContext, OWN_CATEGORY, SEVERITIES, type Severity, NO_JIRA, parseJiraKeys, confluencePages, type SubpageInfo, type Addressee, type DocFile, type DocTemplate, type FindingStatus, HONORIFICS, isCode, type LocalBranch, type PrLink, addressOf, anchorInDiff, linkLabel, cleanHandle, validHandle, type FindingView, ghPrNumber, postedHere, type ItemSummary, type ItemView, type RepoPreset, type RoundView, where, carryoverMarkdown, trimCarried, gist, detectJiraKeys, isCopilot } from '@/lib/modules/code-review/model'
 import { type LogLine, cancelRound, ensureTicker, tick, updateRoundSummary, viewLog } from '@/lib/modules/code-review/runner'
 import { settledOf, settledOfBranch } from '@/lib/modules/code-review/settled'
 import {
@@ -1873,9 +1874,18 @@ async function buildCarryover(githubRepo: string, repoId: string, prevNumber: nu
   try {
     // The review of that PR here: what was weighed and left as it is.
     const prevItem = findPrItem(repoId, prevNumber) ?? (current?.movedFrom.some((m) => m.prNumber === prevNumber) ? current : null)
-    const prev = await settledOf(githubRepo, prevNumber, prevItem?.id ?? null)
+    const found = await settledOf(githubRepo, prevNumber, prevItem?.id ?? null)
+    // Only points in the files this PR changes: Copilot comments on its diff alone.
+    const head = current ? (current.kind === 'pr' ? current.headRef : current.headBranch) : ''
+    const files = head ? await compareFiles(githubRepo, base, head).catch(() => null) : null
+    const prev = trimCarried([found], files)[0]!
     if (!prev.points.length && !prev.dismissed.length) {
-      return { ok: false, message: `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.` }
+      return {
+        ok: false,
+        message: found.points.length || found.dismissed.length
+          ? `PR #${prevNumber} có điểm đã chốt, nhưng không điểm nào nằm trong file mà diff của PR này đổi.`
+          : `PR #${prevNumber} không có thread nào đã trả lời / resolve, cũng không có finding bỏ qua.`,
+      }
     }
     const markdown = carryoverMarkdown({ base, prs: [prev], lang })
     return { ok: true, message: '', markdown, count: prev.points.length + prev.dismissed.length, prevTitle: prev.title, prevHead: prev.head }

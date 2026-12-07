@@ -5,7 +5,7 @@
  *
  * Run: npx tsx tests/code-review-settled.mts
  */
-import { type CarryPoint, type CarryPr, SETTLED_HEADING, carryoverMarkdown, splitSettled } from '@/lib/modules/code-review/model'
+import { type CarryPoint, type CarryPr, SETTLED_HEADING, carryoverMarkdown, defuseMentions, isFixReply, splitSettled, trimCarried } from '@/lib/modules/code-review/model'
 
 let n = 0
 let bad = 0
@@ -36,7 +36,7 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
   eq(md.split('\n')[0], SETTLED_HEADING, 'starts with the settled heading')
   eq(md.includes('### Từ #532'), false, 'one PR: no sub-heading')
   eq(md.includes('- `src/a.rs:12` — Copilot: Room-list retries cancel the encryption long poll.'), true, 'point line')
-  eq(md.includes('→ Đã chốt (@me): Giống thiết kế sẵn của SyncService. ([thread](https://gh/pr/1#c1))'), true, 'decision line')
+  eq(md.includes('→ Đã chốt (`@me`): Giống thiết kế sẵn của SyncService. ([thread](https://gh/pr/1#c1))'), true, 'decision line, decider not mentioned')
 }
 
 // Several earlier PRs: one sub-heading each; a PR with nothing settled is left out.
@@ -57,16 +57,16 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
     number: null,
     url: '',
     base: '',
-    label: 'review trong tool của nhánh `ctalk/task/VT-1_x`',
+    label: 'review nhánh `ctalk/task/VT-1_x`',
     points: [point({ raisedBy: 'Review', raised: 'Giữ khoá qua lời gọi', decidedBy: '', decision: 'Không xảy ra vì …', url: '' })],
     dismissed: [],
   }
   const md = carryoverMarkdown({ base: 'feature', prs: [own] })
-  eq(md.includes('trao đổi ở review trong tool của nhánh `ctalk/task/VT-1_x`.'), true, 'branch review named in the intro')
+  eq(md.includes('trao đổi ở review nhánh `ctalk/task/VT-1_x`.'), true, 'branch review named in the intro')
   eq(md.includes('→ Đã chốt: Không xảy ra vì …'), true, 'decision without a decider')
   eq(md.includes('[thread]'), false, 'no thread link without a url')
   const both = carryoverMarkdown({ base: 'feature', prs: [pr(), own] })
-  eq(both.includes('### Từ review trong tool của nhánh `ctalk/task/VT-1_x`'), true, 'branch review gets its own sub-heading next to a PR')
+  eq(both.includes('### Từ review nhánh `ctalk/task/VT-1_x`'), true, 'branch review gets its own sub-heading next to a PR')
 }
 
 // The decision keeps its premise: a long reply is not cut at the first 220 characters.
@@ -105,6 +105,63 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
 }
 
 eq(splitSettled('## Summaries\n- a'), { rest: '## Summaries\n- a', settled: '' }, 'no settled section')
+
+// Only rebuttals are carried: a reply saying it was fixed is left out.
+for (const [body, want] of [
+  ['Đã sửa ở commit a1b2c3d', true],
+  ['Fixed, thanks', true],
+  ['Good catch, updated.', true],
+  ['đã thêm check null', true],
+  ['Keychain chỉ đổi khi app đăng ký key mới. Không đáng thêm cơ chế tuần tự hoá.', false],
+  ['Race giữa hai await trên MainActor, cửa sổ rất hẹp. Không tuần tự hoá toàn bộ để tránh phình code.', false],
+  ['Không sửa, đã thêm comment giải thích', false],
+  ["Won't fix — by design", false],
+  // A note that the point went into the description's settled section is not a fix.
+  ['Cần chuyển account đúng lúc lượt gia hạn đang chạy; lần dọn pusher kế tiếp gỡ lại. (Đã thêm vào mục "Đã chốt".)', false],
+  ['Hệ quả chỉ là một mục keychain thừa. Đã sửa điểm 7 trong mục "Đã chốt" cho đúng (sweep không chạy khi không còn token).', false],
+  ['Giữ cấu trúc hiện tại. (Xem mục "Đã chốt" trong mô tả PR.)', false],
+  // A hash counts as a fix only where a fix is pointed at.
+  ['Đã sửa ở 08714e67c: guard nhận key mới.', true],
+  ['Fixed in 2847b51ca', true],
+  // `\b` doesn't see Vietnamese letters: "ở <hash>" must still read as a fix.
+  ['Đã có ở 19eb42b4a và 0ba4dee63: `cancelledCallerStillInstallsTheRegisteredKey`.', true],
+  ['Lỗi này có từ 19c5d8afe, ngoài scope của PR.', false],
+] as const) eq(isFixReply(body), want, `isFixReply: ${body}`)
+
+// Only points in the files the PR's diff has; a point without a file stays.
+{
+  const prs = [
+    pr({
+      points: [point(), point({ path: 'src/other.rs', decision: 'Ngoài diff.' }), point({ path: '', line: null, decision: 'Comment chung.' })],
+      dismissed: [{ where: 'src/a.rs:3-5', title: 'Giữ X' }, { where: 'src/other.rs:9', title: 'Giữ Y' }],
+    }),
+  ]
+  const [kept] = trimCarried(prs, ['src/a.rs'])
+  eq(kept!.points.map((p) => p.decision), ['Giống thiết kế sẵn của SyncService.', 'Comment chung.'], 'points outside the diff dropped, file-less kept')
+  eq(kept!.dismissed.map((d) => d.title), ['Giữ X'], 'dismissed findings outside the diff dropped')
+  eq(trimCarried(prs, null)[0]!.points.length, 3, 'no file list keeps every point')
+}
+
+// The same decision carried by several PRs is kept once, on the latest PR.
+{
+  const same = 'Lượt mới chỉ bắt đầu sau khi check qua. (Xem mục "Đã chốt" trong mô tả PR.)'
+  const older = pr({ number: 2074, points: [point({ decision: 'Lượt mới chỉ bắt đầu sau khi check qua.' }), point({ decision: 'Chỉ có ở PR cũ.' })] })
+  const newer = pr({ number: 2087, points: [point({ decision: same })] })
+  const kept = trimCarried([older, newer])
+  eq(kept[0]!.points.map((p) => p.decision), ['Chỉ có ở PR cũ.'], 'duplicate dropped from the older PR')
+  eq(kept[1]!.points.length, 1, 'kept on the newer PR')
+  const md = carryoverMarkdown({ base: 'x', prs: [older, newer] })
+  eq(md.split('Lượt mới chỉ bắt đầu').length - 1, 1, 'markdown shows it once')
+  eq(trimCarried([older, newer, { ...newer, number: null, label: 'review nhánh `x`' }])[1]!.points.length, 0, 'a branch review counts as the latest')
+}
+
+// Mentions in a published description are defused, code spans and emails left alone.
+for (const [text, want] of [
+  ['@callmechick: removeOrphanedSessionKeys chạy', '`@callmechick`: removeOrphanedSessionKeys chạy'],
+  ['Ba thay đổi @MainActor không liên quan', 'Ba thay đổi `@MainActor` không liên quan'],
+  ['đã có `@MainActor` sẵn', 'đã có `@MainActor` sẵn'],
+  ['mail a@b.com', 'mail a@b.com'],
+] as const) eq(defuseMentions(text), want, `defuseMentions: ${text}`)
 
 console.log(bad ? `${bad}/${n} failed` : `code-review settled: ${n} ok`)
 process.exit(bad ? 1 : 0)
