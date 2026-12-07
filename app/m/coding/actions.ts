@@ -984,6 +984,21 @@ export async function editPartAction(target: SectionTarget, id: string, hash: st
   return { ok: true, message: 'Đã lưu chỉnh sửa của bạn.' }
 }
 
+/** The lessons about writing documents (learnt from the user's own edits), to look at in Cấu hình. */
+export async function docLessonsAction(): Promise<Result & { lessons?: import('@/lib/modules/coding/doc-lessons').DocLesson[] }> {
+  if (!on()) return OFF
+  const { listDocLessons } = await import('@/lib/modules/coding/doc-lessons')
+  return { ok: true, message: '', lessons: await listDocLessons() }
+}
+
+/** A lesson removed: no document agent / reviewer reads it from now on. */
+export async function removeDocLessonAction(id: string): Promise<Result> {
+  if (!on()) return OFF
+  const { removeDocLesson } = await import('@/lib/modules/coding/doc-lessons')
+  await removeDocLesson(id)
+  return { ok: true, message: 'Đã xoá.' }
+}
+
 /** "Xong": the agent looks at the user's edits — what changed, what must follow, what it learns about writing. */
 export async function manualReviewAction(target: SectionTarget, title?: string): Promise<Result> {
   if (!on()) return OFF
