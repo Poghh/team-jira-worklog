@@ -13,6 +13,9 @@ import {
   isLocalLink,
   type RoundLink,
   addressOf,
+  type ChildPr,
+  type ChildThreadState,
+  copilotReplyStance,
   ghPrNumber,
   isCode,
   postedHere,
@@ -326,6 +329,42 @@ export interface CommentsContext {
   viewer: string
   /** Comments this review already posted — the previous findings list covers them. */
   posted: Set<string>
+  /** GitHub login of the PR's author — so replies show who made the call. */
+  author?: string
+  /** First comment ids of the PR's resolved review threads. */
+  resolved?: Set<number>
+}
+
+export type CopilotThreadState =
+  /** Resolved, or Copilot agreed with the author's answer. */
+  | 'settled'
+  /** The author answered, Copilot is still not convinced ("needs a closer look"…). */
+  | 'doubt'
+  /** Copilot answered back, in words that read neither way. */
+  | 'answered'
+
+/**
+ * Copilot threads the PR's people already answered, and where each one stands.
+ * A thread nobody answered, or answered with no word from Copilot after and
+ * not resolved, is left out — the ordinary comment rules cover it.
+ */
+export function copilotThreadStates(comments: PullComment[], ctx: Pick<CommentsContext, 'resolved'> = {}): Map<number, CopilotThreadState> {
+  const out = new Map<number, CopilotThreadState>()
+  for (const root of comments) {
+    if (root.author !== 'Copilot' || root.kind !== 'inline' || root.replyTo) continue
+    const replies = comments.filter((c) => c.replyTo === root.id).sort((a, b) => a.createdAt.localeCompare(b.createdAt))
+    const human = replies.findLastIndex((c) => c.author !== 'Copilot' && !/\[bot\]$/i.test(c.author))
+    if (human < 0) continue
+    if (ctx.resolved?.has(root.id)) {
+      out.set(root.id, 'settled')
+      continue
+    }
+    const answer = replies.slice(human + 1).filter((c) => c.author === 'Copilot').at(-1)
+    if (!answer) continue
+    const stance = copilotReplyStance(answer.body)
+    out.set(root.id, stance === 'accept' ? 'settled' : stance === 'doubt' ? 'doubt' : 'answered')
+  }
+  return out
 }
 
 const REVIEW_STATE: Record<string, string> = { APPROVED: 'approve', CHANGES_REQUESTED: 'request changes', COMMENTED: 'comment', DISMISSED: 'đã bị dismiss' }
@@ -341,12 +380,13 @@ export function commentsBlock(comments: PullComment[], ctx: CommentsContext = { 
   const who = (c: PullComment) =>
     c.author === 'Copilot'
       ? 'Copilot (bot review tự động)'
-      : `${c.author}${ctx.viewer && c.author.toLowerCase() === ctx.viewer.toLowerCase() ? ' (chính người review)' : ''}`
+      : `${c.author}${ctx.viewer && c.author.toLowerCase() === ctx.viewer.toLowerCase() ? ' (chính người review)' : ctx.author && c.author.toLowerCase() === ctx.author.toLowerCase() ? ' (tác giả PR)' : ''}`
   const text = (c: PullComment, max: number) => {
     const t = c.body.replace(/\s+/g, ' ').trim()
     return t.length > max ? `${t.slice(0, max)}…` : t
   }
   const ids = new Set(shown.map((c) => c.id))
+  const states = copilotThreadStates(shown, ctx)
   const replies = new Map<number, PullComment[]>()
   for (const c of shown) if (c.replyTo && ids.has(c.replyTo)) replies.set(c.replyTo, [...(replies.get(c.replyTo) ?? []), c])
   const entries = shown
@@ -354,7 +394,16 @@ export function commentsBlock(comments: PullComment[], ctx: CommentsContext = { 
     .map((c) => {
       const where = c.kind === 'inline' ? ` · ${c.path}${c.line ? `:${c.line}` : ''}` : c.kind === 'review' ? ` · review tổng (${REVIEW_STATE[c.state ?? ''] ?? c.state})` : ' · comment chung'
       const sub = (replies.get(c.id) ?? []).map((r) => `\n    ↳ ${who(r)}: ${text(r, 400)}`).join('')
-      return `- ${who(c)}${where} — ${c.url}\n  ${text(c, 800)}${sub}`
+      const state = states.get(c.id)
+      const mark =
+        state === 'settled'
+          ? ctx.resolved?.has(c.id) ? ' [ĐÃ CHỐT · thread đã resolve]' : ' [ĐÃ CHỐT · Copilot đồng ý]'
+          : state === 'doubt'
+            ? ' [CẦN XEM KỸ · Copilot chưa yên tâm]'
+            : state === 'answered'
+              ? ' [Copilot đã trả lời lại — tự đọc]'
+              : ''
+      return `- ${who(c)}${where}${mark} — ${c.url}\n  ${text(c, 800)}${sub}`
     })
   // Newest first into the budget, then back in order.
   const BUDGET = 24_000
@@ -373,7 +422,86 @@ Trước khi thêm một finding, đối chiếu danh sách này:
 - Người khác đã nêu đúng vấn đề đó (cùng chỗ, cùng ý — kể cả khác câu chữ) → vẫn đưa vào \`findings\` nhưng điền \`raised_by\` (người nêu, link comment, note). App sẽ không gửi nó mặc định. Trong \`comment\` chỉ viết phần bổ sung (bằng chứng, hậu quả, cách sửa cụ thể hơn) nếu có; nếu không có gì thêm thì \`note\` = "trùng".
 - Vấn đề đã được nêu và code hiện tại đã sửa, hoặc tác giả đã giải thích hợp lý trong thread → không đưa vào.
 - Vấn đề chỉ liên quan một phần → finding bình thường, không điền \`raised_by\`.
-${shown.some((c) => c.author === 'Copilot') ? '- Comment của Copilot: tự kiểm chứng với code. Đúng thì xử lý như trên (`raised_by` = Copilot). Sai hoặc không áp dụng thì bỏ qua, không cần nhắc tới.\n' : ''}`
+${shown.some((c) => c.author === 'Copilot') ? '- Comment của Copilot: tự kiểm chứng với code. Đúng thì xử lý như trên (`raised_by` = Copilot). Sai hoặc không áp dụng thì bỏ qua, không cần nhắc tới.\n' : ''}${[...states.values()].some((v) => v === 'settled' || v === 'answered') ? SETTLED_COPILOT_RULE : ''}${[...states.values()].some((v) => v === 'doubt' || v === 'answered') ? DOUBT_COPILOT_RULE : ''}`
+}
+
+const SETTLED_COPILOT_RULE = `
+### Thread Copilot đã chốt (đánh dấu [ĐÃ CHỐT])
+Đọc kỹ các thread này TRƯỚC khi soát code. Người làm đã trả lời là không sửa / giữ nguyên (kèm lý do) và Copilot chấp nhận — Copilot đồng ý trong reply, hoặc thread đã resolve — thì đó là quyết định của PR:
+- Không nêu lại vấn đề đó, kể cả điền \`raised_by\`.
+- Không nêu các vấn đề CÙNG LOẠI ở chỗ khác trong PR (cùng mẫu code, cùng tiền đề, cùng lý do không sửa — vd đã chốt "không cần check null vì API luôn trả về" thì đừng đòi check null ở các chỗ gọi API đó khác). Lý do người làm đưa ra áp dụng cho cả những chỗ đó.
+- Chỉ được nêu khi tiền đề của quyết định không còn đúng với code hiện tại (code đã đổi), hoặc chỗ đó gây hậu quả cụ thể mà lý do kia không bao được. Khi ấy finding phải dẫn link thread và nói rõ vì sao quyết định đó không áp dụng ở đây.
+- Người làm hứa sẽ sửa → không phải "đã chốt", xử lý như comment thường.
+- Thread đánh dấu [Copilot đã trả lời lại — tự đọc]: reply cuối của Copilot đồng ý rõ ràng thì coi như [ĐÃ CHỐT]; còn nghi ngờ, nhắc lại rủi ro hay đề nghị xem thêm thì xử lý như [CẦN XEM KỸ].
+`
+
+const DOUBT_COPILOT_RULE = `
+### Thread Copilot chưa yên tâm (đánh dấu [CẦN XEM KỸ])
+Người làm đã trả lời nhưng Copilot vẫn còn nghi ngờ ("needs a closer look", "may still…", đề nghị kiểm tra lại) và chưa ai resolve. Copilot chỉ thấy diff; bạn có nhiều context hơn — đây là việc phải làm kỹ nhất trong lượt review này:
+- Đọc lại lý do người làm đưa ra và đúng điểm Copilot còn ngờ.
+- Kiểm chứng bằng mọi nguồn bạn có mà Copilot không có: tài liệu FR / spec, ticket Jira (mô tả, AC, comment), các PR / repo liên quan và repo đối chiếu, code ngoài diff (nơi gọi, nơi định nghĩa, luồng dữ liệu thật), rule của repo. Lần theo đường code cụ thể, không suy đoán.
+- Kết luận một trong ba:
+  1. Vấn đề có thật (lý do của người làm không đứng, hoặc trái FR / ticket) → finding, \`raised_by\` = Copilot kèm link thread. \`comment\` nêu bằng chứng cụ thể (trích FR / ticket / file:dòng) và vì sao lý do của người làm chưa đủ — đây là phần bổ sung so với Copilot, không viết "trùng".
+  2. Người làm đúng → không tạo finding. Ghi vào \`reviewer_note\`: "Thread <link>: đã xem kỹ, giữ quyết định của tác giả vì …" kèm nguồn đã đối chiếu. Từ đó coi thread như [ĐÃ CHỐT] (cả quy tắc cùng loại).
+  3. Không đủ thông tin để kết luận → không tạo finding; ghi vào \`reviewer_note\` còn thiếu gì (tài liệu nào, câu hỏi cụ thể cho tác giả). Không đoán.
+- Chưa có kết luận (2) thì KHÔNG áp quy tắc bỏ qua vấn đề cùng loại cho thread này.
+`
+
+const CHILD_MARK: Record<ChildThreadState, string> = {
+  settled: '[ĐÃ CHỐT]',
+  doubt: '[CẦN XEM KỸ]',
+  answered: '[Copilot đã trả lời lại — tự đọc]',
+  fixed: '[ĐÃ SỬA]',
+  open: '[CHƯA AI TRẢ LỜI]',
+}
+
+/**
+ * Review threads of the PRs merged into the branch under review: Copilot and
+ * people saw each piece there, before it was gathered into this PR. Settled
+ * calls carry over; doubts get the closer look; fixes are checked to survive.
+ */
+export function childReviewsBlock(children: ChildPr[] = []): string {
+  const withThreads = children.filter((c) => c.threads.length)
+  if (!withThreads.length) return ''
+  const flat = (t: string, max: number) => {
+    const x = t.replace(/\s+/g, ' ').trim()
+    return x.length > max ? `${x.slice(0, max)}…` : x
+  }
+  // Most worth reading first, within each PR: doubts, then calls, then the rest.
+  const order: ChildThreadState[] = ['doubt', 'answered', 'settled', 'fixed', 'open']
+  const BUDGET = 20_000
+  let size = 0
+  let cut = 0
+  const parts: string[] = []
+  for (const pr of withThreads) {
+    const lines: string[] = []
+    for (const t of [...pr.threads].sort((a, b) => order.indexOf(a.state) - order.indexOf(b.state))) {
+      const at = t.path ? `${t.path}${t.line ? `:${t.line}` : ''}` : 'comment chung'
+      const sub = t.replies.map((r) => `\n    ↳ ${r.author}: ${flat(r.body, 300)}`).join('')
+      const e = `- ${CHILD_MARK[t.state]} ${at} — ${t.raisedBy}: ${flat(t.raised, 400)} (${t.url})${sub}`
+      if (size + e.length > BUDGET) {
+        cut++
+        continue
+      }
+      size += e.length
+      lines.push(e)
+    }
+    if (lines.length) parts.push(`### #${pr.number} ${pr.title} (\`${pr.head}\` → \`${pr.base}\`) — ${pr.url}\n${lines.join('\n')}`)
+  }
+  if (!parts.length) return ''
+  return `
+## Review ở các PR con đã merge vào nhánh này
+Code của PR này gom từ các PR dưới đây (task → feature…). Copilot và người review đã xem từng phần ở đó — dùng làm dữ kiện, đường dẫn file có thể đã đổi dòng.
+${cut ? `(${cut} thread không đưa vào vì quá dài)\n` : ''}
+${parts.join('\n\n')}
+
+Cách dùng:
+- [ĐÃ CHỐT]: người làm đã phản biện và giữ code. Không nêu lại, kể cả vấn đề CÙNG LOẠI ở chỗ khác — trừ khi code ở PR này đã đổi làm tiền đề của quyết định không còn đúng; khi ấy dẫn link thread cũ và nói rõ vì sao.
+- [CẦN XEM KỸ]: Copilot vẫn chưa yên tâm sau câu trả lời. Xem kỹ bằng FR / ticket / code ngoài diff như mục thread Copilot chưa yên tâm: có thật → finding, \`raised_by\` = người nêu kèm link thread cũ, \`comment\` nêu bằng chứng; người làm đúng hoặc thiếu dữ kiện → ghi vào \`reviewer_note\`.
+- [Copilot đã trả lời lại — tự đọc]: đọc reply cuối của Copilot — đồng ý thì như [ĐÃ CHỐT], còn ngờ thì như [CẦN XEM KỸ].
+- [ĐÃ SỬA]: kiểm code ở PR này còn giữ bản sửa đó không (merge, resolve conflict hay commit sau có thể làm mất). Mất → finding dẫn link thread cũ. Còn → bỏ qua.
+- [CHƯA AI TRẢ LỜI]: tự kiểm chứng với code hiện tại như comment Copilot thường; đúng thì finding với \`raised_by\` kèm link thread cũ, sai thì bỏ qua.
+`
 }
 
 /**
@@ -541,6 +669,8 @@ export function codePrompt(input: {
   previous: FindingView[]
   comments: PullComment[]
   commentsContext?: CommentsContext
+  /** PRs merged into the branch under review (task → feature…), with their review threads. */
+  childReviews?: ChildPr[]
   diffStat: string
   globalRules: string
   repoRules: string
@@ -621,7 +751,7 @@ ${input.self ? SELF_VOICE : `${voice(input.lang)}\n${addressBlock(input.addresse
 \`\`\`
 ${input.diffStat.slice(0, 6000)}
 \`\`\`
-${linksBlock(input.links)}${docsBlock(input.docs, input.docsChanged, input.context)}${bodyBlocks(input.prBody)}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules, true)}${lessonsBlock(input.lessons)}${commentsBlock(input.comments, input.commentsContext)}${previousBlock(input.previous, 'code', input.talk, input.prNumber, input.self)}
+${linksBlock(input.links)}${docsBlock(input.docs, input.docsChanged, input.context)}${bodyBlocks(input.prBody)}${input.note.trim() ? `\n## Ghi chú của người review\n${input.note.trim()}\n` : ''}${rulesBlock(input.globalRules, input.repoRules, true)}${lessonsBlock(input.lessons)}${commentsBlock(input.comments, input.commentsContext)}${childReviewsBlock(input.childReviews)}${previousBlock(input.previous, 'code', input.talk, input.prNumber, input.self)}
 Khi xong, trả kết quả qua structured output theo schema.`
 }
 

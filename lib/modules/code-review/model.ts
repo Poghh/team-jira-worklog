@@ -720,6 +720,21 @@ export function findingChain(f: { id: number; prevId: number | null }, all: Arra
 export const isCopilot = (login: string) => /^copilot(-pull-request-reviewer)?(\[bot\])?$/i.test(login.trim())
 
 /**
+ * How Copilot took the author's answer in a review thread. `doubt` wins over
+ * `accept`: "makes sense, but this needs a closer look" is not a yes.
+ * `unclear` — neither — is left for the review to read.
+ */
+export function copilotReplyStance(body: string): 'accept' | 'doubt' | 'unclear' {
+  const t = body.replace(/\s+/g, ' ')
+  if (
+    /closer look|take (another|a second) look|double[- ]check|worth (verifying|checking)|not (entirely )?sure|unclear|still (a|an|the|some)? ?(risk|concern|issue|problem)|may still|could still|might still|recommend|consider|however|xem (kỹ|lại)|kiểm tra lại/i.test(t)
+  )
+    return 'doubt'
+  if (/makes sense|understood|got it|sounds good|that works|fair (point|enough)|i agree|agreed|thanks for (the )?(clarif|explain)|no (further )?(change|action)s? (is |are )?needed|hợp lý|đồng ý/i.test(t)) return 'accept'
+  return 'unclear'
+}
+
+/**
  * Copilot's review summary is HTML for github.com (pictures, <details>,
  * marker comments). Keep the words: drop comments and images, unwrap tags.
  */
@@ -1007,6 +1022,89 @@ export interface CarryPoint {
   decision: string
   url: string
   resolved: boolean
+}
+
+/**
+ * A thread reply that says the point was fixed ("đã sửa", "fixed in abc1234")
+ * rather than argued against. "Đã review ở PR trước" carries only the points
+ * the author pushed back on and kept — a fixed point needs no reminder. Words
+ * that keep the code as is win: "không sửa, đã thêm comment" is a rebuttal.
+ */
+export function isFixReply(body: string): boolean {
+  // A note that the point went into the description's settled section ("(Đã thêm vào mục
+  // "Đã chốt".)", "Đã sửa điểm 7 trong mục Đã chốt") is bookkeeping, not a code fix.
+  const t = body.replace(SETTLED_NOTE, ' ').replace(/\s+/g, ' ')
+  if (/không (cần )?(sửa|fix|đổi|thêm|xử lý)|giữ nguyên|không đáng|won'?t fix|will not fix|not (going to|gonna) (fix|change)|no (code )?change|not needed|by design|intended|as designed|keep (it )?as is/i.test(t)) return false
+  return /đã (sửa|fix|cập nhật|thêm|đổi|bỏ|xoá|xóa|xử lý|chuyển|tách|update)|(sửa|fix) (rồi|xong|ở commit|trong commit|in )|\b(fixed|done|addressed|updated|applied|changed|resolved in|good catch)\b|(?:^|[\s(,:;])(ở|tại|in|trong|at|commit)\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/i.test(t)
+}
+
+/** A sentence or parenthesis that only points at the settled section of a PR description. */
+const SETTLED_NOTE = /\(?[^.()\n]*(mục\s*["“]?đã chốt|mô tả PR|PR description|settled (section|points))[^.()\n]*[.)]*/gi
+
+/**
+ * Turns `@name` into code so a description written for Copilot doesn't notify
+ * that person (or whoever owns a handle like `@MainActor`) on every edit. Code
+ * spans are left alone, and `a@b` (an email) isn't a mention.
+ */
+export function defuseMentions(s: string): string {
+  return s
+    .split('`')
+    .map((part, i) => (i % 2 ? part : part.replace(/(^|[^\w/.-])@([A-Za-z0-9][\w-]*)/g, '$1`@$2`')))
+    .join('`')
+}
+
+/** A work branch (`ctalk/feature/…`, `…/task/…`): other PRs may have been merged into it. */
+export const isWorkBranch = (ref: string) => /^[a-z0-9-]+\/(feature|bugfix|task|hotfix|resolve)\//i.test(ref.trim())
+
+/**
+ * Where a review thread on an earlier PR ended, for the review of the PR that
+ * carries its code further:
+ * - `settled` — the author argued and kept the code (and Copilot did not push back);
+ * - `doubt` — Copilot answered the author back still unsure ("needs a closer look");
+ * - `answered` — Copilot answered back in words that read neither way;
+ * - `fixed` — the author said it was fixed, or the thread was resolved without a word;
+ * - `open` — nobody answered.
+ */
+export type ChildThreadState = 'settled' | 'doubt' | 'answered' | 'fixed' | 'open'
+
+export interface ChildThread {
+  path: string
+  line: number | null
+  raisedBy: string
+  raised: string
+  replies: Array<{ author: string; body: string }>
+  state: ChildThreadState
+  url: string
+}
+
+/** A PR merged into the branch under review (task → feature…), with its review threads. */
+export interface ChildPr {
+  number: number
+  url: string
+  title: string
+  head: string
+  base: string
+  threads: ChildThread[]
+}
+
+export function childThreadState(
+  comments: Array<{ author: string; bot: boolean; body: string }>,
+  o: { resolved: boolean; prAuthor: string },
+): ChildThreadState {
+  const [first, ...rest] = comments
+  if (!first) return 'open'
+  const humans = rest.filter((c) => !c.bot && !isCopilot(c.author))
+  // The PR author's word is the call; a reviewer's "ok" after it is not.
+  const last = humans.filter((c) => c.author.toLowerCase() === o.prAuthor.toLowerCase()).at(-1) ?? humans.at(-1)
+  if (!last) return o.resolved ? 'fixed' : 'open'
+  if (isFixReply(last.body)) return 'fixed'
+  if (isCopilot(first.author) && !o.resolved) {
+    const answer = rest.slice(rest.indexOf(last) + 1).filter((c) => isCopilot(c.author)).at(-1)
+    const stance = answer ? copilotReplyStance(answer.body) : 'accept'
+    if (stance === 'doubt') return 'doubt'
+    if (stance === 'unclear') return 'answered'
+  }
+  return 'settled'
 }
 
 /** First sentence-ish of a comment, without quotes, code blocks or markdown noise. */

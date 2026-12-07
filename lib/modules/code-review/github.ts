@@ -141,6 +141,12 @@ export async function listClosedPulls(repo: string): Promise<PullSummary[]> {
   return rows.map((p) => ({ ...toSummary(p), closedAs: p.merged_at ? 'merged' : 'closed', baseSha: p.base.sha }))
 }
 
+/** PR đã merge vào `base` (task → feature…), mới cập nhật trước. Chỉ đọc. */
+export async function listMergedInto(repo: string, base: string): Promise<PullSummary[]> {
+  const rows = await gh<RawPull[]>(`/repos/${repo}/pulls?state=closed&base=${encodeURIComponent(base)}&per_page=100&sort=updated&direction=desc`)
+  return rows.filter((p) => p.merged_at).map((p) => ({ ...toSummary(p), closedAs: 'merged' as const, baseSha: p.base.sha }))
+}
+
 export async function getPull(repo: string, number: number): Promise<PullDetail> {
   const p = await gh<RawPull>(`/repos/${repo}/pulls/${number}`)
   return { ...toSummary(p), body: p.body ?? '' }

@@ -1,12 +1,12 @@
 import 'server-only'
 
-import { getDiscussion, getPull, listClosedPulls, listOpenPulls, type PullSummary } from './github'
-import { type CarryPoint, type CarryPr, isCopilot, latestCopilotVerdicts, parseCopilotVerdicts, where } from './model'
+import { getDiscussion, getPull, listClosedPulls, listMergedInto, listOpenPulls, type PullSummary } from './github'
+import { type CarryPoint, type CarryPr, type ChildPr, childThreadState, copilotReplyStance, isWorkBranch, isCopilot, isFixReply, latestCopilotVerdicts, parseCopilotVerdicts, where } from './model'
 import { debateMessages, lastRound, listFindings, listItems, listMessages } from './store'
 
 /**
- * What was settled on an earlier PR: its review threads that someone answered
- * or resolved, plus — when this app reviewed that PR — the findings dismissed
+ * What was settled on an earlier PR: its review threads where the author
+ * pushed back and kept the code (fixed ones are left out), plus — when this app reviewed that PR — the findings dismissed
  * there. Read-only; nothing is written to GitHub.
  *
  * `reviewItemId` is the review of that PR in this app, if any.
@@ -18,15 +18,25 @@ export async function settledOf(repo: string, number: number, reviewItemId: numb
     const first = t.comments[0]
     if (!first) continue
     const replies = t.comments.slice(1).filter((c) => !c.bot && !isCopilot(c.author))
-    if (!replies.length && !t.isResolved) continue
-    const last = replies.at(-1)
+    // Only what the author argued against and kept: a thread resolved with no
+    // word, or answered "fixed", was a fix — nothing to remind the next PR of.
+    // The PR author's word is the call; a reviewer's "ok" after it is not.
+    const own = replies.filter((c) => c.author.toLowerCase() === pull.author.toLowerCase())
+    const last = own.at(-1) ?? replies.at(-1)
+    if (!last || isFixReply(last.body)) continue
+    // Copilot answered the author back and is still not convinced ("needs a
+    // closer look"), and nobody resolved it: an open question, not a call.
+    if (!t.isResolved && isCopilot(first.author)) {
+      const answer = t.comments.slice(t.comments.indexOf(last) + 1).filter((c) => isCopilot(c.author)).at(-1)
+      if (answer && copilotReplyStance(answer.body) !== 'accept') continue
+    }
     points.push({
       path: t.path,
       line: t.line,
       raisedBy: isCopilot(first.author) ? 'Copilot' : `@${first.author}`,
       raised: first.body,
-      decidedBy: last ? `@${last.author}` : '',
-      decision: last?.body ?? '',
+      decidedBy: `@${last.author}`,
+      decision: last.body,
       url: first.url,
       resolved: t.isResolved,
     })
@@ -122,5 +132,77 @@ export function settledOfBranch(repoId: string, branches: string[]): CarryPr | n
     }
   }
   if (!points.length && !dismissed.length) return null
-  return { number: null, url: '', base: '', label: `review trong tool của nhánh \`${names[0]}\``, points, dismissed }
+  return { number: null, url: '', base: '', label: `review nhánh \`${names[0]}\``, points, dismissed }
+}
+
+/**
+ * PRs merged into these branches, and into the work branches they came from:
+ * `task → feature`, then `subtask → task`. Breadth first, at most `limit`.
+ * Only work branches are followed — `ctalk/develop` takes every PR there is.
+ */
+export async function mergedChildren(
+  repo: string,
+  branches: string[],
+  o: { depth?: number; limit?: number; exclude?: number[] } = {},
+): Promise<PullSummary[]> {
+  const limit = o.limit ?? 20
+  const seen = new Set<number>(o.exclude ?? [])
+  const out: PullSummary[] = []
+  let level = [...new Set(branches.filter((b) => b && isWorkBranch(b)))]
+  for (let d = 0; d < (o.depth ?? 2) && level.length && out.length < limit; d++) {
+    const next: string[] = []
+    for (const base of level) {
+      const pulls = await listMergedInto(repo, base).catch(() => [])
+      for (const p of pulls) {
+        if (seen.has(p.number) || out.length >= limit) continue
+        seen.add(p.number)
+        out.push(p)
+        if (isWorkBranch(p.headRef) && !level.includes(p.headRef)) next.push(p.headRef)
+      }
+    }
+    level = [...new Set(next)]
+  }
+  return out.sort((a, b) => a.number - b.number)
+}
+
+// A merged PR's threads hardly change: read each once in a while, not every round.
+const CHILD_TTL = 10 * 60_000
+const childCache = new Map<string, { at: number; pr: ChildPr }>()
+
+/**
+ * Review threads of the PRs merged into the branch under review — what
+ * Copilot and people said on each piece before it was gathered here. Read-only.
+ */
+export async function childReviews(repo: string, branches: string[], o: { exclude?: number[]; limit?: number } = {}): Promise<ChildPr[]> {
+  const pulls = await mergedChildren(repo, branches, { exclude: o.exclude, limit: o.limit })
+  const out: ChildPr[] = []
+  for (const p of pulls) {
+    const key = `${repo}#${p.number}`
+    const hit = childCache.get(key)
+    if (hit && Date.now() - hit.at < CHILD_TTL) {
+      if (hit.pr.threads.length) out.push(hit.pr)
+      continue
+    }
+    try {
+      const d = await getDiscussion(repo, p.number)
+      const threads = d.threads
+        .filter((t) => t.comments[0])
+        .map((t) => {
+          const [first, ...rest] = t.comments
+          return {
+            path: t.path,
+            line: t.line,
+            raisedBy: isCopilot(first!.author) ? 'Copilot' : `@${first!.author}`,
+            raised: first!.body,
+            replies: rest.filter((c) => c.body.trim()).map((c) => ({ author: isCopilot(c.author) ? 'Copilot' : c.author, body: c.body })),
+            state: childThreadState(t.comments, { resolved: t.isResolved, prAuthor: p.author }),
+            url: first!.url,
+          }
+        })
+      const pr: ChildPr = { number: p.number, url: p.url, title: p.title, head: p.headRef, base: p.baseRef, threads }
+      childCache.set(key, { at: Date.now(), pr })
+      if (threads.length) out.push(pr)
+    } catch {}
+  }
+  return out
 }
