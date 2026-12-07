@@ -4,7 +4,7 @@ Mục đích: ảnh màn hình THẬT (đúng UI của app) cho mô tả chức 
 
 ## Đọc
 
-1. Yêu cầu của màn trong tin nhắn (`[Mockup] Màn: …`): cần làm gì, các trạng thái cần hình, cách vào màn.
+1. Yêu cầu của màn trong tin nhắn (`[Mockup] Màn: …`): cần làm gì, các trạng thái cần hình, cách vào màn. Có **ghi chú / ảnh người dùng đính kèm** (`docs/refs/…`) thì đọc kỹ trước (ảnh màn hiện có, phác thảo, tham khảo web / Figma) — phương án phải theo đó; ảnh chỉ là tham khảo bố cục, vẫn dùng đúng component / style của app.
 2. Mô tả chức năng của app này (`docs/spec-<app>.md`), bản phân tích, `decisions/` (design đã chốt), ảnh trong `docs/mockups/` và `docs/refs/`.
 3. Các màn đang có gần nhất trong code, để dùng ĐÚNG component, style, màu, font, khoảng cách, chuỗi Localizable. Màn mới phải nhìn như cùng một app. Đọc thêm ghi chú kiến trúc repo nếu có.
 

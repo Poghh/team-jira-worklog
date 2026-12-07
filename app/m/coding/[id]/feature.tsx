@@ -11,7 +11,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, mockupScreenAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, WAITING } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -1874,14 +1874,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: F
  */
 function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; onMockup: (repoId: string, note: string) => void }) {
   const router = useRouter()
-  const [opened, setOpened] = useState<Set<string>>(new Set())
-  const toggle = (k: string) =>
-    setOpened((cur) => {
-      const n = new Set(cur)
-      if (n.has(k)) n.delete(k)
-      else n.add(k)
-      return n
-    })
+
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const analysis = tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []
@@ -1908,14 +1901,13 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
             <span className="text-ink-3">{screens.length ? `${screens.length} màn · theo ${source === 'spec' ? 'mô tả chức năng' : 'bản phân tích (mô tả chức năng sẽ chỉnh lại)'}` : 'chưa có'}</span>
           </div>
           {screens.map((sc, i) => {
-            const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
+            const detail = `/m/coding/${f.id}/mockup?${new URLSearchParams({ repo: app.repoId, screen: sc.name })}`
             return (
               <div key={i} className="flex flex-wrap items-center gap-2 border-t border-line pt-1.5 text-[12.5px] first-of-type:border-t-0">
                 <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
                 <div className="min-w-0 flex-1">
                   {/* Name and state only; what the screen shows, its states and how to reach it open on click. */}
-                  <button type="button" aria-expanded={opened.has(`${app.repoId}:${i}`)} className="flex w-full min-w-0 items-center gap-1.5 text-left font-medium" title={sc.what} onClick={() => toggle(`${app.repoId}:${i}`)}>
-                    <span aria-hidden className="shrink-0 text-[10px] text-ink-3">{opened.has(`${app.repoId}:${i}`) ? '▾' : '▸'}</span>
+                  <Link href={detail} className="flex w-full min-w-0 items-center gap-1.5 text-left font-medium hover:text-accent-ink" title={sc.what}>
                     <span className="min-w-0 truncate">{sc.name}</span>
                     {source === 'spec' &&
                       (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
@@ -1925,30 +1917,11 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
                       ) : (
                         <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">✓ có mockup</span>
                       ))}
-                  </button>
-                  {opened.has(`${app.repoId}:${i}`) && (
-                    <div className="mt-1 flex flex-col gap-0.5 pl-4">
-                      <div className="text-ink-2">{sc.what}</div>
-                      {sc.states.length > 0 && <div className="text-[12px] text-ink-3">Trạng thái: {sc.states.join(' · ')}</div>}
-                      {sc.reach && <div className="text-[12px] text-ink-3">Vào màn: {sc.reach}</div>}
-                    </div>
-                  )}
+                  </Link>
                 </div>
-                <button
-                  type="button"
-                  className={BTN_PRI + ' !py-1 text-[12px]'}
-                  disabled={busy}
-                  title="Agent tự đề xuất 2–3 cách bố trí, code thật trên nhánh mockup, tự chụp bằng test — bạn xem, trao đổi và chốt"
-                  onClick={() =>
-                    start(async () => {
-                      const r = await mockupScreenAction(f.id, app.repoId, brief)
-                      if (!r.taskId) return setMsg(r.message)
-                      router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
-                    })
-                  }
-                >
+                <Link href={detail} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} title="Mở trang của màn: mô tả đầy đủ, ảnh, ghi chú + ảnh đính kèm gửi cho agent mockup">
                   Làm mockup
-                </button>
+                </Link>
                 {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
                   <button
                     type="button"
@@ -1967,6 +1940,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
                     {(noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? 'Cần mockup lại' : 'Không cần mockup'}
                   </button>
                 )}
+
               </div>
             )
           })}
@@ -2516,5 +2490,93 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
       ))}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
+  )
+}
+
+/**
+ * Before the mockup agent starts on a screen: what the user wants it to know —
+ * a note, and images (screenshots, a sketch, a reference from web / Figma),
+ * pasted, dropped or picked. Images go to docs/refs/ and are named in the ask.
+ */
+export function MockupAsk({ featureId, screen, busy, onSend, onCancel }: { featureId: number; screen: string; busy: boolean; onSend: (extra: string) => void; onCancel?: () => void }) {
+  const [note, setNote] = useState('')
+  const [files, setFiles] = useState<File[]>([])
+  const [msg, setMsg] = useState('')
+  const [sending, setSending] = useState(false)
+  const input = useRef<HTMLInputElement>(null)
+  const add = (list: File[]) => setFiles((cur) => [...cur, ...list.filter((x) => /\.(png|jpe?g)$/i.test(x.name) && !cur.some((c) => c.name === x.name && c.size === x.size))])
+  const send = async () => {
+    setSending(true)
+    setMsg('')
+    try {
+      let rels: string[] = []
+      if (files.length) {
+        const form = new FormData()
+        form.set('featureId', String(featureId))
+        for (const x of files) form.append('files', x)
+        const r = (await fetch('/api/coding/upload', { method: 'POST', body: form }).then((x) => x.json()).catch(() => ({ ok: false, message: 'Không gửi được ảnh.' }))) as { ok: boolean; message: string; files?: string[] }
+        if (!r.ok) return setMsg(r.message)
+        rels = r.files ?? []
+      }
+      const extra = [
+        note.trim() ? `\nNgười dùng ghi chú: ${note.trim()}` : '',
+        rels.length ? `\nẢnh người dùng đính kèm (đọc kỹ trước khi đề xuất — ảnh màn hiện có / phác thảo / tham khảo): ${rels.map((r) => `\`${r}\``).join(', ')} (trong thư mục chung)` : '',
+      ].join('')
+      onSend(extra)
+    } finally {
+      setSending(false)
+    }
+  }
+  return (
+    <div
+      className="flex basis-full flex-col gap-2 rounded-md border border-accent/40 bg-surface px-3 py-2.5"
+      onDragOver={(e) => e.preventDefault()}
+      onDrop={(e) => {
+        e.preventDefault()
+        add(Array.from(e.dataTransfer.files))
+      }}
+    >
+      <span className="text-[12.5px] font-medium">Gửi kèm cho agent mockup · {screen}</span>
+      <textarea
+        value={note}
+        onChange={(e) => setNote(e.target.value)}
+        onPaste={(e) => {
+          // A screenshot pasted from the clipboard becomes an attachment.
+          const imgs = Array.from(e.clipboardData.files).filter((x) => x.type.startsWith('image/'))
+          if (!imgs.length) return
+          e.preventDefault()
+          add(imgs.map((x, i) => new File([x], `dan-${Date.now()}-${i}.${x.type.includes('jpeg') ? 'jpg' : 'png'}`, { type: x.type })))
+        }}
+        rows={3}
+        className={INPUT + ' text-[12.5px]'}
+        placeholder="Ghi chú (không bắt buộc): muốn bố trí thế nào, giữ / bỏ gì, giống màn nào… Dán ảnh chụp (⌘V) hoặc kéo thả ảnh vào khung này."
+        aria-label="Ghi chú cho agent mockup"
+      />
+      <div className="flex flex-wrap items-center gap-2 text-[12px]">
+        <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => input.current?.click()}>
+          Đính kèm ảnh…
+        </button>
+        <input ref={input} type="file" multiple accept=".png,.jpg,.jpeg" className="hidden" onChange={(e) => { add(Array.from(e.target.files ?? [])); e.target.value = '' }} />
+        {files.map((x) => (
+          <span key={x.name + x.size} className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-[2px]">
+            {x.name}
+            <button type="button" aria-label={`Bỏ ${x.name}`} className="text-ink-3 hover:text-crit" onClick={() => setFiles((cur) => cur.filter((c) => c !== x))}>
+              ×
+            </button>
+          </span>
+        ))}
+        <span className="ml-auto flex gap-2">
+          {onCancel && (
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={onCancel}>
+              Huỷ
+            </button>
+          )}
+          <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
+            {sending ? 'Đang gửi ảnh…' : 'Gửi cho agent mockup'}
+          </button>
+        </span>
+      </div>
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </div>
   )
 }
