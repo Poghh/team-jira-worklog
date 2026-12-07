@@ -284,6 +284,39 @@ export async function mergeBase(repoPath: string, a: string, b: string): Promise
   }
 }
 
+/**
+ * Commits of `theirs` (a UI-mockup branch) whose change is not in `ours` yet
+ * (patch-equivalent ones count as in: picked before, then merged), oldest first.
+ */
+export async function commitsToPick(repoPath: string, ours: string, theirs: string): Promise<Array<{ sha: string; subject: string }> | null> {
+  try {
+    const out = await git(repoPath, ['log', '--no-merges', '--cherry-pick', '--right-only', '--reverse', '--format=%H%x09%s', `${ours}...${theirs}`])
+    return out
+      .split('\n')
+      .filter(Boolean)
+      .map((l) => ({ sha: l.split('\t')[0], subject: l.split('\t').slice(1).join('\t') }))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Approved by the user: those commits onto the task branch checked out in
+ * `dir`. A conflict is undone at once (the branch stays as it was) and the
+ * conflicting files are told.
+ */
+export async function cherryPick(dir: string, shas: string[], prefixes?: string[]): Promise<{ ok: true } | { ok: false; files: string[]; error: string }> {
+  const branch = await currentBranch(dir)
+  try {
+    await git(dir, ['cherry-pick', '-x', ...shas], { approved: { commit: branch, prefixes }, timeout: 180_000 })
+    return { ok: true }
+  } catch (err) {
+    const files = (await git(dir, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean)
+    await git(dir, ['cherry-pick', '--abort'], { approved: { commit: branch, prefixes } }).catch(() => '')
+    return { ok: false, files, error: String((err as { stderr?: string }).stderr || (err as Error).message).slice(-400) }
+  }
+}
+
 /** Commits in from..to (newest first): how many, and the first `max` subjects. */
 export async function commitsIn(repoPath: string, from: string, to: string, max = 20): Promise<{ count: number; subjects: string[] } | null> {
   try {

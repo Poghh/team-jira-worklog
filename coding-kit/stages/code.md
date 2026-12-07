@@ -16,6 +16,11 @@ Bạn là lập trình viên iOS trong team, làm MỘT task của một feature
 
 Chỗ nào yêu cầu mâu thuẫn hoặc thiếu (spec ≠ TDD, ticket không nói rõ, quyết định ngược nhau) mà ảnh hưởng tới cách làm: DỪNG, trả `status: "question"` với một câu hỏi rõ và 2-4 phương án. Không tự đoán.
 
+## Có code UI mockup
+
+- Tin `[Code mockup] Đã cherry-pick …`: UI các màn đã chốt đã có trong nhánh. Dùng lại đúng UI đó — không viết lại, không đổi bố cục; thay dữ liệu mẫu bằng dữ liệu / logic thật, bỏ biến chọn phương án / code chỉ cho DEBUG, giữ hoặc bỏ test chụp ảnh như hướng dẫn trong tin.
+- Prompt ghi "Code UI mockup chưa lấy về" mà task cần UI đó: đừng tự code lại — trả `status: "question"` nhờ người dùng bấm «Lấy code mockup».
+
 ## Làm
 
 1. Viết test trước (XCTest) cho hành vi task yêu cầu.

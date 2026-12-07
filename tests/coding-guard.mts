@@ -26,6 +26,15 @@ const blocked = (args: string[], approved?: { commit?: string; push?: string; pr
   }
 }
 
+// Cherry-pick (the user's "Lấy code mockup"): only approved, onto a task branch, only "-x <sha>…" / "--abort".
+eq(blocked(['cherry-pick', '-x', 'abc1234']), true, 'cherry-pick without approval')
+eq(blocked(['cherry-pick', '-x', 'abc1234', 'def5678'], { commit: 'ctalk/task/VT-1_x' }), false, 'cherry-pick approved')
+eq(blocked(['cherry-pick', '--abort'], { commit: 'ctalk/task/VT-1_x' }), false, 'cherry-pick abort')
+eq(blocked(['cherry-pick', '-x', 'abc1234'], { commit: 'master' }), true, 'cherry-pick onto master')
+eq(blocked(['cherry-pick', '-x', 'HEAD~1'], { commit: 'ctalk/task/VT-1_x' }), true, 'cherry-pick a ref, not a sha')
+eq(blocked(['cherry-pick', 'abc1234'], { commit: 'ctalk/task/VT-1_x' }), true, 'cherry-pick without -x')
+eq(blocked(['cherry-pick', '-x', '--strategy=ours', 'abc1234'], { commit: 'ctalk/task/VT-1_x' }), true, 'cherry-pick with options')
+
 // Reads and worktrees pass.
 eq(blocked(['status', '--porcelain=v1']), false, 'status')
 eq(blocked(['diff', '--no-index', '--', '/dev/null', 'a.swift']), false, 'diff new file')

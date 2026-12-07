@@ -89,6 +89,15 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     if (!(rest.length === 2 && rest[0] === '-F')) throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>".')
     return
   }
+  if (cmd === 'cherry-pick') {
+    // The user's click "Lấy code mockup": the approved UI-mockup commits onto the task's own branch (-x keeps where they came from).
+    if (!approved.commit) throw new ForbiddenAction('Chặn "git cherry-pick" — chỉ chạy khi bạn duyệt.')
+    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn cherry-pick vào "${approved.commit}" — chỉ vào nhánh ${allowed(approved.prefixes)}.`)
+    const rest = args.slice(1)
+    if (rest.length === 1 && rest[0] === '--abort') return
+    if (!(rest.length >= 2 && rest[0] === '-x' && rest.slice(1).every((a) => /^[0-9a-f]{7,40}$/.test(a)))) throw new ForbiddenAction('Chặn "git cherry-pick" ngoài dạng "-x <sha>…" / "--abort".')
+    return
+  }
   if (cmd === 'push') {
     if (!approved.push) throw new ForbiddenAction('Chặn "git push" — chỉ chạy khi bạn duyệt.')
     // push -u origin <branch>:<branch> — the approved branch, nothing else.

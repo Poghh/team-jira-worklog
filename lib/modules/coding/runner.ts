@@ -46,6 +46,7 @@ import {
   queuedMessages,
   runningAgents,
   tasksWithQueue,
+  toTask,
   updateMessage,
 } from './store'
 
@@ -191,6 +192,12 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
         addDirs.push(...peer.dirs)
         peerText = peer.text
+        // UI already coded and approved in the app's mockup task: taken over, not written again.
+        if (!task.uiMockup) {
+          const { mockupNote } = await import('./mockup-code')
+          const note = await mockupNote(toTask(task)).catch(() => '')
+          if (note) peerText = [peerText, note].filter(Boolean).join('\n\n')
+        }
       } else {
         // Read-only: the branches as they are on origin now, nothing created.
         // An impact scan reads master as it is now; everything else reads the work's parent branch.
