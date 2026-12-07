@@ -15,6 +15,7 @@ import { openTeamTasks } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
+import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -85,6 +86,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         stale={stale}
         chain={chain}
         mockupGaps={gaps}
+        mockupActivity={mockupActivity(tasks)}
         changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo').length, 0)}
       />
     </ModuleGate>

@@ -215,6 +215,8 @@ export interface AgentResult {
   parts: Array<{ title: string; markdown: string }>
   question: string
   options: string[]
+  /** The documents must change after this talk (the user can make it a change request). */
+  docChange: string
   tests: { command: string; passed: number; failed: number; note: string } | null
   commits: Array<{ message: string; files: string[] }>
   /** Files the agent wants gone (it cannot delete); the app removes them in the worktree. */
@@ -244,6 +246,10 @@ export interface AgentResult {
   /** Lessons mode: what the next reviews of each repo should catch. */
   lessons: Array<{ repo: string; text: string; why: string }>
 }
+
+/** Asked of every agent the user talks with: a talk that means the documents must change becomes a change request. */
+export const DOC_CHANGE_HINT =
+  'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
 
 export const AGENT_SCHEMA = {
   type: 'object',
@@ -299,6 +305,7 @@ export const AGENT_SCHEMA = {
       },
     },
     selftest: { type: 'array', items: { type: 'string' }, description: 'Khi status = done: 2-6 bước người dùng tự test trên máy / simulator để xác nhận, cụ thể theo màn hình.' },
+    doc_change: { type: 'string', description: DOC_CHANGE_HINT },
   },
   required: ['status', 'summary'],
   additionalProperties: false,
@@ -315,6 +322,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     status,
     summary: String(r.summary ?? '').trim(),
     reply: String(r.reply ?? '').trim(),
+    docChange: String(r.doc_change ?? '').trim(),
     threadNotes: Array.isArray(r.thread_notes)
       ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
       : [],

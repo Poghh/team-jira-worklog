@@ -1687,7 +1687,7 @@ export async function uiMockupTaskAction(featureId: number, repoId: string, note
  * needed — no branch yet) runs a light read-only turn that draws 2–3 wireframes;
  * the user's feedback in `ask` asks for a revision of the ones there.
  */
-export async function sketchAction(featureId: number, repoId: string, screen: string, ask: string): Promise<Result & { taskId?: number }> {
+export async function sketchAction(featureId: number, repoId: string, screen: string, ask: string): Promise<Result & { taskId?: number; queued?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   const app = getRepo(repoId)?.name ?? ''
@@ -1706,8 +1706,32 @@ export async function sketchAction(featureId: number, repoId: string, screen: st
   return { ...r, taskId: t.id }
 }
 
-/** A sketch chosen for a screen: written down; the mockup is then coded after it. */
-export async function chooseSketchAction(featureId: number, repoId: string, screen: string, option: string): Promise<Result> {
+/** The ask that has the sketch agent draw every state of the chosen option. */
+function statesAsk(option: string, states: string[], extra = ''): string {
+  return [
+    `Trạng thái của: ${option}`,
+    states.length ? `Vẽ các trạng thái:\n${states.map((x) => `- ${x}`).join('\n')}` : 'Vẽ các trạng thái quan trọng của màn (trống, đang tải, lỗi, danh sách dài, màn / sheet con mở ra…).',
+    extra,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Draw (again) the states of the chosen sketch — after a redraw of it, or with the user's note. */
+export async function sketchStatesAction(featureId: number, repoId: string, screen: string, states: string[], extra = ''): Promise<Result & { queued?: boolean }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const app = getRepo(repoId)?.name ?? ''
+  const t = f ? listTasks(f.id).find((x) => x.uiMockup && x.repoId === repoId && x.state !== 'merged') : undefined
+  if (!f || !t || !app) return { ok: false, message: 'Không thấy task mockup.' }
+  const { sketchesOf, sketchSlug } = await import('@/lib/modules/coding/runner')
+  const st = sketchesOf(getTaskRow(t.id)?.basis ?? '')[sketchSlug(app, screen)]
+  if (!st?.chosen) return { ok: false, message: 'Chưa chốt phác thảo nào.' }
+  return sketchAction(featureId, repoId, screen, statesAsk(st.chosen, states, extra))
+}
+
+/** A sketch chosen for a screen: written down, then its states are drawn; the mockup is coded after it. */
+export async function chooseSketchAction(featureId: number, repoId: string, screen: string, option: string, states: string[] = []): Promise<Result & { queued?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   const app = getRepo(repoId)?.name ?? ''
@@ -1720,9 +1744,16 @@ export async function chooseSketchAction(featureId: number, repoId: string, scre
   const st = all[slug]
   const o = st?.options.find((x) => x.option === option)
   if (!st || !o) return { ok: false, message: 'Không thấy phác thảo này.' }
-  all[slug] = { ...st, chosen: option }
+  // States drawn for another option no longer apply.
+  const { states: had, ...rest } = st
+  all[slug] = { ...rest, chosen: option, ...(had?.option === option ? { states: had } : {}) }
   patchBasis(t.id, { sketches: all })
   await decisionFile(f, `chot-phac-thao-${slugify(screen, 30) || 'man'}`, `# Chốt phác thảo: ${screen} (${app})\n\nPhương án ${option}: ${o.title} — \`${o.file}\`.`)
+  // Chosen: the agent goes on to draw each state of the screen after it.
+  if (had?.option !== option || !had.frames.length) {
+    const r = await sketchAction(featureId, repoId, screen, statesAsk(option, states))
+    return { ok: r.ok, queued: r.queued, message: r.ok ? `Đã chốt phác thảo ${option} — agent vẽ tiếp các trạng thái.` : `Đã chốt ${option}, nhưng chưa gửi được yêu cầu vẽ trạng thái: ${r.message}` }
+  }
   revalidatePath(`/m/coding/${f.id}/mockup`)
   return { ok: true, message: `Đã chốt phác thảo ${option}.` }
 }
@@ -2087,6 +2118,46 @@ export async function applyImpactAction(taskId: number): Promise<Result & { crId
   }
   revalidatePath(`/m/coding/${f.id}`)
   return { ...r, crId: r.id, crBase: r.base }
+}
+
+/**
+ * A talk with an agent (a task's chat, a sketch talk) that means the documents
+ * must change: made into a change request, with the talk attached, so the
+ * documents are updated through the usual change flow. `key` says where it
+ * came from ("msg:<id>", "sketch:<slug>:<at>") and is remembered on the task.
+ */
+export async function docChangeAction(taskId: number, key: string, text: string): Promise<Result & { id?: string; base?: string }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  // A change started by hand (not from one agent reply): a key of its own.
+  if (key.endsWith(':new')) key = `${key.slice(0, -4)}:${Date.now()}`
+  const done = toTask(t).docCrs[key]
+  if (done) return { ok: true, message: `Đã tạo ${done.id}.`, id: done.id, base: done.base }
+  const { patchBasis, sketchesOf } = await import('@/lib/modules/coding/runner')
+  let where = `task «${t.title}»`
+  let talk: string[] = []
+  const sk = /^sketch:([^:]+)/.exec(key)
+  if (sk) {
+    const st = sketchesOf(t.basis)[sk[1]]
+    where = `phác thảo màn «${st?.screen ?? sk[1]}»`
+    talk = (st?.thread ?? []).slice(-8).flatMap((x) => [`- Người dùng${x.option ? ` (${x.states ? `trạng thái ${x.frame ?? ''}` : `phương án ${x.option}`})` : ''}: ${x.q.slice(0, 1200)}`, `- Agent: ${x.a.slice(0, 1500)}`])
+  } else {
+    talk = listMessages(t.id)
+      .filter((m) => (m.role === 'user' && m.body.trim() && !m.body.startsWith('[[')) || (m.role === 'agent' && m.state === 'done'))
+      .slice(-8)
+      .map((m) => `- ${m.role === 'user' ? 'Người dùng' : 'Agent'}: ${m.body.trim().slice(0, 1500)}`)
+  }
+  const body = [text.trim(), '', `Nguồn: trao đổi với agent ở ${where}.`, talk.length ? `\nTrao đổi (gần nhất cuối):\n${talk.join('\n')}` : ''].join('\n')
+  const r = await createChangeAction(f.id, text.trim().split('\n')[0].slice(0, 80), body)
+  if (r.id) {
+    const cur = getTaskRow(t.id)
+    patchBasis(t.id, { docCrs: { ...(cur ? toTask(cur).docCrs : {}), [key]: { id: r.id, base: r.base ?? '' } } })
+  }
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: r.ok, message: r.message, id: r.id, base: r.base }
 }
 
 /** An impact scan's result looked at: off the work page's banner. */

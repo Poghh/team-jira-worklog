@@ -25,7 +25,7 @@ import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { parseSectionMessage, replaceParts, sectionState, splitSections } from './sections'
-import { scopeLines, isLibraryRepo, AGENT_SCHEMA, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
@@ -123,7 +123,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || preparing.has(taskId)) {
     if (!body) return { ok: false, message: 'Agent đang chạy rồi.' }
     insertMessage({ taskId, role: 'user', body, state: 'queued' })
-    return { ok: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
+    return { ok: true, queued: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
   }
   if (body) insertMessage({ taskId, role: 'user', body, state: 'queued' })
   return startTurn(taskId)
@@ -853,18 +853,34 @@ const SKETCH_LOG = '-sketch'
 const SKETCH_SCHEMA = {
   type: 'object',
   properties: {
-    reply: { type: 'string', description: 'Tiếng Việt, ngắn: ý tưởng từng phương án / đã chỉnh gì theo góp ý.' },
+    reply: { type: 'string', description: 'Tiếng Việt, ngắn: ý tưởng từng phương án / đã chỉnh gì theo góp ý / câu trả lời khi người dùng hỏi. Câu cần người dùng xác nhận để ở `questions`, không lặp lại ở đây.' },
+    questions: { type: 'array', items: { type: 'string' }, description: 'Điểm cần người dùng xác nhận trước khi vẽ tiếp, mỗi điểm một câu, kèm gợi ý của bạn trong ngoặc. Không có thì mảng rỗng.' },
+    doc_change: { type: 'string', description: DOC_CHANGE_HINT },
     options: {
       type: 'array',
-      description: '2–3 phương án lần đầu; khi chỉnh theo góp ý thì trả lại đủ các phương án còn giữ (cùng chữ cái).',
+      description: '2–3 phương án lần đầu; khi chỉnh theo góp ý thì trả lại đủ các phương án còn giữ (cùng chữ cái). Khi chỉ hỏi: trả phương án nào cần cập nhật mô tả (svg bỏ trống), hoặc mảng rỗng.',
       items: {
         type: 'object',
         properties: {
           option: { type: 'string', description: '"A", "B", "C".' },
-          title: { type: 'string', description: 'Ý tưởng bố trí, 1 câu.' },
-          svg: { type: 'string', description: 'Wireframe SVG đầy đủ (<svg …>…</svg>), viewBox="0 0 390 844", nền trắng, xám / đen, chữ thật tiếng Việt như trên app; không script, không ảnh ngoài.' },
+          title: { type: 'string', description: 'Ý tưởng bố trí, 1 câu ngắn (≤ 15 chữ).' },
+          detail: { type: 'string', description: 'Mô tả rõ phương án cho người không đọc được wireframe: từng vùng từ trên xuống, đánh số ①②③… khớp số trên hình; bấm / vuốt gì thì sao; các trạng thái; ưu / nhược so với phương án khác. Gạch đầu dòng, tiếng Việt.' },
+          svg: { type: 'string', description: 'Wireframe SVG đầy đủ (<svg …>…</svg>), viewBox="0 0 390 844", nền trắng, xám / đen, chữ thật tiếng Việt như trên app, số ①②③ ở các vùng chính; không script, không ảnh ngoài. Bỏ trống ("") nếu không vẽ lại phương án này (giữ hình cũ).' },
         },
-        required: ['option', 'title', 'svg'],
+        required: ['option', 'title', 'detail', 'svg'],
+      },
+    },
+    frames: {
+      type: 'array',
+      description: 'CHỈ khi được yêu cầu vẽ các trạng thái của phương án đã chốt: mỗi trạng thái một khung. Ngoài ra bỏ qua.',
+      items: {
+        type: 'object',
+        properties: {
+          state: { type: 'string', description: 'Tên trạng thái ngắn, vd "Trống", "Đang chọn loại phòng", "Lỗi mạng".' },
+          detail: { type: 'string', description: 'Khác gì so với trạng thái chính (đánh số ①②… khớp hình), khi nào vào trạng thái này, thoát ra thế nào. Gạch đầu dòng, tiếng Việt.' },
+          svg: { type: 'string', description: 'Khung SVG đầy đủ, cùng quy cách wireframe. Bỏ trống ("") nếu không vẽ lại khung này (giữ hình cũ).' },
+        },
+        required: ['state', 'detail', 'svg'],
       },
     },
   },
@@ -875,10 +891,40 @@ const SKETCH_SCHEMA = {
 export interface SketchState {
   screen: string
   round: number
-  options: Array<{ option: string; title: string; file: string }>
+  options: Array<{ option: string; title: string; file: string; detail?: string }>
   reply: string
   chosen?: string
   at: string
+  /** The user's questions / feedback and the agent's answers, oldest first (`frame`: about one state frame). */
+  thread?: Array<{ option?: string; states?: boolean; frame?: string; kind: 'ask' | 'redraw'; q: string; a: string; at: string; questions?: string[]; docChange?: string }>
+  /** Once an option is chosen: each state of the screen drawn after it. `stale`: the option was redrawn since. */
+  states?: { option: string; frames: SketchFrame[]; reply: string; stale?: boolean; at: string }
+}
+
+export interface SketchFrame {
+  state: string
+  file: string
+  detail?: string
+}
+
+/** How a sketch ask is written: "[Phác thảo] slug=… | screen", then "Phương án: B" (optional), then "Hỏi: …" / "Góp ý: …" / the brief. */
+export function sketchAskOf(body: string): { slug: string; screen: string; option?: string; kind: 'ask' | 'redraw'; text: string; states?: boolean; frame?: string } | null {
+  const m = /^\[Phác thảo\] slug=(\S+) \| (.+)$/m.exec(body)
+  if (!m) return null
+  const rest = body.slice(body.indexOf(m[0]) + m[0].length).replace(/^\n/, '')
+  // "Trạng thái của: A" — the states of the chosen option; "Khung: <state>" — one of them.
+  const st = /^Trạng thái của: (\S+)\s*$/m.exec(rest)?.[1]
+  const frame = /^Khung: (.+)$/m.exec(rest)?.[1]?.trim()
+  const opt = st ?? /^Phương án: (\S+)\s*$/m.exec(rest)?.[1]
+  const kind = /^Hỏi:/m.test(rest) ? 'ask' : 'redraw'
+  const text = rest
+    .replace(/^Trạng thái của: \S+\s*$/m, '')
+    .replace(/^Khung: .+$/m, '')
+    .replace(/^Phương án: \S+\s*$/m, '')
+    .replace(/^(Hỏi|Góp ý(?: của người dùng)?):\s*/m, '')
+    .replace(/^Người dùng ghi chú:\s*/m, '')
+    .trim()
+  return { slug: m[1], screen: m[2].trim(), option: opt?.toUpperCase(), kind, text, ...(st ? { states: true } : {}), ...(frame ? { frame } : {}) }
 }
 
 /** The sketches of every screen of a mockup task (task.basis.sketches). */
@@ -890,28 +936,129 @@ export function sketchesOf(basis: string): Record<string, SketchState> {
   }
 }
 
+const SKETCH_ASKS_BACK = [
+  '- Điểm cần người dùng xác nhận: mỗi điểm một câu trong `questions` (kèm gợi ý của bạn), không viết lại trong `reply` — app hiện ô trả lời cho từng câu.',
+  '- Cách người dùng chốt khác tài liệu (spec / phân tích đang ghi khác): nêu ở `doc_change` (tài liệu, mục US / AC, đang ghi gì → phải sửa thành gì) — app cho họ bấm tạo yêu cầu thay đổi tài liệu. Bạn không sửa tài liệu.',
+].join('\n')
+
 export const sketchSlug = (app: string, screen: string) => `${slugify(app, 20)}-${slugify(screen, 40)}`
 
 async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, app: string, ask: string): Promise<string> {
-  const m = /^\[Phác thảo\] slug=(\S+) \| (.+)$/m.exec(ask)
-  const prev = m ? sketchesOf(task.basis)[m[1]] : undefined
+  const a = sketchAskOf(ask)
+  const prev = a ? sketchesOf(task.basis)[a.slug] : undefined
+  // Every image the user attached for this screen, in any round: the sketch must follow them.
+  const refs = a
+    ? [...new Set(listMessages(task.id).filter((x) => x.role === 'user' && x.body.includes(`slug=${a.slug} `)).flatMap((x) => [...x.body.matchAll(/`(docs\/refs\/[^`]+\.(?:png|jpe?g))`/gi)].map((r) => r[1])))]
+    : []
+  const refBlock = refs.length
+    ? [
+        '',
+        '## Ảnh người dùng đính kèm cho màn này',
+        ...refs.map((r) => `- \`${r}\``),
+        'MỞ XEM TỪNG ẢNH (Read) trước khi vẽ / trả lời. Đây là cái người dùng muốn giống: bám sát bố cục, thứ tự, kiểu thanh tiêu đề, nút, khoảng cách, chữ trong ảnh. Chỗ nào bạn cố ý làm khác ảnh thì nói rõ trong `reply` và lý do.',
+      ].join('\n')
+    : ''
+  const thread = prev?.thread?.length ? `\n## Trao đổi trước (gần nhất cuối)\n${prev.thread.slice(-6).map((t) => `- Người dùng${t.option ? ` (về ${t.option})` : ''}: ${t.q.slice(0, 400)}\n  Bạn: ${t.a.slice(0, 400)}`).join('\n')}` : ''
+  const list = prev ? prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\`${o.detail ? '' : ' (chưa có mô tả chi tiết)'}`).join('\n') : ''
+  if (prev && a?.states) {
+    const base = prev.options.find((o) => o.option === a.option)
+    const have = prev.states && prev.states.option === a.option ? prev.states.frames : []
+    return [
+      `# Phác thảo các trạng thái — ${prev.screen} (${app}) · ${feature.jiraKey}`,
+      '',
+      `Người dùng đã chốt phương án ${a.option} của phác thảo bố cục. Giờ ${a.kind === 'ask' ? 'trả lời câu hỏi về' : 'vẽ'} các TRẠNG THÁI của màn theo đúng bố cục đó (wireframe SVG, chưa code). Đọc file SVG đã chốt và mô tả chức năng (docs/) trong thư mục chung ${feature.folder}. Mỗi lần gọi Bash một lệnh. Không code gì.`,
+      '',
+      `## Phương án đã chốt: ${a.option} — ${base?.title ?? ''}`,
+      base ? `File: \`${base.file}\`` : '',
+      base?.detail ?? '',
+      have.length ? `\n## Khung trạng thái đã vẽ\n${have.map((x) => `- ${x.state} — \`${x.file}\``).join('\n')}` : '',
+      refBlock,
+      thread,
+      '',
+      a.frame ? `## ${a.kind === 'ask' ? 'Câu hỏi' : 'Góp ý'} về khung «${a.frame}»` : a.kind === 'ask' ? '## Câu hỏi' : '## Yêu cầu',
+      a.text || 'Vẽ các trạng thái quan trọng của màn.',
+      '',
+      '## Trả về',
+      '- `options`: mảng rỗng.',
+      a.kind === 'ask'
+        ? '- `reply`: trả lời thẳng, ngắn, dễ hiểu. `frames`: chỉ khung cần cập nhật mô tả, `svg` TRỐNG (giữ hình). Chỉ vẽ lại khi người dùng nói rõ.'
+        : a.frame
+          ? `- \`frames\`: vẽ lại ĐÚNG khung «${a.frame}» (đọc file cũ, chỉnh đúng chỗ góp ý, giữ phần còn lại; giữ nguyên tên trạng thái). Khung khác không trả. Thêm khung mới chỉ khi người dùng xin.`
+          : '- `frames`: mỗi trạng thái một khung đầy đủ (không gộp nhiều trạng thái vào một hình). Trạng thái trong yêu cầu trước; thêm trạng thái quan trọng còn thiếu nếu thấy cần (trống, đang tải, lỗi, danh sách dài, màn / sheet con mở ra, xác nhận xoá…), tối đa 8 khung. Khung đã vẽ mà vẫn đúng thì trả lại với `svg` trống.',
+      '- Mỗi khung GIỮ NGUYÊN bố cục chung của phương án đã chốt, chỉ khác phần thay đổi của trạng thái; đánh số ①②… ở chỗ khác, `detail` giải thích đúng các số đó, khi nào vào / thoát trạng thái.',
+      '- Wireframe: SVG viewBox 390×844, nền trắng, đen / xám / một màu nhấn, chữ thật tiếng Việt; không script, không ảnh / font ngoài.',
+      '- `reply`: ngắn — đã vẽ những trạng thái nào.',
+      SKETCH_ASKS_BACK,
+    ]
+      .filter((x) => x !== '')
+      .join('\n')
+  }
+  if (prev && a?.kind === 'ask') {
+    return [
+      `# Hỏi về phác thảo — ${prev.screen} (${app}) · ${feature.jiraKey}`,
+      '',
+      `Người dùng hỏi về ${a.option ? `phương án ${a.option}` : 'các phương án'} phác thảo bố cục (wireframe SVG, chưa code). Đọc file SVG trong thư mục chung ${feature.folder} và mô tả chức năng trong docs/ nếu cần. Mỗi lần gọi Bash một lệnh. Không code gì.`,
+      '',
+      `## Phác thảo hiện có (vòng ${prev.round})`,
+      list,
+      prev.chosen ? `Đã chốt: ${prev.chosen}` : '',
+      refBlock,
+      thread,
+      '',
+      '## Câu hỏi / trao đổi',
+      a.text || 'Mô tả chi tiết phương án.',
+      '',
+      '## Trả lời',
+      '- `reply`: trả lời thẳng, tiếng Việt, ngắn gọn, dễ hiểu với người không đọc wireframe.',
+      '- Người dùng nói chưa giống ảnh / ý tưởng: so hình hiện tại với ảnh, liệt kê cụ thể chỗ khác, đề xuất sẽ chỉnh gì, và hỏi lại chỗ còn mơ hồ — để họ bấm «vẽ lại» khi đã thống nhất.',
+      `- \`options\`: trả ${a.option ? `phương án ${a.option}` : 'các phương án'} với \`detail\` mô tả rõ (từng vùng từ trên xuống, thao tác, trạng thái, ưu / nhược) và \`svg\` để TRỐNG — giữ hình cũ.`,
+      '- Chỉ vẽ lại (điền `svg`) khi người dùng nói rõ muốn sửa hình.',
+      SKETCH_ASKS_BACK,
+    ]
+      .filter((x) => x !== '')
+      .join('\n')
+  }
   return [
-    `# Phác thảo bố cục — ${prev?.screen ?? m?.[2] ?? ''} (${app}) · ${feature.jiraKey}`,
+    `# Phác thảo bố cục — ${prev?.screen ?? a?.screen ?? ''} (${app}) · ${feature.jiraKey}`,
     '',
     'Trước khi code mockup thật, vẽ PHÁC THẢO bố cục (wireframe) để người dùng xem nhanh, góp ý, chỉnh và chốt. Không code gì.',
     `Bạn ở bản sao CHỈ ĐỌC của repo ${app} (nhánh của việc) và thư mục dùng chung ${feature.folder}. Đọc nhanh: mô tả chức năng của app này trong docs/, decisions/, ảnh / ghi chú người dùng đính kèm (docs/refs/), và các màn đang có gần nhất trong code để phác thảo đúng kiểu của app (thanh tiêu đề, danh sách, nút, khoảng cách). Mỗi lần gọi Bash một lệnh. Đừng phân tích lại cả việc.`,
     '',
     '## Yêu cầu',
     ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
+    refBlock,
+    thread,
     prev
-      ? `\n## Phác thảo hiện có (vòng ${prev.round})\n${prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\``).join('\n')}${prev.chosen ? `\nĐã chốt: ${prev.chosen}` : ''}\nNgười dùng góp ý ở trên: chỉnh đúng chỗ đó (đọc file SVG cũ), giữ phần còn lại; trả lại các phương án còn giữ.`
+      ? `\n## Phác thảo hiện có (vòng ${prev.round})\n${list}${prev.chosen ? `\nĐã chốt: ${prev.chosen}` : ''}\n${
+          a?.option
+            ? `Người dùng góp ý cho RIÊNG phương án ${a.option}: vẽ lại đúng phương án này (đọc file SVG cũ, chỉnh đúng chỗ, giữ phần còn lại). Phương án khác không vẽ lại: bỏ ra khỏi \`options\` (hoặc svg trống).`
+            : 'Người dùng góp ý ở trên: chỉnh đúng chỗ đó (đọc file SVG cũ), giữ phần còn lại; trả lại các phương án còn giữ.'
+        }`
       : '\nLần đầu: 2–3 phương án khác nhau thật sự (vd danh sách hay lưới, vị trí nút, cách báo trạng thái).',
     '',
     '## Wireframe',
     '- SVG viewBox 390×844 (iPhone), nền trắng, chỉ đen / xám / một màu nhấn; hình khối đơn giản, chữ thật tiếng Việt như trên app.',
     '- Vẽ trạng thái chính; trạng thái khác quan trọng thì ghi chú nhỏ cạnh hình hoặc vẽ thêm khung nhỏ.',
+    '- Người xem không quen đọc wireframe: đặt số ①②③… (vòng tròn nhỏ màu nhấn) ở các vùng chính trên hình, và `detail` của phương án giải thích đúng từng số đó (vùng gì, bấm / vuốt thì sao, trạng thái, ưu / nhược).',
+    '- `title` ngắn (≤ 15 chữ); mọi giải thích dài để ở `detail`.',
     '- Không script, không ảnh ngoài, không font ngoài.',
+    SKETCH_ASKS_BACK,
   ].join('\n')
+}
+
+interface SketchOut {
+  reply?: string
+  questions?: string[]
+  doc_change?: string
+  options?: Array<{ option?: string; title?: string; detail?: string; svg?: string }>
+  frames?: Array<{ state?: string; detail?: string; svg?: string }>
+}
+
+/** What a sketch turn asks back of the user, kept with its thread entry. */
+const sketchAsks = (out: SketchOut | undefined) => {
+  const questions = (Array.isArray(out?.questions) ? out.questions : []).map((x) => String(x ?? '').trim()).filter(Boolean).slice(0, 8)
+  const docChange = String(out?.doc_change ?? '').trim()
+  return { ...(questions.length ? { questions } : {}), ...(docChange ? { docChange } : {}) }
 }
 
 async function finalizeSketch(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, res: ReturnType<typeof lastResult>, log: Awaited<ReturnType<typeof readLog>>) {
@@ -924,32 +1071,120 @@ async function finalizeSketch(m: MessageRow, task: NonNullable<ReturnType<typeof
     }
   })()
   const back = (prev && prev !== 'running' ? prev : task.worktree ? 'ready' : 'new') as TaskState
-  const out = res?.structured_output as { reply?: string; options?: Array<{ option?: string; title?: string; svg?: string }> } | undefined
+  const out = res?.structured_output as SketchOut | undefined
   const feature = getFeature(task.featureId)
   const ask = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.body.startsWith(SKETCH_TAG) && x.createdAt <= m.createdAt + 5)
-  const mm = ask ? /^\[Phác thảo\] slug=(\S+) \| (.+)$/m.exec(ask.body) : null
-  if (!res || res.is_error || !out?.options?.length || !feature?.folder || !mm) {
+  const a = ask ? sketchAskOf(ask.body) : null
+  const was = a ? sketchesOf(task.basis)[a.slug] : undefined
+  // A question, or feedback on one option, may come back without new drawings: the old ones stay.
+  const partial = Boolean(was && (a?.kind === 'ask' || a?.option))
+  if (a?.states && was && feature?.folder && res && !res.is_error) return finalizeStates(m, task, a, was, out, feature.folder, cost, back)
+  if (!res || res.is_error || !feature?.folder || !a || !(out?.options?.length || (partial && out?.reply))) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả phác thảo.'
     if (finishMessage(m.id, 'failed', { message: String(why).slice(0, 600), costUsd: cost })) patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
     return
   }
-  const [, slug, screen] = mm
+  const { slug } = a
+  const screen = was?.screen ?? a.screen
   const dir = path.join(feature.folder, 'docs', 'mockups', 'sketch')
   await fs.mkdir(dir, { recursive: true })
   const options: SketchState['options'] = []
-  for (const o of out.options.slice(0, 4)) {
+  let drawn = 0
+  const redrawn = new Set<string>()
+  for (const o of (out?.options ?? []).slice(0, 4)) {
     const opt = String(o.option ?? '').trim().toUpperCase().slice(0, 2) || String.fromCharCode(65 + options.length)
+    const old = was?.options.find((x) => x.option === opt)
     const svg = cleanSvg(String(o.svg ?? ''))
-    if (!/^\s*<svg[\s>]/i.test(svg)) continue
     const file = `docs/mockups/sketch/${slug}--${opt.toLowerCase()}.svg`
-    await fs.writeFile(path.join(feature.folder, file), svg)
-    options.push({ option: opt, title: String(o.title ?? '').trim(), file })
+    if (/^\s*<svg[\s>]/i.test(svg)) {
+      await fs.writeFile(path.join(feature.folder, file), svg)
+      drawn++
+      redrawn.add(opt)
+    } else if (!old) continue
+    const detail = String(o.detail ?? '').trim() || old?.detail
+    options.push({ option: opt, title: String(o.title ?? '').trim() || old?.title || '', file: old && !/^\s*<svg/i.test(svg) ? old.file : file, ...(detail ? { detail } : {}) })
   }
+  // Partial answers update what came back and keep every other option as it was.
+  const merged = partial && was ? was.options.map((x) => options.find((o) => o.option === x.option) ?? x) : options
+  if (!merged.length) {
+    if (finishMessage(m.id, 'failed', { message: 'Agent không trả phương án nào vẽ được.', costUsd: cost })) patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
+    return
+  }
+  const reply = String(out?.reply ?? '').trim()
   const all = sketchesOf(task.basis)
-  const was = all[slug]
-  all[slug] = { screen: screen.trim(), round: (was?.round ?? 0) + 1, options, reply: String(out.reply ?? '').trim(), chosen: was?.chosen && options.some((o) => o.option === was.chosen) ? was.chosen : undefined, at: new Date().toISOString() }
+  const now = new Date().toISOString()
+  const thread = [...(was?.thread ?? []), ...(was ? [{ ...(a.option ? { option: a.option } : {}), kind: a.kind, q: a.text.slice(0, 2000), a: reply, at: now, ...sketchAsks(out) }] : [])].slice(-40)
+  all[slug] = {
+    screen,
+    round: (was?.round ?? 0) + (drawn ? 1 : 0),
+    options: merged,
+    // A question's answer lives in the thread; the sketch's own note stays.
+    reply: a.kind === 'ask' && was ? was.reply : reply,
+    chosen: was?.chosen && merged.some((o) => o.option === was.chosen) ? was.chosen : undefined,
+    at: now,
+    ...(thread.length ? { thread } : {}),
+    // The states were drawn after the chosen option: redrawing it makes them out of date.
+    ...(was?.states ? { states: { ...was.states, ...(redrawn.has(was.states.option) ? { stale: true } : {}) } } : {}),
+  }
   patchBasis(task.id, { sketches: all })
-  if (!finishMessage(m.id, 'done', { body: `Phác thảo «${screen.trim()}» vòng ${all[slug].round}: ${options.map((o) => o.option).join(', ')} — ${all[slug].reply}`, costUsd: cost })) return
+  if (!finishMessage(m.id, 'done', { body: a.kind === 'ask' ? `Trả lời về phác thảo «${screen}»${a.option ? ` ${a.option}` : ''}: ${reply}` : `Phác thảo «${screen}» vòng ${all[slug].round}: ${merged.map((o) => o.option).join(', ')} — ${reply}`, costUsd: cost })) return
+  patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
+  if (queuedMessages(task.id).length) await startTurn(task.id)
+}
+
+/** A turn on the states of the chosen sketch: frames saved next to it, merged with the ones already drawn. */
+async function finalizeStates(
+  m: MessageRow,
+  task: NonNullable<ReturnType<typeof getTaskRow>>,
+  a: NonNullable<ReturnType<typeof sketchAskOf>>,
+  was: SketchState,
+  out: SketchOut | undefined,
+  folder: string,
+  cost: number,
+  back: TaskState,
+) {
+  const option = a.option ?? was.chosen ?? ''
+  const old = was.states?.option === option ? was.states.frames : []
+  const key = (x: string) => x.trim().toLowerCase()
+  const got: SketchFrame[] = []
+  let drawn = 0
+  await fs.mkdir(path.join(folder, 'docs', 'mockups', 'sketch'), { recursive: true })
+  for (const fr of (out?.frames ?? []).slice(0, 10)) {
+    const state = String(fr.state ?? '').trim()
+    if (!state) continue
+    const prev = old.find((x) => key(x.state) === key(state))
+    const svg = cleanSvg(String(fr.svg ?? ''))
+    let file = prev?.file
+    if (/^\s*<svg[\s>]/i.test(svg)) {
+      file = `docs/mockups/sketch/${a.slug}--${option.toLowerCase()}-st-${slugify(state, 30) || got.length + 1}.svg`
+      await fs.writeFile(path.join(folder, file), svg)
+      drawn++
+    }
+    if (!file) continue
+    const detail = String(fr.detail ?? '').trim() || prev?.detail
+    got.push({ state, file, ...(detail ? { detail } : {}) })
+  }
+  const reply = String(out?.reply ?? '').trim()
+  // One frame / a question: the rest stay. A full drawing: what came back (old frames returned unchanged included).
+  const partial = a.kind === 'ask' || Boolean(a.frame)
+  const frames = partial ? [...old.map((x) => got.find((g) => key(g.state) === key(x.state)) ?? x), ...got.filter((g) => !old.some((x) => key(x.state) === key(g.state)))] : got
+  if (!frames.length && !reply) {
+    if (finishMessage(m.id, 'failed', { message: 'Agent không trả khung trạng thái nào.', costUsd: cost })) patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
+    return
+  }
+  const now = new Date().toISOString()
+  const all = sketchesOf(getTaskRow(task.id)?.basis ?? task.basis)
+  const cur = all[a.slug] ?? was
+  const thread = [...(cur.thread ?? []), { option, states: true, ...(a.frame ? { frame: a.frame } : {}), kind: a.kind, q: a.text.slice(0, 2000), a: reply, at: now, ...sketchAsks(out) }].slice(-40)
+  all[a.slug] = {
+    ...cur,
+    at: now,
+    thread,
+    // A full redraw after the option changed brings the frames up to date; anything less keeps the flag.
+    states: { option, frames, reply: a.kind === 'ask' && cur.states ? cur.states.reply : reply, ...(cur.states?.stale && cur.states.option === option && (partial || !drawn) ? { stale: true } : {}), at: now },
+  }
+  patchBasis(task.id, { sketches: all })
+  if (!finishMessage(m.id, 'done', { body: `Trạng thái phác thảo «${cur.screen}» (${option}): ${frames.map((x) => x.state).join(', ')} — ${reply}`, costUsd: cost })) return
   patchTask(task.id, { state: back, costUsd: task.costUsd + cost })
   if (queuedMessages(task.id).length) await startTurn(task.id)
 }
