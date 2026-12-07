@@ -2,13 +2,14 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useEffect, useTransition, useState } from 'react'
+import { useEffect, useRef, useTransition, useState } from 'react'
 
 import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD } from '../../../code-review/ui'
-import { chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction } from '../../actions'
+import { chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction } from '../../actions'
+import { AnswerQuestions, DocChange } from '../../doc-change'
 import { MockupAsk } from '../feature'
 
 const STATUS = {
@@ -27,29 +28,67 @@ export function MockupScreen({
   task,
   sketch,
   sketching,
+  slug,
 }: {
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
   screen: Screen
   status: keyof typeof STATUS
   images: string[]
-  task: { id: number; title: string; state: string } | null
+  task: { id: number; title: string; state: string; docCrs: Record<string, { id: string; base: string }> } | null
   sketch: SketchState | null
-  sketching: boolean
+  sketching: false | 'running' | 'queued'
+  slug: string
 }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
+  // Just sent to the sketch agent: the box hides until the new sketches come back.
+  const [sent, setSent] = useState<'' | 'running' | 'queued'>('')
+  const at = sketch?.at ?? ''
+  useEffect(() => setSent(''), [at])
+  // A turn that ended without a new sketch (failed / stopped) also ends the wait.
+  const was = useRef(sketching)
+  useEffect(() => {
+    if (was.current && !sketching) setSent('')
+    was.current = sketching
+  }, [sketching])
+  // The sketch option open in the detail view.
+  const [open, setOpen] = useState('')
   const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
   const img = (n: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
-  const file = (rel: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(rel)}&v=${sketch?.round ?? 0}`
+  const file = (rel: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(rel)}&v=${encodeURIComponent(sketch?.at ?? '')}`
   // A sketch being drawn: the page follows it.
   useEffect(() => {
-    if (!sketching) return
+    if (!sketching && !sent) return
     const id = setInterval(() => router.refresh(), 5000)
     return () => clearInterval(id)
-  }, [sketching, router])
+  }, [sketching, sent, router])
   const chosen = sketch?.options.find((o) => o.option === sketch.chosen)
+  const pending = sketching || sent
+  /** Sends an ask to the sketch agent; the page shows it as being worked on at once. */
+  const after = (r: { ok: boolean; message: string; queued?: boolean }) => {
+    setMsg(r.ok ? '' : r.message)
+    if (r.ok) setSent(r.queued ? 'queued' : 'running')
+    router.refresh()
+    return r.ok
+  }
+  const ask = async (text: string) => after(await sketchAction(f.id, app.repoId, sc.name, text))
+  const drawStates = async (extra = '') => after(await sketchStatesAction(f.id, app.repoId, sc.name, sc.states, extra))
+  // Choosing also sends the agent on to draw the screen's states after it.
+  const choose = (option: string) => start(async () => void after(await chooseSketchAction(f.id, app.repoId, sc.name, option, sc.states)))
+  const states = sketch?.states && sketch.states.option === sketch.chosen ? sketch.states : undefined
+  const [more, setMore] = useState(false)
+  // What the detail view shows: an option ("o:A") or a state frame ("s:<state>").
+  const items: DetailItem[] = sketch
+    ? open.startsWith('s:')
+      ? (states?.frames ?? []).map((x) => ({ key: `s:${x.state}`, nav: x.state, heading: `Trạng thái · ${x.state}`, file: x.file, detail: x.detail }))
+      : sketch.options.map((o) => ({ key: `o:${o.option}`, nav: o.option, heading: `Phác thảo ${o.option}`, title: o.title, file: o.file, detail: o.detail, chosen: sketch.chosen === o.option }))
+    : []
+  // What every thread shows under an agent reply: a doc change it calls for, and the points it asks to confirm.
+  const talk: TalkCtx | null = task ? { featureId: f.id, taskId: task.id, slug, docCrs: task.docCrs, busy: busy || Boolean(pending) } : null
+  const threadOf = (key: string) => (sketch?.thread ?? []).filter((t) => (key.startsWith('s:') ? t.states && t.frame === key.slice(2) : !t.states && (t.option === key.slice(2) || !t.option)))
+  const noDetail = sketch ? sketch.options.some((o) => !o.detail) : false
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-4 py-6">
       <header className="flex flex-col gap-2 border-b border-line pb-4">
@@ -102,62 +141,171 @@ export function MockupScreen({
       <section className={CARD + ' flex flex-col gap-2'}>
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[14px] font-semibold">1. Phác thảo bố cục</h2>
-          {sketch && <span className="text-[12px] text-ink-3">vòng {sketch.round}{chosen ? ` · đã chốt ${chosen.option}` : ''}</span>}
-          {sketching && <span className="flex items-center gap-1.5 text-[12px] text-accent-ink"><span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />agent đang phác thảo…</span>}
+          {sketch && (
+            <span className="text-[12px] text-ink-3">
+              vòng {sketch.round}
+              {chosen ? ` · đã chốt ${chosen.option}` : ''}
+            </span>
+          )}
+          {sketching && (
+            <span className="flex items-center gap-1.5 text-[12px] text-accent-ink">
+              <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
+              {sketching === 'queued' ? 'đang xếp hàng chờ agent' : 'agent đang trả lời / phác thảo…'}
+            </span>
+          )}
         </div>
-        <p className="text-[12.5px] text-ink-3">Agent vẽ nhanh 2–3 wireframe (chưa code, rẻ và nhanh) để bạn xem, góp ý chỉnh, rồi chốt một bố cục. Sau đó mới code mockup thật theo bố cục đã chốt.</p>
+        <p className="text-[12.5px] text-ink-3">Agent vẽ nhanh 2–3 wireframe (chưa code, rẻ và nhanh) để bạn xem, trao đổi, góp ý chỉnh, rồi chốt một bố cục. Chốt xong agent vẽ tiếp từng trạng thái của màn theo bố cục đó; rồi mới code mockup thật.</p>
         {sketch && sketch.options.length > 0 && (
           <>
-            {sketch.reply && <p className="rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">{sketch.reply}</p>}
+            {sketch.reply && <p className="max-h-[132px] overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">{sketch.reply}</p>}
+            {noDetail && !pending && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-1.5 text-[12.5px]">
+                <span className="min-w-0 flex-1 text-ink-2">Khó đọc wireframe? Nhờ agent mô tả rõ từng phương án (từng vùng, thao tác, ưu / nhược) — không vẽ lại.</span>
+                <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await ask('Hỏi: Mô tả chi tiết từng phương án: từng vùng từ trên xuống, bấm / vuốt gì thì sao, trạng thái, ưu / nhược so với phương án khác.')))}>
+                  Nhờ agent mô tả
+                </button>
+              </div>
+            )}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
-              {sketch.options.map((o) => (
-                <figure key={o.option} className={'flex flex-col gap-1.5 rounded-md border p-2 ' + (sketch.chosen === o.option ? 'border-good ring-1 ring-good' : 'border-line')}>
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={file(o.file)} alt={`Phác thảo ${o.option}`} className="h-[420px] w-full rounded bg-white object-contain" />
-                  <figcaption className="text-[12.5px]">
-                    <b>{o.option}</b> — {o.title}
-                  </figcaption>
-                  {sketch.chosen === o.option ? (
-                    <span className="text-center text-[12px] font-semibold text-good">✓ Đã chốt</span>
-                  ) : (
-                    <button
-                      type="button"
-                      className={BTN + ' !py-1 text-[12px]'}
-                      disabled={busy || sketching}
-                      onClick={() =>
-                        start(async () => {
-                          const r = await chooseSketchAction(f.id, app.repoId, sc.name, o.option)
-                          setMsg(r.ok ? '' : r.message)
-                          router.refresh()
-                        })
-                      }
-                    >
-                      Chốt phác thảo {o.option}
+              {sketch.options.map((o) => {
+                const talk = (sketch.thread ?? []).filter((t) => t.option === o.option).length
+                return (
+                  <figure key={o.option} className={'flex flex-col gap-1.5 rounded-md border p-2 ' + (sketch.chosen === o.option ? 'border-good ring-1 ring-good' : 'border-line')}>
+                    <button type="button" className="group relative cursor-zoom-in" onClick={() => setOpen(o.option)} aria-label={`Xem chi tiết phác thảo ${o.option}`}>
+                      {/* eslint-disable-next-line @next/next/no-img-element */}
+                      <img src={file(o.file)} alt={`Phác thảo ${o.option}`} className="h-[420px] w-full rounded bg-white object-contain" />
+                      <span className="absolute right-1.5 top-1.5 rounded bg-black/60 px-1.5 py-[1px] text-[11px] text-white opacity-0 group-hover:opacity-100">Xem lớn</span>
                     </button>
-                  )}
-                </figure>
-              ))}
+                    <figcaption className="line-clamp-3 flex-1 text-[12.5px]" title={o.title}>
+                      <b>{o.option}</b> — {o.title}
+                    </figcaption>
+                    <div className="mt-auto flex gap-1.5">
+                      <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} onClick={() => setOpen(o.option)}>
+                        Chi tiết / hỏi{talk ? ` · ${talk}` : ''}
+                      </button>
+                      {sketch.chosen === o.option ? (
+                        <span className="flex flex-1 items-center justify-center text-[12px] font-semibold text-good">✓ Đã chốt</span>
+                      ) : (
+                        <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} disabled={busy || Boolean(pending)} onClick={() => choose(o.option)}>
+                          Chốt {o.option}
+                        </button>
+                      )}
+                    </div>
+                  </figure>
+                )
+              })}
             </div>
           </>
         )}
-        {!sketching && (
+        {chosen && (
+          <div className="flex flex-col gap-2 border-t border-line pt-3">
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className="text-[13.5px] font-semibold">Các trạng thái của phương án {chosen.option}</h3>
+              {states && <span className="text-[12px] text-ink-3">{states.frames.length} khung</span>}
+              {!pending && states && !states.stale && (
+                <button type="button" className={BTN + ' ml-auto !py-1 text-[12px]'} onClick={() => setMore((x) => !x)}>
+                  {more ? 'Đóng' : 'Thêm / vẽ lại trạng thái…'}
+                </button>
+              )}
+            </div>
+            {states?.stale && !pending && (
+              <div className="flex flex-wrap items-center gap-2 rounded-md bg-warn-soft px-3 py-1.5 text-[12.5px] text-warn">
+                <span className="min-w-0 flex-1">⚠ Phương án {chosen.option} vừa được vẽ lại — các khung trạng thái dưới đây còn theo bản cũ.</span>
+                <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await drawStates('Phương án đã chốt vừa được vẽ lại: vẽ lại mọi khung trạng thái theo bản mới.')))}>
+                  Vẽ lại trạng thái
+                </button>
+              </div>
+            )}
+            {!states && !pending && (
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                <span className="min-w-0 flex-1 text-ink-3">Chưa vẽ các trạng thái (trống, đang chọn, lỗi…) theo phương án đã chốt.</span>
+                <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await drawStates()))}>
+                  Vẽ các trạng thái
+                </button>
+              </div>
+            )}
+            {states?.reply && <p className="max-h-[96px] overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">{states.reply}</p>}
+            {states && states.frames.length > 0 && (
+              <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
+                {states.frames.map((x) => {
+                  const talk = threadOf(`s:${x.state}`).length
+                  return (
+                    <figure key={x.state} className="flex flex-col gap-1.5 rounded-md border border-line p-2">
+                      <button type="button" className="cursor-zoom-in" onClick={() => setOpen(`s:${x.state}`)} aria-label={`Xem trạng thái ${x.state}`}>
+                        {/* eslint-disable-next-line @next/next/no-img-element */}
+                        <img src={file(x.file)} alt={x.state} className="h-[340px] w-full rounded bg-white object-contain" />
+                      </button>
+                      <figcaption className="line-clamp-2 flex-1 text-[12.5px] font-medium" title={x.state}>
+                        {x.state}
+                      </figcaption>
+                      <button type="button" className={BTN + ' mt-auto !py-1 text-[12px]'} onClick={() => setOpen(`s:${x.state}`)}>
+                        Chi tiết / hỏi{talk ? ` · ${talk}` : ''}
+                      </button>
+                    </figure>
+                  )
+                })}
+              </div>
+            )}
+            {states && <SketchThread items={(sketch?.thread ?? []).filter((t) => t.states && !t.frame)} talk={talk} onAnswer={(kind, text) => drawStates(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý: ${text}`)} />}
+            {more && !pending && (
+              <MockupAsk
+                featureId={f.id}
+                screen={sc.name}
+                busy={busy}
+                title="Thêm trạng thái / vẽ lại các khung"
+                label="Gửi — vẽ"
+                placeholder="Vd: thêm trạng thái khi chưa có phòng nào; vẽ lại khung «Đang chọn» cho sheet cao hơn… Dán / kéo ảnh tham khảo vào đây."
+                onSend={async (extra) => {
+                  const ok = await drawStates(`Góp ý:${extra || ' vẽ thêm trạng thái còn thiếu.'}`)
+                  if (ok) setMore(false)
+                  return ok
+                }}
+              />
+            )}
+          </div>
+        )}
+        {sent && !sketching && (
+          <span className="flex items-center gap-1.5 text-[12.5px] text-accent-ink">
+            <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
+            {sent === 'queued' ? 'Đã gửi — đang xếp hàng chờ agent, tự chạy khi rảnh.' : 'Đã gửi — agent đang trả lời / phác thảo…'}
+          </span>
+        )}
+        {sketch && <SketchThread items={(sketch.thread ?? []).filter((t) => !t.option)} talk={talk} onAnswer={(kind, text) => ask(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý của người dùng: ${text}`)} />}
+        {!sketching && !sent && (
           <MockupAsk
             featureId={f.id}
             screen={sc.name}
             busy={busy}
-            title={sketch ? 'Góp ý / chỉnh phác thảo' : 'Ghi chú cho agent phác thảo (không bắt buộc)'}
-            label={sketch ? 'Gửi góp ý — vẽ lại' : 'Cho agent phác thảo'}
-            placeholder={sketch ? 'Vd: B nhưng đưa nút Xong lên thanh tiêu đề; bỏ dòng mô tả; thêm trạng thái trống… Dán / kéo ảnh tham khảo vào đây.' : undefined}
-            onSend={(extra) =>
-              start(async () => {
-                const r = await sketchAction(f.id, app.repoId, sc.name, sketch ? `Góp ý của người dùng:${extra || ' (không ghi gì — vẽ lại cho gọn hơn)'}` : `${brief}${extra}`)
-                setMsg(r.ok ? '' : r.message)
-                router.refresh()
-              })
-            }
+            title={sketch ? 'Trao đổi / góp ý với agent phác thảo' : 'Ghi chú cho agent phác thảo (không bắt buộc)'}
+            label={sketch ? 'Góp ý — vẽ lại' : 'Cho agent phác thảo'}
+            placeholder={sketch ? 'Vd: chưa giống ảnh đính kèm ở phần tiêu đề — bạn thấy khác ở đâu? / B nhưng đưa nút Xong lên thanh tiêu đề… «Trao đổi» để hỏi và thống nhất trước (không vẽ lại); «Góp ý — vẽ lại» khi đã rõ. Dán / kéo ảnh tham khảo vào đây.' : undefined}
+            alt={sketch ? { label: 'Trao đổi (không vẽ lại)', onSend: (extra) => ask(`Hỏi:${extra || ' Các phác thảo khác ảnh đính kèm ở đâu?'}`) } : undefined}
+            onSend={(extra) => ask(sketch ? `Góp ý của người dùng:${extra || ' (không ghi gì — vẽ lại cho gọn hơn)'}` : `${brief}${extra}`)}
           />
         )}
+        {sketch && task && <DocChange featureId={f.id} taskId={task.id} source={`sketch:${slug}:new`} />}
       </section>
+
+      {sketch && items.some((x) => x.key === open) && (
+        <SketchDetail
+          items={items}
+          current={open}
+          thread={threadOf(open)}
+          talk={talk}
+          src={file}
+          pending={pending}
+          busy={busy}
+          featureId={f.id}
+          screen={sc.name}
+          onOpen={setOpen}
+          onChoose={(it) => choose(it.nav)}
+          onAsk={(it, kind, extra) =>
+            it.key.startsWith('s:')
+              ? ask(`Trạng thái của: ${chosen?.option ?? ''}\nKhung: ${it.nav}\n${kind === 'ask' ? `Hỏi:${extra || ' Mô tả chi tiết khung này.'}` : `Góp ý:${extra || ' vẽ lại cho gọn, rõ hơn.'}`}`)
+              : ask(`Phương án: ${it.nav}\n${kind === 'ask' ? `Hỏi:${extra || ' Mô tả chi tiết phương án này.'}` : `Góp ý:${extra || ' vẽ lại cho gọn, rõ hơn.'}`}`)
+          }
+        />
+      )}
 
       <section className={CARD + ' flex flex-col gap-2'}>
         <div className="flex flex-wrap items-center gap-2">
@@ -179,7 +327,11 @@ export function MockupScreen({
           label={chosen ? `Code mockup theo phác thảo ${chosen.option}` : 'Code mockup (chưa chốt phác thảo)'}
           onSend={(extra) =>
             start(async () => {
-              const follow = chosen ? `\nTheo phác thảo đã chốt (phương án ${chosen.option}: ${chosen.title}): \`${chosen.file}\` trong thư mục chung — code đúng bố cục này (một phương án, không cần đề xuất thêm), dùng component / style thật của app.` : ''
+              const follow = chosen
+                ? `\nTheo phác thảo đã chốt (phương án ${chosen.option}: ${chosen.title}): \`${chosen.file}\` trong thư mục chung — code đúng bố cục này (một phương án, không cần đề xuất thêm), dùng component / style thật của app.${
+                    states?.frames.length ? `\nCác trạng thái đã phác thảo theo phương án này (chụp đủ từng trạng thái, đúng như khung):\n${states.frames.map((x) => `- ${x.state}: \`${x.file}\``).join('\n')}` : ''
+                  }`
+                : ''
               const r = await mockupScreenAction(f.id, app.repoId, `${brief}${follow}${extra}`)
               if (!r.taskId) return setMsg(r.message)
               router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
@@ -205,6 +357,176 @@ export function MockupScreen({
         </div>
         {msg && <span className="text-[12px] text-crit">{msg}</span>}
       </section>
+    </div>
+  )
+}
+
+interface DetailItem {
+  key: string
+  /** What the ← → buttons show: the option letter or the state's name. */
+  nav: string
+  heading: string
+  title?: string
+  file: string
+  detail?: string
+  chosen?: boolean
+}
+
+/** One sketch option or state frame, large, with what the agent says about it and a place to ask or ask for a redraw of just it. */
+function SketchDetail({
+  items,
+  current,
+  thread,
+  talk,
+  src,
+  pending,
+  busy,
+  featureId,
+  screen,
+  onOpen,
+  onChoose,
+  onAsk,
+}: {
+  items: DetailItem[]
+  current: string
+  thread: NonNullable<SketchState['thread']>
+  talk: TalkCtx | null
+  src: (rel: string) => string
+  pending: false | '' | 'running' | 'queued'
+  busy: boolean
+  featureId: number
+  screen: string
+  onOpen: (key: string) => void
+  onChoose: (item: DetailItem) => void
+  onAsk: (item: DetailItem, kind: 'ask' | 'redraw', extra: string) => Promise<boolean>
+}) {
+  const i = items.findIndex((x) => x.key === current)
+  const o = items[i]
+  const prev = items[i - 1]
+  const next = items[i + 1]
+  const frame = o.key.startsWith('s:')
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onOpen('')
+      if ((e.target as HTMLElement)?.tagName === 'TEXTAREA') return
+      if (e.key === 'ArrowLeft' && prev) onOpen(prev.key)
+      if (e.key === 'ArrowRight' && next) onOpen(next.key)
+    }
+    window.addEventListener('keydown', key)
+    return () => window.removeEventListener('keydown', key)
+  }, [onOpen, prev, next])
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4" onClick={() => onOpen('')}>
+      <div role="dialog" aria-modal="true" aria-label={o.heading} className="flex max-h-full w-full max-w-[1100px] flex-col overflow-hidden rounded-lg bg-surface shadow-xl" onClick={(e) => e.stopPropagation()}>
+        <div className="flex items-center gap-2 border-b border-line px-4 py-2.5">
+          <h2 className="min-w-0 flex-1 truncate text-[15px] font-semibold">
+            {o.heading}
+            {o.chosen && <span className="ml-2 text-[12px] font-semibold text-good">✓ Đã chốt</span>}
+          </h2>
+          <button type="button" className={BTN + ' max-w-[160px] truncate !py-1 text-[12px]'} disabled={!prev} onClick={() => prev && onOpen(prev.key)}>
+            ← {prev?.nav ?? ''}
+          </button>
+          <button type="button" className={BTN + ' max-w-[160px] truncate !py-1 text-[12px]'} disabled={!next} onClick={() => next && onOpen(next.key)}>
+            {next?.nav ?? ''} →
+          </button>
+          <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => onOpen('')} aria-label="Đóng">
+            ✕
+          </button>
+        </div>
+        <div className="grid min-h-0 flex-1 grid-cols-1 overflow-auto md:grid-cols-[minmax(300px,420px)_1fr] md:overflow-hidden">
+          <div className="flex flex-col gap-1 border-line bg-surface-2 p-3 md:overflow-auto md:border-r">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={src(o.file)} alt={o.heading} className="w-full rounded bg-white object-contain shadow-sm" />
+            <a href={src(o.file)} target="_blank" rel="noreferrer" className="self-end text-[12px] text-accent-ink hover:underline">
+              Mở ảnh riêng ↗
+            </a>
+          </div>
+          <div className="flex min-h-0 flex-col gap-3 p-4 text-[13px] md:overflow-auto">
+            {o.title && <p className="font-medium">{o.title}</p>}
+            {o.detail ? <div className="whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px] leading-relaxed">{o.detail}</div> : <p className="text-[12.5px] text-ink-3">Chưa có mô tả chi tiết — hỏi bên dưới (vd «mô tả rõ từng vùng»), agent trả lời mà không vẽ lại.</p>}
+            <SketchThread items={thread} showScope={!frame} talk={talk} onAnswer={(kind, text) => onAsk(o, kind, text)} />
+            {pending ? (
+              <span className="flex items-center gap-1.5 text-[12.5px] text-accent-ink">
+                <span aria-hidden className="size-2 animate-pulse rounded-full bg-accent" />
+                {pending === 'queued' ? 'Đã gửi — đang xếp hàng chờ agent, tự chạy khi rảnh.' : 'Đã gửi — agent đang trả lời / vẽ lại…'}
+              </span>
+            ) : (
+              <div>
+                <MockupAsk
+                  featureId={featureId}
+                  screen={screen}
+                  busy={busy}
+                  title={frame ? `Hỏi hoặc góp ý khung «${o.nav}»` : `Hỏi hoặc góp ý riêng phương án ${o.nav}`}
+                  label="Hỏi agent"
+                  placeholder={`Vd: vùng ② là gì, bấm vào thì sao? — hoặc góp ý rồi bấm «Vẽ lại».`}
+                  onSend={(extra) => onAsk(o, 'ask', extra)}
+                  alt={{ label: frame ? 'Góp ý — vẽ lại khung này' : `Góp ý — vẽ lại ${o.nav}`, onSend: (extra) => onAsk(o, 'redraw', extra) }}
+                />
+              </div>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 border-t border-line px-4 py-2.5">
+          <span className="min-w-0 flex-1 text-[12px] text-ink-3">← → chuyển {frame ? 'khung' : 'phương án'} · Esc đóng</span>
+          {!frame && !o.chosen && (
+            <button
+              type="button"
+              className={BTN_PRI + ' !py-1 text-[12px]'}
+              disabled={busy || Boolean(pending)}
+              onClick={() => {
+                onChoose(o)
+                onOpen('')
+              }}
+            >
+              Chốt phác thảo {o.nav}
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface TalkCtx {
+  featureId: number
+  taskId: number
+  slug: string
+  docCrs: Record<string, { id: string; base: string }>
+  busy: boolean
+}
+
+/** The user's questions / feedback on sketches and the agent's answers, as a short chat; the last reply's questions get answer boxes. */
+function SketchThread({ items, showScope, talk, onAnswer }: { items: NonNullable<SketchState['thread']>; showScope?: boolean; talk?: TalkCtx | null; onAnswer?: (kind: 'ask' | 'redraw', text: string) => Promise<boolean> }) {
+  if (!items.length) return null
+  const last = items[items.length - 1]
+  const answering = Boolean(onAnswer && talk && !talk.busy)
+  return (
+    <div className="flex flex-col gap-2">
+      <h3 className="text-[12.5px] font-semibold text-ink-2">Trao đổi với agent · {items.length}</h3>
+      {items.map((t) => {
+        const key = `sketch:${talk?.slug ?? ''}:${t.at}`
+        return (
+          <div key={t.at} className="flex flex-col gap-1">
+            <div className="max-w-[85%] self-end whitespace-pre-wrap rounded-md bg-accent-soft px-2.5 py-1.5 text-[12.5px]">
+              <span className="mr-1 text-[11px] text-ink-3">
+                {t.kind === 'ask' ? 'Hỏi' : 'Góp ý — vẽ lại'}
+                {showScope && !t.option ? ' (chung)' : ''}:
+              </span>
+              {t.q || '(không ghi gì)'}
+            </div>
+            {t.a && <div className="max-w-[85%] whitespace-pre-wrap rounded-md bg-surface-2 px-2.5 py-1.5 text-[12.5px]">{t.a}</div>}
+            {t.questions && t.questions.length > 0 && (t !== last || !answering) && (
+              <ol className="ml-5 max-w-[85%] list-decimal text-[12px] text-ink-3">
+                {t.questions.map((q) => (
+                  <li key={q}>{q}</li>
+                ))}
+              </ol>
+            )}
+            {t.docChange && talk && <DocChange featureId={talk.featureId} taskId={talk.taskId} source={key} suggestion={t.docChange} done={talk.docCrs[key]} />}
+          </div>
+        )
+      })}
+      {last.questions && last.questions.length > 0 && answering && onAnswer && talk && <AnswerQuestions key={last.at} questions={last.questions} busy={talk.busy} onSend={onAnswer} />}
     </div>
   )
 }

@@ -1,5 +1,6 @@
 'use client'
 
+import type { MockupActivity } from '@/lib/modules/coding/mockup-activity'
 import type { MockupGap } from '@/lib/modules/coding/mockup-gaps'
 import type { ChainItem } from '@/lib/modules/coding/chain'
 import Link from 'next/link'
@@ -52,6 +53,7 @@ export function FeatureView({
   stale = {},
   chain = [],
   mockupGaps = [],
+  mockupActivity = {},
   steps,
   status,
 }: {
@@ -66,6 +68,8 @@ export function FeatureView({
   chain?: ChainItem[]
   /** Screens of the descriptions with no mockup yet (the description step waits for them). */
   mockupGaps?: MockupGap[]
+  /** Per screen: the mockup agent at work on it, or options waiting for the user. */
+  mockupActivity?: Record<string, MockupActivity>
   steps: FeatureSteps
   status: Record<StepId, StepStatus>
 }) {
@@ -273,7 +277,7 @@ export function FeatureView({
             </div>
           ) : (
             <>
-              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} />
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} />
               <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
             </>
           )}
@@ -457,7 +461,7 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
   )
 }
 
-function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [] }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[] }) {
+function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {} }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> }) {
   const router = useRouter()
   const unmerged = tasks.filter((t) => t.mode === 'code' && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
   switch (step) {
@@ -474,7 +478,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [] }: { step: S
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
     case 'spec':
-      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} />
+      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} />
     case 'jira':
       return (
         <>
@@ -1795,7 +1799,7 @@ function SpecTemplateBox() {
   )
 }
 
-function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]> }) {
+function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity> }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -1860,7 +1864,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: F
           </span>
         </div>
       )}
-      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} activity={activity} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
       <UiMockupForm feature={f} tasks={tasks} preset={preset} />
     </section>
   )
@@ -1872,8 +1876,15 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {} }: { feature: F
  * analysis. Each one: ask the description's agent for design options, or
  * code a UI mockup for it.
  */
-function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; onMockup: (repoId: string, note: string) => void }) {
+function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; onMockup: (repoId: string, note: string) => void }) {
   const router = useRouter()
+  // An agent at work on a screen: the list follows it.
+  const live = Object.values(activity).some((a) => a.state === 'sketching' || a.state === 'coding' || a.state === 'queued')
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => router.refresh(), 8000)
+    return () => clearInterval(id)
+  }, [live, router])
 
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -1909,6 +1920,23 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, onMockup }:
                   {/* Name and state only; what the screen shows, its states and how to reach it open on click. */}
                   <Link href={detail} className="flex w-full min-w-0 items-center gap-1.5 text-left font-medium hover:text-accent-ink" title={sc.what}>
                     <span className="min-w-0 truncate">{sc.name}</span>
+                    {(() => {
+                      const a = activity[`${app.repoId}:${sc.name.trim().toLowerCase()}`]
+                      if (!a) return null
+                      const A = {
+                        sketching: { cls: 'bg-accent-soft text-accent-ink', text: 'agent đang phác thảo…', dot: true },
+                        coding: { cls: 'bg-accent-soft text-accent-ink', text: 'agent đang code mockup…', dot: true },
+                        queued: { cls: 'bg-blue-soft text-blue-ink', text: 'đang xếp hàng chờ agent', dot: false },
+                        'choose-sketch': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt phác thảo', dot: false },
+                        'choose-mockup': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt mockup', dot: false },
+                      }[a.state]
+                      return (
+                        <span className={'flex shrink-0 items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + A.cls}>
+                          {A.dot && <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-current" />}
+                          {A.text}
+                        </span>
+                      )
+                    })()}
                     {source === 'spec' &&
                       (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
                         <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
@@ -2500,14 +2528,35 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
  * a note, and images (screenshots, a sketch, a reference from web / Figma),
  * pasted, dropped or picked. Images go to docs/refs/ and are named in the ask.
  */
-export function MockupAsk({ featureId, screen, busy, onSend, onCancel, label = 'Gửi cho agent mockup', title, placeholder }: { featureId: number; screen: string; busy: boolean; onSend: (extra: string) => void; onCancel?: () => void; label?: string; title?: string; placeholder?: string }) {
+export function MockupAsk({
+  featureId,
+  screen,
+  busy,
+  onSend,
+  onCancel,
+  label = 'Gửi cho agent mockup',
+  title,
+  placeholder,
+  alt,
+}: {
+  featureId: number
+  screen: string
+  busy: boolean
+  onSend: (extra: string) => void | Promise<boolean>
+  onCancel?: () => void
+  label?: string
+  title?: string
+  placeholder?: string
+  /** A second way to send the same note (e.g. ask vs. redraw). */
+  alt?: { label: string; onSend: (extra: string) => Promise<boolean> }
+}) {
   const [note, setNote] = useState('')
   const [files, setFiles] = useState<File[]>([])
   const [msg, setMsg] = useState('')
   const [sending, setSending] = useState(false)
   const input = useRef<HTMLInputElement>(null)
   const add = (list: File[]) => setFiles((cur) => [...cur, ...list.filter((x) => /\.(png|jpe?g)$/i.test(x.name) && !cur.some((c) => c.name === x.name && c.size === x.size))])
-  const send = async () => {
+  const send = async (fn: (extra: string) => void | Promise<boolean> = onSend) => {
     setSending(true)
     setMsg('')
     try {
@@ -2524,7 +2573,12 @@ export function MockupAsk({ featureId, screen, busy, onSend, onCancel, label = '
         note.trim() ? `\nNgười dùng ghi chú: ${note.trim()}` : '',
         rels.length ? `\nẢnh người dùng đính kèm (đọc kỹ trước khi đề xuất — ảnh màn hiện có / phác thảo / tham khảo): ${rels.map((r) => `\`${r}\``).join(', ')} (trong thư mục chung)` : '',
       ].join('')
-      onSend(extra)
+      // Sent: the box empties, so it is clear the ask went (a refused one keeps its text).
+      const ok = await fn(extra)
+      if (ok !== false) {
+        setNote('')
+        setFiles([])
+      }
     } finally {
       setSending(false)
     }
@@ -2573,8 +2627,13 @@ export function MockupAsk({ featureId, screen, busy, onSend, onCancel, label = '
               Huỷ
             </button>
           )}
+          {alt && (
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send(alt.onSend)}>
+              {alt.label}
+            </button>
+          )}
           <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
-            {sending ? 'Đang gửi ảnh…' : label}
+            {sending ? 'Đang gửi…' : label}
           </button>
         </span>
       </div>

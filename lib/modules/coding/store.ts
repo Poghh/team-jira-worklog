@@ -41,6 +41,8 @@ export interface TaskView {
   impactCr?: { id: string; base: string }
   /** Document self-review points followed across rounds (doc-findings.ts). */
   docFindings: DocFinding[]
+  /** Change requests made from talks with this task's agent, by where they came from (a message, a sketch talk). */
+  docCrs: Record<string, { id: string; base: string }>
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -75,6 +77,14 @@ export function toTask(r: TaskRow): TaskView {
         return Array.isArray(rv?.items) ? rv.items : []
       } catch {
         return []
+      }
+    })(),
+    docCrs: (() => {
+      try {
+        const d = (JSON.parse(r.basis || '{}') as { docCrs?: Record<string, { id: string; base: string }> }).docCrs
+        return d && typeof d === 'object' ? d : {}
+      } catch {
+        return {}
       }
     })(),
     impactCr: (() => {
