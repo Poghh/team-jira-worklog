@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
+import { RichEdit } from './rich-edit'
 import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
@@ -200,6 +201,8 @@ function Part({
   const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
   const [text, setText] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
+  const [editMode, setEditMode] = useState<'rich' | 'md'>('rich')
+  const readRich = useRef<(() => string) | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const pill = PILL[p.state]
@@ -230,11 +233,33 @@ function Part({
             </div>
           )}
           {editing !== null ? (
-            // The part's markdown, as it is in the document (heading included): the user's own words, saved as written.
+            // Edited as it reads (default), or as the part's markdown (heading included); saved as markdown either way.
             <div className="flex flex-col gap-1.5">
-              <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.min(30, Math.max(8, editing.split('\n').length + 1))} className={INPUT + ' font-mono text-[12.5px] leading-relaxed'} aria-label={`Sửa phần «${p.title}»`} />
+              <div className="flex items-center gap-1 text-[12px]">
+                {(['rich', 'md'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    aria-pressed={editMode === m}
+                    className={'rounded px-2 py-0.5 ' + (editMode === m ? 'bg-surface-2 font-semibold' : 'text-ink-3 hover:text-ink')}
+                    onClick={() => {
+                      if (m === editMode) return
+                      // Switching carries what was typed: the rich view read back as markdown, or the markdown drawn again.
+                      if (editMode === 'rich' && readRich.current) setEditing(readRich.current())
+                      setEditMode(m)
+                    }}
+                  >
+                    {m === 'rich' ? 'Trực quan' : 'Markdown'}
+                  </button>
+                ))}
+              </div>
+              {editMode === 'rich' ? (
+                <RichEdit markdown={editing} imageBase={imageBase} read={readRich} label={`Sửa phần «${p.title}»`} />
+              ) : (
+                <textarea value={editing} onChange={(e) => setEditing(e.target.value)} rows={Math.min(30, Math.max(8, editing.split('\n').length + 1))} className={INPUT + ' font-mono text-[12.5px] leading-relaxed'} aria-label={`Sửa phần «${p.title}»`} />
+              )}
               <div className="flex items-center gap-2">
-                <span className="min-w-0 flex-1 text-[12px] text-ink-3">Markdown. Lưu bao nhiêu lần cũng được; phần này tính là bạn đã duyệt. Sửa xong thì “Nhờ agent check phần này”, hoặc “Xong — check tất cả” ở đầu danh sách.</span>
+                <span className="min-w-0 flex-1 text-[12px] text-ink-3">{editMode === 'rich' ? 'Gõ thẳng vào nội dung; chữ dán vào giữ dạng chữ thường.' : 'Markdown.'} Lưu bao nhiêu lần cũng được; phần này tính là bạn đã duyệt. Sửa xong thì “Nhờ agent check phần này”, hoặc “Xong — check tất cả” ở đầu danh sách.</span>
                 <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => setEditing(null)}>
                   Huỷ
                 </button>
@@ -245,7 +270,13 @@ function Part({
                   title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong' : ''}
                   onClick={() =>
                     start(async () => {
-                      const r = await editPartAction(target, p.id, p.hash, editing)
+                      const text = editMode === 'rich' && readRich.current ? readRich.current() : editing
+                      if (text === p.body) {
+                        setMsg('Chưa đổi gì.')
+                        setEditing(null)
+                        return
+                      }
+                      const r = await editPartAction(target, p.id, p.hash, text)
                       setMsg(r.message)
                       if (r.ok) setEditing(null)
                       await reload()
@@ -289,7 +320,10 @@ function Part({
               {agentBusy ? 'Gửi (agent đọc khi xong việc đang làm)' : 'Gửi góp ý'}
             </button>
             {editing === null && (
-              <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này (markdown)'} onClick={() => setEditing(p.body)}>
+              <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này — gõ thẳng vào nội dung'} onClick={() => {
+                setEditMode('rich')
+                setEditing(p.body)
+              }}>
                 Sửa tay
               </button>
             )}
