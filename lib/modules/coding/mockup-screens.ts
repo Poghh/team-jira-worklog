@@ -107,3 +107,20 @@ export function tieMockupScreen(taskId: number, slug: string, screen: string): b
   alignMockupScreens(taskId)
   return true
 }
+
+/**
+ * Every image prefix of a mockup task with its screen: the options of its last
+ * turn, and every slug ever tied to a screen (a later turn on another screen
+ * replaces the result, not what was settled before).
+ */
+export function mockupSlugs(taskId: number): Array<{ screen: string; slug: string }> {
+  const row = getTaskRow(taskId)
+  if (!row) return []
+  let opts: Array<{ screen: string; slug: string }> = []
+  try {
+    const r = JSON.parse(row.result || '{}') as { mockupOptions?: Array<{ screen: string; slug: string }> }
+    opts = (r.mockupOptions ?? []).map((o) => ({ screen: o.screen, slug: o.slug }))
+  } catch {}
+  const mapped = Object.entries(mapOf(row.basis)).map(([slug, screen]) => ({ screen, slug }))
+  return [...opts, ...mapped.filter((m) => !opts.some((o) => o.slug === m.slug))]
+}

@@ -290,7 +290,7 @@ export const AGENT_SCHEMA = {
         type: 'object',
         properties: {
           screen: { type: 'string', description: 'ĐÚNG tên một màn trong danh sách màn của mô tả chức năng (chép nguyên văn) — kể cả màn vẽ thêm ngoài màn được yêu cầu.' },
-          slug: { type: 'string', description: 'Tiền tố tên ảnh của màn: <app>-<màn>, a-z 0-9 -.' },
+          slug: { type: 'string', description: 'Tiền tố tên ảnh của màn: <app>-<tên màn bằng tiếng Anh>, a-z 0-9 - (vd ios-classic-folder-edit).' },
           option: { type: 'string', description: '"A", "B", "C"… ("" khi là bản đã chốt).' },
           title: { type: 'string', description: 'Ý tưởng bố trí / khác biệt chính của phương án, 1 câu.' },
           states: {
@@ -299,7 +299,7 @@ export const AGENT_SCHEMA = {
             items: {
               type: 'object',
               properties: {
-                key: { type: 'string', description: 'Phần sau dấu `_` trong tên file (vd `hien-thi-them`); "" cho ảnh không có `_`.' },
+                key: { type: 'string', description: 'Phần sau dấu `_` trong tên file, tiếng Anh (vd `show-more`); "" cho ảnh không có `_`.' },
                 title: { type: 'string', description: 'Tên trạng thái tiếng Việt có dấu, ngắn (vd «Hơn 5 phòng — nút Hiển thị thêm»).' },
               },
               required: ['key', 'title'],

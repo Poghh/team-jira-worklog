@@ -43,7 +43,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const mockTasks = tasks.filter((t) => t.uiMockup && t.repoId === repoId)
   const loose = mockTasks.flatMap((t) => alignMockupScreens(t.id).map((l) => ({ ...l, taskId: t.id })))
   const fresh = mockTasks.map((t) => toTask(getTaskRow(t.id)!))
-  const slug = fresh.flatMap((t) => t.result?.mockupOptions ?? []).find((o) => low(o.screen) === low(name))?.slug
+  const { mockupSlugs } = await import('@/lib/modules/coding/mockup-screens')
+  const slug = mockTasks.flatMap((t) => mockupSlugs(t.id)).find((o) => low(o.screen) === low(name))?.slug
   const allFiles = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
   const looseShown = slug ? [] : loose.map((l) => ({ ...l, image: allFiles.filter((n) => n.startsWith(`${l.slug}`) && /\.(png|jpe?g)$/i.test(n)).sort()[0] ?? '' }))
   const files = slug ? (await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])).filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`) || n.startsWith(`${slug}--`)).sort() : []

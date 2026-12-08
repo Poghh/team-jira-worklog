@@ -520,7 +520,19 @@ async function finalize(m: MessageRow) {
   if (res?.session_id && !sectionTurn) patchTask(task.id, { sessionId: res.session_id })
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả kết quả.'
-    if (/no conversation found/i.test(String(why))) patchTask(task.id, { sessionId: '' })
+    // The session to resume is gone (made under another Claude account, or cleaned up): the same ask again, in a new session.
+    if (/no conversation found/i.test(String(why)) && task.sessionId) {
+      patchTask(task.id, { sessionId: '' })
+      const msgs = listMessages(task.id)
+      const before = msgs.filter((x) => x.role === 'agent' && x.id < m.id).at(-1)?.createdAt ?? 0
+      const asks = msgs.filter((x) => x.role === 'user' && x.state === 'done' && x.createdAt >= before && x.createdAt <= m.createdAt + 5)
+      if (asks.length && finishMessage(m.id, 'failed', { message: 'Phiên trước của agent không còn (tạo ở account Claude khác) — chạy lại yêu cầu này trong phiên mới.', costUsd: cost })) {
+        patchTask(task.id, { costUsd: task.costUsd + cost })
+        for (const a of asks) insertMessage({ taskId: task.id, role: 'user', body: a.body, state: 'queued' })
+        await startTurn(task.id)
+        return
+      }
+    }
     // Out of credit on the chosen account: carry on with the default one (a new session — the old one lives in the other account).
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
       if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
@@ -1781,6 +1793,26 @@ export function pendingReview(taskId: number): ReviewResult | null {
   }
 }
 
+/**
+ * The review points the user is asked to have fixed now — none while the task
+ * still has asks in line (the agent goes on by itself), or while its document
+ * is no longer the text that was reviewed (being written / edited since).
+ */
+export async function reviewToFix(taskId: number): Promise<ReviewResult | null> {
+  const r = pendingReview(taskId)
+  const task = getTaskRow(taskId)
+  if (!r || !task) return null
+  if (queuedMessages(taskId).length) return null
+  const feature = getFeature(task.featureId)
+  if (feature?.folder && modeOf(task, feature) === 'doc') {
+    const review = listMessages(taskId).filter((x) => x.role === 'review' && x.state === 'done').at(-1)
+    const seen = /^hash:(\w+)$/.exec(review?.body ?? '')?.[1] ?? ''
+    const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
+    if (seen && text && (await docFingerprint(feature.folder, stripFrontMatter(text).trim())) !== seen) return null
+  }
+  return r
+}
+
 /** "Cho agent sửa theo review": the fix turn the loop would have started. */
 export async function fixFromReview(taskId: number): Promise<Started> {
   const task = getTaskRow(taskId)
@@ -1902,12 +1934,22 @@ export async function collectMockups(feature: NonNullable<ReturnType<typeof getF
   const html = (await fs.readdir(src).catch(() => [] as string[])).filter((n) => /\.html?$/i.test(n))
   const render = await renderHtmlMockups(src)
   const names = (await fs.readdir(src).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n))
-  if (!names.length && !render.failed.length) return 0
   const dst = path.join(feature.folder, 'docs', 'mockups')
+  // The agent's own snapshots (to compare with its HTML): kept on the shared drive too, apart — never in the repo.
+  const shots = (await fs.readdir(path.join(src, 'snapshot')).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n))
+  if (shots.length) {
+    await fs.mkdir(path.join(dst, 'snapshot'), { recursive: true })
+    for (const n of shots) await fs.copyFile(path.join(src, 'snapshot', n), path.join(dst, 'snapshot', n))
+  }
+  if (!names.length && !render.failed.length) {
+    if (shots.length) await fs.rm(src, { recursive: true, force: true })
+    return 0
+  }
   await fs.mkdir(path.join(dst, 'html'), { recursive: true })
   for (const n of names) await fs.copyFile(path.join(src, n), path.join(dst, n))
   // The HTML is kept: the next round edits it instead of starting over.
   for (const n of html) await fs.copyFile(path.join(src, n), path.join(dst, 'html', n))
+  // Images live on the shared drive only: nothing of them is left in the worktree (nor committed).
   await fs.rm(src, { recursive: true, force: true })
   const wrong: string[] = []
   for (const n of names) {

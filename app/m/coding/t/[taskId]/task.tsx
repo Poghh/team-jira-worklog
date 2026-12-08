@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -167,6 +167,32 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
               <a href="/m/coding?view=config" className={BTN}>
                 Tăng giới hạn chi phí →
               </a>
+            )}
+          </div>
+        )}
+        {!running && t.state === 'failed' && lastAgent?.role === 'agent' && lastAgent.state === 'failed' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">
+              <b className="text-crit">⚠ Lượt agent vừa rồi bị lỗi:</b> {lastAgent.message || 'không có kết quả.'}
+            </span>
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await retryTurnAction(t.id, lastAgent.id)
+                  setMsg(r.ok ? '' : r.message)
+                  await load()
+                })
+              }
+            >
+              Gửi lại yêu cầu này
+            </button>
+            {!chatOpen && (
+              <button type="button" className={BTN} onClick={() => toggleChat(true)}>
+                Xem trao đổi
+              </button>
             )}
           </div>
         )}
@@ -1342,7 +1368,14 @@ function Chat({
                   )}
                 </>
               ) : (
-                <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+                <span className="flex flex-col items-start gap-1.5">
+                  <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+                  {m.id === turns.filter((x) => x.role === 'agent').at(-1)?.id && t.state === 'failed' && (
+                    <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { const r = await retryTurnAction(t.id, m.id); setMsg(r.ok ? '' : r.message); await onSent() })}>
+                      Gửi lại yêu cầu này
+                    </button>
+                  )}
+                </span>
               )}
             </div>
           ),
@@ -1706,7 +1739,9 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
   }, [load])
 
   const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
-  const selftest = t.result?.selftest ?? []
+  // A UI mockup is only looked at and chosen: no test on the device, no self-review before commit.
+  const mock = Boolean(t.uiMockup)
+  const selftest = mock ? [] : (t.result?.selftest ?? [])
   const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
 
   const moveFile = (file: string, to: number) =>
@@ -1744,24 +1779,38 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+      <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
         <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
-        <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />
-        <Check
-          ok={review ? mustFix(review).length === 0 : null}
-          title="Tự review"
-          note={review ? (mustFix(review).length ? `còn ${mustFix(review).length} điểm cần sửa` : `ổn${review.findings.length ? ` · ${review.findings.length} góp ý nhỏ` : ''}`) : 'chưa review'}
-        />
+        {!mock && <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />}
+        {!mock && (
+          <Check
+            ok={review ? mustFix(review).length === 0 : null}
+            title="Tự review"
+            note={review ? (mustFix(review).length ? `còn ${mustFix(review).length} điểm cần sửa` : `ổn${review.findings.length ? ` · ${review.findings.length} góp ý nhỏ` : ''}`) : 'chưa review'}
+          />
+        )}
       </div>
+      {c.held.length > 0 && (
+        <details className="text-[12px] text-ink-3">
+          <summary className="cursor-pointer">
+            {c.held.length} file không commit (để lại trong worktree): {mock ? 'ảnh / HTML mockup và test chụp ảnh' : 'ảnh / HTML mockup'}
+          </summary>
+          <ul className="mt-1 font-mono text-[11px]">
+            {c.held.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {review && review.findings.length > 0 && (
         <details className={CARD + ' text-[12.5px]'} open={mustFix(review).length > 0}>
           <summary className="cursor-pointer font-medium">Kết quả tự review gần nhất · {review.findings.length} điểm</summary>
           <ReviewList review={review} />
         </details>
       )}
-      <div className="flex justify-end">
+      <div className={mock ? 'hidden' : 'flex justify-end'}>
         <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onDone() })}>
           Tự review lại
         </button>

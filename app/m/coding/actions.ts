@@ -33,7 +33,7 @@ import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/c
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
-import { type TurnView, fixFromReview, pendingReview, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -315,6 +315,23 @@ export async function setInProgressAction(featureId: number, on_: boolean, note 
 }
 
 /** "Không cần mockup" for one screen of an app (or back): written down, the description step stops waiting for it. */
+/** A turn that failed: the user's asks of that turn sent again (the agent starts a new session when the old one is gone). */
+export async function retryTurnAction(taskId: number, messageId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const msgs = listMessages(taskId)
+  const m = msgs.find((x) => x.id === messageId && x.role === 'agent' && x.state === 'failed')
+  if (!m) return { ok: false, message: 'Không thấy lượt lỗi này.' }
+  const before = msgs.filter((x) => x.role === 'agent' && x.id < m.id).at(-1)?.createdAt ?? 0
+  const asks = msgs.filter((x) => x.role === 'user' && x.state === 'done' && x.createdAt >= before && x.createdAt <= m.createdAt + 5)
+  if (!asks.length) return { ok: false, message: 'Lượt này không có yêu cầu nào để gửi lại — dùng «Chạy lại agent».' }
+  for (const a of asks.slice(0, -1)) insertMessage({ taskId, role: 'user', body: a.body, state: 'queued' })
+  const r = await talkToAgent(taskId, asks.at(-1)!.body)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return r
+}
+
 /** A shared mockup rule dropped by the user. */
 export async function dropMockupRuleAction(taskId: number, id: string): Promise<Result> {
   if (!on()) return OFF
@@ -2738,7 +2755,7 @@ export async function turnsAction(taskId: number): Promise<{ task: TaskView | nu
   if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '', waiting: 0 }
   ensureCodingTicker()
   const row = getTaskRow(taskId)
-  const pending = row ? pendingReview(taskId) : null
+  const pending = row ? await reviewToFix(taskId) : null
   // Why the agent did not go on by itself (cost limit…), when that is the last thing that happened.
   const last = row ? listMessages(taskId).filter((m) => m.role !== 'user').pop() : undefined
   const blocked = last?.role === 'app' && /^Không tự sửa/.test(last.body) ? last.body : ''
@@ -2788,6 +2805,8 @@ export interface ChangesView {
   diffCut: boolean
   secrets: Array<{ file: string; kind: string; line: string }>
   unpushed: string[]
+  /** Changes never committed: mockup images (.mockups/), a mockup task's snapshot tests. */
+  held: string[]
 }
 
 const DIFF_SHOWN = 400_000
@@ -2798,7 +2817,8 @@ export async function changesAction(taskId: number): Promise<Result & { changes?
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree — cho agent chạy trước.' }
   try {
     const branch = await currentBranch(t.worktree)
-    const files = await changes(t.worktree)
+    const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
+    const { keep: files, held } = splitCommittable(await changes(t.worktree), Boolean(t.uiMockup))
     const diff = await diffAll(t.worktree, files)
     const f = getFeature(t.featureId)
     return {
@@ -2814,6 +2834,7 @@ export async function changesAction(taskId: number): Promise<Result & { changes?
         diffCut: diff.length > DIFF_SHOWN,
         secrets: secretsIn(diff),
         unpushed: await unpushed(t.worktree, t.branch, f ? taskScope(t, f).base : t.baseRef).catch(() => []),
+        held: held.map((x) => x.path),
       },
     }
   } catch (err) {
@@ -2847,7 +2868,12 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       if (seen.has(x)) return { ok: false, message: `"${x}" nằm trong 2 commit.` }
       seen.add(x)
     }
+    const { commitBlock, nonAsciiTests } = await import('@/lib/modules/coding/commit-rules')
+    const blocked = commitBlock(groups.flatMap((c) => c.files), Boolean(t.uiMockup))
+    if (blocked) return { ok: false, message: blocked }
     const diff = await diffAll(t.worktree, now)
+    const viTests = nonAsciiTests(await diffAll(t.worktree, now.filter((c) => seen.has(c.path))))
+    if (viTests.length) return { ok: false, message: `Tên test phải bằng tiếng Anh: ${viTests.join(' · ')}` }
     if (secretsIn(diff).length && !secretsChecked) return { ok: false, message: 'Có dòng trông như token / key trong thay đổi — kiểm tra rồi tick xác nhận trước khi commit.' }
     const made: string[] = []
     for (const c of groups) {
@@ -2859,7 +2885,8 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
       insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     }
-    const left = await changes(t.worktree)
+    const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
+    const left = splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep
     patchTask(taskId, { state: left.length ? 'ready' : push ? 'pushed' : 'committed' })
     await refreshStatus(t.featureId)
     return { ok: true, message: `Đã commit ${made.length}${push ? ' và push' : ''}.${left.length ? ` Còn ${left.length} file chưa commit.` : ''}` }

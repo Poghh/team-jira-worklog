@@ -36,10 +36,10 @@ Việc làm cho cả hai app (vd iOS Classic và iOS Lite) thì prompt có mục
   - danh sách hay lưới;
   - nút ở đâu;
   - hiện lý do bị chặn thế nào.
-- Code **từng phương án** với **dữ liệu mẫu**:
+- Code **từng phương án** với **dữ liệu mẫu** (tên file / type / hàm bằng tiếng Anh):
   - Không nối API, không đổi logic / model / database, không đụng màn ngoài phạm vi.
   - Chọn phương án bằng một biến chỉ dùng trong DEBUG hoặc test, ví dụ enum `MockupVariant`.
-- **Chụp để tự đối chiếu (snapshot):** viết test XCTest, ví dụ `UIMockupSnapshotTests`, render từng phương án × từng trạng thái ra PNG vào `.mockups/snapshot/` ở GỐC repo (tính từ `#filePath` của file test).
+- **Chụp để tự đối chiếu (snapshot):** viết test XCTest, ví dụ `UIMockupSnapshotTests`, render từng phương án × từng trạng thái ra PNG vào `.mockups/snapshot/` ở GỐC repo (tính từ `#filePath` của file test). Test này chỉ để chụp: không commit, không thêm assert chức năng.
   - SwiftUI: `ImageRenderer` (scale 3), hoặc `UIHostingController` + `UIGraphicsImageRenderer`. UIKit: dựng view controller trong một `UIWindow` 390×844, `makeKeyAndVisible()`, `layoutIfNeeded()`, rồi `drawHierarchy(afterScreenUpdates: true)`.
   - Chạy đúng test đó bằng lệnh test ở đầu prompt, kèm `-only-testing:<target>/<TestClass>`. Mỗi lần gọi Bash một lệnh. Xem lại ảnh (Read).
   - Ảnh snapshot CHỈ để bạn đối chiếu: không vào tài liệu, không cần đẹp. Phần nào snapshot vẽ sai / trống (blur, thanh điều hướng, sheet, bàn phím…) thì dựa vào code.
@@ -47,10 +47,10 @@ Việc làm cho cả hai app (vd iOS Classic và iOS Lite) thì prompt có mục
   - Một file tự chứa: CSS trong `<style>`, không script, không tải gì từ mạng. `html, body { margin:0; width:390px; height:844px; overflow:hidden }`, font `-apple-system`.
   - Chép ĐÚNG từ code / asset của app: màu, cỡ chữ, độ đậm, khoảng cách, bo góc, chữ (Localizable), thứ tự phần tử. Thanh trạng thái 9:41 cao 47 pt (có Dynamic Island), thanh điều hướng / tab bar như app thật.
   - Icon: SVG inline (chép từ asset SVG của repo, hoặc vẽ gần giống SF Symbol). Không trỏ tới file ngoài.
-  - Nội dung dài hơn một màn: cắt theo màn như người dùng thấy lúc mở; phần dưới quan trọng thì thêm ảnh trạng thái `_da-cuon` (đã cuộn xuống). KHÔNG kéo dài ảnh.
+  - Nội dung dài hơn một màn: cắt theo màn như người dùng thấy lúc mở; phần dưới quan trọng thì thêm ảnh trạng thái `_scrolled` (đã cuộn xuống). KHÔNG kéo dài ảnh.
   - Lượt sau sửa ảnh: HTML lượt trước ở `docs/mockups/html/` trong thư mục dùng chung — đọc, sửa rồi ghi lại vào `.mockups/` (cùng tên).
 - **Tên file:** `<slug>--<phương án>[_<trạng-thái>]`.
-  - `slug` = `<app>-<màn>`, vd `ios-lite-folder-edit`.
+  - `slug` = `<app>-<màn bằng tiếng Anh>`, vd `ios-lite-folder-edit`; phần trạng thái cũng tiếng Anh, vd `_show-more`, `_scrolled`, `_empty` (KHÔNG dùng tiếng Việt không dấu như `_hien-thi-them`). Tên tiếng Việt cho người xem ghi ở `mockup_options.states[].title`.
   - Ví dụ: `ios-lite-folder-edit--a.html`, `ios-lite-folder-edit--b_blocked.html`.
   - Chỉ dùng a-z 0-9 - _.
 - `mockup_options`: mỗi phương án một dòng: màn, slug, phương án, ý tưởng bố trí, và `states` — mỗi ảnh một tên trạng thái tiếng Việt dễ hiểu (app ghi dưới ảnh).
@@ -79,8 +79,13 @@ Ví dụ màn cần dữ liệu thật, cần đăng nhập, hoặc không rende
 
 ## Kết thúc lượt
 
-`commits`: đề xuất commit cho code UI + test (KHÔNG gồm `.mockups/`). Không cần tự review.
+`commits`: CHỈ code UI của màn (view, component, chuỗi, icon, dữ liệu mẫu tách riêng). KHÔNG gồm:
+- `.mockups/` (ảnh, HTML, snapshot) — sau mỗi lượt app tự chuyển hết lên thư mục dùng chung trên Drive (`docs/mockups/`, snapshot ở `docs/mockups/snapshot/`) và xoá khỏi worktree; không bao giờ vào repo;
+- test chụp ảnh (snapshot) — để lại trong worktree, không commit;
+- test chức năng / logic — KHÔNG viết ở bước mockup; để bước implement hoặc testing.
+
+App từ chối commit các file trên. Không cần tự review. `selftest` để trống — mockup chỉ để xem và chốt, không test trên máy.
 
 Code UI đã chốt sẽ được **dùng lại khi implement**: task code của app này lấy các commit của nhánh mockup về bằng cherry-pick, rồi chỉ nối dữ liệu / logic thật. Vì vậy:
 - Code UI viết như code thật: đúng chỗ, đúng tên, dùng component / style / chuỗi của app; dữ liệu mẫu tách riêng (vd một file `…Preview` / `…SampleData`) để dễ thay.
-- Commit gọn theo màn; không lẫn file ngoài UI của màn và test chụp ảnh.
+- Commit gọn theo màn; không lẫn file ngoài UI của màn.
