@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState, useTransition } from 'react'
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
+import { EFFORTS, MODELS, STAGES, modelLabel } from '@/lib/modules/coding/stages'
 import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
@@ -1207,24 +1208,12 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
 
       <section className={CARD + ' flex flex-col gap-3'}>
         <h2 className="text-[14px] font-semibold">Agent</h2>
-        <div className="grid gap-3 sm:grid-cols-5">
+        <div className="grid gap-3 sm:grid-cols-3">
           {field('Chi phí tối đa / feature (USD)', '0 = không giới hạn', <input type="number" min={0} value={c.maxCostUsd} onChange={(e) => set('maxCostUsd', Number(e.target.value))} className={INPUT} />)}
           {field('Agent chạy cùng lúc', '1–8 · thừa thì xếp hàng, tự chạy khi rảnh', <input type="number" min={1} max={8} value={c.concurrency} onChange={(e) => set('concurrency', Number(e.target.value))} className={INPUT} />)}
           {field('Vòng tự review ↔ sửa', '0 = tắt; tối đa 5', <input type="number" min={0} max={5} value={c.reviewRounds} onChange={(e) => set('reviewRounds', Number(e.target.value))} className={INPUT} />)}
-          {field('Model', 'Trống = như Code review', <input value={c.model} onChange={(e) => set('model', e.target.value)} className={INPUT} />)}
-          {field(
-            'Effort',
-            'Trống = mặc định',
-            <select value={c.effort} onChange={(e) => set('effort', e.target.value)} className={INPUT}>
-              <option value="">Mặc định</option>
-              {['low', 'medium', 'high', 'xhigh', 'max'].map((x) => (
-                <option key={x} value={x}>
-                  {x}
-                </option>
-              ))}
-            </select>,
-          )}
         </div>
+        <StageModels value={c.stageModels ?? {}} onChange={(v) => set('stageModels', v)} />
         <p className="text-[12px] text-ink-3">
           Agent được: đọc code, sửa file trong worktree của task, chạy xcodebuild, ghi file của mình vào thư mục Drive. Agent KHÔNG được commit, push, đổi nhánh — app làm sau khi bạn duyệt. Tài khoản Claude dùng chung với Code review.
         </p>
@@ -1384,5 +1373,58 @@ function TeamWorksList() {
         ))}
       </div>
     </section>
+  )
+}
+
+/** Model / effort per kind of agent turn: strong where a mistake spreads, cheaper where the work is narrow. */
+function StageModels({ value, onChange }: { value: Record<string, { model: string; effort: string }>; onChange: (v: Record<string, { model: string; effort: string }>) => void }) {
+  const put = (id: string, k: 'model' | 'effort', v: string) => onChange({ ...value, [id]: { model: value[id]?.model ?? '', effort: value[id]?.effort ?? '', [k]: v } })
+  return (
+    <div className="flex flex-col gap-1.5">
+      <h3 className="text-[13px] font-semibold">Model theo từng khâu</h3>
+      <p className="text-[12px] text-ink-3">
+        Giá / 1 triệu token (vào / ra): {MODELS.map((m) => `${m.label} ${m.price}`).join(' · ')}. Effort quyết định agent nghĩ và đi bao nhiêu bước — thường ảnh hưởng chi phí nhiều như đổi model. Để «Mặc định» là theo cột gợi ý.
+      </p>
+      <div className="overflow-x-auto">
+        <table className="w-full text-[12.5px]">
+          <thead>
+            <tr className="text-left text-ink-3">
+              <th className="py-1 pr-2 font-medium">Khâu</th>
+              <th className="py-1 pr-2 font-medium">Model</th>
+              <th className="py-1 pr-2 font-medium">Effort</th>
+              <th className="py-1 font-medium">Vì sao (mặc định)</th>
+            </tr>
+          </thead>
+          <tbody>
+            {STAGES.map((st) => (
+              <tr key={st.id} className="border-t border-line align-top">
+                <td className="py-1.5 pr-2 font-medium">{st.label}</td>
+                <td className="py-1.5 pr-2">
+                  <select value={value[st.id]?.model ?? ''} onChange={(e) => put(st.id, 'model', e.target.value)} className={INPUT + ' !py-1'}>
+                    <option value="">Mặc định ({modelLabel(st.model)})</option>
+                    {MODELS.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.label}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="py-1.5 pr-2">
+                  <select value={value[st.id]?.effort ?? ''} onChange={(e) => put(st.id, 'effort', e.target.value)} className={INPUT + ' !py-1'}>
+                    <option value="">Mặc định ({st.effort})</option>
+                    {EFFORTS.map((x) => (
+                      <option key={x} value={x}>
+                        {x}
+                      </option>
+                    ))}
+                  </select>
+                </td>
+                <td className="py-1.5 text-ink-2">{st.why}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
   )
 }

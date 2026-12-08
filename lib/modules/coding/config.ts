@@ -35,8 +35,11 @@ export interface CodingConfig {
   maxCostUsd: number
   /** Agents running at once. */
   concurrency: number
+  /** Old single model / effort for every agent — replaced by stageModels; kept so saved configs still read. */
   model: string
   effort: string
+  /** Per kind of agent turn (stages.ts): model / effort chosen here; empty = the stage's default. */
+  stageModels: Record<string, { model: string; effort: string }>
   /** Clones of other platforms' code (web, desktop…) the analysis may read — never written to. */
   refRepos: RefRepo[]
   /**
@@ -106,6 +109,7 @@ export const DEFAULTS: CodingConfig = {
   concurrency: 2,
   model: '',
   effort: '',
+  stageModels: {},
   refRepos: [],
   repoTests: {},
   repoSync: {},
