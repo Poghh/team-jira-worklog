@@ -163,7 +163,7 @@ export function MockupScreen({
           {msg && <span className="w-full text-crit">{msg}</span>}
         </section>
       )}
-      {codeAsk && <CodeAsk ask={codeAsk} />}
+      {codeAsk && <CodeAsk ask={codeAsk} shots={images.filter((n) => n.includes('--'))} img={img} opts={shotOpts} />}
       {(() => {
         const last = sketch?.thread?.at(-1)
         if (!sketch || !last?.questions?.length || sent || sketching || sketchAskDone) return null
@@ -825,7 +825,7 @@ function SharedRules({ taskId, app, rules }: { taskId: number; app: string; rule
 }
 
 /** The mockup agent waits on the user: its question, quick answers, a reply box — without going to the task page. */
-function CodeAsk({ ask }: { ask: { taskId: number; question: string; options: string[]; summary: string } }) {
+function CodeAsk({ ask, shots = [], img, opts = [] }: { ask: { taskId: number; question: string; options: string[]; summary: string }; shots?: string[]; img: (n: string) => string; opts?: Parameters<typeof shotLabel>[1] }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [text, setText] = useState('')
@@ -845,6 +845,20 @@ function CodeAsk({ ask }: { ask: { taskId: number; question: string; options: st
     <section className="flex flex-col gap-2 rounded-lg border-2 border-warn bg-warn-soft px-4 py-3">
       <h2 className="text-[14px] font-semibold text-warn">❓ Agent mockup đang chờ bạn trả lời</h2>
       {ask.question && <div className="text-[13px] font-medium"><Markdown text={ask.question} doc /></div>}
+      {shots.length > 0 && (
+        // The images the question is about, here — not only further down the page.
+        <div className="flex gap-2 overflow-x-auto pb-1">
+          {shots.map((n) => (
+            <figure key={n} className="flex w-[150px] shrink-0 flex-col gap-1 rounded-md border border-line bg-surface p-1.5">
+              <ZoomImg src={img(n)} alt={`${shotLabel(n, opts).title} — ${n}`} className="h-[260px] w-full rounded bg-white object-contain" />
+              <figcaption className="line-clamp-2 text-[11.5px] font-medium" title={n}>
+                {shotLabel(n, opts).option ? `${shotLabel(n, opts).option} · ` : ''}
+                {shotLabel(n, opts).title}
+              </figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
       {ask.summary && (
         <div className="text-[12.5px]">
           <button type="button" className="text-accent-ink underline" onClick={() => setMore(!more)}>
