@@ -83,14 +83,22 @@ export function splitSections(md: string): DocSection[] {
  * for byte as it was — so parts nobody touched keep their approval.
  * Returns the new text (without front matter) and the titles it could not place.
  */
-export function replaceParts(md: string, repl: Array<{ title: string; markdown: string }>): { text: string; missed: string[] } {
+export function replaceParts(md: string, repl: Array<{ title: string; markdown: string }>): { text: string; missed: string[]; cut: Array<{ title: string; lost: string[] }> } {
   const { lines, parts } = splitRanged(md)
   const missed: string[] = []
+  const cut: Array<{ title: string; lost: string[] }> = []
   const edits: Array<{ start: number; end: number; text: string }> = []
   for (const r of repl) {
     const p = parts.find((x) => x.title === r.title.trim()) ?? parts.find((x) => plain(x.title).toLowerCase() === plain(r.title).toLowerCase())
     if (!p || edits.some((e) => e.start === p.start)) {
       missed.push(r.title)
+      continue
+    }
+    // A part sent back without some of its sub-headings (an agent that rewrote only the story it was asked about):
+    // not placed — the old part stays whole rather than losing what it left out.
+    const lost = subHeadings(p.body).filter((h) => !subHeadings(r.markdown).includes(h))
+    if (lost.length) {
+      cut.push({ title: p.title, lost })
       continue
     }
     // Keep the blank lines that separated the part from the next one.
@@ -101,7 +109,19 @@ export function replaceParts(md: string, repl: Array<{ title: string; markdown: 
   }
   const out = [...lines]
   for (const e of edits.sort((a, b) => b.start - a.start)) out.splice(e.start, e.end - e.start, ...e.text.split('\n'))
-  return { text: out.join('\n').trim(), missed }
+  return { text: out.join('\n').trim(), missed, cut }
+}
+
+/** The ### headings inside a part (outside code), compared without numbering / emphasis. */
+function subHeadings(md: string): string[] {
+  let fence = false
+  const out: string[] = []
+  for (const l of md.replace(/\r/g, '').split('\n')) {
+    if (/^```/.test(l)) fence = !fence
+    const m = fence ? null : /^###\s+(.*?)\s*#*\s*$/.exec(l)
+    if (m) out.push(plain(m[1]).toLowerCase())
+  }
+  return out
 }
 
 export function sectionState(s: DocSection, r: SectionReview | undefined): SectionState {

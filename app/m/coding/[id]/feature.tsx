@@ -1912,6 +1912,17 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
           <div className="flex items-center gap-2 text-[12.5px]">
             <span className="font-semibold">{app.name}</span>
             <span className="text-ink-3">{screens.length ? `${screens.length} màn · theo ${source === 'spec' ? 'mô tả chức năng' : 'bản phân tích (mô tả chức năng sẽ chỉnh lại)'}` : 'chưa có'}</span>
+            {source === 'spec' && screens.length > 0 && (() => {
+              const gap = (n: string) => gaps.some((g) => g.repoId === app.repoId && same(g.screen, n))
+              const skip = (n: string) => (noMockup[app.name] ?? []).some((x) => same(x, n))
+              const done = screens.filter((x) => !gap(x.name) && !skip(x.name)).length
+              const need = screens.filter((x) => !skip(x.name)).length
+              return (
+                <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (done === need ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-2')} title="Màn có ảnh mockup đã chốt và đã nằm trong mô tả chức năng / số màn cần mockup">
+                  {done === need ? `✓ đủ mockup trong tài liệu (${done}/${need})` : `mockup đã vào tài liệu ${done}/${need}`}
+                </span>
+              )
+            })()}
           </div>
           {screens.map((sc, i) => {
             const detail = `/m/coding/${f.id}/mockup?${new URLSearchParams({ repo: app.repoId, screen: sc.name })}`
@@ -1948,7 +1959,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                       ) : (noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? (
                         <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
                       ) : (
-                        <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">✓ có mockup</span>
+                        <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good" title="Ảnh mockup đã chốt và đã chèn vào mô tả chức năng">✓ mockup đã vào tài liệu</span>
                       ))}
                   </Link>
                 </div>

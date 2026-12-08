@@ -1346,7 +1346,7 @@ function Chat({
                 Reviewer · <Ago epoch={m.createdAt} />
                 {m.costUsd ? ` · $${m.costUsd.toFixed(2)}` : ''}
               </div>
-              {m.state === 'running' ? <span className="animate-pulse text-ink-2">Đang soát thay đổi…</span> : m.state === 'done' ? <div>{m.body}</div> : <span className="text-crit">{m.message || 'Lượt soát dừng mà không rõ lý do — bấm «Review lại».'}</span>}
+              {m.state === 'running' ? <span className="animate-pulse text-ink-2">Đang soát thay đổi…</span> : m.state === 'done' ? <Markdown text={m.body} doc /> : <span className="text-crit">{m.message || 'Lượt soát dừng mà không rõ lý do — bấm «Review lại».'}</span>}
               {m.review && m.review.findings.length > 0 && (
                 <details className="mt-1">
                   <summary className="cursor-pointer text-[12px] text-ink-2">Xem {m.review.findings.length} điểm</summary>
@@ -1357,7 +1357,7 @@ function Chat({
           ) : m.role === 'app' ? (
             <div key={m.id} className="rounded-[10px] border border-line px-3 py-2 text-[12px] text-ink-2">
               <div className="mb-0.5 text-[11px] text-ink-3">App · <Ago epoch={m.createdAt} /></div>
-              <div className="whitespace-pre-wrap font-mono">{m.body}</div>
+              <Markdown text={m.body} doc />
             </div>
           ) : (
             <div key={m.id} className="mr-8 rounded-[10px] bg-surface-2 px-3 py-2 text-[12.5px]">
@@ -1369,7 +1369,7 @@ function Chat({
                 <span className="animate-pulse text-ink-2">Đang làm…</span>
               ) : m.state === 'done' ? (
                 <>
-                  <div className="whitespace-pre-wrap">{m.body}</div>
+                  <Markdown text={m.body} doc />
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">

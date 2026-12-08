@@ -36,6 +36,17 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const noMockup = mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)])
   const gapOf = (await mockupGaps(f, tasks, noMockup).catch(() => [])).find((g) => g.repoId === repoId && low(g.screen) === low(name))
   const gap = Boolean(gapOf)
+  // The functional description's agent asked to put this screen's images in: running / waiting its turn.
+  const specTask = tasks.find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
+  const placing = (() => {
+    if (!specTask || !gapOf?.unplaced.length) return null
+    const msgs = listMessages(specTask.id)
+    const ask = [...msgs].reverse().find((m) => m.role === 'user' && m.body.startsWith('[Mockup chốt]') && m.body.includes(`«${gapOf.screen}»`))
+    if (!ask) return null
+    const after = msgs.filter((m) => m.id > ask.id && m.role === 'agent')
+    const state = ask.state === 'queued' ? 'queued' : after.some((m) => m.state === 'running') ? 'running' : after.some((m) => m.state === 'done') ? 'done' : after.length ? 'failed' : 'running'
+    return { taskId: specTask.id, state } as const
+  })()
   const skipped = (noMockup[app] ?? []).includes(low(name))
   // This screen's images: the chosen ones and the layouts proposed (by its slug in the mockup task).
   const mockTask = tasks.find((t) => t.uiMockup && t.repoId === repoId && t.state !== 'merged')
@@ -64,6 +75,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   // Sketch questions left behind once the screen went on to be coded: no longer asked for.
   const lastAt = sketch?.thread?.at(-1)?.at
   const coded = Boolean(mockTask && lastAt && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(lastAt)))
+  // Sent to be coded after the sketch's last change (chosen / states / answer): nothing left to do on the sketch.
+  const codedSince = Boolean(mockTask && sketch?.at && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(sketch.at)))
   const codeAsk = mt && mt.state === 'question' && (act?.state === 'question' || act?.state === 'choose-mockup') ? { taskId: mt.id, question: mt.result?.question ?? '', options: mt.result?.options ?? [], summary: mt.result?.summary ?? '' } : null
   // Rules shared by the app's screens, and the ones settled after this screen was.
   const { rulesOf } = await import('@/lib/modules/coding/mockup-rules')
@@ -79,6 +92,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         screen={screen}
         status={skipped ? 'skipped' : gapOf?.unplaced.length ? 'unplaced' : gap ? 'missing' : 'done'}
         unplaced={gapOf?.unplaced ?? []}
+        placing={placing}
+        codedSince={codedSince}
         images={files}
         task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state, docCrs: mockTask.docCrs } : null}
         slug={sketchSlug(app, screen.name)}
