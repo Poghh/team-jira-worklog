@@ -321,7 +321,7 @@ export async function retryTurnAction(taskId: number, messageId: number): Promis
   const t = getTaskRow(taskId)
   if (!t) return { ok: false, message: 'Không thấy task.' }
   const msgs = listMessages(taskId)
-  const m = msgs.find((x) => x.id === messageId && x.role === 'agent' && x.state === 'failed')
+  const m = msgs.find((x) => x.id === messageId && x.role === 'agent' && (x.state === 'failed' || x.state === 'lost'))
   if (!m) return { ok: false, message: 'Không thấy lượt lỗi này.' }
   const before = msgs.filter((x) => x.role === 'agent' && x.id < m.id).at(-1)?.createdAt ?? 0
   const asks = msgs.filter((x) => x.role === 'user' && x.state === 'done' && x.createdAt >= before && x.createdAt <= m.createdAt + 5)
@@ -330,6 +330,25 @@ export async function retryTurnAction(taskId: number, messageId: number): Promis
   const r = await talkToAgent(taskId, asks.at(-1)!.body)
   revalidatePath(`/m/coding/t/${taskId}`)
   return r
+}
+
+/** A screen's chosen mockup images the functional description does not show yet: its writer is asked to put them in. */
+export async function placeMockupsAction(featureId: number, repoId: string, screen: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const { mockupGaps } = await import('@/lib/modules/coding/mockup-gaps')
+  const low = (s: string) => s.trim().toLowerCase()
+  const gap = (await mockupGaps(f, listTasks(f.id))).find((g) => g.repoId === repoId && low(g.screen) === low(screen))
+  if (!gap?.unplaced.length) return { ok: false, message: 'Màn này không có ảnh nào chờ chèn.' }
+  const spec = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
+  if (!spec) return { ok: false, message: 'Chưa có task mô tả chức năng cho app này.' }
+  const r = await talkToAgent(
+    spec.id,
+    `[Mockup chốt] Ảnh UI thật đã chốt (docs/mockups/):\n- Màn «${gap.screen}»: ${gap.unplaced.map((n) => `mockups/${n}`).join(', ')}\n\nChèn đúng các ảnh này vào chỗ ghi chú hình / mục của màn đó trong tài liệu (\`![<màn — trạng thái>](mockups/<file>)\`), thay wireframe hoặc ảnh cũ của màn đó; giữ nguyên mọi phần khác. Trả lại TOÀN BỘ tài liệu trong \`doc\`.`,
+  )
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  return r.ok ? { ok: true, message: r.message || 'Đã nhờ agent mô tả chức năng chèn ảnh.' } : r
 }
 
 /** A shared mockup rule dropped by the user. */
@@ -717,7 +736,7 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
   if (typeof r === 'string') return { ok: false, message: r }
   const { view } = r
   if (!view.text) return { ok: false, message: 'Chưa có tài liệu.' }
-  if (!view.reviewed) return { ok: false, message: 'Bản tài liệu hiện tại chưa qua tự review sạch — review xong mới đăng được.' }
+  if (!view.reviewed) return { ok: false, message: 'Chưa đăng được: bản tài liệu hiện tại chưa qua tự review sạch. Trên trang task — review còn điểm cần sửa thì bấm «Cho agent sửa theo review»; chưa review / review cũ (tài liệu đổi sau đó) thì bấm «Review lại»; đang review thì chờ xong.' }
   const left = await docPartsLeft(taskId)
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt: ${left.map((p) => `«${p.title}»`).join(', ')}.` }
   try {
@@ -1073,7 +1092,7 @@ export async function manualReviewAction(target: SectionTarget, title?: string):
   if (!on()) return OFF
   const r = await resolveTarget(target)
   if (typeof r === 'string') return { ok: false, message: r }
-  if (!r.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+  if (!r.taskId) return { ok: false, message: 'Máy này chưa có task viết tài liệu này (có thể do member khác viết) — nhờ người viết xử lý, hoặc tạo task viết tài liệu ở bước tương ứng.' }
   // One part ("Nhờ agent check phần này") or every part edited so far ("Xong").
   const edits = manualEditsOf(r.taskId).filter((e) => !title || e.title === title)
   if (!edits.length) return { ok: false, message: 'Chưa có chỉnh sửa nào.' }
@@ -1114,7 +1133,7 @@ export async function sectionTalkAction(target: SectionTarget, id: string, text:
   if (!on()) return OFF
   const r = await resolveTarget(target)
   if (typeof r === 'string') return { ok: false, message: r }
-  if (!r.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+  if (!r.taskId) return { ok: false, message: 'Máy này chưa có task viết tài liệu này (có thể do member khác viết) — nhờ người viết xử lý, hoặc tạo task viết tài liệu ở bước tương ứng.' }
   if (!text.trim()) return { ok: false, message: 'Viết góp ý trước.' }
   const parts = await partsOf(r)
   const part = parts.find((p) => p.id === id)
@@ -1310,7 +1329,7 @@ export async function threadAction(featureId: number, base: string, input: Threa
     // Every answer pasted in since the agent last read: one turn reads them all.
     const fresh = unreadReplies(threads)
     if (!fresh.length) return { ok: false, message: 'Không có phản hồi mới nào chưa đọc.' }
-    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    if (!cr.taskId) return { ok: false, message: 'Thay đổi yêu cầu này chưa có task trên máy này (có thể member khác tạo) — nhờ người tạo xử lý, hoặc bấm áp dụng để tạo task trên máy bạn.' }
     ensureCodingTicker()
     const block = (t: (typeof threads)[number]) =>
       `### ${t.id} · ${t.to} — ${t.topic}\n${t.messages.map((m) => `- ${m.from === 'me' ? 'Mình gửi' : m.from === 'team' ? `${t.to} trả lời` : m.from === 'agent' ? 'Agent nhận xét' : 'Ghi chú'}: ${m.text}`).join('\n')}`
@@ -1339,7 +1358,7 @@ export async function threadAction(featureId: number, base: string, input: Threa
     t.byAgent = false
   }
   if (input.op === 'ask') {
-    if (!cr.taskId) return { ok: false, message: 'CR này chưa có agent trên máy này.' }
+    if (!cr.taskId) return { ok: false, message: 'Thay đổi yêu cầu này chưa có task trên máy này (có thể member khác tạo) — nhờ người tạo xử lý, hoặc bấm áp dụng để tạo task trên máy bạn.' }
     const r = await askAgent(cr.taskId, t, input.text)
     if (!r.ok) return r
     if (input.text.trim()) t.messages.push({ from: 'note', text: `Hỏi agent: ${input.text.trim()}`, at })
@@ -1490,7 +1509,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
   for (const { target, items } of groups.values()) {
     const res = await resolveTarget(target)
     if (typeof res === 'string' || !res.taskId) {
-      notes.push(typeof res === 'string' ? res : 'Chưa có agent cho tài liệu này.')
+      notes.push(typeof res === 'string' ? res : 'Máy này chưa có task viết tài liệu này (có thể do member khác viết) — nhờ người viết xử lý, hoặc tạo task viết tài liệu ở bước tương ứng.')
       continue
     }
     const parts = await partsOf(res)
@@ -1602,7 +1621,7 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
     if (!r.ok) return { ok: false, message: r.message, href }
   } else {
     // No such part (renamed / new): the document's agent places it.
-    if (!res.taskId) return { ok: false, message: 'Chưa có agent cho tài liệu này.' }
+    if (!res.taskId) return { ok: false, message: 'Máy này chưa có task viết tài liệu này (có thể do member khác viết) — nhờ người viết xử lý, hoặc tạo task viết tài liệu ở bước tương ứng.' }
     ensureCodingTicker()
     const r = await talkToAgent(res.taskId, `${text}\n\n(Thay đổi yêu cầu ${cr.id}${it.part ? ` — phần «${it.part}»` : ''}: sửa thẳng nội dung tài liệu cho đúng, viết như thể từ đầu đã vậy — không ghi lại quyết định cũ / mã CR / ngày thay đổi.)`)
     if (!r.ok) return { ok: false, message: r.message, href }
@@ -2260,8 +2279,8 @@ export async function pickMockupAction(taskId: number): Promise<Result> {
   const f = t ? getFeature(t.featureId) : undefined
   if (!t || !f) return { ok: false, message: 'Không thấy task.' }
   const view = toTask(t)
-  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có nhánh / worktree — bấm bắt đầu task trước, rồi lấy code mockup.' }
-  if (listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — dừng hoặc chờ xong rồi lấy code mockup.' }
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có nhánh — trên trang task bấm «Cho agent làm» (xác nhận tạo nhánh), rồi lấy code mockup.' }
+  if (listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent của task đang chạy — chờ xong (hoặc bấm «Dừng» trên trang task) rồi lấy code mockup.' }
   const dirty = await changes(t.worktree).catch(() => [])
   if (dirty.length) return { ok: false, message: `Nhánh task còn ${dirty.length} file chưa commit — commit (hoặc bỏ) trước khi lấy code mockup.` }
   const { mockupCodeFor } = await import('@/lib/modules/coding/mockup-code')

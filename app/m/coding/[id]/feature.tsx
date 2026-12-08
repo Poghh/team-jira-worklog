@@ -21,6 +21,7 @@ import { HistoryPanel } from './changes'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
+import { staleLabel } from '@/lib/modules/coding/stale-label'
 
 export interface FeatureInfo {
   id: number
@@ -197,13 +198,12 @@ export function FeatureView({
             const st = status[x]
             const locked = blockersOf(f.kind, x, status).length > 0
             // Something inside to look at again: a changed document, a task following a change, a change request not applied.
-            const mine = chain.filter((c) => c.step === x)
             const crs = x === 'analyze' && changesPending > 0
             const flag =
               stale[x] || crs
                 ? {
-                    loud: mine.some((c) => c.kind === 'act') || (Boolean(stale[x]) && mine.length < (stale[x]?.count ?? 0)),
-                    label: mine.length && mine.every((c) => c.kind === 'updating') && !crs ? 'đang cập nhật theo thay đổi' : mine.some((c) => c.kind === 'act') ? 'cần bạn xử lý' : crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : stale[x]?.what.every((w) => w.startsWith('Thiếu mockup')) ? `thiếu mockup ${stale[x]!.count} màn` : stale[x]?.what.every((w) => w.includes('sửa tay chưa nhờ agent check')) ? 'sửa tay chưa check' : 'cần duyệt lại',
+                    loud: crs || staleLabel(stale[x]?.what ?? []).loud,
+                    label: crs && !stale[x] ? `${changesPending} mục thay đổi chưa áp dụng` : staleLabel(stale[x]?.what ?? []).label,
                     tip: [...(stale[x]?.what ?? []), ...(crs ? [`${changesPending} mục thay đổi yêu cầu chưa áp dụng`] : [])].join('\n'),
                   }
                 : null
@@ -1045,7 +1045,7 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                   {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
                 </div>
               </div>
-              <StatePill s={t.state} mode={t.mode} />
+              <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
               <span className="text-[12px] text-ink-2">
                 {t.result?.tests ? `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}` : '—'}
                 {t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ''}
@@ -1202,7 +1202,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
                   {left ? `Duyệt bản phân tích (còn ${left} phần)` : 'Duyệt bản phân tích'}
                 </button>
               ))}
-            <StatePill s={a.state} mode={a.mode} />
+            <StatePill s={a.state} mode={a.mode} blocked={a.result?.status === 'blocked'} />
           </>
         )}
         {f.refs === 0 && !a && <span className="text-[12px] text-warn">Chưa có tài liệu — thêm ở bước 1 trước.</span>}
@@ -1819,7 +1819,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
@@ -1857,7 +1857,9 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
         <div className="flex items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-1.5 text-[12.5px]" title="Mỗi màn: “Làm mockup” → chốt phương án → ảnh tự chèn vào tài liệu. Màn không cần hình thì bấm “Không cần mockup”.">
           <span aria-hidden className="text-crit">⚠</span>
           <span className="min-w-0 flex-1 truncate">
-            <b>Còn {gaps.length} màn chưa có mockup</b>{' '}
+            <b>
+              {[gaps.some((g) => !g.unplaced.length) ? `Còn ${gaps.filter((g) => !g.unplaced.length).length} màn chưa có mockup` : '', gaps.some((g) => g.unplaced.length) ? `${gaps.filter((g) => g.unplaced.length).length} màn có ảnh chưa chèn vào tài liệu (mở màn → «Nhờ agent chèn vào tài liệu»)` : ''].filter(Boolean).join(' · ')}
+            </b>{' '}
             <span className="text-ink-2">
               ({[...new Set(gaps.map((g) => g.app))].map((app) => `${app} ${gaps.filter((g) => g.app === app).length}`).join(', ')}) — các bước sau đang khoá mềm
             </span>
@@ -1939,7 +1941,9 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                       )
                     })()}
                     {source === 'spec' &&
-                      (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
+                      (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name) && g.unplaced.length) ? (
+                        <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">có ảnh — chưa chèn vào tài liệu</span>
+                      ) : gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) ? (
                         <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
                       ) : (noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? (
                         <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
@@ -2012,7 +2016,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
       {existing.map((t) => (
         <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
           <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
-          <StatePill s={t.state} mode={t.mode} />
+          <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
           <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
             Mở
           </Link>
@@ -2076,7 +2080,7 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
@@ -2395,14 +2399,8 @@ function ContextPanel({ featureId, folder }: { featureId: number; folder: string
 
 /** What a step has to look at again, in a few words (the full list is in the tooltip and on the step). */
 function staleLine(step: StepId, st: { count: number; what: string[] }): string {
-  const gaps = st.what.filter((w) => w.startsWith('Thiếu mockup')).length
-  const manual = st.what.filter((w) => w.includes('sửa tay chưa nhờ agent check'))
-  const rest = st.what.length - gaps - manual.length
-  const parts: string[] = []
-  if (gaps) parts.push(`thiếu mockup ${gaps} màn`)
-  if (manual.length) parts.push(`${manual.reduce((n, w) => n + (Number(/: (\d+) phần/.exec(w)?.[1]) || 1), 0)} phần sửa tay chưa nhờ agent check`)
-  if (rest) parts.push(step === 'analyze' ? `${rest} phần đổi sau khi duyệt` : `${rest} mục cần xem lại / đang cập nhật`)
-  return parts.join(' · ')
+  void step
+  return staleLabel(st.what).label
 }
 
 /** A merged task whose inputs changed after it: only the user can tell whether a new task is needed. */
@@ -2481,7 +2479,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
       {scans.map((t) => {
         const live = t.state === 'running'
         const follow = t.result?.followups.length ?? 0
-        const state = live ? 'đang quét…' : t.state === 'question' ? 'agent đang hỏi' : t.state === 'failed' ? 'quét lỗi' : follow ? `${follow} việc cần xử lý` : 'không ảnh hưởng'
+        const state = live ? 'đang quét…' : t.state === 'question' ? 'agent đang hỏi' : t.state === 'failed' ? 'quét bị lỗi — mở để gửi lại' : follow ? `${follow} việc cần xử lý` : 'không ảnh hưởng'
         return (
           <div key={t.id} className="flex items-center gap-2 text-[13px]" title={t.result?.summary ?? ''}>
             {live ? <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" /> : <span aria-hidden className={follow || t.state === 'failed' ? 'text-warn' : 'text-good'}>{follow || t.state === 'failed' ? '⚠' : '✓'}</span>}
@@ -2508,10 +2506,10 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
           <span className="min-w-0 flex-1 truncate">
             <b>{c.title}</b>{' '}
             <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-2')}>
-              — {c.verdict === 'clean' ? 'không ảnh hưởng' : c.verdict === 'changed' ? 'đã cập nhật, chờ bạn duyệt' : 'agent đã trả lời'}
+              — {c.verdict === 'clean' ? 'không ảnh hưởng' : c.verdict === 'changed' ? 'đã cập nhật, chờ bạn duyệt' : 'agent chưa nói rõ có đổi gì không — mở để đọc'}
             </span>
           </span>
-          <a href={`/m/coding/t/${c.taskId}`} className={c.verdict === 'changed' ? BTN_PRI + ' shrink-0 !py-1 text-[12px]' : BTN + ' shrink-0 !py-1 text-[12px]'}>
+          <a href={`/m/coding/t/${c.taskId}`} className={c.verdict !== 'clean' ? BTN_PRI + ' shrink-0 !py-1 text-[12px]' : BTN + ' shrink-0 !py-1 text-[12px]'}>
             Mở
           </a>
           <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(c.taskId); router.refresh() })}>

@@ -32,7 +32,7 @@ export interface FeatureSummary {
   /** Change requests not settled yet (being analysed, talks open, document items not applied). */
   changes: Array<{ id: string; base: string; title: string; what: string }>
   /** Where it stands in its steps; null when released. */
-  progress: { current: StepId; index: number; total: number; state: StepStatus; reReview?: boolean; mockupGaps?: number; scan?: 'running' | 'done' | 'wait' | 'clean' } | null
+  progress: { current: StepId; index: number; total: number; state: StepStatus; flag?: { label: string; loud: boolean; tip: string } | null; mockupMissing?: number; mockupUnplaced?: number; scan?: 'running' | 'done' | 'wait' | 'clean' } | null
 }
 
 /** Each kind of work its own colour in lists. */
@@ -59,11 +59,11 @@ export const STATE_TONE: Record<TaskState, string> = {
   reported: 'bg-good-soft text-good',
 }
 
-export function StatePill({ s, mode }: { s: TaskState; mode?: string }) {
+export function StatePill({ s, mode, blocked }: { s: TaskState; mode?: string; blocked?: boolean }) {
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : TASK_STATE_LABEL[s]}
+      {s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s]}
     </span>
   )
 }
@@ -113,7 +113,8 @@ export function CodingHome({
   const [show, setShow] = useState<'active' | 'released' | 'team'>('active')
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
   const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
-  const waiting = tasks.filter((t) => WAITING.includes(t.state))
+  // Waiting on the user, and turns that stopped on an error / the agent stuck (to send again or unblock).
+  const waiting = tasks.filter((t) => WAITING.includes(t.state) || t.state === 'failed')
   const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
 
   return (
@@ -170,7 +171,7 @@ export function CodingHome({
                   <div key={t.id} className="flex items-center gap-3 border-t border-line px-4 py-2 first:border-t-0">
                     {/* Fixed width so the titles line up; the pill itself stays its own size. */}
                     <span className="w-[136px] shrink-0">
-                      <StatePill s={t.state} mode={t.mode} />
+                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">
@@ -179,10 +180,11 @@ export function CodingHome({
                       <div className="truncate text-[12px] text-ink-3">
                         {f ? `${f.jiraKey} · ${f.title}` : ''}
                         {t.state === 'question' && t.result?.question ? ` — “${t.result.question}”` : ''}
+                        {t.state === 'failed' && t.result?.status === 'blocked' && t.result.summary ? ` — ${t.result.summary.split('\n')[0].slice(0, 140)}` : ''}
                       </div>
                     </div>
                     <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI + ' shrink-0'}>
-                      {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? (t.mode === 'doc' ? 'Xem tài liệu' : 'Xem & duyệt') : t.state === 'pushed' ? 'Tạo PR' : 'Push'}
+                      {t.state === 'question' ? 'Trả lời' : t.state === 'failed' ? (t.result?.status === 'blocked' ? 'Gỡ vướng' : 'Xem lỗi & gửi lại') : t.state === 'ready' ? (t.mode === 'doc' ? 'Xem tài liệu' : 'Xem & duyệt') : t.state === 'pushed' ? 'Tạo PR' : 'Push'}
                     </Link>
                   </div>
                 )
@@ -261,17 +263,22 @@ export function CodingHome({
                               Bước {f.progress.index}/{f.progress.total}:
                             </span>
                             <span className="truncate font-medium">{STEP_LABEL[f.progress.current]}</span>
-                            {f.progress.reReview ? (
-                              <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit" title="Tài liệu của bước này đổi sau khi duyệt (vd thay đổi yêu cầu) — duyệt lại">
-                                cần duyệt lại
+                            {f.progress.flag ? (
+                              <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (f.progress.flag.loud ? 'bg-crit-soft text-crit' : 'bg-blue-soft text-blue-ink')} title={f.progress.flag.tip}>
+                                {f.progress.flag.label}
                               </span>
                             ) : (
                               f.progress.state === 'waiting' && <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">cần bạn</span>
                             )}
                             {f.progress.state === 'active' && <span className="shrink-0 rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink">agent đang làm</span>}
-                            {(f.progress.mockupGaps ?? 0) > 0 && (
-                              <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit" title="Mô tả chức năng còn màn chưa có mockup — bước sau đang khoá mềm">
-                                thiếu mockup {f.progress.mockupGaps} màn
+                            {f.progress.current !== 'spec' && (f.progress.mockupMissing ?? 0) > 0 && (
+                              <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit" title="Mô tả chức năng còn màn chưa có ảnh mockup nào — bước sau đang khoá mềm">
+                                thiếu mockup {f.progress.mockupMissing} màn
+                              </span>
+                            )}
+                            {f.progress.current !== 'spec' && (f.progress.mockupUnplaced ?? 0) > 0 && (
+                              <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title="Đã có ảnh mockup chốt nhưng mô tả chức năng chưa chèn — mở trang mockup của màn, bấm «Nhờ agent chèn vào tài liệu»">
+                                {f.progress.mockupUnplaced} màn có ảnh chưa chèn
                               </span>
                             )}
                             {f.progress.scan && (
@@ -298,7 +305,7 @@ export function CodingHome({
                             ts.map((t) => (
                               <span
                                 key={t.id}
-                                title={`${t.jiraKey} · ${TASK_STATE_LABEL[t.state]}`}
+                                title={`${t.jiraKey} · ${t.state === 'failed' && t.result?.status === 'blocked' ? 'Agent bị vướng — cần bạn' : TASK_STATE_LABEL[t.state]}`}
                                 className={
                                   'h-1.5 flex-1 rounded-full ' +
                                   (t.state === 'merged' ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : WAITING.includes(t.state) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')

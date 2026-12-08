@@ -1,5 +1,7 @@
 'use client'
 
+import { TASK_STATE_LABEL } from '@/lib/modules/coding/model'
+
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useTransition, useState } from 'react'
@@ -8,7 +10,7 @@ import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD } from '../../../code-review/ui'
-import { chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
+import { placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange } from '../../doc-change'
 import { MockupAsk } from '../feature'
 import { ZoomImg } from '../../zoom'
@@ -16,6 +18,7 @@ import { shotLabel } from '../../shot-label'
 
 const STATUS = {
   missing: { cls: 'bg-crit-soft text-crit', text: 'thiếu mockup' },
+  unplaced: { cls: 'bg-warn-soft text-warn', text: 'có ảnh — chưa chèn vào mô tả chức năng' },
   done: { cls: 'bg-good-soft text-good', text: '✓ có mockup trong tài liệu' },
   skipped: { cls: 'bg-surface-2 text-ink-2', text: 'không cần mockup' },
 } as const
@@ -37,6 +40,7 @@ export function MockupScreen({
   codeAsk = null,
   sketchAskDone = false,
   shotOpts = [],
+  unplaced = [],
 }: {
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
@@ -58,6 +62,8 @@ export function MockupScreen({
   /** The screen went on to be coded after the sketch agent's last questions. */
   sketchAskDone?: boolean
   /** The mockup options of the screen's images (state titles for the captions). */
+  /** Final images that exist but the functional description does not show yet. */
+  unplaced?: string[]
   shotOpts?: Array<{ slug: string; option: string; title?: string; states?: Array<{ key: string; title: string }> }>
 }) {
   const router = useRouter()
@@ -122,6 +128,16 @@ export function MockupScreen({
         </h1>
         <span className="text-[13px] text-ink-3">{app.name}</span>
       </header>
+      {status === 'unplaced' && (
+        <section className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/60 bg-warn-soft px-4 py-2.5 text-[12.5px]">
+          <span className="min-w-0 flex-1">
+            Màn này đã có <b>{unplaced.length} ảnh mockup</b> đã chốt nhưng mô tả chức năng {app.name} chưa chèn — vì vậy vẫn tính là thiếu.
+          </span>
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { const r = await placeMockupsAction(f.id, app.repoId, sc.name); setMsg(r.message); router.refresh() })}>
+            Nhờ agent chèn vào tài liệu
+          </button>
+        </section>
+      )}
       {codeAsk && <CodeAsk ask={codeAsk} />}
       {(() => {
         const last = sketch?.thread?.at(-1)
@@ -441,7 +457,7 @@ export function MockupScreen({
           <h2 className="text-[14px] font-semibold">2. Code mockup thật</h2>
           {task && (
             <Link href={`/m/coding/t/${task.id}`} className={BTN + ' ml-auto !py-1 text-[12px]'}>
-              Mở task mockup ({task.state}) →
+              Mở task mockup ({TASK_STATE_LABEL[task.state as keyof typeof TASK_STATE_LABEL] ?? task.state}) →
             </Link>
           )}
         </div>
@@ -762,7 +778,7 @@ function CodeAsk({ ask }: { ask: { taskId: number; question: string; options: st
   const send = (body: string) =>
     start(async () => {
       const r = await talkAction(ask.taskId, body)
-      if (r.needsBranch) return setMsg('Agent cần tạo nhánh trước — trả lời ở trang task.')
+      if (r.needsBranch) return setMsg('Task mockup chưa có nhánh — bấm «Mở task mockup →» để xác nhận tạo nhánh, rồi gửi lại.')
       setMsg(r.ok ? '' : r.message)
       if (r.ok) {
         setText('')

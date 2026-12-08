@@ -16,6 +16,7 @@ import { staleSteps } from '@/lib/modules/coding/stale'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
+import { addChain, addGaps } from '@/lib/modules/coding/stale-label'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -56,11 +57,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const chain = await scanChain(f, false).catch(() => [])
   // Screens of the descriptions with no mockup yet: the description step is not done until they have one (or need none).
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
-  if (gaps.length) stale.spec = { count: gaps.length, what: gaps.map((g) => `Thiếu mockup: «${g.screen}» (${g.app})`) }
-  for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
-    const cur = stale[c.step] ?? { count: 0, what: [] }
-    stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
-  }
+  addGaps(stale, gaps)
+  addChain(stale, chain)
   const status = stepStatuses({
     stale,
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,

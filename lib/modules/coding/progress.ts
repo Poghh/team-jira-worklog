@@ -11,6 +11,7 @@ import { openTeamTasks } from './team-model'
 import { staleSteps } from './stale'
 import { scanChain } from './chain'
 import { mergeNoMockup, mockupGaps } from './mockup-gaps'
+import { addChain, addGaps, staleLabel } from './stale-label'
 
 type FeatureRow = Parameters<typeof featureRepos>[0] & { id: number; kind: string; status: string; steps: string; folder: string }
 
@@ -19,7 +20,7 @@ type FeatureRow = Parameters<typeof featureRepos>[0] & { id: number; kind: strin
  * this machine's tasks plus teammates' (their status files), approvals and
  * skips from everyone, the Jira batch.
  */
-export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number; reReview: boolean; scanWait: boolean; mockupGaps: number }> {
+export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise<{ status: Record<StepId, StepStatus>; current: StepId; index: number; total: number; teamTasks: number; flag: { label: string; loud: boolean; tip: string } | null; scanWait: boolean; mockupMissing: number; mockupUnplaced: number }> {
   const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])
@@ -36,13 +37,10 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f as never, tasks, steps.noMockup).catch(() => []) : []
-  if (gaps.length) stale.spec = { count: gaps.length, what: gaps.map((g) => `Thiếu mockup: «${g.screen}» (${g.app})`) }
+  addGaps(stale, gaps)
   const chain = await scanChain(f as never, false).catch(() => [])
   const scanWait = chain.some((c) => c.scanWait)
-  for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
-    const cur = stale[c.step] ?? { count: 0, what: [] }
-    stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${c.title}: ${c.what}`] }
-  }
+  addChain(stale, chain)
   const status = stepStatuses({
     stale,
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
@@ -60,5 +58,8 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const order = STEPS_OF[kind]
   // The step that needs the user first, else the first not finished — as the work's page opens on.
   const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
-  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length, reReview: Boolean((stale as Partial<Record<StepId, unknown>>)[current]) && !(current === 'spec' && gaps.length === stale.spec?.count), scanWait, mockupGaps: gaps.length }
+  const here = (stale as Partial<Record<StepId, { count: number; what: string[] }>>)[current]
+  const flag = here?.what.length ? { ...staleLabel(here.what), tip: here.what.join('\n') } : null
+  const unplaced = gaps.filter((g) => g.unplaced.length).length
+  return { status, current, index: order.indexOf(current) + 1, total: order.length, teamTasks: theirs.length, flag, scanWait, mockupMissing: gaps.length - unplaced, mockupUnplaced: unplaced }
 }

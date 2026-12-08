@@ -16,6 +16,8 @@ export interface MockupGap {
   repoId: string
   app: string
   screen: string
+  /** Final images of the screen that exist but the description does not show yet ('' = none made). */
+  unplaced: string[]
 }
 
 const low = (s: string) => s.trim().toLowerCase()
@@ -54,7 +56,7 @@ export async function mockupGaps(f: FeatureRow, tasks: TaskView[], noMockup: Rec
       const mine = slugs.filter((o) => low(o.screen) === low(sc.name)).map((o) => o.slug)
       const finals = files.filter((n) => mine.some((slug) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`)))
       const shown = finals.some((n) => images.some((i) => i.file === n)) || images.some((i) => i.alt.includes(low(sc.name)))
-      if (!shown) out.push({ repoId: fr.repoId, app, screen: sc.name })
+      if (!shown) out.push({ repoId: fr.repoId, app, screen: sc.name, unplaced: finals })
     }
   }
   return out
