@@ -41,6 +41,7 @@ export function MockupScreen({
   sketchAskDone = false,
   shotOpts = [],
   unplaced = [],
+  placing = null,
 }: {
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
@@ -64,6 +65,8 @@ export function MockupScreen({
   /** The mockup options of the screen's images (state titles for the captions). */
   /** Final images that exist but the functional description does not show yet. */
   unplaced?: string[]
+  /** The description's agent asked to put the images in, and where that stands. */
+  placing?: { taskId: number; state: 'queued' | 'running' | 'done' | 'failed' } | null
   shotOpts?: Array<{ slug: string; option: string; title?: string; states?: Array<{ key: string; title: string }> }>
 }) {
   const router = useRouter()
@@ -86,10 +89,11 @@ export function MockupScreen({
   const file = (rel: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(rel)}&v=${encodeURIComponent(sketch?.at ?? '')}`
   // A sketch being drawn: the page follows it.
   useEffect(() => {
-    if (!sketching && !sent) return
+    const placeLive = placing?.state === 'queued' || placing?.state === 'running'
+    if (!sketching && !sent && !placeLive) return
     const id = setInterval(() => router.refresh(), 5000)
     return () => clearInterval(id)
-  }, [sketching, sent, router])
+  }, [sketching, sent, placing?.state, router])
   const chosen = sketch?.options.find((o) => o.option === sketch.chosen)
   const pending = sketching || sent
   /** Sends an ask to the sketch agent; the page shows it as being worked on at once. */
@@ -132,10 +136,28 @@ export function MockupScreen({
         <section className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/60 bg-warn-soft px-4 py-2.5 text-[12.5px]">
           <span className="min-w-0 flex-1">
             Màn này đã có <b>{unplaced.length} ảnh mockup</b> đã chốt nhưng mô tả chức năng {app.name} chưa chèn — vì vậy vẫn tính là thiếu.
+            {placing && (
+              <span className="mt-1 flex items-center gap-1.5 font-medium">
+                {(placing.state === 'running' || placing.state === 'queued') && <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />}
+                {placing.state === 'running'
+                  ? 'Agent mô tả chức năng đang chèn ảnh — xong trang này tự cập nhật.'
+                  : placing.state === 'queued'
+                    ? 'Đã gửi — agent mô tả chức năng đang bận, xong lượt hiện tại sẽ chèn ảnh.'
+                    : placing.state === 'done'
+                      ? 'Agent đã trả lời nhưng tài liệu vẫn chưa có ảnh của màn này — mở task để xem (có thể bản sửa đang chờ bạn duyệt).'
+                      : 'Lượt chèn ảnh bị lỗi — mở task để gửi lại.'}
+                <Link href={`/m/coding/t/${placing.taskId}`} className="text-accent-ink underline">
+                  Mở task mô tả chức năng →
+                </Link>
+              </span>
+            )}
           </span>
-          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { const r = await placeMockupsAction(f.id, app.repoId, sc.name); setMsg(r.message); router.refresh() })}>
-            Nhờ agent chèn vào tài liệu
-          </button>
+          {!(placing?.state === 'running' || placing?.state === 'queued') && (
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { const r = await placeMockupsAction(f.id, app.repoId, sc.name); if (!r.ok) setMsg(r.message); router.refresh() })}>
+              {busy ? 'Đang gửi…' : placing ? 'Nhờ chèn lại' : 'Nhờ agent chèn vào tài liệu'}
+            </button>
+          )}
+          {msg && <span className="w-full text-crit">{msg}</span>}
         </section>
       )}
       {codeAsk && <CodeAsk ask={codeAsk} />}
