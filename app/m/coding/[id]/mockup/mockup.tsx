@@ -9,7 +9,7 @@ import { useEffect, useRef, useTransition, useState } from 'react'
 import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
-import { BACK_BTN, BTN, BTN_PRI, CARD } from '../../../code-review/ui'
+import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
 import { placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange } from '../../doc-change'
 import { MockupAsk } from '../feature'
@@ -42,6 +42,7 @@ export function MockupScreen({
   shotOpts = [],
   unplaced = [],
   placing = null,
+  codedSince = false,
 }: {
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
@@ -66,6 +67,8 @@ export function MockupScreen({
   /** Final images that exist but the functional description does not show yet. */
   unplaced?: string[]
   /** The description's agent asked to put the images in, and where that stands. */
+  /** Sent to be coded after the sketch's last change. */
+  codedSince?: boolean
   placing?: { taskId: number; state: 'queued' | 'running' | 'done' | 'failed' } | null
   shotOpts?: Array<{ slug: string; option: string; title?: string; states?: Array<{ key: string; title: string }> }>
 }) {
@@ -177,6 +180,36 @@ export function MockupScreen({
             </ul>
             <button type="button" className={BTN_PRI + ' self-start'} onClick={() => (key ? setOpen(key) : document.getElementById(last.states ? 'trang-thai' : 'trao-doi-chung')?.scrollIntoView({ behavior: 'smooth', block: 'center' }))}>
               Trả lời từng điểm
+            </button>
+          </section>
+        )
+      })()}
+
+      {(() => {
+        // The sketch settled, nothing asked any more: say so, and what comes next.
+        const last = sketch?.thread?.at(-1)
+        if (!sketch || !chosen || pending || last?.questions?.length || images.length) return null
+        const needStates = sc.states.length > 0 && !states?.frames.length
+        if (codedSince)
+          return (
+            <section className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/50 bg-accent-soft px-4 py-2.5 text-[12.5px]">
+              <span className="min-w-0 flex-1">✓ Phác thảo {chosen.option} đã chốt và đã gửi agent code mockup — chờ agent code xong, xem và chốt ảnh trên trang task.</span>
+              {task && (
+                <Link href={`/m/coding/t/${task.id}`} className={BTN + ' !py-1 text-[12px]'}>
+                  Mở task mockup →
+                </Link>
+              )}
+            </section>
+          )
+        return (
+          <section className="flex flex-wrap items-center gap-2 rounded-lg border-2 border-good bg-good-soft px-4 py-2.5 text-[12.5px]">
+            <span className="min-w-0 flex-1">
+              <b className="text-good">✓ Phác thảo đã xong:</b> đã chốt phương án {chosen.option}
+              {states?.frames.length ? `, đã vẽ ${states.frames.length} trạng thái` : ''}, agent không còn câu hỏi nào.{' '}
+              {needStates ? 'Có thể cho vẽ các trạng thái trước, hoặc code mockup luôn.' : 'Bước tiếp theo: code mockup thật.'}
+            </span>
+            <button type="button" className={BTN_PRI} onClick={() => document.getElementById('code-mockup')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+              Tới «Code mockup theo phác thảo {chosen.option}» ↓
             </button>
           </section>
         )
@@ -322,7 +355,7 @@ export function MockupScreen({
         <p className="text-[12.5px] text-ink-3">Agent vẽ nhanh 2–3 wireframe (chưa code, rẻ và nhanh) để bạn xem, trao đổi, góp ý chỉnh, rồi chốt một bố cục. Chốt xong agent vẽ tiếp từng trạng thái của màn theo bố cục đó; rồi mới code mockup thật.</p>
         {sketch && sketch.options.length > 0 && (
           <>
-            {sketch.reply && <p className="max-h-[132px] overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">{sketch.reply}</p>}
+            {sketch.reply && <div className="max-h-[132px] overflow-auto rounded-md bg-surface-2 px-3 py-2 text-[12.5px]"><Markdown text={sketch.reply} doc /></div>}
             {noDetail && !pending && (
               <div className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-1.5 text-[12.5px]">
                 <span className="min-w-0 flex-1 text-ink-2">Khó đọc wireframe? Nhờ agent mô tả rõ từng phương án (từng vùng, thao tác, ưu / nhược) — không vẽ lại.</span>
@@ -389,7 +422,7 @@ export function MockupScreen({
                 </button>
               </div>
             )}
-            {states?.reply && <p className="max-h-[96px] overflow-auto whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">{states.reply}</p>}
+            {states?.reply && <div className="max-h-[96px] overflow-auto rounded-md bg-surface-2 px-3 py-2 text-[12.5px]"><Markdown text={states.reply} doc /></div>}
             {states && states.frames.length > 0 && (
               <div className="grid grid-cols-[repeat(auto-fill,minmax(180px,1fr))] gap-3">
                 {states.frames.map((x) => {
@@ -486,6 +519,7 @@ export function MockupScreen({
         <p className="text-[12.5px] text-ink-3">
           {chosen ? `Code UI thật theo phác thảo ${chosen.option} đã chốt, trên nhánh mockup, tự chụp bằng test — bạn xem và chốt trên trang task.` : 'Nên chốt một phác thảo ở bước 1 trước. Không có phác thảo thì agent tự đề xuất 2–3 cách bố trí, code thật rồi chụp.'}
         </p>
+        <div id="code-mockup" />
         <MockupAsk
           featureId={f.id}
           screen={sc.name}
@@ -611,7 +645,7 @@ function SketchDetail({
           </div>
           <div className="flex min-h-0 flex-col gap-3 p-4 text-[13px] md:overflow-auto">
             {o.title && <p className="font-medium">{o.title}</p>}
-            {o.detail ? <div className="whitespace-pre-wrap rounded-md bg-surface-2 px-3 py-2 text-[12.5px] leading-relaxed">{o.detail}</div> : <p className="text-[12.5px] text-ink-3">Chưa có mô tả chi tiết — hỏi bên dưới (vd «mô tả rõ từng vùng»), agent trả lời mà không vẽ lại.</p>}
+            {o.detail ? <div className="rounded-md bg-surface-2 px-3 py-2 text-[12.5px] leading-relaxed"><Markdown text={o.detail} doc /></div> : <p className="text-[12.5px] text-ink-3">Chưa có mô tả chi tiết — hỏi bên dưới (vd «mô tả rõ từng vùng»), agent trả lời mà không vẽ lại.</p>}
             <SketchThread items={thread} showScope={!frame} talk={talk} onAnswer={(kind, text) => onAsk(o, kind, text)} />
             {pending ? (
               <span className="flex items-center gap-1.5 text-[12.5px] text-accent-ink">
@@ -682,7 +716,7 @@ function SketchThread({ items, showScope, talk, onAnswer }: { items: NonNullable
               </span>
               {t.q || '(không ghi gì)'}
             </div>
-            {t.a && <div className="max-w-[85%] whitespace-pre-wrap rounded-md bg-surface-2 px-2.5 py-1.5 text-[12.5px]">{t.a}</div>}
+            {t.a && <div className="max-w-[85%] rounded-md bg-surface-2 px-2.5 py-1.5 text-[12.5px]"><Markdown text={t.a} doc /></div>}
             {t.questions && t.questions.length > 0 && (t !== last || !answering) && (
               <ol className="ml-5 max-w-[85%] list-decimal text-[12px] text-ink-3">
                 {t.questions.map((q) => (
@@ -810,13 +844,13 @@ function CodeAsk({ ask }: { ask: { taskId: number; question: string; options: st
   return (
     <section className="flex flex-col gap-2 rounded-lg border-2 border-warn bg-warn-soft px-4 py-3">
       <h2 className="text-[14px] font-semibold text-warn">❓ Agent mockup đang chờ bạn trả lời</h2>
-      {ask.question && <p className="whitespace-pre-wrap text-[13px] font-medium">{ask.question}</p>}
+      {ask.question && <div className="text-[13px] font-medium"><Markdown text={ask.question} doc /></div>}
       {ask.summary && (
         <div className="text-[12.5px]">
           <button type="button" className="text-accent-ink underline" onClick={() => setMore(!more)}>
             {more ? 'Ẩn tóm tắt lượt vừa rồi' : 'Xem agent đã làm gì'}
           </button>
-          {more && <p className="mt-1 max-h-[280px] overflow-auto whitespace-pre-wrap rounded-md bg-surface px-3 py-2 text-ink-2">{ask.summary}</p>}
+          {more && <div className="mt-1 max-h-[280px] overflow-auto rounded-md bg-surface px-3 py-2 text-ink-2"><Markdown text={ask.summary} doc /></div>}
         </div>
       )}
       {ask.options.length > 0 && (

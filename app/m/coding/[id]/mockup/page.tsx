@@ -75,6 +75,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   // Sketch questions left behind once the screen went on to be coded: no longer asked for.
   const lastAt = sketch?.thread?.at(-1)?.at
   const coded = Boolean(mockTask && lastAt && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(lastAt)))
+  // Sent to be coded after the sketch's last change (chosen / states / answer): nothing left to do on the sketch.
+  const codedSince = Boolean(mockTask && sketch?.at && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(sketch.at)))
   const codeAsk = mt && mt.state === 'question' && (act?.state === 'question' || act?.state === 'choose-mockup') ? { taskId: mt.id, question: mt.result?.question ?? '', options: mt.result?.options ?? [], summary: mt.result?.summary ?? '' } : null
   // Rules shared by the app's screens, and the ones settled after this screen was.
   const { rulesOf } = await import('@/lib/modules/coding/mockup-rules')
@@ -91,6 +93,7 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         status={skipped ? 'skipped' : gapOf?.unplaced.length ? 'unplaced' : gap ? 'missing' : 'done'}
         unplaced={gapOf?.unplaced ?? []}
         placing={placing}
+        codedSince={codedSince}
         images={files}
         task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state, docCrs: mockTask.docCrs } : null}
         slug={sketchSlug(app, screen.name)}
