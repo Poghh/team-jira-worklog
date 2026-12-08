@@ -256,7 +256,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
     const changed = keys.filter((k) => inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     const unsettled = keys.filter((k) => !inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     if (unsettled.length && !changed.length && !basis.pending)
-      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${unsettled.map((k) => inputs.get(k)!.label).join(', ')} đang đổi — chờ duyệt / review xong sẽ cập nhật task này` })
+      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${unsettled.map((k) => inputs.get(k)!.label).join(', ')} đang được sửa hoặc chưa duyệt hết — khi bạn duyệt xong ở bước đó, app tự gửi thay đổi cho task này` })
     if (changed.length) {
       const ran = listMessages(t.id).some((m) => m.role === 'agent' && m.state === 'done')
       const docKeys = changed.filter((k) => !k.startsWith('sync:'))
@@ -294,7 +294,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         const send = [...docKeys, ...ready]
         if (send.length) {
           const labels = send.map((k) => inputs.get(k)!.label)
-          if (busy) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${labels.join(', ')} đã đổi — gửi agent khi nó rảnh` })
+          if (busy) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${labels.join(', ')} đã đổi — agent của task đang bận, xong lượt hiện tại app tự gửi` })
           else if (!t.worktree && t.mode === 'code') take(send)
           else {
             if (act) {

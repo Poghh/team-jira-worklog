@@ -11,7 +11,7 @@ export const TASK_STATE_LABEL: Record<TaskState, string> = {
   reviewing: 'Đang tự review',
   question: 'Agent hỏi bạn',
   ready: 'Chờ duyệt commit',
-  failed: 'Lỗi',
+  failed: 'Agent lỗi — cần gửi lại',
   stopped: 'Đã dừng',
   committed: 'Đã commit (chưa push)',
   pushed: 'Đã push — cần tạo PR',
