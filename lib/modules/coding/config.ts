@@ -42,8 +42,10 @@ export interface CodingConfig {
   /**
    * Per repo (Code review preset id): its own xcodebuild scheme / arguments, or a whole command (cargo test… for the Rust SDK); empty = the defaults above.
    * `setup`: what the app runs once in a new task worktree before the agent builds (iOS Classic: xcodegen && pod install) — the user's own command.
+   * `xcode`: the Xcode app this repo builds with (iOS Classic 26.1, iOS Lite 27.2), given as DEVELOPER_DIR — the Mac's xcode-select stays as it is.
+   * `destination`: its own simulator (an older Xcode has no newer iOS runtime); empty = the one above.
    */
-  repoTests: Record<string, { scheme: string; testArgs: string; command?: string; setup?: string }>
+  repoTests: Record<string, { scheme: string; testArgs: string; command?: string; setup?: string; xcode?: string; destination?: string }>
   /**
    * Per repo: which branch brings new code into the work's branches, and how.
    * Default master by the team's rule (rebase if never merged into ctalk/develop, else merge);
@@ -157,3 +159,9 @@ export const branchPrefixOf = (cfg: Pick<CodingConfig, 'repoBranchPrefix'>, repo
 
 /** The task branch prefixes the guard allows for this repo (ctalk/, plus its own: none for iOS Classic → task/…). */
 export const taskPrefixesOf = (cfg: Pick<CodingConfig, 'repoBranchPrefix'>, repoId: string): string[] => taskPrefixes(branchPrefixOf(cfg, repoId))
+
+/** The Xcode a repo builds with, for every process run for it (the agent, worktree setup): DEVELOPER_DIR. */
+export function xcodeEnv(cfg: CodingConfig, repoId: string): Record<string, string> {
+  const app = cfg.repoTests[repoId]?.xcode?.trim()
+  return app ? { DEVELOPER_DIR: path.join(app, 'Contents', 'Developer') } : {}
+}

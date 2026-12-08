@@ -15,7 +15,7 @@ import { pointRulesText } from '@/lib/ai/claude'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
-import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf } from './config'
+import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
 import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
@@ -27,6 +27,7 @@ import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_A
 import { parseSectionMessage, replaceParts, sectionState, splitSections } from './sections'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
+import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
 import { addDocLessons, docLessonsText } from './doc-lessons'
@@ -122,6 +123,11 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   }
   const body = text.trim()
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || preparing.has(taskId)) {
+    // Branch confirmed while the agent is on something that needs none (a sketch): the first coding turn waits in line.
+    if (!body && branchConfirmed && !task.worktree) {
+      insertMessage({ taskId, role: 'user', body: 'Bắt đầu (đã xác nhận tạo nhánh).', state: 'queued' })
+      return { ok: true, queued: true, message: 'Agent đang làm việc khác (vd vẽ phác thảo) — tạo nhánh và bắt đầu sẽ tự chạy ngay khi xong.' }
+    }
     if (!body) return { ok: false, message: 'Agent đang chạy rồi.' }
     insertMessage({ taskId, role: 'user', body, state: 'queued' })
     return { ok: true, queued: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
@@ -188,7 +194,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       const others: Array<{ name: string; dir: string; base: string }> = []
       if (mode === 'code') {
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
-        await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '')
+        await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '', xcodeEnv(cfg, repo.id))
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
         addDirs.push(...peer.dirs)
         peerText = peer.text
@@ -243,6 +249,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       const manualAsk = mode === 'analyze' || mode === 'doc' ? (extra.startsWith(MANUAL_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(MANUAL_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const sectionTurn = Boolean(fixAsk) || Boolean(manualAsk) || (!extra && (mode === 'analyze' || mode === 'doc') && queued.length > 0 && queued.every((q) => parseSectionMessage(q.body)))
       const resume = sectionTurn ? '' : task.sessionId
+      const rules = task.uiMockup && !sketchAsk ? mockupRulesText(feature.id, task.id, task.repoId) : ''
       const prompt = sketchAsk
         ? await sketchPrompt(task, feature, repo.name, sketchAsk)
         : manualAsk
@@ -252,8 +259,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume
-          ? followUpPrompt(queued, extra)
-          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${extra ? `\n\n${extra}` : ''}`
+          ? `${followUpPrompt(queued, extra)}${rules ? `\n${rules}` : ''}`
+          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${extra ? `\n\n${extra}` : ''}`
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
       const lessons = !sketchAsk && (mode === 'doc' || mode === 'analyze') ? await docLessonsText(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd').catch(() => '') : ''
@@ -284,7 +291,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         cwd: workdir,
         detached: true,
         stdio: 'ignore',
-        env: withAccount(agentEnv(process.env), accountGone ? '' : runAccount()),
+        // The repo's own Xcode (DEVELOPER_DIR): xcodebuild / xcrun the agent runs pick it.
+        env: { ...withAccount(agentEnv(process.env), accountGone ? '' : runAccount()), ...xcodeEnv(cfg, repo.id) },
       })
       child.unref()
       updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir })
@@ -371,7 +379,7 @@ function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, r
   if (!scheme) return ''
   const extra = own?.testArgs || cfg.testArgs
   const derived = path.join(path.dirname(workdir), `.derived-${path.basename(workdir)}`)
-  return `xcodebuild test -scheme '${scheme}' -destination '${cfg.destination}' -derivedDataPath '${derived}'${extra ? ` ${extra}` : ''}`
+  return `xcodebuild test -scheme '${scheme}' -destination '${own?.destination || cfg.destination}' -derivedDataPath '${derived}'${extra ? ` ${extra}` : ''}`
 }
 
 async function firstPrompt(
@@ -442,6 +450,8 @@ async function firstPrompt(
       : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
+    mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
+    task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
     '',
     task.note ? `## Người dùng mô tả\n\n${task.note}\n` : '',
@@ -510,7 +520,19 @@ async function finalize(m: MessageRow) {
   if (res?.session_id && !sectionTurn) patchTask(task.id, { sessionId: res.session_id })
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả kết quả.'
-    if (/no conversation found/i.test(String(why))) patchTask(task.id, { sessionId: '' })
+    // The session to resume is gone (made under another Claude account, or cleaned up): the same ask again, in a new session.
+    if (/no conversation found/i.test(String(why)) && task.sessionId) {
+      patchTask(task.id, { sessionId: '' })
+      const msgs = listMessages(task.id)
+      const before = msgs.filter((x) => x.role === 'agent' && x.id < m.id).at(-1)?.createdAt ?? 0
+      const asks = msgs.filter((x) => x.role === 'user' && x.state === 'done' && x.createdAt >= before && x.createdAt <= m.createdAt + 5)
+      if (asks.length && finishMessage(m.id, 'failed', { message: 'Phiên trước của agent không còn (tạo ở account Claude khác) — chạy lại yêu cầu này trong phiên mới.', costUsd: cost })) {
+        patchTask(task.id, { costUsd: task.costUsd + cost })
+        for (const a of asks) insertMessage({ taskId: task.id, role: 'user', body: a.body, state: 'queued' })
+        await startTurn(task.id)
+        return
+      }
+    }
     // Out of credit on the chosen account: carry on with the default one (a new session — the old one lives in the other account).
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
       if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
@@ -552,7 +574,25 @@ async function finalize(m: MessageRow) {
     return
   }
   // Code ready: a fresh, read-only reviewer looks at the change before the user does.
-  if (task.uiMockup && feature) await collectMockups(feature, task).catch((err) => console.error('[coding] collect mockups', err))
+  if (task.uiMockup && feature) {
+    // Screens drawn under the agent's own names: tied to the description's screens (clear matches), the rest told.
+    const { alignMockupScreens } = await import('./mockup-screens')
+    const loose = alignMockupScreens(task.id)
+    const turn = parseAgentResult(JSON.parse(getTaskRow(task.id)?.result || 'null'))
+    if (turn?.sharedRules.length) recordRules(task.id, [...new Set(turn.mockupOptions.map((o) => o.screen))].join(', ') || 'mockup', '', turn.sharedRules)
+    const seen = (() => {
+      try {
+        return (JSON.parse(getTaskRow(task.id)?.basis || '{}') as { looseSeen?: string }).looseSeen ?? ''
+      } catch {
+        return ''
+      }
+    })()
+    const key = loose.map((l) => l.slug).sort().join(',')
+    if (key && key !== seen)
+      insertMessage({ taskId: task.id, role: 'app', body: `Agent vẽ màn chưa khớp tên với mô tả chức năng: ${loose.map((l) => `«${l.screen}» (${l.slug})`).join(', ')}. Mở trang mockup của màn tương ứng (bước Mockup) và bấm «Là màn này» để gắn ảnh vào đúng màn.`, state: 'done' })
+    if (key !== seen) patchBasis(task.id, { looseSeen: key })
+    await collectMockups(feature, task).catch((err) => console.error('[coding] collect mockups', err))
+  }
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
   if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
@@ -611,6 +651,22 @@ async function peerApps(feature: NonNullable<ReturnType<typeof getFeature>>, tas
       )
     } catch (err) {
       lines.push(`- App kia: **${repo.name}** — chưa lấy được code (${gitSays(err)}); đối chiếu theo TDD \`${docFileFor(repo.name)}\` và mô tả chức năng \`${specFileFor(repo.name)}\`.`)
+    }
+    // Coding this app's UI mockup: the other app's mockup (its sketches chosen, its mockup branch) shows how the screens were settled.
+    if (task.uiMockup) {
+      const sk = peerSketches(feature.id, task.repoId).filter((p) => p.repoId === a.repoId)
+      if (sk.length) lines.push(`- Phác thảo ${repo.name} đã chốt (trong thư mục dùng chung — mở xem): ${sk.map((p) => `«${p.screen}» phương án ${p.option.option} \`${p.option.file}\`${p.frames.length ? ` + ${p.frames.length} khung trạng thái (${p.frames.map((f) => `\`${f.file}\``).join(', ')})` : ''}`).join('; ')}.`)
+      const mock = listTasks(feature.id).find((t) => t.uiMockup && t.repoId === a.repoId && t.branch && t.state !== 'merged')
+      if (mock) {
+        try {
+          const dir = await ensureDetachedWorktree(repo.localPath, cfg.worktreeRoot, `peermock_${task.id}_${repo.id}`, mock.branch, true)
+          dirs.push(dir)
+          lines.push(`- Code UI mockup của ${repo.name} (bản sao CHỈ ĐỌC, KHÔNG sửa): ${dir} (nhánh \`${mock.branch}\`, phần đã commit) — tham khảo cách xử lý trạng thái, dữ liệu mẫu, luồng màn; KHÔNG chép giao diện: style / component theo app này.`)
+        } catch {
+          // Not committed yet / no such branch here: the sketches above are enough.
+        }
+      }
+      if (sk.length || mock) lines.push('- Mockup: GIỮ GIỐNG app kia luồng xử lý, các trạng thái, thông tin và thứ tự, chỗ thêm UI mới, quy tắc chặn / cho phép; style / component theo app này. Chỗ cố ý khác thì ghi rõ trong `summary`.')
     }
   }
   if (!lines.length) return { text: '', dirs: [] }
@@ -770,12 +826,12 @@ function impactRangeLines(feature: NonNullable<ReturnType<typeof getFeature>>, t
  * the agent (its tools stop at xcodebuild); a failure is said in the chat and
  * the agent goes on (it will report what does not build).
  */
-async function prepareWorktree(taskId: number, workdir: string, setup: string) {
+async function prepareWorktree(taskId: number, workdir: string, setup: string, env: Record<string, string> = {}) {
   if (!setup.trim()) return
   const mark = path.join(path.dirname(workdir), `.setup-${path.basename(workdir)}`)
   if (await fs.stat(mark).then(() => true, () => false)) return
   try {
-    await run('/bin/bash', ['-lc', setup], { cwd: workdir, timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024 })
+    await run('/bin/bash', ['-lc', setup], { cwd: workdir, timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } })
     await fs.writeFile(mark, new Date().toISOString())
     insertMessage({ taskId, role: 'app', body: `Đã chuẩn bị worktree: ${setup}`, state: 'done' })
   } catch (err) {
@@ -863,6 +919,7 @@ const SKETCH_SCHEMA = {
     reply: { type: 'string', description: 'Tiếng Việt, ngắn: ý tưởng từng phương án / đã chỉnh gì theo góp ý / câu trả lời khi người dùng hỏi. Câu cần người dùng xác nhận để ở `questions`, không lặp lại ở đây.' },
     questions: { type: 'array', items: { type: 'string' }, description: 'Điểm cần người dùng xác nhận trước khi vẽ tiếp, mỗi điểm một câu, kèm gợi ý của bạn trong ngoặc. Không có thì mảng rỗng.' },
     doc_change: { type: 'string', description: DOC_CHANGE_HINT },
+    shared_rules: { type: 'array', items: { type: 'string' }, description: SHARED_RULES_HINT },
     options: {
       type: 'array',
       description: '2–3 phương án lần đầu; khi chỉnh theo góp ý thì trả lại đủ các phương án còn giữ (cùng chữ cái). Khi chỉ hỏi: trả phương án nào cần cập nhật mô tả (svg bỏ trống), hoặc mảng rỗng.',
@@ -945,10 +1002,110 @@ export function sketchesOf(basis: string): Record<string, SketchState> {
 
 const SKETCH_ASKS_BACK = [
   '- Điểm cần người dùng xác nhận: mỗi điểm một câu trong `questions` (kèm gợi ý của bạn), không viết lại trong `reply` — app hiện ô trả lời cho từng câu.',
+  '- Người dùng vừa chốt điều mà các màn khác của app cũng phải theo (bố cục, cách báo lỗi / trạng thái, thứ tự, chữ, hành vi): ghi vào `shared_rules` — app nhắc các màn khác theo.',
   '- Cách người dùng chốt khác tài liệu (spec / phân tích đang ghi khác): nêu ở `doc_change` (tài liệu, mục US / AC, đang ghi gì → phải sửa thành gì) — app cho họ bấm tạo yêu cầu thay đổi tài liệu. Bạn không sửa tài liệu.',
 ].join('\n')
 
 export const sketchSlug = (app: string, screen: string) => `${slugify(app, 20)}-${slugify(screen, 40)}`
+
+/** A sketch chosen in the other app of the same work: its direction is kept when this app's screen is sketched. */
+export interface PeerSketch {
+  app: string
+  repoId: string
+  taskId: number
+  screen: string
+  slug: string
+  option: { option: string; title: string; file: string; detail?: string }
+  frames: SketchFrame[]
+  /** What the user and the agent settled on while sketching it (newest last). */
+  agreed: Array<{ q: string; a: string }>
+}
+
+/** Every screen sketched and chosen in the work's other app(s) (their UI-mockup tasks on this machine). */
+export function peerSketches(featureId: number, repoId: string): PeerSketch[] {
+  const out: PeerSketch[] = []
+  for (const t of listTasks(featureId).filter((x) => x.uiMockup && x.repoId !== repoId && !isLibraryRepo(getRepo(x.repoId)?.name ?? ''))) {
+    const app = getRepo(t.repoId)?.name ?? ''
+    for (const [slug, s] of Object.entries(sketchesOf(getTaskRow(t.id)?.basis ?? ''))) {
+      const option = s.chosen ? s.options.find((o) => o.option === s.chosen) : undefined
+      if (!option) continue
+      const frames = s.states?.option === option.option ? s.states.frames : []
+      const agreed = (s.thread ?? []).filter((x) => !x.option || x.option === option.option).slice(-6).map((x) => ({ q: x.q, a: x.a }))
+      out.push({ app, repoId: t.repoId, taskId: t.id, screen: s.screen, slug, option, frames, agreed })
+    }
+  }
+  return out
+}
+
+/** The prompt block: what the other app chose, to be kept in direction (flow, states, content) but drawn in this app's own style. */
+function peerSketchBlock(featureId: number, repoId: string, app: string, screen: string): string {
+  const peers = peerSketches(featureId, repoId)
+  if (!peers.length) return ''
+  const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
+  return [
+    '',
+    '## App kia đã chốt phác thảo (cùng việc)',
+    `Việc này làm cho cả hai app. Dưới đây là các màn app kia đã chốt. Tìm màn tương ứng với «${screen}» (tên có thể khác) và MỞ XEM file SVG của nó (Read) trước khi vẽ / trả lời.`,
+    `- GIỮ GIỐNG app kia: luồng xử lý, các trạng thái (trống, tải, lỗi, xác nhận…), thông tin hiện ra và thứ tự, chỗ thêm UI mới, quy tắc chặn / cho phép, chữ hiển thị.`,
+    `- THEO ${app}: style, component, thanh tiêu đề / điều hướng, kiểu nút, khoảng cách — xem các màn đang có trong code của ${app}. Không chép giao diện app kia.`,
+    '- Chỗ cố ý khác app kia: nói rõ trong `detail` / `reply` và lý do. Thấy app kia chốt điều mâu thuẫn với mô tả chức năng của app này: hỏi lại trong `questions` hoặc nêu ở `doc_change`.',
+    ...peers.map((p) =>
+      [
+        '',
+        `### ${p.app} — ${p.screen}: phương án ${p.option.option} — ${p.option.title}`,
+        `File: \`${p.option.file}\``,
+        p.option.detail ? cut(p.option.detail, 1500) : '',
+        p.frames.length ? `Trạng thái đã vẽ:\n${p.frames.map((f) => `- ${f.state} — \`${f.file}\`${f.detail ? `: ${cut(f.detail, 300)}` : ''}`).join('\n')}` : '',
+        p.agreed.length ? `Đã trao đổi với người dùng:\n${p.agreed.map((x) => `- Hỏi / góp ý: ${cut(x.q, 300)}\n  Trả lời: ${cut(x.a, 300)}`).join('\n')}` : '',
+      ]
+        .filter(Boolean)
+        .join('\n'),
+    ),
+  ].join('\n')
+}
+
+/** Rules a mockup turn settled: kept on the task, and the screens settled before flagged to be checked. */
+function recordRules(taskId: number, from: string, fromSlug: string, rules: unknown) {
+  const row = getTaskRow(taskId)
+  if (!row) return
+  const sk = sketchesOf(row.basis)
+  let opts: AgentResult['mockupOptions'] = []
+  try {
+    opts = parseAgentResult(JSON.parse(row.result || ''))?.mockupOptions ?? []
+  } catch {}
+  const settled = [...new Set([...Object.entries(sk).filter(([, v]) => v.chosen).map(([k]) => k), ...opts.map((o) => o.slug)])]
+  const added = addMockupRules(taskId, from, fromSlug, rules, settled)
+  if (added.length) insertMessage({ taskId, role: 'app', body: `Quy ước chung mới (màn «${from}»):\n${added.map((r) => `- ${r.rule}`).join('\n')}\nCác màn khác sẽ theo; màn đã chốt trước đó được đánh dấu để kiểm tra lại.`, state: 'done' })
+}
+
+/** The app's shared mockup rules, and the other app's, for a mockup / sketch prompt. */
+function mockupRulesText(featureId: number, taskId: number, repoId: string): string {
+  const own = rulesOf(getTaskRow(taskId)?.basis ?? '').rules
+  const peer = listTasks(featureId)
+    .filter((t) => t.uiMockup && t.repoId !== repoId && !isLibraryRepo(getRepo(t.repoId)?.name ?? ''))
+    .map((t) => ({ app: getRepo(t.repoId)?.name ?? '', rules: rulesOf(getTaskRow(t.id)?.basis ?? '').rules }))
+  return rulesBlock(own, peer)
+}
+
+/** The other screens of this app already sketched and chosen: kept consistent with. */
+function ownSketchBlock(task: NonNullable<ReturnType<typeof getTaskRow>>, slug: string): string {
+  const cut = (s: string, n: number) => (s.length > n ? `${s.slice(0, n)}…` : s)
+  const others = Object.entries(sketchesOf(task.basis)).filter(([k, v]) => k !== slug && v.chosen)
+  if (!others.length) return ''
+  return [
+    '',
+    '## Các màn khác của app này đã chốt phác thảo',
+    'Giữ NHẤT QUÁN với các màn này (cùng cách trình bày loại / phòng, cách báo lỗi, thứ tự, chữ, icon). Màn liên quan thì mở SVG xem (Read).',
+    ...others.map(([, v]) => {
+      const o = v.options.find((x) => x.option === v.chosen)
+      const agreed = (v.thread ?? []).filter((x) => !x.option || x.option === v.chosen).slice(-3)
+      return [
+        `- «${v.screen}»: phương án ${v.chosen} — ${o?.title ?? ''} \`${o?.file ?? ''}\`${v.states?.frames.length ? ` + ${v.states.frames.length} khung trạng thái` : ''}`,
+        ...agreed.map((x) => `  - Đã trao đổi: ${cut(x.q, 200)} → ${cut(x.a, 200)}`),
+      ].join('\n')
+    }),
+  ].join('\n')
+}
 
 async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, app: string, ask: string): Promise<string> {
   const a = sketchAskOf(ask)
@@ -966,6 +1123,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       ].join('\n')
     : ''
   const thread = prev?.thread?.length ? `\n## Trao đổi trước (gần nhất cuối)\n${prev.thread.slice(-6).map((t) => `- Người dùng${t.option ? ` (về ${t.option})` : ''}: ${t.q.slice(0, 400)}\n  Bạn: ${t.a.slice(0, 400)}`).join('\n')}` : ''
+  const peer = [peerSketchBlock(feature.id, task.repoId, app, prev?.screen ?? a?.screen ?? ''), a ? ownSketchBlock(task, a.slug) : '', mockupRulesText(feature.id, task.id, task.repoId)].filter(Boolean).join('\n')
   const list = prev ? prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\`${o.detail ? '' : ' (chưa có mô tả chi tiết)'}`).join('\n') : ''
   if (prev && a?.states) {
     const base = prev.options.find((o) => o.option === a.option)
@@ -980,6 +1138,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       base?.detail ?? '',
       have.length ? `\n## Khung trạng thái đã vẽ\n${have.map((x) => `- ${x.state} — \`${x.file}\``).join('\n')}` : '',
       refBlock,
+      peer,
       thread,
       '',
       a.frame ? `## ${a.kind === 'ask' ? 'Câu hỏi' : 'Góp ý'} về khung «${a.frame}»` : a.kind === 'ask' ? '## Câu hỏi' : '## Yêu cầu',
@@ -1010,6 +1169,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       list,
       prev.chosen ? `Đã chốt: ${prev.chosen}` : '',
       refBlock,
+      peer,
       thread,
       '',
       '## Câu hỏi / trao đổi',
@@ -1034,6 +1194,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
     '## Yêu cầu',
     ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
     refBlock,
+    peer,
     thread,
     prev
       ? `\n## Phác thảo hiện có (vòng ${prev.round})\n${list}${prev.chosen ? `\nĐã chốt: ${prev.chosen}` : ''}\n${
@@ -1054,6 +1215,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
 }
 
 interface SketchOut {
+  shared_rules?: string[]
   reply?: string
   questions?: string[]
   doc_change?: string
@@ -1085,6 +1247,7 @@ async function finalizeSketch(m: MessageRow, task: NonNullable<ReturnType<typeof
   const was = a ? sketchesOf(task.basis)[a.slug] : undefined
   // A question, or feedback on one option, may come back without new drawings: the old ones stay.
   const partial = Boolean(was && (a?.kind === 'ask' || a?.option))
+  if (a && res && !res.is_error && out?.shared_rules?.length) recordRules(task.id, was?.screen ?? a.screen, a.slug, out.shared_rules)
   if (a?.states && was && feature?.folder && res && !res.is_error) return finalizeStates(m, task, a, was, out, feature.folder, cost, back)
   if (!res || res.is_error || !feature?.folder || !a || !(out?.options?.length || (partial && out?.reply))) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả phác thảo.'
@@ -1524,7 +1687,7 @@ export async function startReview(taskId: number): Promise<Started> {
       cwd: task.worktree,
       detached: true,
       stdio: 'ignore',
-      env: withAccount(agentEnv(process.env), accountGone ? '' : runAccount()),
+      env: { ...withAccount(agentEnv(process.env), accountGone ? '' : runAccount()), ...xcodeEnv(getCodingConfig(), task.repoId) },
     })
     child.unref()
     updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir: task.worktree })
@@ -1628,6 +1791,26 @@ export function pendingReview(taskId: number): ReviewResult | null {
   } catch {
     return null
   }
+}
+
+/**
+ * The review points the user is asked to have fixed now — none while the task
+ * still has asks in line (the agent goes on by itself), or while its document
+ * is no longer the text that was reviewed (being written / edited since).
+ */
+export async function reviewToFix(taskId: number): Promise<ReviewResult | null> {
+  const r = pendingReview(taskId)
+  const task = getTaskRow(taskId)
+  if (!r || !task) return null
+  if (queuedMessages(taskId).length) return null
+  const feature = getFeature(task.featureId)
+  if (feature?.folder && modeOf(task, feature) === 'doc') {
+    const review = listMessages(taskId).filter((x) => x.role === 'review' && x.state === 'done').at(-1)
+    const seen = /^hash:(\w+)$/.exec(review?.body ?? '')?.[1] ?? ''
+    const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
+    if (seen && text && (await docFingerprint(feature.folder, stripFrontMatter(text).trim())) !== seen) return null
+  }
+  return r
 }
 
 /** "Cho agent sửa theo review": the fix turn the loop would have started. */
@@ -1737,25 +1920,69 @@ async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, pla
 }
 
 /**
- * A UI-mockup task's screenshots (.mockups/ at the worktree root, written by
- * its snapshot test) moved into the shared folder's docs/mockups/, so the
+ * A UI-mockup task's images (.mockups/ at the worktree root: HTML the agent
+ * rebuilt from its code, rendered here; or a test's screenshots) moved into the shared folder's docs/mockups/, so the
  * functional description can use them; the worktree keeps no trace of them.
  */
+const MOCKUP_SIZE_TAG = '[Mockup khổ]'
+
 export async function collectMockups(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>): Promise<number> {
   if (!task.worktree || !feature.folder || !(await folderExists(feature.folder))) return 0
   const src = path.join(task.worktree, '.mockups')
+  // The images for the documents are HTML the agent rebuilt from its code: rendered here as one iPhone screen each.
+  const { renderHtmlMockups, pngSize, isIphoneFrame } = await import('./mockup-render')
+  const html = (await fs.readdir(src).catch(() => [] as string[])).filter((n) => /\.html?$/i.test(n))
+  const render = await renderHtmlMockups(src)
   const names = (await fs.readdir(src).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n))
-  if (!names.length) return 0
   const dst = path.join(feature.folder, 'docs', 'mockups')
-  await fs.mkdir(dst, { recursive: true })
+  // The agent's own snapshots (to compare with its HTML): kept on the shared drive too, apart — never in the repo.
+  const shots = (await fs.readdir(path.join(src, 'snapshot')).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n))
+  if (shots.length) {
+    await fs.mkdir(path.join(dst, 'snapshot'), { recursive: true })
+    for (const n of shots) await fs.copyFile(path.join(src, 'snapshot', n), path.join(dst, 'snapshot', n))
+  }
+  if (!names.length && !render.failed.length) {
+    if (shots.length) await fs.rm(src, { recursive: true, force: true })
+    return 0
+  }
+  await fs.mkdir(path.join(dst, 'html'), { recursive: true })
   for (const n of names) await fs.copyFile(path.join(src, n), path.join(dst, n))
+  // The HTML is kept: the next round edits it instead of starting over.
+  for (const n of html) await fs.copyFile(path.join(src, n), path.join(dst, 'html', n))
+  // Images live on the shared drive only: nothing of them is left in the worktree (nor committed).
   await fs.rm(src, { recursive: true, force: true })
-  insertMessage({ taskId: task.id, role: 'app', body: `Đã lấy ${names.length} ảnh mockup vào docs/mockups/: ${names.join(', ')}`, state: 'done' })
+  const wrong: string[] = []
+  for (const n of names) {
+    const sz = await pngSize(path.join(dst, n))
+    if (sz && !isIphoneFrame(sz)) wrong.push(`${n} (${sz.w}×${sz.h})`)
+  }
+  insertMessage({
+    taskId: task.id,
+    role: 'app',
+    body: [
+      names.length
+        ? `Đã lấy ${names.length} ảnh mockup vào docs/mockups/${render.rendered.length ? ` (${render.rendered.length} ảnh dựng từ HTML, khổ iPhone 390×844 @3x)` : ''}:\n${[...Map.groupBy(names, (n) => n.replace(/\.(png|jpe?g)$/i, '').split(/--|_/)[0]).entries()].map(([sl, ns]) => `- ${sl}: ${ns.length} ảnh`).join('\n')}`
+        : '',
+      render.failed.length ? `⚠ Không dựng được ảnh từ HTML: ${render.failed.map((f) => `${f.name} — ${f.why}`).join('; ')}` : '',
+      wrong.length ? `⚠ Sai khổ màn iPhone (390×844): ${wrong.join(', ')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    state: 'done',
+  })
+  // Wrong size / not rendered: the agent redoes those once (not again if that redo itself fails).
+  const lastAsk = listMessages(task.id).filter((x) => x.role === 'user').at(-1)?.body ?? ''
+  if ((wrong.length || render.failed.length) && !lastAsk.startsWith(MOCKUP_SIZE_TAG))
+    await talkToAgent(
+      task.id,
+      `${MOCKUP_SIZE_TAG} Các ảnh sau chưa dùng được cho tài liệu:\n${[...wrong.map((w) => `- ${w}: phải đúng một màn iPhone 390×844 pt`), ...render.failed.map((f) => `- ${f.name}: không dựng được (${f.why})`)].join('\n')}\n\nLàm lại đúng các ảnh này theo \`stages/ui-mockup.md\` (ảnh cho tài liệu = HTML khổ 390×844, nội dung dài thì cắt theo màn và thêm ảnh trạng thái đã cuộn). Không đổi code UI.`,
+    ).catch(() => {})
   // Final images of a chosen design (no "--<option>"): the options of that screen go, and the description takes them.
   const finals = names.filter((n) => !n.includes('--'))
   const slugs = [...new Set(finals.map((n) => n.replace(/\.(png|jpe?g)$/i, '').split('_')[0]))]
   if (slugs.length) {
     for (const n of await fs.readdir(dst).catch(() => [] as string[])) if (slugs.some((sl) => n.startsWith(`${sl}--`))) await fs.rm(path.join(dst, n), { force: true })
+    for (const n of await fs.readdir(path.join(dst, 'html')).catch(() => [] as string[])) if (slugs.some((sl) => n.startsWith(`${sl}--`))) await fs.rm(path.join(dst, 'html', n), { force: true })
     const fresh = getTaskRow(task.id)
     let opts: AgentResult['mockupOptions'] = []
     try {

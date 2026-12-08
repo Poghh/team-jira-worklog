@@ -83,21 +83,22 @@ export async function branchWhere(repoPath: string, branch: string): Promise<'lo
   return 'new'
 }
 
-/** A read-only look at a branch for an investigation: a detached worktree at origin/<ref>, moved to the latest each run. */
-export async function ensureDetachedWorktree(repoPath: string, root: string, name: string, ref: string): Promise<string> {
+/** A read-only look at a branch for an investigation: a detached worktree at origin/<ref> (`local`: the branch on this machine), moved to the latest each run. */
+export async function ensureDetachedWorktree(repoPath: string, root: string, name: string, ref: string, local = false): Promise<string> {
   const dir = path.join(root, name)
   await fs.mkdir(root, { recursive: true })
   await fetchOrigin(repoPath)
   return withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'prune'])
-    if (!(await refExists(repoPath, `refs/remotes/origin/${ref}`))) throw new Error(`origin không có nhánh "${ref}".`)
+    const at = local ? `refs/heads/${ref}` : `refs/remotes/origin/${ref}`
+    if (!(await refExists(repoPath, at))) throw new Error(local ? `Máy này không có nhánh "${ref}".` : `origin không có nhánh "${ref}".`)
     let have = false
     try {
       await git(dir, ['rev-parse', '--git-dir'])
       have = true
     } catch {}
     if (have) await git(repoPath, ['worktree', 'remove', dir], { timeout: 60_000 })
-    await git(repoPath, ['worktree', 'add', '--detach', dir, `origin/${ref}`], { timeout: 300_000 })
+    await git(repoPath, ['worktree', 'add', '--detach', dir, at], { timeout: 300_000 })
     return fs.realpath(dir)
   })
 }

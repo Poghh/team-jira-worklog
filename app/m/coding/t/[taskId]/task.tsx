@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -21,6 +21,8 @@ import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
+import { ZoomImg } from '../../zoom'
+import { shotLabel } from '../../shot-label'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
@@ -165,6 +167,32 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
               <a href="/m/coding?view=config" className={BTN}>
                 Tăng giới hạn chi phí →
               </a>
+            )}
+          </div>
+        )}
+        {!running && t.state === 'failed' && lastAgent?.role === 'agent' && lastAgent.state === 'failed' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">
+              <b className="text-crit">⚠ Lượt agent vừa rồi bị lỗi:</b> {lastAgent.message || 'không có kết quả.'}
+            </span>
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await retryTurnAction(t.id, lastAgent.id)
+                  setMsg(r.ok ? '' : r.message)
+                  await load()
+                })
+              }
+            >
+              Gửi lại yêu cầu này
+            </button>
+            {!chatOpen && (
+              <button type="button" className={BTN} onClick={() => toggleChat(true)}>
+                Xem trao đổi
+              </button>
             )}
           </div>
         )}
@@ -654,9 +682,21 @@ function MockupOptions({ task: t, running, onChanged }: { task: TaskView; runnin
               <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
                 {finals.map((n) => (
                   <figure key={n} className="flex flex-col gap-1 rounded-md border border-good/40 p-1.5">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
-                    <figcaption className="truncate font-mono text-[11px] text-ink-3">{n}</figcaption>
+                    <ZoomImg src={img(n)} alt={`${shotLabel(n, opts).title} — ${n}`} className="h-[320px] w-full rounded bg-white object-contain" />
+                    <figcaption className="flex flex-col text-[12px]">
+                      {(() => {
+                        const l = shotLabel(n, opts)
+                        return (
+                          <>
+                            <span className="line-clamp-2 font-medium" title={n}>
+                              {l.option ? `${l.option} · ` : ''}
+                              {l.title}
+                            </span>
+                            {l.tail && <span className="truncate font-mono text-[10.5px] text-ink-3">{l.tail}</span>}
+                          </>
+                        )
+                      })()}
+                    </figcaption>
                   </figure>
                 ))}
               </div>
@@ -688,9 +728,21 @@ function MockupOptions({ task: t, running, onChanged }: { task: TaskView; runnin
                     <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
                       {shots.map((n) => (
                         <figure key={n} className="flex flex-col gap-1 rounded-md border border-line p-1.5">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
-                          <figcaption className="truncate font-mono text-[11px] text-ink-3">{n.replace(`${slug}--`, '')}</figcaption>
+                          <ZoomImg src={img(n)} alt={`${shotLabel(n, opts).title} — ${n}`} className="h-[320px] w-full rounded bg-white object-contain" />
+                          <figcaption className="flex flex-col text-[12px]">
+                            {(() => {
+                              const l = shotLabel(n, opts)
+                              return (
+                                <>
+                                  <span className="line-clamp-2 font-medium" title={n}>
+                                    {l.option ? `${l.option} · ` : ''}
+                                    {l.title}
+                                  </span>
+                                  {l.tail && <span className="truncate font-mono text-[10.5px] text-ink-3">{l.tail}</span>}
+                                </>
+                              )
+                            })()}
+                          </figcaption>
                         </figure>
                       ))}
                     </div>
@@ -1011,11 +1063,13 @@ function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onCha
         <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
           {files.map((f) => (
             <figure key={f} className="flex flex-col gap-1">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
+              <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
               <figcaption className="flex items-center gap-1 text-[11px]">
-                <span className="min-w-0 flex-1 truncate font-mono text-ink-3" title={f}>
-                  {f}
+                <span className="flex min-w-0 flex-1 flex-col" title={f}>
+                  <span className="truncate font-medium text-ink-2">{shotLabel(f).title}</span>
+                  <span className="truncate font-mono text-ink-3" style={{ direction: 'rtl', textAlign: 'left' }}>
+                    {f}
+                  </span>
                 </span>
                 <CopyButton text={`![${f.replace(/\.[a-z]+$/, '')}](mockups/${f})`} label="Chèn" />
               </figcaption>
@@ -1103,8 +1157,7 @@ function DesignOptions({
               .filter((o) => (o.screen || 'Màn hình') === sc)
               .map((o) => (
                 <figure key={o.name} className="flex flex-col gap-1.5 rounded-md border border-line p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${o.name}.svg`)}`} alt={o.title} className="h-[300px] w-full rounded bg-white object-contain" />
+                  <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${o.name}.svg`)}`} alt={o.title} className="h-[300px] w-full rounded bg-white object-contain" />
                   <figcaption className="text-[12px]">
                     <b>Phương án {o.option}</b> — {o.title}
                   </figcaption>
@@ -1315,7 +1368,14 @@ function Chat({
                   )}
                 </>
               ) : (
-                <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+                <span className="flex flex-col items-start gap-1.5">
+                  <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+                  {m.id === turns.filter((x) => x.role === 'agent').at(-1)?.id && t.state === 'failed' && (
+                    <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { const r = await retryTurnAction(t.id, m.id); setMsg(r.ok ? '' : r.message); await onSent() })}>
+                      Gửi lại yêu cầu này
+                    </button>
+                  )}
+                </span>
               )}
             </div>
           ),
@@ -1679,7 +1739,9 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
   }, [load])
 
   const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
-  const selftest = t.result?.selftest ?? []
+  // A UI mockup is only looked at and chosen: no test on the device, no self-review before commit.
+  const mock = Boolean(t.uiMockup)
+  const selftest = mock ? [] : (t.result?.selftest ?? [])
   const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
 
   const moveFile = (file: string, to: number) =>
@@ -1717,24 +1779,38 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
         </button>
       </div>
 
-      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
+      <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
         <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
-        <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />
-        <Check
-          ok={review ? mustFix(review).length === 0 : null}
-          title="Tự review"
-          note={review ? (mustFix(review).length ? `còn ${mustFix(review).length} điểm cần sửa` : `ổn${review.findings.length ? ` · ${review.findings.length} góp ý nhỏ` : ''}`) : 'chưa review'}
-        />
+        {!mock && <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />}
+        {!mock && (
+          <Check
+            ok={review ? mustFix(review).length === 0 : null}
+            title="Tự review"
+            note={review ? (mustFix(review).length ? `còn ${mustFix(review).length} điểm cần sửa` : `ổn${review.findings.length ? ` · ${review.findings.length} góp ý nhỏ` : ''}`) : 'chưa review'}
+          />
+        )}
       </div>
+      {c.held.length > 0 && (
+        <details className="text-[12px] text-ink-3">
+          <summary className="cursor-pointer">
+            {c.held.length} file không commit (để lại trong worktree): {mock ? 'ảnh / HTML mockup và test chụp ảnh' : 'ảnh / HTML mockup'}
+          </summary>
+          <ul className="mt-1 font-mono text-[11px]">
+            {c.held.map((x) => (
+              <li key={x}>{x}</li>
+            ))}
+          </ul>
+        </details>
+      )}
       {review && review.findings.length > 0 && (
         <details className={CARD + ' text-[12.5px]'} open={mustFix(review).length > 0}>
           <summary className="cursor-pointer font-medium">Kết quả tự review gần nhất · {review.findings.length} điểm</summary>
           <ReviewList review={review} />
         </details>
       )}
-      <div className="flex justify-end">
+      <div className={mock ? 'hidden' : 'flex justify-end'}>
         <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onDone() })}>
           Tự review lại
         </button>

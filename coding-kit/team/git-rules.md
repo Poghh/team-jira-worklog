@@ -33,6 +33,11 @@ Nhánh cố định (bảo vệ, không push trực tiếp): `ctalk/develop` →
 - **iOS Classic**: **rebase `develop`** (repo không có `ctalk/develop`).
 - Task con luôn rebase từ nhánh cha, sau khi nhánh cha đã sync và push. Rebase thì push bằng `--force-with-lease`, chỉ rebase nhánh của mình.
 
+## Đặt tên trong code (mọi task)
+
+- Tên file, tên class / struct / hàm, **tên test case** (`func testShowMoreRooms()`), tên thư mục: **tiếng Anh**, không dấu. Tiếng Việt chỉ nằm trong chuỗi hiển thị (Localizable / strings) và comment khi cần.
+- App từ chối commit file có tên không phải ASCII, hoặc test có tên tiếng Việt.
+
 ## Commit
 
 ```

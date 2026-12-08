@@ -8,9 +8,11 @@ import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD } from '../../../code-review/ui'
-import { chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction } from '../../actions'
+import { chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange } from '../../doc-change'
 import { MockupAsk } from '../feature'
+import { ZoomImg } from '../../zoom'
+import { shotLabel } from '../../shot-label'
 
 const STATUS = {
   missing: { cls: 'bg-crit-soft text-crit', text: 'thiếu mockup' },
@@ -29,6 +31,12 @@ export function MockupScreen({
   sketch,
   sketching,
   slug,
+  peers = [],
+  loose = [],
+  rules,
+  codeAsk = null,
+  sketchAskDone = false,
+  shotOpts = [],
 }: {
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
@@ -39,6 +47,18 @@ export function MockupScreen({
   sketch: SketchState | null
   sketching: false | 'running' | 'queued'
   slug: string
+  /** Screens the work's other app already sketched and chose (same name first). */
+  peers?: PeerChosen[]
+  /** Images the mockup agent drew under a screen name of its own, not tied to any screen yet. */
+  loose?: Array<{ taskId: number; slug: string; screen: string; title: string; image: string }>
+  /** The app's shared mockup rules; `pending`: settled after this screen was. */
+  rules?: { taskId: number; all: MockupRuleView[]; pending: MockupRuleView[]; slugs: string[] }
+  /** The mockup agent's question at the end of its turn (code mockup), about this screen. */
+  codeAsk?: { taskId: number; question: string; options: string[]; summary: string } | null
+  /** The screen went on to be coded after the sketch agent's last questions. */
+  sketchAskDone?: boolean
+  /** The mockup options of the screen's images (state titles for the captions). */
+  shotOpts?: Array<{ slug: string; option: string; title?: string; states?: Array<{ key: string; title: string }> }>
 }) {
   const router = useRouter()
   const [busy, start] = useTransition()
@@ -102,6 +122,27 @@ export function MockupScreen({
         </h1>
         <span className="text-[13px] text-ink-3">{app.name}</span>
       </header>
+      {codeAsk && <CodeAsk ask={codeAsk} />}
+      {(() => {
+        const last = sketch?.thread?.at(-1)
+        if (!sketch || !last?.questions?.length || sent || sketching || sketchAskDone) return null
+        const key = last.states ? (last.frame ? `s:${last.frame}` : '') : last.option ? `o:${last.option}` : ''
+        return (
+          <section className="flex flex-col gap-2 rounded-lg border-2 border-warn bg-warn-soft px-4 py-3">
+            <h2 className="text-[14px] font-semibold text-warn">
+              ❓ Agent phác thảo đang hỏi bạn {last.questions.length} điểm{last.option ? ` (phương án ${last.option}${last.frame ? ` · khung «${last.frame}»` : ''})` : ''}
+            </h2>
+            <ul className="list-disc pl-5 text-[12.5px]">
+              {last.questions.map((q) => (
+                <li key={q}>{q}</li>
+              ))}
+            </ul>
+            <button type="button" className={BTN_PRI + ' self-start'} onClick={() => (key ? setOpen(key) : document.getElementById(last.states ? 'trang-thai' : 'trao-doi-chung')?.scrollIntoView({ behavior: 'smooth', block: 'center' }))}>
+              Trả lời từng điểm
+            </button>
+          </section>
+        )
+      })()}
 
       <section className={CARD + ' flex flex-col gap-1.5 text-[13px]'}>
         <h2 className="text-[14px] font-semibold">Màn này</h2>
@@ -123,15 +164,100 @@ export function MockupScreen({
         )}
       </section>
 
+      {rules && rules.pending.length > 0 && (
+        <section className={CARD + ' flex flex-col gap-2 border-warn/60'}>
+          <h2 className="text-[14px] font-semibold">⚠ Có quy ước chung mới sau khi màn này đã chốt</h2>
+          <ul className="list-disc pl-5 text-[12.5px]">
+            {rules.pending.map((r) => (
+              <li key={r.id}>
+                {r.rule} <span className="text-ink-3">— chốt ở màn «{r.from}»</span>
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-wrap gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await rulesReviewAction(rules.taskId, sc.name, rules.slugs, true)
+                  setMsg(r.message)
+                  router.refresh()
+                })
+              }
+            >
+              Nhờ agent kiểm tra màn này
+            </button>
+            <button
+              type="button"
+              className={BTN}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  await rulesReviewAction(rules.taskId, sc.name, rules.slugs, false)
+                  router.refresh()
+                })
+              }
+            >
+              Màn này vẫn đúng — bỏ qua
+            </button>
+          </div>
+        </section>
+      )}
+      {rules && rules.all.length > 0 && <SharedRules taskId={rules.taskId} app={app.name} rules={rules.all} />}
+      {loose.length > 0 && (
+        <section className={CARD + ' flex flex-col gap-2 border-warn/50'}>
+          <h2 className="text-[14px] font-semibold">Agent đã vẽ màn chưa gắn tên · {loose.length}</h2>
+          <p className="text-[12.5px] text-ink-3">Lúc làm mockup màn khác, agent vẽ thêm các màn này dưới tên riêng. Nếu một trong số đó chính là «{sc.name}», bấm «Là màn này» — ảnh được gắn vào màn này và màn hết báo thiếu.</p>
+          <div className="flex flex-wrap gap-2">
+            {loose.map((l) => (
+              <div key={l.slug} className="flex w-[260px] gap-2 rounded-md border border-line p-2">
+                {l.image && <ZoomImg src={img(l.image)} alt={l.screen} className="h-[120px] w-[56px] shrink-0 rounded bg-white object-contain" />}
+                <div className="flex min-w-0 flex-col gap-1 text-[12px]">
+                  <b className="line-clamp-2">{l.screen}</b>
+                  <span className="line-clamp-3 text-ink-2">{l.title}</span>
+                  <button
+                    type="button"
+                    className={BTN_PRI + ' mt-auto self-start !py-1 text-[12px]'}
+                    disabled={busy}
+                    onClick={() =>
+                      start(async () => {
+                        const r = await tieMockupScreenAction(l.taskId, l.slug, sc.name)
+                        if (!r.ok) setMsg(r.message)
+                        router.refresh()
+                      })
+                    }
+                  >
+                    Là màn này
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
       {images.length > 0 && (
         <section className={CARD + ' flex flex-col gap-2'}>
           <h2 className="text-[14px] font-semibold">Ảnh của màn · {images.length}</h2>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
             {images.map((n) => (
               <figure key={n} className="flex flex-col gap-1 rounded-md border border-line p-1.5">
-                {/* eslint-disable-next-line @next/next/no-img-element */}
-                <img src={img(n)} alt={n} className="h-[280px] w-full rounded bg-white object-contain" />
-                <figcaption className="truncate font-mono text-[11px] text-ink-3">{n.includes('--') ? `phương án ${n.split('--')[1].replace(/\.(png|jpe?g)$/i, '')}` : n}</figcaption>
+                <ZoomImg src={img(n)} alt={`${shotLabel(n, shotOpts).title} — ${n}`} className="h-[280px] w-full rounded bg-white object-contain" />
+                <figcaption className="flex flex-col text-[12px]">
+                  {(() => {
+                    const l = shotLabel(n, shotOpts)
+                    return (
+                      <>
+                        <span className="line-clamp-2 font-medium" title={n}>
+                          {l.option ? `${l.option} · ` : ''}
+                          {l.title}
+                        </span>
+                        {l.tail && <span className="truncate font-mono text-[10.5px] text-ink-3">{l.tail}</span>}
+                      </>
+                    )
+                  })()}
+                </figcaption>
               </figure>
             ))}
           </div>
@@ -154,6 +280,7 @@ export function MockupScreen({
             </span>
           )}
         </div>
+        {peers.length > 0 && <PeerSketches featureId={f.id} app={app.name} peers={peers} />}
         <p className="text-[12.5px] text-ink-3">Agent vẽ nhanh 2–3 wireframe (chưa code, rẻ và nhanh) để bạn xem, trao đổi, góp ý chỉnh, rồi chốt một bố cục. Chốt xong agent vẽ tiếp từng trạng thái của màn theo bố cục đó; rồi mới code mockup thật.</p>
         {sketch && sketch.options.length > 0 && (
           <>
@@ -246,6 +373,7 @@ export function MockupScreen({
                 })}
               </div>
             )}
+            {states && <div id="trang-thai" />}
             {states && <SketchThread items={(sketch?.thread ?? []).filter((t) => t.states && !t.frame)} talk={talk} onAnswer={(kind, text) => drawStates(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý: ${text}`)} />}
             {more && !pending && (
               <MockupAsk
@@ -270,6 +398,7 @@ export function MockupScreen({
             {sent === 'queued' ? 'Đã gửi — đang xếp hàng chờ agent, tự chạy khi rảnh.' : 'Đã gửi — agent đang trả lời / phác thảo…'}
           </span>
         )}
+        {sketch && <div id="trao-doi-chung" />}
         {sketch && <SketchThread items={(sketch.thread ?? []).filter((t) => !t.option)} talk={talk} onAnswer={(kind, text) => ask(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý của người dùng: ${text}`)} />}
         {!sketching && !sent && (
           <MockupAsk
@@ -322,9 +451,10 @@ export function MockupScreen({
         <MockupAsk
           featureId={f.id}
           screen={sc.name}
-          busy={busy}
-          title="Ghi chú thêm cho agent mockup (không bắt buộc)"
-          label={chosen ? `Code mockup theo phác thảo ${chosen.option}` : 'Code mockup (chưa chốt phác thảo)'}
+          // While the sketches / states are being drawn: code after them, with every state frame in the brief.
+          busy={busy || Boolean(pending)}
+          title={pending ? 'Đợi agent vẽ xong phác thảo / các trạng thái rồi code mockup (để agent nhận đủ các khung)' : 'Ghi chú thêm cho agent mockup (không bắt buộc)'}
+          label={pending ? 'Đang vẽ phác thảo…' : chosen ? `Code mockup theo phác thảo ${chosen.option}` : 'Code mockup (chưa chốt phác thảo)'}
           onSend={(extra) =>
             start(async () => {
               const follow = chosen
@@ -528,5 +658,160 @@ function SketchThread({ items, showScope, talk, onAnswer }: { items: NonNullable
       })}
       {last.questions && last.questions.length > 0 && answering && onAnswer && talk && <AnswerQuestions key={last.at} questions={last.questions} busy={talk.busy} onSend={onAnswer} />}
     </div>
+  )
+}
+
+export interface PeerChosen {
+  app: string
+  repoId: string
+  screen: string
+  option: string
+  title: string
+  file: string
+  frames: number
+  /** Same screen name as this one. */
+  same: boolean
+}
+
+/** What the other app chose: the sketch agent here keeps its direction (flow, states, content), drawn in this app's style. */
+function PeerSketches({ featureId, app, peers }: { featureId: number; app: string; peers: PeerChosen[] }) {
+  const [all, setAll] = useState(false)
+  const same = peers.filter((p) => p.same)
+  const shown = all || !same.length ? peers : same
+  const url = (rel: string) => `/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(rel)}`
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-accent/40 bg-accent-soft/40 px-3 py-2">
+      <p className="text-[12.5px] text-ink-2">
+        <b>{[...new Set(peers.map((p) => p.app))].join(', ')}</b> đã chốt phác thảo — agent vẽ màn này sẽ giữ cùng luồng xử lý, trạng thái, thông tin; chỉ theo style / component của <b>{app}</b>. Chỗ cố ý khác agent sẽ nói rõ.
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {shown.map((p) => (
+          <Link key={`${p.repoId}:${p.screen}`} href={`/m/coding/${featureId}/mockup?repo=${encodeURIComponent(p.repoId)}&screen=${encodeURIComponent(p.screen)}`} className="flex w-[220px] items-center gap-2 rounded-md border border-line bg-surface px-2 py-1.5 hover:border-accent">
+            {/* eslint-disable-next-line @next/next/no-img-element */}
+            <img src={url(p.file)} alt={`${p.app} — ${p.screen}`} className="h-[96px] w-[44px] shrink-0 rounded bg-white object-contain" />
+            <span className="flex min-w-0 flex-col text-[12px]">
+              <span className="text-ink-3">{p.app}</span>
+              <span className="line-clamp-2 font-medium">{p.screen}</span>
+              <span className="line-clamp-2 text-ink-2">
+                {p.option} — {p.title}
+              </span>
+              {p.frames > 0 && <span className="text-ink-3">{p.frames} khung trạng thái</span>}
+            </span>
+          </Link>
+        ))}
+      </div>
+      {same.length > 0 && peers.length > same.length && (
+        <button type="button" className="self-start text-[12px] text-accent-ink underline" onClick={() => setAll(!all)}>
+          {all ? 'Chỉ màn cùng tên' : `Xem cả ${peers.length - same.length} màn khác app kia đã chốt`}
+        </button>
+      )}
+    </div>
+  )
+}
+
+export interface MockupRuleView {
+  id: string
+  rule: string
+  from: string
+}
+
+/** The rules every screen of the app follows, settled while mocking up one of them. */
+function SharedRules({ taskId, app, rules }: { taskId: number; app: string; rules: MockupRuleView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  return (
+    <details className={CARD + ' text-[12.5px]'}>
+      <summary className="cursor-pointer font-semibold">
+        Quy ước chung của mockup {app} · {rules.length}
+      </summary>
+      <p className="mt-1 text-ink-3">Agent ghi lại khi bạn chốt điều mà các màn khác cũng phải theo. Mọi lượt phác thảo / mockup sau đều theo các quy ước này; màn đã chốt trước đó được đánh dấu để kiểm tra lại.</p>
+      <ul className="mt-1.5 flex flex-col gap-1">
+        {rules.map((r) => (
+          <li key={r.id} className="flex items-start gap-2">
+            <span className="min-w-0 flex-1">
+              {r.rule} <span className="text-ink-3">— màn «{r.from}»</span>
+            </span>
+            <button
+              type="button"
+              className="text-ink-3 hover:text-crit"
+              disabled={busy}
+              title="Bỏ quy ước này"
+              onClick={() =>
+                start(async () => {
+                  await dropMockupRuleAction(taskId, r.id)
+                  router.refresh()
+                })
+              }
+            >
+              ✕
+            </button>
+          </li>
+        ))}
+      </ul>
+    </details>
+  )
+}
+
+/** The mockup agent waits on the user: its question, quick answers, a reply box — without going to the task page. */
+function CodeAsk({ ask }: { ask: { taskId: number; question: string; options: string[]; summary: string } }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState('')
+  const [more, setMore] = useState(false)
+  const send = (body: string) =>
+    start(async () => {
+      const r = await talkAction(ask.taskId, body)
+      if (r.needsBranch) return setMsg('Agent cần tạo nhánh trước — trả lời ở trang task.')
+      setMsg(r.ok ? '' : r.message)
+      if (r.ok) {
+        setText('')
+        router.refresh()
+      }
+    })
+  return (
+    <section className="flex flex-col gap-2 rounded-lg border-2 border-warn bg-warn-soft px-4 py-3">
+      <h2 className="text-[14px] font-semibold text-warn">❓ Agent mockup đang chờ bạn trả lời</h2>
+      {ask.question && <p className="whitespace-pre-wrap text-[13px] font-medium">{ask.question}</p>}
+      {ask.summary && (
+        <div className="text-[12.5px]">
+          <button type="button" className="text-accent-ink underline" onClick={() => setMore(!more)}>
+            {more ? 'Ẩn tóm tắt lượt vừa rồi' : 'Xem agent đã làm gì'}
+          </button>
+          {more && <p className="mt-1 max-h-[280px] overflow-auto whitespace-pre-wrap rounded-md bg-surface px-3 py-2 text-ink-2">{ask.summary}</p>}
+        </div>
+      )}
+      {ask.options.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {ask.options.map((o) => (
+            <button key={o} type="button" className={BTN} disabled={busy} onClick={() => send(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+      <textarea
+        value={text}
+        onChange={(e) => setText(e.target.value)}
+        onKeyDown={(e) => {
+          if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) {
+            e.preventDefault()
+            send(text)
+          }
+        }}
+        rows={2}
+        placeholder="Hoặc trả lời / góp ý chi tiết… (⌘↩ để gửi)"
+        className="rounded-md border border-line bg-surface px-2.5 py-1.5 text-[13px]"
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => send(text)}>
+          Gửi trả lời
+        </button>
+        <Link href={`/m/coding/t/${ask.taskId}`} className="text-[12.5px] text-accent-ink underline">
+          Mở cả cuộc trao đổi
+        </Link>
+        {msg && <span className="text-[12.5px] text-crit">{msg}</span>}
+      </div>
+    </section>
   )
 }
