@@ -24,7 +24,7 @@ import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
-import { parseSectionMessage, replaceParts, sectionState, splitSections } from './sections'
+import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -566,6 +566,9 @@ async function finalize(m: MessageRow) {
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
+  // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
+  // the screens listed before stay, the turn's own list updates / renames the ones it names.
+  if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
@@ -1191,6 +1194,11 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
     'Trước khi code mockup thật, vẽ PHÁC THẢO bố cục (wireframe) để người dùng xem nhanh, góp ý, chỉnh và chốt. Không code gì.',
     `Bạn ở bản sao CHỈ ĐỌC của repo ${app} (nhánh của việc) và thư mục dùng chung ${feature.folder}. Đọc nhanh: mô tả chức năng của app này trong docs/, decisions/, ảnh / ghi chú người dùng đính kèm (docs/refs/), và các màn đang có gần nhất trong code để phác thảo đúng kiểu của app (thanh tiêu đề, danh sách, nút, khoảng cách). Mỗi lần gọi Bash một lệnh. Đừng phân tích lại cả việc.`,
     '',
+    '## Dựa vào UI có sẵn trong code',
+    '- Màn «Sửa» (đã có trong app): tìm ĐÚNG màn đó trong code (view controller / view / storyboard / xib), phác thảo từ bố cục hiện tại rồi thêm phần thay đổi — không vẽ lại từ đầu.',
+    '- Màn «Mới»: tìm 1–2 màn cùng loại đang có trong app (cùng kiểu danh sách / sheet / form…) và theo đúng component, thanh tiêu đề, nút, chữ của chúng.',
+    '- Người dùng không ghi chú gì thì chính code là căn cứ chính. Trong `reply` nêu ngắn đã dựa theo màn / file nào.',
+    '',
     '## Yêu cầu',
     ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
     refBlock,
@@ -1445,6 +1453,28 @@ async function manualReviewPrompt(task: NonNullable<ReturnType<typeof getTaskRow
 }
 
 /** A part edit done: splice the rewritten parts into the document; the rest stays byte for byte. */
+/** A turn's screens over the ones listed before: same / renamed screens (one name the start of the other) take the new entry. */
+function mergeScreens(prevResult: string, now: AgentResult['screens']): AgentResult['screens'] {
+  let before: AgentResult['screens'] = []
+  try {
+    before = parseAgentResult(JSON.parse(prevResult || '{}'))?.screens ?? []
+  } catch {}
+  const key = (n: string) => n.normalize('NFC').toLowerCase().replace(/\s*\(.*?\)\s*/g, ' ').replace(/[^\p{L}\p{N}]+/gu, ' ').trim()
+  const same = (a: string, b: string) => key(a) === key(b) || key(a).startsWith(key(b)) || key(b).startsWith(key(a))
+  const out = [...now]
+  before.forEach((b, i) => {
+    if (out.some((x) => same(x.name, b.name))) return
+    // Keep the old order: after the screen it followed.
+    const prevName = before[i - 1]?.name
+    const at = prevName ? out.findIndex((x) => same(x.name, prevName)) : -1
+    out.splice(at >= 0 ? at + 1 : i === 0 ? 0 : out.length, 0, b)
+  })
+  return out
+}
+
+/** Marks the app's ask to send a whole part again (sent once). */
+const CUT_TAG = '[Gửi lại đủ phần]'
+
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
@@ -1455,6 +1485,20 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
     const text = r.text
     const missed = r.missed
     if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
+    if (r.cut.length) {
+      note += `\n\n⚠ App giữ nguyên bản cũ của ${r.cut.map((c) => `«${c.title}»`).join(', ')}: bản agent gửi thiếu mục ${r.cut.flatMap((c) => c.lost).map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó.`
+      // Asked once to send the whole part back; a second short one is left to the user.
+      const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
+      if (!asked?.body.includes(CUT_TAG))
+        for (const c of r.cut)
+          insertMessage({
+            taskId: task.id,
+            role: 'user',
+            state: 'queued',
+            body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm.`, []),
+          })
+      else note += ' Nhắn agent gửi lại đủ cả phần.'
+    }
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
       // The task's result follows the document, so a later reload shows the new text.
@@ -2013,6 +2057,9 @@ export async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>
   const cfg = getCodingConfig()
   // No change log in a document, whoever / whatever template put it there.
   doc = dropChangeLog(doc)
+  // The app writes the front matter: any the agent sent (once or more) goes, so it is never doubled.
+  while (/^\s*---\n(?:[\w-]+:.*\n)+---\n?/.test(doc)) doc = doc.replace(/^\s*---\n(?:[\w-]+:.*\n)+---\n?/, '')
+  doc = doc.replace(/^\s+/, '')
   if (!feature.folder || !(await folderExists(feature.folder))) return
   const head = ['---', `owner: ${memberSlug(cfg.member)}`, `type: ${task.docKind === 'spec' ? 'spec' : 'tdd'}`, `feature: ${feature.jiraKey}`, `title: ${(title || task.title).replace(/\n/g, ' ')}`, `updated: ${new Date().toISOString().slice(0, 16).replace('T', ' ')}`, '---', ''].join('\n')
   const file = docPath(feature, task)

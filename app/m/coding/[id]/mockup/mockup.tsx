@@ -19,7 +19,7 @@ import { shotLabel } from '../../shot-label'
 const STATUS = {
   missing: { cls: 'bg-crit-soft text-crit', text: 'thiếu mockup' },
   unplaced: { cls: 'bg-warn-soft text-warn', text: 'có ảnh — chưa chèn vào mô tả chức năng' },
-  done: { cls: 'bg-good-soft text-good', text: '✓ có mockup trong tài liệu' },
+  done: { cls: 'bg-good-soft text-good', text: '✓ mockup đã chốt, đã vào tài liệu' },
   skipped: { cls: 'bg-surface-2 text-ink-2', text: 'không cần mockup' },
 } as const
 
@@ -443,7 +443,7 @@ export function MockupScreen({
             featureId={f.id}
             screen={sc.name}
             busy={busy}
-            title={sketch ? 'Trao đổi / góp ý với agent phác thảo' : 'Ghi chú cho agent phác thảo (không bắt buộc)'}
+            title={sketch ? 'Trao đổi / góp ý với agent phác thảo' : 'Ghi chú cho agent phác thảo (không bắt buộc — để trống thì agent tự dựa vào màn có sẵn trong code của app này)'}
             label={sketch ? 'Góp ý — vẽ lại' : 'Cho agent phác thảo'}
             placeholder={sketch ? 'Vd: chưa giống ảnh đính kèm ở phần tiêu đề — bạn thấy khác ở đâu? / B nhưng đưa nút Xong lên thanh tiêu đề… «Trao đổi» để hỏi và thống nhất trước (không vẽ lại); «Góp ý — vẽ lại» khi đã rõ. Dán / kéo ảnh tham khảo vào đây.' : undefined}
             alt={sketch ? { label: 'Trao đổi (không vẽ lại)', onSend: (extra) => ask(`Hỏi:${extra || ' Các phác thảo khác ảnh đính kèm ở đâu?'}`) } : undefined}
