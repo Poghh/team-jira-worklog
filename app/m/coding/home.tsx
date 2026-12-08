@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -1018,6 +1018,9 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const set = <K extends keyof CodingConfig>(k: K, v: CodingConfig[K]) => setC((x) => ({ ...x, [k]: v }))
+  // Xcode apps on this Mac, to pick one per repo.
+  const [xcodes, setXcodes] = useState<Array<{ path: string; version: string }>>([])
+  useEffect(() => void xcodesAction().then((r) => setXcodes(r.xcodes ?? [])), [])
   const save = () =>
     start(async () => {
       const r = await saveCodingConfigAction(c)
@@ -1133,10 +1136,10 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>
-        <h2 className="text-[14px] font-semibold">Lệnh test riêng từng repo</h2>
+        <h2 className="text-[14px] font-semibold">Build & test riêng từng repo</h2>
         <p className="text-[12px] text-ink-3">Repo lấy từ Cấu hình Code review. Trống = dùng scheme mặc định ở trên. Repo không phải Xcode (SDK Rust) thì điền cả lệnh, vd <span className="font-mono">cargo test -p matrix-sdk</span>.</p>
         {repos.map((r) => {
-          const v = c.repoTests[r.id] ?? { scheme: '', testArgs: '', command: '', setup: '' }
+          const v = c.repoTests[r.id] ?? { scheme: '', testArgs: '', command: '', setup: '', xcode: '', destination: '' }
           const put = (patch: Partial<typeof v>) => set('repoTests', { ...c.repoTests, [r.id]: { ...v, ...patch } })
           return (
             <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_1fr_1fr_1.4fr]">
@@ -1144,6 +1147,26 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
               {field('Scheme', '', <input value={v.scheme} onChange={(e) => put({ scheme: e.target.value })} className={INPUT} />)}
               {field('Tham số thêm', '', <input value={v.testArgs} onChange={(e) => put({ testArgs: e.target.value })} className={INPUT + ' font-mono text-[12px]'} />)}
               {field('Hoặc cả lệnh', '', <input value={v.command ?? ''} onChange={(e) => put({ command: e.target.value })} placeholder="cargo test …" className={INPUT + ' font-mono text-[12px]'} />)}
+              <span className="hidden sm:block" />
+              {field(
+                'Xcode',
+                'Trống = Xcode mặc định của máy (xcode-select)',
+                <select value={v.xcode ?? ''} onChange={(e) => put({ xcode: e.target.value })} className={INPUT + ' text-[12.5px]'}>
+                  <option value="">Mặc định của máy</option>
+                  {[...xcodes, ...(v.xcode && !xcodes.some((x) => x.path === v.xcode) ? [{ path: v.xcode, version: '(không thấy trên máy)' }] : [])].map((x) => (
+                    <option key={x.path} value={x.path}>
+                      Xcode {x.version} — {x.path.replace('/Applications/', '')}
+                    </option>
+                  ))}
+                </select>,
+              )}
+              <span className="sm:col-span-2">
+                {field(
+                  'Simulator riêng (destination)',
+                  `Trống = ${c.destination || 'destination chung ở trên'} — Xcode cũ không có iOS mới, vd OS=26.1 cho Xcode 26.1`,
+                  <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=26.1" className={INPUT + ' font-mono text-[12px]'} />,
+                )}
+              </span>
               <span className="hidden sm:block" />
               <span className="sm:col-span-3">
                 {field(

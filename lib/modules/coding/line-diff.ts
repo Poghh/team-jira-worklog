@@ -35,7 +35,37 @@ function walk<T>(a: T[], b: T[], dp: number[][], push: (k: DiffMark, x: T) => vo
   while (j < b.length) push('+', b[j++])
 }
 
-const words = (s: string) => s.match(/\s+|[^\s]+/g) ?? []
+/**
+ * Words with the space after them (and a line's leading indent on its own):
+ * spaces are not tokens of their own, or the alignment would match spaces and
+ * mark an unchanged word as removed and added again.
+ */
+const words = (s: string) => s.match(/^\s+|\S+\s*/g) ?? []
+
+/**
+ * A word replaced by another ("truy cập " → "vào "): both end with the same
+ * space, which did not change — it goes to the unchanged text after them.
+ */
+function tidy(parts: Array<{ k: DiffMark; t: string }>): Array<{ k: DiffMark; t: string }> {
+  const out = parts.map((p) => ({ ...p }))
+  for (let i = 0; i < out.length; i++) {
+    if (out[i].k === ' ') continue
+    let j = i
+    while (j < out.length && out[j].k !== ' ') j++
+    const run = out.slice(i, j)
+    const del = run.filter((p) => p.k === '-').pop()
+    const add = run.filter((p) => p.k === '+').pop()
+    const ws = del && add ? /\s+$/.exec(del.t)?.[0] : undefined
+    if (del && add && ws && add.t.endsWith(ws) && del.t.trim() && add.t.trim()) {
+      del.t = del.t.slice(0, -ws.length)
+      add.t = add.t.slice(0, -ws.length)
+      if (out[j]?.k === ' ') out[j].t = ws + out[j].t
+      else out.splice(j, 0, { k: ' ', t: ws })
+    }
+    i = j
+  }
+  return out
+}
 
 /** Word-level diff of two lines, or null when they are too different to be one line edited. */
 export function wordDiff(a: string, b: string): Array<{ k: DiffMark; t: string }> | null {
@@ -54,7 +84,7 @@ export function wordDiff(a: string, b: string): Array<{ k: DiffMark; t: string }
   })
   const total = solid(x) + solid(y)
   if (!total || (2 * shared) / total < ALIKE) return null
-  return parts
+  return tidy(parts)
 }
 
 export function lineDiff(before: string, after: string): DiffRow[] {

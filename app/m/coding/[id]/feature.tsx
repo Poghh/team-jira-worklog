@@ -1927,6 +1927,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                         sketching: { cls: 'bg-accent-soft text-accent-ink', text: 'agent đang phác thảo…', dot: true },
                         coding: { cls: 'bg-accent-soft text-accent-ink', text: 'agent đang code mockup…', dot: true },
                         queued: { cls: 'bg-blue-soft text-blue-ink', text: 'đang xếp hàng chờ agent', dot: false },
+                        question: { cls: 'bg-warn-soft text-warn', text: '❓ agent đang hỏi bạn', dot: true },
                         'choose-sketch': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt phác thảo', dot: false },
                         'choose-mockup': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt mockup', dot: false },
                       }[a.state]

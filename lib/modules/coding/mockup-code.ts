@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { getRepo } from '../code-review/config'
+import { isMockupArtifact, isTestFile } from './commit-rules'
 import { changes, commitsToPick } from './git'
 import { type TaskView, getTaskRow, listTasks } from './store'
 
@@ -44,7 +45,7 @@ export async function mockupCodeFor(t: TaskView): Promise<MockupCode | null> {
   const ours = t.worktree && t.branch ? t.branch : `origin/${t.baseRef}`
   const commits = await commitsToPick(repo.localPath, ours, mock.branch)
   if (commits === null) return null
-  const uncommitted = mock.worktree ? (await changes(mock.worktree).catch(() => [])).filter((c) => !c.path.startsWith('.mockups/')).length : 0
+  const uncommitted = mock.worktree ? (await changes(mock.worktree).catch(() => [])).filter((c) => !isMockupArtifact(c.path) && !isTestFile(c.path)).length : 0
   if (!commits.length && !uncommitted && !pickedOf(getTaskRow(t.id)?.basis ?? '')) return null
   return { mockupTaskId: mock.id, mockupTitle: mock.title, branch: mock.branch, commits, uncommitted, picked: pickedOf(getTaskRow(t.id)?.basis ?? '') }
 }

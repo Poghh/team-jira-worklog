@@ -6,6 +6,7 @@ import path from 'node:path'
 import { getRepo } from '../code-review/config'
 import { stripFrontMatter } from './doc-storage'
 import { featureRepos, isLibraryRepo } from './model'
+import { mockupSlugs } from './mockup-screens'
 import { docPath } from './runner'
 import type { TaskView, getFeature } from './store'
 
@@ -46,12 +47,12 @@ export async function mockupGaps(f: FeatureRow, tasks: TaskView[], noMockup: Rec
     const text = stripFrontMatter(await fs.readFile(docPath(f, spec as never), 'utf8').catch(() => ''))
     const images = [...text.matchAll(/!\[([^\]]*)\]\((mockups\/[^)]+)\)/g)].map((m) => ({ alt: low(m[1]), file: m[2].slice('mockups/'.length) }))
     // Screen → image name prefix, from the mockup tasks of this app.
-    const slugs = tasks.filter((t) => t.uiMockup && t.repoId === fr.repoId).flatMap((t) => t.result?.mockupOptions ?? [])
+    const slugs = tasks.filter((t) => t.uiMockup && t.repoId === fr.repoId).flatMap((t) => mockupSlugs(t.id))
     const skip = (noMockup[app] ?? []).map(low)
     for (const sc of screens) {
       if (skip.includes(low(sc.name))) continue
-      const slug = slugs.find((o) => low(o.screen) === low(sc.name))?.slug
-      const finals = slug ? files.filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`)) : []
+      const mine = slugs.filter((o) => low(o.screen) === low(sc.name)).map((o) => o.slug)
+      const finals = files.filter((n) => mine.some((slug) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`)))
       const shown = finals.some((n) => images.some((i) => i.file === n)) || images.some((i) => i.alt.includes(low(sc.name)))
       if (!shown) out.push({ repoId: fr.repoId, app, screen: sc.name })
     }
