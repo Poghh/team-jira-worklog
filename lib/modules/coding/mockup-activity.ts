@@ -5,7 +5,7 @@ import { type TaskView, getTaskRow, listMessages } from './store'
 
 /** What the mockup agent is doing for one screen right now (or waits on the user for). */
 export interface MockupActivity {
-  state: 'sketching' | 'coding' | 'queued' | 'choose-sketch' | 'choose-mockup'
+  state: 'sketching' | 'coding' | 'queued' | 'question' | 'choose-sketch' | 'choose-mockup'
   taskId: number
 }
 
@@ -37,6 +37,18 @@ export function mockupActivity(tasks: TaskView[]): Record<string, MockupActivity
     for (const q of msgs.filter((m) => m.role === 'user' && m.state === 'queued')) {
       const k = `${t.repoId}:${low(screenOf(q.body))}`
       if (screenOf(q.body) && !out[k]) out[k] = { state: 'queued', taskId: t.id }
+    }
+    // The agent asks the user something: in the sketch talk (its last answer has questions), or at the end of a mockup turn.
+    for (const s of Object.values(sketchesOf(getTaskRow(t.id)?.basis ?? ''))) {
+      const k = `${t.repoId}:${low(s.screen)}`
+      if (!out[k] && s.thread?.at(-1)?.questions?.length) out[k] = { state: 'question', taskId: t.id }
+    }
+    if (t.state === 'question' && (t.result?.question || t.result?.summary)) {
+      const last = [...msgs].reverse().find((m) => m.role === 'user' && /^\[Mockup\]/m.test(m.body))
+      for (const name of [...(t.result?.mockupOptions ?? []).map((o) => o.screen), last ? screenOf(last.body) : '']) {
+        const k = `${t.repoId}:${low(name)}`
+        if (name && !out[k]) out[k] = { state: 'question', taskId: t.id }
+      }
     }
     // Waiting on the user: sketches with none chosen; coded options not chosen (the agent asked).
     for (const s of Object.values(sketchesOf(getTaskRow(t.id)?.basis ?? ''))) {

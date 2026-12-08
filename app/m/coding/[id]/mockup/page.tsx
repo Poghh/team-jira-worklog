@@ -7,8 +7,8 @@ import { getRepo } from '@/lib/modules/code-review/config'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
 import { parseSteps } from '@/lib/modules/coding/model'
-import { ensureCodingTicker, sketchSlug, sketchesOf } from '@/lib/modules/coding/runner'
-import { getFeature, getTaskRow, listMessages, listTasks } from '@/lib/modules/coding/store'
+import { ensureCodingTicker, peerSketches, sketchSlug, sketchesOf } from '@/lib/modules/coding/runner'
+import { getFeature, getTaskRow, listMessages, listTasks, toTask } from '@/lib/modules/coding/store'
 import { readTeam } from '@/lib/modules/coding/team'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -38,7 +38,14 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const skipped = (noMockup[app] ?? []).includes(low(name))
   // This screen's images: the chosen ones and the layouts proposed (by its slug in the mockup task).
   const mockTask = tasks.find((t) => t.uiMockup && t.repoId === repoId && t.state !== 'merged')
-  const slug = tasks.filter((t) => t.uiMockup && t.repoId === repoId).flatMap((t) => t.result?.mockupOptions ?? []).find((o) => low(o.screen) === low(name))?.slug
+  // Screens the agent drew under names of its own: tied when clearly the same, else offered here to the user.
+  const { alignMockupScreens } = await import('@/lib/modules/coding/mockup-screens')
+  const mockTasks = tasks.filter((t) => t.uiMockup && t.repoId === repoId)
+  const loose = mockTasks.flatMap((t) => alignMockupScreens(t.id).map((l) => ({ ...l, taskId: t.id })))
+  const fresh = mockTasks.map((t) => toTask(getTaskRow(t.id)!))
+  const slug = fresh.flatMap((t) => t.result?.mockupOptions ?? []).find((o) => low(o.screen) === low(name))?.slug
+  const allFiles = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
+  const looseShown = slug ? [] : loose.map((l) => ({ ...l, image: allFiles.filter((n) => n.startsWith(`${l.slug}`) && /\.(png|jpe?g)$/i.test(n)).sort()[0] ?? '' }))
   const files = slug ? (await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])).filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`) || n.startsWith(`${slug}--`)).sort() : []
   // The layout sketch of this screen (before any code), and whether one is being drawn now.
   const sketchOf = mockTask ? listMessages(mockTask.id).some((m) => m.role === 'user' && m.state === 'queued' && m.body.includes(`slug=${sketchSlug(app, screen.name)} `)) : false
@@ -46,6 +53,22 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   // Being drawn / waiting in line (read from the task's messages — the turn's log may not be set up yet).
   const act = mockupActivity(tasks)[`${repoId}:${low(screen.name)}`]
   const sketching: false | 'running' | 'queued' = act?.state === 'sketching' ? 'running' : act?.state === 'queued' && sketchOf ? 'queued' : false
+  // The other app's chosen sketches: kept in direction here (same name first).
+  const peers = peerSketches(f.id, repoId)
+    .map((p) => ({ app: p.app, repoId: p.repoId, screen: p.screen, option: p.option.option, title: p.option.title, file: p.option.file, frames: p.frames.length, same: low(p.screen) === low(screen.name) }))
+    .sort((x, y) => Number(y.same) - Number(x.same))
+  // The mockup agent ended its turn asking the user something about this screen.
+  const mt = mockTask ? toTask(getTaskRow(mockTask.id)!) : null
+  // Sketch questions left behind once the screen went on to be coded: no longer asked for.
+  const lastAt = sketch?.thread?.at(-1)?.at
+  const coded = Boolean(mockTask && lastAt && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(lastAt)))
+  const codeAsk = mt && mt.state === 'question' && (act?.state === 'question' || act?.state === 'choose-mockup') ? { taskId: mt.id, question: mt.result?.question ?? '', options: mt.result?.options ?? [], summary: mt.result?.summary ?? '' } : null
+  // Rules shared by the app's screens, and the ones settled after this screen was.
+  const { rulesOf } = await import('@/lib/modules/coding/mockup-rules')
+  const rr = mockTask ? rulesOf(getTaskRow(mockTask.id)?.basis ?? '') : { rules: [], review: {} as Record<string, string[]> }
+  const mySlugs = [sketchSlug(app, screen.name), ...(slug ? [slug] : [])]
+  const flagged = [...new Set(mySlugs.flatMap((s) => rr.review[s] ?? []))]
+  const rules = { taskId: mockTask?.id ?? 0, all: rr.rules, pending: rr.rules.filter((r) => flagged.includes(r.id)), slugs: mySlugs }
   return (
     <ModuleGate id="coding">
       <MockupScreen
@@ -58,6 +81,12 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         slug={sketchSlug(app, screen.name)}
         sketch={sketch}
         sketching={sketching}
+        peers={peers}
+        loose={looseShown}
+        rules={rules}
+        codeAsk={codeAsk}
+        sketchAskDone={coded}
+        shotOpts={fresh.flatMap((t) => t.result?.mockupOptions ?? []).filter((o) => o.slug === slug)}
       />
     </ModuleGate>
   )

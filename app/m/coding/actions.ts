@@ -71,7 +71,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
-    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim() }])),
+    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim(), xcode: (v.xcode ?? '').trim(), destination: (v.destination ?? '').trim() }])),
     repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
     repoBranchPrefix: Object.fromEntries(Object.entries(input.repoBranchPrefix ?? {}).map(([k, v]) => [k, branchPrefixOf({ repoBranchPrefix: { [k]: String(v ?? '') } }, k)])),
   })
@@ -315,6 +315,58 @@ export async function setInProgressAction(featureId: number, on_: boolean, note 
 }
 
 /** "Không cần mockup" for one screen of an app (or back): written down, the description step stops waiting for it. */
+/** A shared mockup rule dropped by the user. */
+export async function dropMockupRuleAction(taskId: number, id: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.uiMockup) return { ok: false, message: 'Không thấy task mockup.' }
+  const { dropMockupRule } = await import('@/lib/modules/coding/mockup-rules')
+  dropMockupRule(taskId, id)
+  revalidatePath(`/m/coding/${t.featureId}/mockup`)
+  return { ok: true, message: '' }
+}
+
+/**
+ * A screen settled before new shared rules came: `check` has the agent look at it
+ * against them (its chosen sketch — a question, nothing redrawn; else its coded
+ * mockup — fixed in code and images), or the flag is just cleared.
+ */
+export async function rulesReviewAction(taskId: number, screen: string, slugs: string[], check: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.uiMockup) return { ok: false, message: 'Không thấy task mockup.' }
+  const { clearRulesReview, rulesOf } = await import('@/lib/modules/coding/mockup-rules')
+  const { rules, review } = rulesOf(t.basis)
+  const ids = [...new Set(slugs.flatMap((s) => review[s] ?? []))]
+  const pending = rules.filter((r) => ids.includes(r.id))
+  let res: Result = { ok: true, message: '' }
+  if (check && pending.length) {
+    const list = pending.map((r) => `- ${r.rule} (chốt ở màn «${r.from}»)`).join('\n')
+    const { SKETCH_TAG, sketchesOf, sketchSlug } = await import('@/lib/modules/coding/runner')
+    const app = getRepo(t.repoId)?.name ?? ''
+    const sk = sketchesOf(t.basis)[sketchSlug(app, screen)]
+    res = sk?.chosen
+      ? await talkToAgent(t.id, `${SKETCH_TAG} slug=${sketchSlug(app, screen)} | ${screen}\nPhương án: ${sk.chosen}\nHỏi: Màn này đã chốt trước khi có các quy ước chung sau:\n${list}\nKiểm tra phác thảo đã chốt và các khung trạng thái có theo đúng không. Chỗ nào lệch: liệt kê cụ thể và đề xuất sửa (chưa vẽ lại). Không lệch thì nói rõ.`)
+      : await talkToAgent(t.id, `[Mockup] Kiểm tra màn «${screen}» theo các quy ước chung chốt sau khi màn này đã làm:\n${list}\nLệch thì sửa code UI và HTML ảnh của màn đó (cùng tên file), nói rõ đã sửa gì; không lệch thì nói rõ, không đổi gì.`)
+  }
+  if (res.ok) for (const s of slugs) clearRulesReview(taskId, s)
+  revalidatePath(`/m/coding/${t.featureId}/mockup`)
+  return res
+}
+
+/** The user ties the images `slug` (drawn by the mockup task under another name) to a screen of the app's functional description. */
+export async function tieMockupScreenAction(taskId: number, slug: string, screen: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.uiMockup) return { ok: false, message: 'Không thấy task mockup.' }
+  const { tieMockupScreen } = await import('@/lib/modules/coding/mockup-screens')
+  if (!tieMockupScreen(taskId, slug, screen)) return { ok: false, message: 'Màn này không có trong mô tả chức năng.' }
+  insertMessage({ taskId, role: 'app', body: `Đã gắn ảnh \`${slug}\` vào màn «${screen}».`, state: 'done' })
+  await refreshStatus(t.featureId).catch(() => {})
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: '' }
+}
+
 export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
@@ -1785,7 +1837,11 @@ export async function mockupScreenAction(featureId: number, repoId: string, brie
     return r.id ? { ok: true, message: '', taskId: r.id, needsStart: true } : r
   }
   if (!t.worktree) {
-    await updateTaskNoteAction(t.id, `${t.note}\n\n${text}`.trim())
+    // Asked again before the first coding turn (e.g. after the states were drawn): the newer brief replaces the older one for that screen.
+    const screen = /^\[Mockup\] Màn: (.+?)(?: \((?:mới|chỉnh sửa)\))?$/m.exec(text)?.[1]
+    const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+    const kept = screen ? t.note.replace(new RegExp(`\\n*\\[Mockup\\] Màn: ${esc(screen)}(?: \\((?:mới|chỉnh sửa)\\))?\\n[\\s\\S]*?(?=\\n\\n\\[|$)`, 'g'), '') : t.note
+    await updateTaskNoteAction(t.id, `${kept}\n\n${text}`.trim())
     return { ok: true, message: '', taskId: t.id, needsStart: true }
   }
   ensureCodingTicker()
@@ -2158,6 +2214,13 @@ export async function docChangeAction(taskId: number, key: string, text: string)
   revalidatePath(`/m/coding/${f.id}/mockup`)
   revalidatePath(`/m/coding/t/${t.id}`)
   return { ok: r.ok, message: r.message, id: r.id, base: r.base }
+}
+
+/** Xcode apps installed on this Mac, to pick one per repo in Cấu hình. */
+export async function xcodesAction(): Promise<Result & { xcodes?: Array<{ path: string; version: string }> }> {
+  if (!on()) return OFF
+  const { listXcodes } = await import('@/lib/modules/coding/xcode')
+  return { ok: true, message: '', xcodes: await listXcodes() }
 }
 
 /** The UI-mockup code a code task can take (task page banner). */

@@ -202,7 +202,7 @@ export interface AgentResult {
   /** The answer to the feedback just read (analysis parts). */
   reply: string
   /** UI mockup task: the layout options it coded and shot, per screen. */
-  mockupOptions: Array<{ screen: string; slug: string; option: string; title: string }>
+  mockupOptions: Array<{ screen: string; slug: string; option: string; title: string; states?: Array<{ key: string; title: string }> }>
   /** A change request scanned: what to update, item by item. */
   changeItems: ChangeItemOut[]
   /** Reading of each talk with another team, by thread id. */
@@ -217,6 +217,8 @@ export interface AgentResult {
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
   docChange: string
+  /** UI mockup: rules settled that the app's other screens must follow too. */
+  sharedRules: string[]
   tests: { command: string; passed: number; failed: number; note: string } | null
   commits: Array<{ message: string; files: string[] }>
   /** Files the agent wants gone (it cannot delete); the app removes them in the worktree. */
@@ -248,6 +250,10 @@ export interface AgentResult {
 }
 
 /** Asked of every agent the user talks with: a talk that means the documents must change becomes a change request. */
+/** What the agent is asked for, in the sketch and the task schemas. */
+export const SHARED_RULES_HINT =
+  'Quy ước vừa chốt (người dùng đồng ý / quyết định) mà CÁC MÀN KHÁC của app cũng phải theo — bố cục, cách báo lỗi / trạng thái, thứ tự, chữ, icon, hành vi. Mỗi quy ước một câu, cụ thể. Chỉ quy ước MỚI chưa có trong danh sách quy ước chung đã có; không có thì mảng rỗng.'
+
 export const DOC_CHANGE_HINT =
   'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
 
@@ -283,10 +289,22 @@ export const AGENT_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          screen: { type: 'string', description: 'Tên màn người dùng hiểu (giống danh sách màn của mô tả chức năng).' },
+          screen: { type: 'string', description: 'ĐÚNG tên một màn trong danh sách màn của mô tả chức năng (chép nguyên văn) — kể cả màn vẽ thêm ngoài màn được yêu cầu.' },
           slug: { type: 'string', description: 'Tiền tố tên ảnh của màn: <app>-<màn>, a-z 0-9 -.' },
           option: { type: 'string', description: '"A", "B", "C"… ("" khi là bản đã chốt).' },
           title: { type: 'string', description: 'Ý tưởng bố trí / khác biệt chính của phương án, 1 câu.' },
+          states: {
+            type: 'array',
+            description: 'Mỗi ảnh của phương án này một dòng: tên trạng thái người dùng hiểu, để app ghi dưới ảnh.',
+            items: {
+              type: 'object',
+              properties: {
+                key: { type: 'string', description: 'Phần sau dấu `_` trong tên file (vd `hien-thi-them`); "" cho ảnh không có `_`.' },
+                title: { type: 'string', description: 'Tên trạng thái tiếng Việt có dấu, ngắn (vd «Hơn 5 phòng — nút Hiển thị thêm»).' },
+              },
+              required: ['key', 'title'],
+            },
+          },
         },
         required: ['screen', 'slug', 'option', 'title'],
       },
@@ -306,6 +324,7 @@ export const AGENT_SCHEMA = {
     },
     selftest: { type: 'array', items: { type: 'string' }, description: 'Khi status = done: 2-6 bước người dùng tự test trên máy / simulator để xác nhận, cụ thể theo màn hình.' },
     doc_change: { type: 'string', description: DOC_CHANGE_HINT },
+    shared_rules: { type: 'array', items: { type: 'string' }, description: 'Chỉ task UI mockup. ' + SHARED_RULES_HINT },
   },
   required: ['status', 'summary'],
   additionalProperties: false,
@@ -316,6 +335,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
   const r = raw as Record<string, unknown>
   const status = r.status === 'question' || r.status === 'blocked' ? r.status : r.status === 'done' ? 'done' : null
   if (!status) return null
+  // Read back from the database: already parsed (camelCase) — kept as is, fields added since filled with their defaults.
+  if (Array.isArray(r.changeItems)) return { ...parseAgentResult({ status })!, ...(r as unknown as AgentResult), status }
   const strs = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [])
   const t = r.tests as Record<string, unknown> | undefined
   return {
@@ -323,12 +344,19 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     summary: String(r.summary ?? '').trim(),
     reply: String(r.reply ?? '').trim(),
     docChange: String(r.doc_change ?? '').trim(),
+    sharedRules: strs(r.shared_rules).slice(0, 8),
     threadNotes: Array.isArray(r.thread_notes)
       ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
       : [],
     mockupOptions: Array.isArray(r.mockup_options)
       ? (r.mockup_options as Array<Record<string, unknown>>)
-          .map((x) => ({ screen: String(x?.screen ?? '').trim(), slug: slugify(String(x?.slug ?? ''), 60), option: String(x?.option ?? '').trim().toUpperCase().slice(0, 2), title: String(x?.title ?? '').trim() }))
+          .map((x) => ({
+            screen: String(x?.screen ?? '').trim(),
+            slug: slugify(String(x?.slug ?? ''), 60),
+            option: String(x?.option ?? '').trim().toUpperCase().slice(0, 2),
+            title: String(x?.title ?? '').trim(),
+            states: (Array.isArray(x?.states) ? (x.states as Array<Record<string, unknown>>) : []).map((y) => ({ key: String(y?.key ?? '').trim().replace(/^_/, ''), title: String(y?.title ?? '').trim() })).filter((y) => y.title).slice(0, 30),
+          }))
           .filter((x) => x.slug)
           .slice(0, 30)
       : [],

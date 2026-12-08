@@ -21,6 +21,8 @@ import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
+import { ZoomImg } from '../../zoom'
+import { shotLabel } from '../../shot-label'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
@@ -654,9 +656,21 @@ function MockupOptions({ task: t, running, onChanged }: { task: TaskView; runnin
               <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
                 {finals.map((n) => (
                   <figure key={n} className="flex flex-col gap-1 rounded-md border border-good/40 p-1.5">
-                    {/* eslint-disable-next-line @next/next/no-img-element */}
-                    <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
-                    <figcaption className="truncate font-mono text-[11px] text-ink-3">{n}</figcaption>
+                    <ZoomImg src={img(n)} alt={`${shotLabel(n, opts).title} — ${n}`} className="h-[320px] w-full rounded bg-white object-contain" />
+                    <figcaption className="flex flex-col text-[12px]">
+                      {(() => {
+                        const l = shotLabel(n, opts)
+                        return (
+                          <>
+                            <span className="line-clamp-2 font-medium" title={n}>
+                              {l.option ? `${l.option} · ` : ''}
+                              {l.title}
+                            </span>
+                            {l.tail && <span className="truncate font-mono text-[10.5px] text-ink-3">{l.tail}</span>}
+                          </>
+                        )
+                      })()}
+                    </figcaption>
                   </figure>
                 ))}
               </div>
@@ -688,9 +702,21 @@ function MockupOptions({ task: t, running, onChanged }: { task: TaskView; runnin
                     <div className="grid grid-cols-[repeat(auto-fill,minmax(170px,1fr))] gap-2">
                       {shots.map((n) => (
                         <figure key={n} className="flex flex-col gap-1 rounded-md border border-line p-1.5">
-                          {/* eslint-disable-next-line @next/next/no-img-element */}
-                          <img src={img(n)} alt={n} className="h-[320px] w-full rounded bg-white object-contain" />
-                          <figcaption className="truncate font-mono text-[11px] text-ink-3">{n.replace(`${slug}--`, '')}</figcaption>
+                          <ZoomImg src={img(n)} alt={`${shotLabel(n, opts).title} — ${n}`} className="h-[320px] w-full rounded bg-white object-contain" />
+                          <figcaption className="flex flex-col text-[12px]">
+                            {(() => {
+                              const l = shotLabel(n, opts)
+                              return (
+                                <>
+                                  <span className="line-clamp-2 font-medium" title={n}>
+                                    {l.option ? `${l.option} · ` : ''}
+                                    {l.title}
+                                  </span>
+                                  {l.tail && <span className="truncate font-mono text-[10.5px] text-ink-3">{l.tail}</span>}
+                                </>
+                              )
+                            })()}
+                          </figcaption>
                         </figure>
                       ))}
                     </div>
@@ -1011,11 +1037,13 @@ function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onCha
         <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
           {files.map((f) => (
             <figure key={f} className="flex flex-col gap-1">
-              {/* eslint-disable-next-line @next/next/no-img-element */}
-              <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
+              <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
               <figcaption className="flex items-center gap-1 text-[11px]">
-                <span className="min-w-0 flex-1 truncate font-mono text-ink-3" title={f}>
-                  {f}
+                <span className="flex min-w-0 flex-1 flex-col" title={f}>
+                  <span className="truncate font-medium text-ink-2">{shotLabel(f).title}</span>
+                  <span className="truncate font-mono text-ink-3" style={{ direction: 'rtl', textAlign: 'left' }}>
+                    {f}
+                  </span>
                 </span>
                 <CopyButton text={`![${f.replace(/\.[a-z]+$/, '')}](mockups/${f})`} label="Chèn" />
               </figcaption>
@@ -1103,8 +1131,7 @@ function DesignOptions({
               .filter((o) => (o.screen || 'Màn hình') === sc)
               .map((o) => (
                 <figure key={o.name} className="flex flex-col gap-1.5 rounded-md border border-line p-2">
-                  {/* eslint-disable-next-line @next/next/no-img-element */}
-                  <img src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${o.name}.svg`)}`} alt={o.title} className="h-[300px] w-full rounded bg-white object-contain" />
+                  <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${o.name}.svg`)}`} alt={o.title} className="h-[300px] w-full rounded bg-white object-contain" />
                   <figcaption className="text-[12px]">
                     <b>Phương án {o.option}</b> — {o.title}
                   </figcaption>
