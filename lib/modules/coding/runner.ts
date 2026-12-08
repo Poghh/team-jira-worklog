@@ -491,14 +491,14 @@ async function reap() {
   for (const m of runningAgents()) {
     if (!m.pid) {
       if (!preparing.has(m.taskId) && Date.now() / 1000 - m.createdAt > 900) {
-        finishMessage(m.id, 'lost', { message: 'Không khởi động được — chạy lại.' })
+        finishMessage(m.id, 'lost', { message: 'Agent không khởi động được sau 15 phút — bấm «Gửi lại yêu cầu này» để chạy lại.' })
         patchTask(m.taskId, { state: 'failed' })
       }
       continue
     }
     if (boot && m.bootAt && m.createdAt < boot) {
-      finishMessage(m.id, 'lost', { message: 'Máy đã khởi động lại giữa chừng — chạy lại.' })
-      patchTask(m.taskId, { state: 'stopped' })
+      finishMessage(m.id, 'lost', { message: 'Máy khởi động lại khi agent đang chạy nên lượt này bị ngắt — bấm «Gửi lại yêu cầu này» để chạy tiếp.' })
+      patchTask(m.taskId, { state: 'failed' })
       continue
     }
     if (pidAlive(m.pid)) continue
@@ -589,7 +589,7 @@ async function finalize(m: MessageRow) {
     })()
     const key = loose.map((l) => l.slug).sort().join(',')
     if (key && key !== seen)
-      insertMessage({ taskId: task.id, role: 'app', body: `Agent vẽ màn chưa khớp tên với mô tả chức năng: ${loose.map((l) => `«${l.screen}» (${l.slug})`).join(', ')}. Mở trang mockup của màn tương ứng (bước Mockup) và bấm «Là màn này» để gắn ảnh vào đúng màn.`, state: 'done' })
+      insertMessage({ taskId: task.id, role: 'app', body: `Agent vẽ thêm màn có tên không khớp màn nào trong mô tả chức năng: ${loose.map((l) => `«${l.screen}»`).join(', ')}. Vào bước «Mô tả chức năng» → mục «Màn hình cần thiết kế», mở màn tương ứng và bấm «Là màn này» để gắn ảnh vào đúng màn.`, state: 'done' })
     if (key !== seen) patchBasis(task.id, { looseSeen: key })
     await collectMockups(feature, task).catch((err) => console.error('[coding] collect mockups', err))
   }
@@ -1693,9 +1693,9 @@ export async function startReview(taskId: number): Promise<Started> {
     updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir: task.worktree })
     return { ok: true, message: 'Đang tự review.' }
   } catch (err) {
-    finishMessage(replyId, 'failed', { message: (err as Error).message })
+    finishMessage(replyId, 'failed', { message: `Không chạy được agent review: ${(err as Error).message}` })
     patchTask(taskId, { state: 'ready' })
-    return { ok: false, message: (err as Error).message }
+    return { ok: false, message: `Không chạy được agent review: ${(err as Error).message}` }
   }
 }
 

@@ -1,0 +1,59 @@
+/*
+ * Why a step is flagged, in words that say what to do. A step's flag gathers
+ * several kinds of things (documents changed after approval, mockups missing or
+ * not inserted, manual edits, a re-publish, tasks following a change); each
+ * line of `what` starts with a marker telling which, so the label is specific.
+ */
+
+export const MARK = {
+  missing: 'Thiếu mockup',
+  unplaced: 'Có ảnh chưa chèn',
+  act: '[cần bạn xử lý]',
+  updating: '[agent đang cập nhật]',
+  wait: '[chờ bước khác]',
+} as const
+
+export interface StaleStep {
+  count: number
+  what: string[]
+}
+
+/** Screens without a mockup into a step's flag: "missing" and "images not inserted yet" told apart. */
+export function addGaps(stale: Partial<Record<string, StaleStep>>, gaps: Array<{ screen: string; app: string; unplaced: string[] }>) {
+  if (!gaps.length) return
+  const cur = stale.spec ?? { count: 0, what: [] }
+  stale.spec = { count: cur.count + gaps.length, what: [...cur.what, ...gaps.map((g) => (g.unplaced.length ? `${MARK.unplaced}: «${g.screen}» (${g.app}) — ${g.unplaced.length} ảnh, chưa chèn vào mô tả chức năng` : `${MARK.missing}: «${g.screen}» (${g.app})`))] }
+}
+
+/** Tasks following a change up the chain into their steps' flags, with what kind of thing each is. */
+export function addChain(stale: Partial<Record<string, StaleStep>>, chain: Array<{ step: string; kind: string; title: string; what: string; scanWait?: unknown }>) {
+  for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {
+    const cur = stale[c.step] ?? { count: 0, what: [] }
+    const mark = c.kind === 'act' ? MARK.act : c.kind === 'updating' ? MARK.updating : MARK.wait
+    stale[c.step] = { count: cur.count + 1, what: [...cur.what, `${mark} ${c.title}: ${c.what}`] }
+  }
+}
+
+/** The step's flag in a few words, and whether it waits on the user (loud) or only on the agent / another step. */
+export function staleLabel(what: string[]): { label: string; loud: boolean } {
+  const n = (f: (w: string) => boolean) => what.filter(f).length
+  const missing = n((w) => w.startsWith(MARK.missing))
+  const unplaced = n((w) => w.startsWith(MARK.unplaced))
+  const act = n((w) => w.startsWith(MARK.act))
+  const updating = n((w) => w.startsWith(MARK.updating))
+  const wait = n((w) => w.startsWith(MARK.wait))
+  const manual = n((w) => w.includes('sửa tay chưa nhờ agent check'))
+  const republish = n((w) => w.includes('chưa đăng lại Confluence') && !w.includes('phần chưa duyệt lại'))
+  const review = what.length - missing - unplaced - act - updating - wait - manual - republish
+  const parts = [
+    act ? 'cần bạn xử lý' : '',
+    review ? 'cần duyệt lại' : '',
+    missing ? `thiếu mockup ${missing} màn` : '',
+    unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',
+    manual ? 'sửa tay chưa nhờ agent check' : '',
+    republish ? 'chưa đăng lại Confluence' : '',
+    wait ? 'chờ bước trước xong' : '',
+    updating ? 'agent đang cập nhật' : '',
+  ].filter(Boolean)
+  return { label: parts.slice(0, 2).join(' · ') || 'cần xem lại', loud: Boolean(act || review || missing || unplaced || manual || republish) }
+}

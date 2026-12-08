@@ -111,7 +111,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
           ) : (
-            <StatePill s={t.state} mode={t.mode} />
+            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
@@ -170,10 +170,20 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             )}
           </div>
         )}
-        {!running && t.state === 'failed' && lastAgent?.role === 'agent' && lastAgent.state === 'failed' && (
+        {!running && t.state === 'failed' && t.result?.status === 'blocked' && lastAgent?.role === 'agent' && lastAgent.state === 'done' && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/50 bg-warn-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">
+              <b className="text-warn">⚠ Agent bị vướng, không làm tiếp được:</b> {t.result.summary.split('\n')[0].slice(0, 300)}
+            </span>
+            <button type="button" className={BTN_PRI} onClick={() => toggleChat(true)}>
+              Trả lời / gỡ vướng
+            </button>
+          </div>
+        )}
+        {!running && t.state === 'failed' && lastAgent?.role === 'agent' && (lastAgent.state === 'failed' || lastAgent.state === 'lost') && (
           <div className="flex flex-wrap items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
             <span className="min-w-0 flex-1">
-              <b className="text-crit">⚠ Lượt agent vừa rồi bị lỗi:</b> {lastAgent.message || 'không có kết quả.'}
+              <b className="text-crit">⚠ Lượt agent vừa rồi {lastAgent.state === 'lost' ? 'bị ngắt' : 'bị lỗi'}:</b> {lastAgent.message || 'dừng mà không rõ lý do.'}
             </span>
             <button
               type="button"
@@ -1336,7 +1346,7 @@ function Chat({
                 Reviewer · <Ago epoch={m.createdAt} />
                 {m.costUsd ? ` · $${m.costUsd.toFixed(2)}` : ''}
               </div>
-              {m.state === 'running' ? <span className="animate-pulse text-ink-2">Đang soát thay đổi…</span> : m.state === 'done' ? <div>{m.body}</div> : <span className="text-crit">{m.message || 'Không có kết quả.'}</span>}
+              {m.state === 'running' ? <span className="animate-pulse text-ink-2">Đang soát thay đổi…</span> : m.state === 'done' ? <div>{m.body}</div> : <span className="text-crit">{m.message || 'Lượt soát dừng mà không rõ lý do — bấm «Review lại».'}</span>}
               {m.review && m.review.findings.length > 0 && (
                 <details className="mt-1">
                   <summary className="cursor-pointer text-[12px] text-ink-2">Xem {m.review.findings.length} điểm</summary>
@@ -1369,7 +1379,7 @@ function Chat({
                 </>
               ) : (
                 <span className="flex flex-col items-start gap-1.5">
-                  <span className="text-crit">{m.message || 'Không có kết quả.'}</span>
+                  <span className="text-crit">{m.message || 'Lượt này dừng mà không rõ lý do.'}</span>
                   {m.id === turns.filter((x) => x.role === 'agent').at(-1)?.id && t.state === 'failed' && (
                     <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { const r = await retryTurnAction(t.id, m.id); setMsg(r.ok ? '' : r.message); await onSent() })}>
                       Gửi lại yêu cầu này

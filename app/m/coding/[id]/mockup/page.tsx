@@ -34,7 +34,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])
   const noMockup = mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)])
-  const gap = (await mockupGaps(f, tasks, noMockup).catch(() => [])).some((g) => g.repoId === repoId && low(g.screen) === low(name))
+  const gapOf = (await mockupGaps(f, tasks, noMockup).catch(() => [])).find((g) => g.repoId === repoId && low(g.screen) === low(name))
+  const gap = Boolean(gapOf)
   const skipped = (noMockup[app] ?? []).includes(low(name))
   // This screen's images: the chosen ones and the layouts proposed (by its slug in the mockup task).
   const mockTask = tasks.find((t) => t.uiMockup && t.repoId === repoId && t.state !== 'merged')
@@ -76,7 +77,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title }}
         app={{ repoId, name: app }}
         screen={screen}
-        status={skipped ? 'skipped' : gap ? 'missing' : 'done'}
+        status={skipped ? 'skipped' : gapOf?.unplaced.length ? 'unplaced' : gap ? 'missing' : 'done'}
+        unplaced={gapOf?.unplaced ?? []}
         images={files}
         task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state, docCrs: mockTask.docCrs } : null}
         slug={sketchSlug(app, screen.name)}
