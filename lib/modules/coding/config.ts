@@ -103,7 +103,7 @@ export const DEFAULTS: CodingConfig = {
   worktreeRoot: path.join(os.homedir(), 'jira-logwork-coding'),
   member: '',
   scheme: '',
-  destination: 'platform=iOS Simulator,name=iPhone 16',
+  destination: 'platform=iOS Simulator,name=iPhone 17,OS=27.2',
   testArgs: '',
   maxCostUsd: 0,
   concurrency: 2,
