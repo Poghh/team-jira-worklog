@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { lineDiff } from '@/lib/modules/coding/line-diff'
 
+import { DocDiff } from './doc-diff'
 import { RichEdit } from './rich-edit'
 import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
 
@@ -201,6 +202,8 @@ function Part({
 }) {
   // A part changed since it was last reviewed opens on what changed.
   const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
+  // The change drawn as the document reads; the markdown line diff on demand.
+  const [rawDiff, setRawDiff] = useState(false)
   const [text, setText] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [editMode, setEditMode] = useState<'rich' | 'md'>('rich')
@@ -232,6 +235,11 @@ function Part({
               <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setShowDiff(!showDiff)}>
                 {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
               </button>
+              {showDiff && (
+                <button type="button" aria-pressed={rawDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setRawDiff(!rawDiff)}>
+                  {rawDiff ? 'Dạng tài liệu' : 'Dạng markdown'}
+                </button>
+              )}
             </div>
           )}
           {editing !== null ? (
@@ -290,7 +298,11 @@ function Part({
               </div>
             </div>
           ) : showDiff && p.before !== undefined ? (
-            <LineDiff before={p.before} after={p.body} />
+            rawDiff ? (
+              <LineDiff before={p.before} after={p.body} />
+            ) : (
+              <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
+            )
           ) : (
             <Markdown text={p.body} doc imageBase={imageBase} />
           )}
