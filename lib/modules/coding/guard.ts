@@ -208,6 +208,9 @@ export function agentEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     env[`GIT_CONFIG_VALUE_${i}`] = v
   })
   env.GIT_TERMINAL_PROMPT = '0'
+  // The CLI stops a turn at 64k output tokens by default (thinking included); a long document returned
+  // in one structured answer runs past that. The current models take up to 128k.
+  env.CLAUDE_CODE_MAX_OUTPUT_TOKENS ||= '128000'
   return env
 }
 
