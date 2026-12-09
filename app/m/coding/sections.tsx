@@ -5,6 +5,7 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { lineDiff } from '@/lib/modules/coding/line-diff'
 
+import { AskSelection } from './ask-selection'
 import { DocDiff } from './doc-diff'
 import { RichEdit } from './rich-edit'
 import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
@@ -297,14 +298,30 @@ function Part({
                 </button>
               </div>
             </div>
-          ) : showDiff && p.before !== undefined ? (
-            rawDiff ? (
-              <LineDiff before={p.before} after={p.body} />
-            ) : (
-              <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
-            )
           ) : (
-            <Markdown text={p.body} doc imageBase={imageBase} />
+            // Words selected in the part: ask the agent about them, or have them changed.
+            <AskSelection
+              onSend={async (quote, ask, kind) => {
+                const body =
+                  kind === 'ask'
+                    ? `Về đoạn: «${quote}»\nCâu hỏi: ${ask}\n(Đây là câu hỏi: trả lời trong \`reply\`. Chỉ sửa phần này khi câu trả lời cho thấy đoạn đó sai / thiếu, và nói rõ đã sửa gì.)`
+                    : `Sửa đoạn: «${quote}»\nYêu cầu: ${ask}\n(Chỉ sửa đúng đoạn này — và chỗ khác bắt buộc phải đổi theo; giữ nguyên phần còn lại.)`
+                const r = await sectionTalkAction(target, p.id, body)
+                setMsg(r.message)
+                await reload()
+                return r
+              }}
+            >
+              {showDiff && p.before !== undefined ? (
+                rawDiff ? (
+                  <LineDiff before={p.before} after={p.body} />
+                ) : (
+                  <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
+                )
+              ) : (
+                <Markdown text={p.body} doc imageBase={imageBase} />
+              )}
+            </AskSelection>
           )}
           {p.thread.length > 0 && (
             <div className="flex flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2">
