@@ -25,7 +25,7 @@ import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
-import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
+import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -930,6 +930,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '',
     '## Quy tắc',
     '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
+    '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     '- Chỉ thêm phần khác vào `parts` khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
     '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `parts` để trống.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
@@ -1434,6 +1435,8 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     '',
     '## Quy tắc',
     '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có. Giữ ngôn ngữ, văn phong, định dạng. Viết theo trạng thái hiện tại, không ghi lịch sử thay đổi.',
+    '- Bỏ hẳn một mục con (`###`) của phần: ghi tiêu đề của nó vào `parts[].removed` (hoặc xoá bằng `edits`). Mục con thiếu mà không ghi ở `removed` thì app coi là gửi thiếu và giữ bản cũ của cả phần.',
+    '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     chain
       ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]` hoặc `[Đã cập nhật]`, rồi nói ngắn đã sửa phần nào, vì sao.'
       : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
@@ -1471,6 +1474,7 @@ async function manualReviewPrompt(task: NonNullable<ReturnType<typeof getTaskRow
     '2. Chỗ họ sửa có mâu thuẫn với phần khác, với bản phân tích, `decisions/` hay code thật không → nói rõ trong `reply` để họ quyết; KHÔNG tự sửa phần họ đã sửa.',
     '3. Các phần KHÁC phải đổi theo cho khớp (vd quy tắc dùng chung, câu hỏi cần xác nhận, mục liên quan) → trả trong `parts` (toàn bộ nội dung mới của phần, bắt đầu bằng dòng tiêu đề). Không cần thì để trống.',
     '4. `lessons`: điều người dùng muốn về CÁCH VIẾT tài liệu, tổng quát để lần sau tự làm đúng (vd "Không lặp lại quy tắc trong từng AC", "Bỏ phần giải thích kỹ thuật cho khách"). Chỉ khi chỉnh sửa thể hiện rõ.',
+    '5. Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     `Bạn ở bản sao CHỈ ĐỌC của repo và thư mục dùng chung ${feature.folder}. Cần kiểm chứng thì đọc nhanh đúng chỗ. Mỗi lần gọi Bash một lệnh.`,
     '',
     '## Chỗ người dùng sửa',
@@ -1571,7 +1575,7 @@ async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof 
           taskId: task.id,
           role: 'user',
           state: 'queued',
-          body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm.`, []),
+          body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm. Nếu bạn CỐ Ý bỏ các mục đó (vd mục mẫu không có), gửi lại phần kèm \`removed\` ghi tiêu đề các mục đó.`, []),
         })
     else note += ' Nhắn agent gửi lại đủ cả phần.'
   }
@@ -1586,9 +1590,16 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
   let note = ''
+  // Small changes sent as old → new: turned into the parts they rewrite, on the document as it is now.
+  if (feature && out.edits.length) {
+    const { raw } = await docFile(feature, task, mode)
+    const r = applyEdits(raw, out.parts, out.edits)
+    out = { ...out, parts: r.parts }
+    if (r.missed.length) note += `\n\nKhông áp được ${r.missed.length} chỗ sửa (đoạn cũ không khớp đúng một chỗ): ${r.missed.map((e) => `«${e.title}»: "${e.old.replace(/\s+/g, ' ').slice(0, 60)}…"`).join('; ')}`
+  }
   if (feature && out.parts.length) {
     const { raw, text, note: n } = await mergeDocParts(m, task, feature, mode, out.parts)
-    note = n
+    note = n + note
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
       // The task's result follows the document, so a later reload shows the new text.
