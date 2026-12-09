@@ -551,7 +551,19 @@ export const DOC_SCHEMA = {
     question: { type: 'string' },
     options: { type: 'array', items: { type: 'string' } },
     doc_title: { type: 'string', description: 'Tiêu đề trang tài liệu, theo cách đặt tên trong mẫu (vd "[iOS Lite] TDD - Chat Folder filters").' },
-    doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu; mỗi lượt trả lại bản đầy đủ, không chỉ phần sửa. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
+    doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu — CHỈ khi viết lần đầu hoặc đổi cấu trúc nhiều phần; lượt sửa vài phần thì để trống và trả các phần đã sửa trong `parts`. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
+    parts: {
+      type: 'array',
+      description: 'Lượt sửa khi tài liệu đã có: CHỈ các phần (mục cấp ## / ###) đã sửa, mỗi phần trả TOÀN BỘ nội dung mới của phần đó (giữ nguyên văn các mục con không sửa); app ghép vào tài liệu hiện tại. Có `doc` thì bỏ qua `parts`.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tiêu đề phần ĐÚNG như trong tài liệu hiện tại (không kèm dấu #).' },
+          markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có.' },
+        },
+        required: ['title', 'markdown'],
+      },
+    },
     screens: {
       type: 'array',
       description: 'Các màn hình tính năng này cần THIẾT KẾ MỚI hoặc CHỈNH SỬA (để làm mockup sau khi có tài liệu). Mỗi màn một dòng, theo từng app.',
