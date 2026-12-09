@@ -898,6 +898,21 @@ function parseResult(raw: string): AgentResult | null {
   }
 }
 
+/**
+ * The team's writing rules for a document (Văn phong, Luôn cắt and the rules per part — from the stage
+ * file), for the turns that change parts of it and for its reviewer: the stage file is read only by
+ * the long writing session, so without them a fix turn writes back what the guide cuts.
+ */
+async function writingRules(task: { docKind?: string }): Promise<string> {
+  const md = await fs.readFile(path.join(KIT, 'stages', isSpec(task) ? 'spec.md' : 'doc.md'), 'utf8').catch(() => '')
+  const want = isSpec(task) ? ['Văn phong', 'Luôn cắt', 'Theo từng mục'] : ['Văn phong', 'Luôn cắt', 'Repo iOS']
+  return md
+    .split(/^(?=## )/m)
+    .filter((b) => want.some((w) => b.startsWith(`## ${w}`)))
+    .map((b) => b.trim().replace(/^## /, '### '))
+    .join('\n\n')
+}
+
 async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, queued: MessageRow[]): Promise<string> {
   const { raw } = await docFile(feature, task, mode)
   const text = stripFrontMatter(raw).trim()
@@ -937,6 +952,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
       : []),
+    mode === 'doc' ? `\n## Cách viết của team (phần viết lại phải theo)\n${await writingRules(task)}` : '',
     '',
     '## Tài liệu hiện tại',
     fence,
@@ -1440,6 +1456,10 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     chain
       ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]` hoặc `[Đã cập nhật]`, rồi nói ngắn đã sửa phần nào, vì sao.'
       : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
+    '- Đặt nội dung vào ĐÚNG mục của nó theo khung mẫu (case / chi tiết màn → AC, quy tắc → BR, điều cần chốt → Câu hỏi cần xác nhận); không dồn lên phần tổng quan (mục 2), không thêm mục / khối mẫu không có.',
+    '- Sửa xong mỗi điểm: tìm MỌI chỗ khác trong tài liệu nói về cùng điều đó — thuật ngữ, US / AC, BR, tiêu chí hoàn thành, câu hỏi cần xác nhận, chỗ trỏ tới số mục / số câu hỏi / số BR — và sửa cho khớp; trả cả những phần đó trong `parts`. Tài liệu không được nói một điều hai kiểu. (Phần người dùng tự sửa tay thì không đổi — nêu chỗ lệch trong `reply`.)',
+    '',
+    `## Cách viết của team (phần viết lại phải theo)\n${await writingRules(task)}`,
     '',
     '## Tài liệu hiện tại',
     fence,
@@ -1482,6 +1502,7 @@ async function manualReviewPrompt(task: NonNullable<ReturnType<typeof getTaskRow
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
     ...parts.map((p) => `- «${p.title}»`),
+    mode === 'doc' ? `\n## Cách viết của team (phần khác viết lại phải theo)\n${await writingRules(task)}` : '',
     '',
     '## Tài liệu hiện tại',
     fence,

@@ -11,11 +11,74 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 
 ## Viết
 
-- Giữ ĐÚNG thứ tự và tên mục của mẫu; mục không áp dụng thì ghi "Không áp dụng — <lý do>", không xoá mục.
-- Cụ thể cho dev làm theo: luồng, class / hàm mới hoặc đổi, model / API / migration, xử lý lỗi, edge case, ảnh hưởng tới phần khác, cách test.
-- Repo SDK: mô tả API công khai thay đổi (để app dùng), tương thích ngược, cách build / phát hành SDK cho app.
+- Giữ ĐÚNG thứ tự, tên mục và số bảng của mẫu. Không tự thêm mục, không tách một bảng thành hai, không gộp hai thành một. Mẫu có icon ✅ 🟡 🔴 thì dùng.
+- Mục không áp dụng cho việc này (vd tính năng không đụng SDK) thì **xoá hẳn**. Không để mục rỗng, không ghi "Không áp dụng".
+- Cụ thể cho dev làm theo: luồng, class / hàm mới hoặc đổi, model / API / migration, xử lý lỗi, edge case, ảnh hưởng tới phần khác, cách test. Tên hàm đầy đủ, tên kiểu, tên trường, key chuỗi.
+- Repo SDK: mô tả hàm / kiểu công khai thay đổi (để app dùng) và tương thích ngược. Không nói cách build, phát hành hay bump version SDK.
 - Không bịa: chỗ chưa có thông tin thì ghi rõ "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
-- Markdown chuẩn: `#`/`##` cho mục, bảng dạng `| a | b |`, khối code có tên ngôn ngữ.
+- Markdown chuẩn: `#`/`##` cho mục, bảng dạng `| a | b |`. **Không code block** — trỏ tới tên hàm, người đọc tự mở code.
+
+## Hai chế độ viết
+
+**Chưa có code — tài liệu là bản thiết kế, code sẽ làm theo.**
+- Nguồn sự thật: mô tả chức năng, hợp đồng với backend, và khuôn mẫu sẵn có trong codebase.
+- Trước khi đặt tên hàm, kiểu hay file mới: tìm chỗ đã làm việc tương tự, theo đúng cách đặt tên và chia file của nó.
+
+**Đã có code — tài liệu khớp code đã merge, không khớp bản kế hoạch.**
+- Đọc nhánh / PR, không đọc mô tả PR.
+- Chỉ ghi hành vi code thật sự làm. Không suy ra hành vi UI từ thiết kế.
+- Sơ đồ luồng vẽ theo code, không theo ý định ban đầu.
+
+## Nội dung
+
+- Tài liệu là cái code phải theo. Không viết "chưa làm", "sẽ bổ sung".
+- Đã có sẵn, không implement thì không đưa vào. Phần nào không thay đổi thì bỏ qua hoàn toàn, kể cả để ghi "giữ nguyên".
+- Không nhắc lại nội dung đã có ở mục khác, kể cả dạng tóm tắt một dòng.
+- Chỉ mô tả hành vi thuộc tầng này. Việc do SDK làm thì trích dẫn ngắn trong câu, dạng `(TDD SDK §7)`.
+- Không dùng từ "API" cho hàm SDK hay hàm app khi không có endpoint thật.
+
+## Văn phong
+
+- **Câu đầu tiên nêu thẳng kết luận hoặc vấn đề.** Áp dụng cho mỗi mục, mỗi dòng mô tả. Không dẫn dắt, không nói lan man.
+- **Mỗi câu một ý.** Câu nối hai ý bằng chấm phẩy hay gạch ngang thì tách ra, hoặc bỏ vế phụ. Vế phụ thường là phần giải thích đáng cắt.
+- Đọc một lần là hiểu. Viết xong tự đọc lại; chỗ nào phải đọc hai lần thì viết lại.
+- Ngắn gọn hơn là bám sát bản gốc. Không dịch word-by-word. Thuật ngữ kỹ thuật giữ nguyên tiếng Anh.
+- Không dùng "bạn", "tôi". Dùng "user", "người dùng".
+- Tên biến, tên khoá lạ: giải thích một vế ngắn ngay tại chỗ, cho người chưa quen code.
+- Domain trong ví dụ dùng `example.com`. Không dùng tên cụm hay khách hàng có thật.
+
+## Luôn cắt
+
+Đừng viết ngay từ đầu; thấy trong bản nháp thì cắt:
+
+1. **Câu kết, câu chốt, câu ghi chú sau bảng.** Không "Bảng dưới chỉ liệt kê…", "Ngoài bảng còn…", không câu tổng kết cuối mục.
+2. **Giải thích "vì sao".** Không mục "Vì sao X mặc định là Y", không biện hộ lựa chọn kỹ thuật.
+3. **Mô tả thứ không làm, không có, không xảy ra** — câu "Không…" nói về một hành vi vắng mặt.
+4. **Bảng đọc-ra-từ-code:** liệt kê action, computed property, trạng thái dẫn xuất, chuỗi lỗi theo tình huống. Đó là đọc code ra, không phải thiết kế.
+5. **Bảng chú giải ký hiệu.** Dùng thẳng ✅ 🟡 🔴 như mẫu.
+6. **Code block và giải thích regex.**
+7. **Mục rủi ro tự nghĩ ra.** Known issue chỉ ghi khi đã có quyết định hoãn thật, một dòng, kèm lý do hoãn.
+
+## Repo iOS (chỉ áp cho TDD của app iOS)
+
+- **Không chép khuôn MVVM-C:** ViewModel kế thừa `StateStoreViewModelV2`, View nhận `@Bindable var context`, Coordinator có `Parameters` + `actionsPublisher`, action enum conform `CustomStringConvertible` — màn mới nào cũng vậy, viết ra không mang thông tin.
+- Theo từng mục (khi mẫu có mục đó):
+  - **Truy vết yêu cầu:** chỉ BR / AC sinh ra code. Không giải thích vì sao bỏ cái khác.
+  - **Tái sử dụng hiện có:** cột "File: symbol" có cả tên file lẫn tên hàm. Cột kết luận chỉ icon + trạng thái (`✅ tái sử dụng`, `🟡 phải sửa`, `🔴 viết mới`) kèm số mục. Một cách diễn đạt cho cả bảng.
+  - **Thay đổi theo tầng:** mỗi dòng một file, ghi việc tính năng này làm ở file đó — không ghi vai trò của file. Protocol khai trong cùng file thì gộp vào dòng của file.
+  - **Luồng dữ liệu:** một sơ đồ khối, hết. Không bảng trạng thái, không văn xuôi kể lại sơ đồ.
+  - **Bảng tổng hợp file:** chỉ file người đọc cần mở. Bỏ file sinh tự động, file project, fixture của mock, thay đổi chỉ do formatter.
+  - **Ảnh hưởng tới chức năng đang có:** hành vi user thấy được. Không ảnh hưởng thì không thêm dòng nào.
+  - AC trùng nội dung với BR hoặc Feature Scope thì gộp một dòng.
+
+## Trước khi giao
+
+Tự rà theo thứ tự:
+1. Đếm mục và bảng, so với mẫu. Thừa thì cắt, thiếu thì bổ sung.
+2. Quét mục "Luôn cắt": câu kết, câu "vì sao", câu "không…", bảng đọc-ra-từ-code, code block.
+3. Đã có code: đối chiếu từng tên hàm, từng bước trong sơ đồ với code thật. Chưa có code: đối chiếu tên hàm, tên kiểu với khuôn mẫu sẵn có.
+4. Mọi dòng khai là "không đổi" đối chiếu lại với bản hiện tại.
+5. Tài liệu viết trước code: sau khi merge rà lại tên hàm, thứ tự bước, sơ đồ luồng.
 
 ## Kết thúc lượt
 
