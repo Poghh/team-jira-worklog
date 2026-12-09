@@ -642,7 +642,7 @@ export function DropZone({
 
 const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~)/g
 
-function Inline({ text }: { text: string }) {
+export function Inline({ text }: { text: string }) {
   return (
     <>
       {text.split(INLINE).map((part, i) =>
