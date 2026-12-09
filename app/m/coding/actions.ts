@@ -68,6 +68,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     concurrency: Math.min(8, Math.max(1, Math.round(Number(input.concurrency) || 4))),
     specLang: input.specLang === 'en' ? 'en' : 'vi',
     reviewRounds: Number.isFinite(Number(input.reviewRounds)) ? Math.min(5, Math.max(0, Math.round(Number(input.reviewRounds)))) : 2,
+    stageModels: Object.fromEntries(Object.entries(input.stageModels ?? {}).map(([k, v]) => [k, { model: String(v?.model ?? '').trim(), effort: String(v?.effort ?? '').trim() }])),
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
@@ -341,14 +342,11 @@ export async function placeMockupsAction(featureId: number, repoId: string, scre
   const low = (s: string) => s.trim().toLowerCase()
   const gap = (await mockupGaps(f, listTasks(f.id))).find((g) => g.repoId === repoId && low(g.screen) === low(screen))
   if (!gap?.unplaced.length) return { ok: false, message: 'Màn này không có ảnh nào chờ chèn.' }
-  const spec = listTasks(f.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
-  if (!spec) return { ok: false, message: 'Chưa có task mô tả chức năng cho app này.' }
-  const r = await talkToAgent(
-    spec.id,
-    `[Mockup chốt] Ảnh UI thật đã chốt (docs/mockups/):\n- Màn «${gap.screen}»: ${gap.unplaced.map((n) => `mockups/${n}`).join(', ')}\n\nChèn đúng các ảnh này vào chỗ ghi chú hình / mục của màn đó trong tài liệu (\`![<màn — trạng thái>](mockups/<file>)\`), thay wireframe hoặc ảnh cũ của màn đó; giữ nguyên mọi phần khác. Trả lại TOÀN BỘ tài liệu trong \`doc\`.`,
-  )
+  const { placeScreenMockups } = await import('@/lib/modules/coding/runner')
+  const r = await placeScreenMockups(f.id, repoId, gap.screen, gap.unplaced)
   revalidatePath(`/m/coding/${f.id}/mockup`)
-  return r.ok ? { ok: true, message: r.message || 'Đã nhờ agent mô tả chức năng chèn ảnh.' } : r
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: r.ok, message: r.message }
 }
 
 /** A shared mockup rule dropped by the user. */

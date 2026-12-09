@@ -13,6 +13,7 @@ import { getCodingConfig } from './config'
 import { ensureDetachedWorktree, gitSays, removeWorktreeDir } from './git'
 import { AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { slugify } from './model'
+import { stagePick } from './stages'
 
 /**
  * What each repo is like inside — architecture, where things go, how to build
@@ -160,8 +161,11 @@ export async function startNotes(repoId: string): Promise<{ ok: boolean; message
       '--disallowedTools',
       INVESTIGATE_DISALLOWED_TOOLS.join(','),
       ...AGENT_FLAGS,
-      ...(cfg.model || review.model ? ['--model', cfg.model || review.model] : []),
-      ...(cfg.effort ? ['--effort', cfg.effort] : []),
+      // Reading a repo to note how it is built: read-heavy, settled conclusions — the scan stage's model.
+      ...(() => {
+        const p = stagePick(cfg.stageModels, 'scan')
+        return ['--model', p.model, '--effort', p.effort]
+      })(),
     ]
     const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
       cwd: worktree,
