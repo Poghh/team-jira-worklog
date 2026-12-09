@@ -35,7 +35,7 @@ import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/c
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
-import { type TurnView, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -1095,10 +1095,11 @@ export async function undoPartEditAction(target: SectionTarget, id: string): Pro
   if (flat(u.after) !== flat(part.body)) return { ok: false, message: 'Phần này đã đổi sau lần bạn sửa tay (agent / người khác sửa) — hoàn tác sẽ mất cả thay đổi đó, nên app không làm. Sửa tay lại nếu cần.' }
   const text = await writePart(r, t, part.title, u.before)
   if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
-  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const { patchBasis, userPartsOf } = await import('@/lib/modules/coding/runner')
   patchBasis(t.id, {
     manualUndo: undo.filter((x) => x !== u),
     manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+    ...(r.key !== 'analysis' ? { userParts: userPartsOf(t.id).filter((x) => x !== part.title) } : {}),
   })
   // Back to the text before: approved or not as the user decides again.
   setReview(r, id, null)
@@ -1125,13 +1126,14 @@ export async function undoHunkAction(target: SectionTarget, id: string, ids: num
   if (!next) return { ok: false, message: 'Hoàn tác chỗ này làm phần trống — dùng “Hoàn tác cả phần”.' }
   const text = await writePart(r, t, part.title, next)
   if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
-  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const { patchBasis, userPartsOf } = await import('@/lib/modules/coding/runner')
   const back = flat(next) === flat(u.before)
   if (back)
     // Every place undone: the part is as it was before the hand edits.
     patchBasis(t.id, {
       manualUndo: undo.filter((x) => x !== u),
       manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+      ...(r.key !== 'analysis' ? { userParts: userPartsOf(t.id).filter((x) => x !== part.title) } : {}),
     })
   else {
     patchBasis(t.id, { manualUndo: undo.map((x) => (x === u ? { ...x, after: next } : x)) })
@@ -1177,6 +1179,12 @@ export async function editPartAction(target: SectionTarget, id: string, hash: st
     const undo = manualUndoOf(t.id)
     const u = undo.find((x) => x.title === part.title && flat(x.after) === flat(part.body))
     patchBasis(t.id, { manualUndo: [...undo.filter((x) => x.title !== part.title), { title: part.title, before: u ? u.before : part.body, after: next }] })
+    // A document part written by hand: the review ↔ fix loop leaves it to them (runner userPartsOf).
+    if (r.key !== 'analysis') {
+      const { userPartsOf } = await import('@/lib/modules/coding/runner')
+      const mine = userPartsOf(t.id)
+      if (!mine.includes(part.title)) patchBasis(t.id, { userParts: [...mine, part.title] })
+    }
   }
   revalidatePath(`/m/coding/${r.f.id}`)
   return { ok: true, message: 'Đã lưu chỉnh sửa của bạn.' }
@@ -2871,6 +2879,7 @@ export async function branchPlanAction(taskId: number): Promise<Result & { plan?
 export async function reviewAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   ensureCodingTicker()
+  startLoop(taskId)
   return startReview(taskId)
 }
 
@@ -2880,8 +2889,8 @@ export async function stopAction(taskId: number): Promise<Result> {
   return { ok: true, message: 'Đã dừng agent.' }
 }
 
-export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string; waiting: number }> {
-  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '', waiting: 0 }
+export async function turnsAction(taskId: number): Promise<{ task: TaskView | null; turns: TurnView[]; pendingFix: number; blocked: string; waiting: number; preparing: boolean }> {
+  if (!on()) return { task: null, turns: [], pendingFix: 0, blocked: '', waiting: 0, preparing: false }
   ensureCodingTicker()
   const row = getTaskRow(taskId)
   const pending = row ? await reviewToFix(taskId) : null
@@ -2891,13 +2900,14 @@ export async function turnsAction(taskId: number): Promise<{ task: TaskView | nu
   // In line for an agent (the limit was reached): its place among the tasks waiting.
   const line = tasksWithQueue()
   const waiting = row && line.includes(taskId) ? line.indexOf(taskId) + 1 : 0
-  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked, waiting }
+  return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked, waiting, preparing: isPreparing(taskId) }
 }
 
 /** The review's points still waiting for a fix: the turn the loop would have started (after raising the cost limit, say). */
 export async function fixReviewAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   ensureCodingTicker()
+  startLoop(taskId)
   return fixFromReview(taskId)
 }
 

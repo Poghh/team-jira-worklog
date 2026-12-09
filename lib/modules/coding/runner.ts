@@ -32,7 +32,7 @@ import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
 import { addDocLessons, docLessonsText } from './doc-lessons'
-import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, asReview, foldRound, isBlocking } from './doc-findings'
+import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, DOC_ROUND_LIMIT, asReview, foldRound, isBlocking, roundsOf } from './doc-findings'
 import {
   type MessageRow,
   featureCost,
@@ -66,6 +66,8 @@ const KIT = path.join(process.cwd(), 'coding-kit')
 
 const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number> }
 const preparing = (g.__codingPreparing ??= new Set())
+/** A turn / review of this task is being set up (between one turn ending and the next showing as running). */
+export const isPreparing = (taskId: number) => preparing.has(taskId)
 /** This copy of the module: after a hot reload the timer must call the new code, not the old closure. */
 const OWNER = Symbol('coding-runner')
 
@@ -597,8 +599,16 @@ async function finalize(m: MessageRow) {
   if (mode === 'impact' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] impact decisions', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
-  if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
-  else if (mode === 'doc' && merged) await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
+  if (mode === 'doc' && out.doc) {
+    await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
+    // Written again as a whole: no part is the user's own hand any more.
+    patchBasis(task.id, { userParts: [] })
+  } else if (mode === 'doc' && merged) {
+    await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
+    // The parts the agent rewrote on the user's word are no longer the user's own hand.
+    const sent = new Set(out.parts.map((x) => x.title))
+    patchBasis(task.id, { userParts: userPartsOf(task.id).filter((t) => !sent.has(t)) })
+  }
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
@@ -632,7 +642,8 @@ async function finalize(m: MessageRow) {
   }
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
-  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  // A document the user is editing waits for them to ask (userEditing).
+  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external && !userEditing(task.id, m.id))) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */
@@ -1430,6 +1441,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
   const text = stripFrontMatter(raw).trim()
   const parts = splitSections(text)
   const kept = await approvedParts(feature, task)
+  const mine = userPartsOf(task.id)
   const chain = ask.startsWith(CHAIN_TAG)
   const points = chain ? ask : ask.split('\n').filter((l) => l.startsWith('- ')).join('\n')
   const fence = '"""'
@@ -1445,7 +1457,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     points,
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — người dùng TỰ SỬA TAY: KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì trả lời "Rn: phần bạn sửa tay — đề xuất …" để họ quyết' : kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
     '',
     workScope(feature),
     '',
@@ -1618,6 +1630,18 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
     out = { ...out, parts: r.parts }
     if (r.missed.length) note += `\n\nKhông áp được ${r.missed.length} chỗ sửa (đoạn cũ không khớp đúng một chỗ): ${r.missed.map((e) => `«${e.title}»: "${e.old.replace(/\s+/g, ' ').slice(0, 60)}…"`).join('; ')}`
   }
+  // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part.
+  const mine = mode === 'doc' ? userPartsOf(task.id) : []
+  if (mine.length && out.parts.length) {
+    const before = listMessages(task.id).filter((x) => x.id < m.id)
+    const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
+    const asked = before.slice(from + 1).filter((x) => x.role === 'user' && x.state !== 'cancelled').map((x) => parseSectionMessage(x.body)?.title)
+    const kept = out.parts.filter((p) => mine.includes(p.title) && !asked.includes(p.title))
+    if (kept.length) {
+      out = { ...out, parts: out.parts.filter((p) => !kept.includes(p)) }
+      note += `\n\nGiữ nguyên phần bạn sửa tay: ${kept.map((p) => `«${p.title}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
+    }
+  }
   if (feature && out.parts.length) {
     const { raw, text, note: n } = await mergeDocParts(m, task, feature, mode, out.parts)
     note = n + note
@@ -1657,8 +1681,17 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   }
   // A document changed part by part goes through the same review ↔ fix loop as a full write (until Confluence takes over the reviews).
   const external = Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
+  // The review's points are fixed a batch at a time (reviewFixText): the next batch before the next review.
+  if (mode === 'doc' && !external && fixSentOf(task.id).length && !userEditing(task.id, m.id)) {
+    const rv = lastReviewResult(task.id)
+    if (rv && nextFixBatch(task.id, rv).length) {
+      const r = await startTurn(task.id, await reviewFixText(task, rv))
+      if (!r.ok) insertMessage({ taskId: task.id, role: 'app', body: `Không tự sửa tiếp theo review được: ${r.message}`, state: 'done' })
+      return
+    }
+  }
   // After a fix turn, the next round runs even when nothing changed: the reviewer judges the writer's objections.
-  if (mode === 'doc' && (out.parts.length || openFindings(task.id).length || manualTurn) && !external && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  if (mode === 'doc' && (out.parts.length || openFindings(task.id).length || manualTurn) && !external && !userEditing(task.id, m.id) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
@@ -1696,15 +1729,130 @@ async function reviewScope(feature: NonNullable<ReturnType<typeof getFeature>>, 
   ].join('\n')
 }
 
-/** Review turns since the user last said something or approved a commit — the loop's round count. */
-function reviewsSinceUser(taskId: number): number {
+/**
+ * The user pressed review / fix: a new review ↔ fix loop starts there, with its
+ * own rounds (a done marker, not shown — reviewsSinceUser stops at it). Without
+ * it, each press added to the count until the loop stopped after one fix,
+ * leaving the fixed points unchecked.
+ */
+export function startLoop(taskId: number) {
+  insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'done' })
+}
+
+/** Review turns since the user last said something or approved a commit — the loop's round count. `beforeId`: only messages before it. */
+function reviewsSinceUser(taskId: number, beforeId = Infinity): number {
   let n = 0
-  for (const m of [...listMessages(taskId)].reverse()) {
+  for (const m of [...listMessages(taskId)].filter((x) => x.id < beforeId).reverse()) {
     // The loop's own fix request (queued when the agents were full) is not the user writing.
     if ((m.role === 'user' && !m.body.startsWith(REVIEW_FIX_TAG)) || m.role === 'app') break
     if (m.role === 'review' && m.state === 'done') n++
   }
   return n
+}
+
+/** What the loop itself (or the chain) asks — not the user editing. */
+const loopAsk = (b: string) => b === REVIEW_MARK || b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG)
+
+/**
+ * A document turn the user asked for (feedback on parts, a hand edit, a
+ * message) once the document has been reviewed: no review starts by itself —
+ * the user is still editing, and reviewing each edit only raises points on a
+ * half-done version. They press "Review lại" when done.
+ */
+function userEditing(taskId: number, turnId: number): boolean {
+  const before = listMessages(taskId).filter((x) => x.id < turnId)
+  if (!before.some((x) => x.role === 'review' && x.state === 'done')) return false
+  // The messages this turn answers: the user's since the last agent / review / app message.
+  const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
+  return before.slice(from + 1).some((x) => x.role === 'user' && x.state !== 'cancelled' && !loopAsk(x.body))
+}
+
+/**
+ * Parts of a document the user wrote by hand (since it was last written as a
+ * whole): the review ↔ fix loop does not rewrite them — what the reviewer
+ * finds there goes to the user as a suggestion (doc-findings `ask`).
+ */
+export function userPartsOf(taskId: number): string[] {
+  try {
+    const u = (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { userParts?: unknown }).userParts
+    return Array.isArray(u) ? u.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** Messages that change a document part by part — its self-review points carry over them. */
+const keepsFindings = (b: string) => b === REVIEW_MARK || b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG) || b.startsWith(MANUAL_TAG) || Boolean(parseSectionMessage(b))
+
+/**
+ * The round of a document's self-review points, for the review `beforeId`:
+ * the batch goes on over the user's feedback on parts and their hand edits
+ * (the loop's count, reviewsSinceUser, starts again there); only a message
+ * asking the whole document again starts a new batch at round 1.
+ */
+function docRound(taskId: number, beforeId: number): number {
+  const msgs = listMessages(taskId).filter((m) => m.id < beforeId)
+  const last = msgs.map((m) => m.role === 'review' && m.state === 'done').lastIndexOf(true)
+  if (last < 0) return 1
+  const fresh = msgs.slice(last + 1).some((m) => m.role === 'user' && m.state !== 'cancelled' && !keepsFindings(m.body))
+  return fresh ? 1 : roundsOf(docFindingsOf(taskId)) + 1
+}
+
+/** For a document review: the team's writing rules, and how much breaking each one weighs. */
+async function reviewStyleRules(task: { docKind?: string }): Promise<string> {
+  const rules = await writingRules(task)
+  if (!rules) return ''
+  return [
+    '',
+    '## Cách viết của team — soát thêm',
+    rules,
+    '',
+    isSpec(task)
+      ? 'Mức độ: chi tiết kỹ thuật trong tài liệu (tên hàm, tên file, tên tầng, mã HTTP / mã lỗi, code block — mục "Luôn cắt" 7) → **major**. Lệch khung mẫu → **major**: mục / mục con / khối mẫu không có (vd "Màn hình", "Ngoài phạm vi", bảng thuật ngữ), chi tiết đặt sai mục (chi tiết màn / kịch bản ở phần tổng quan thay vì AC), phần 2 trỏ số AC / BR, ghi tình trạng code hay ghi chú công việc — `comment` nói rõ chuyển nội dung đó về đâu hoặc cắt. Các mục "Luôn cắt" khác và văn phong → **minor**, gom vào ít điểm (một điểm cho một loại lỗi, kèm vài chỗ ví dụ). Vẫn soát đủ case lỗi / biên / quyền / offline như trên — viết thành hành vi user thấy được.'
+      : 'Mức độ: vi phạm "Luôn cắt" và văn phong → **minor**, gom vào ít điểm (một điểm cho một loại lỗi, kèm vài chỗ ví dụ). Code block, mục rỗng / "Không áp dụng" còn sót → minor. Mục của mẫu bị xoá vì không áp dụng cho việc này (vd không đụng SDK) KHÔNG phải "thiếu mục".',
+  ].join('\n')
+}
+
+/** For a document review: each point names its part; the parts the user wrote by hand are said. */
+async function partsLine(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, mine: string[]): Promise<string> {
+  const { raw } = await docFile(feature, task, 'doc').catch(() => ({ raw: '' }))
+  const titles = splitSections(stripFrontMatter(raw).trim()).map((p) => p.title)
+  if (!titles.length) return ''
+  return [
+    '',
+    '## Phần của tài liệu',
+    'Mỗi điểm trong `findings`: `file` = tên phần nó nói tới, đúng như dưới đây (nhiều phần thì phần chính).',
+    ...titles.map((t) => `- «${t}»${mine.includes(t) ? ' — người dùng TỰ SỬA TAY' : ''}`),
+    mine.length ? 'Phần người dùng tự sửa tay vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành góp ý cho người dùng quyết, agent không tự sửa.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/** Titles of the parts the agent changed since the last review (its turns' `parts`). */
+function changedSinceReview(taskId: number): string[] {
+  const msgs = listMessages(taskId)
+  const last = msgs.map((m) => m.role === 'review' && m.state === 'done').lastIndexOf(true)
+  const titles = new Set<string>()
+  for (const m of msgs.slice(last + 1)) {
+    if (m.role !== 'agent' || m.state !== 'done' || !m.result) continue
+    try {
+      for (const p of parseAgentResult(JSON.parse(m.result))?.parts ?? []) titles.add(p.title)
+    } catch {}
+  }
+  return [...titles]
+}
+
+/** A round the loop runs by itself: what it looks at besides the open points. */
+function scopeOfRound(taskId: number): string {
+  const changed = changedSinceReview(taskId)
+  return [
+    '',
+    '## Phạm vi vòng này: phần vừa đổi',
+    changed.length ? `Các phần người viết vừa sửa: ${changed.map((t) => `«${t}»`).join(', ')}.` : 'Người viết không đổi phần nào kể từ vòng trước.',
+    'Với các phần đó: đúng chưa, và có còn KHỚP với phần còn lại của tài liệu không — thuật ngữ, US / AC, BR, tiêu chí hoàn thành, câu hỏi cần xác nhận, chỗ trỏ tới số mục / số câu hỏi / số BR. Lệch → nêu, kể cả khi chỗ lệch nằm ở phần không đổi.',
+    'Vấn đề khác ở phần KHÔNG đổi và không liên quan tới chỗ vừa sửa: chỉ nêu là minor, ghi đầu `comment` "(ngoài phần vừa đổi)". Vòng tổng thể sau (khi người dùng bấm review lại) sẽ xét.',
+  ].join('\n')
 }
 
 /**
@@ -1713,9 +1861,12 @@ function reviewsSinceUser(taskId: number): number {
  * blocker / major only for a real defect — not a fresh reading's taste. From
  * round 3 only a blocker keeps the loop going.
  */
-function previousReviews(taskId: number, round: number): string {
+function previousReviews(taskId: number, round: number, loop: number): string {
   const open = round >= 2 ? openFindings(taskId) : []
-  if (!open.length) return ''
+  // A round the loop runs by itself (not the first after the user pressed review / wrote): the overview was
+  // done at the loop's first round — this one checks the fixes, not the whole document again.
+  const scoped = loop >= 2
+  if (!open.length) return scoped ? scopeOfRound(taskId) : ''
   // What the writer answered since the last review (agrees / disagrees, per point).
   const msgs = listMessages(taskId)
   const lastReview = msgs.map((m) => m.role === 'review' && m.state === 'done').lastIndexOf(true)
@@ -1741,9 +1892,12 @@ function previousReviews(taskId: number, round: number): string {
     '',
     '## Cách review vòng này (như Code review chấm một PR qua các vòng)',
     '1. Với MỖI id ở trên, đọc tài liệu hiện tại và trả vào `previous`: fixed / partial / not_fixed / dropped kèm một câu. Người viết không đồng ý và có lý do hợp lý (theo quyết định đã chốt, theo UI thật của app) → `dropped`.',
-    '2. Rồi rà lại một lượt tìm điều vòng trước BỎ SÓT. Đưa vào `findings` CHỈ vấn đề mới, không lặp lại id nào ở trên; ghi đầu `comment` là "(bỏ sót vòng trước)".',
+    scoped
+      ? '2. KHÔNG rà lại cả tài liệu (vòng đầu của lượt này đã rà tổng thể). Chỉ xem các phần vừa đổi — mục dưới.'
+      : '2. Rồi rà lại một lượt tìm điều vòng trước BỎ SÓT. Đưa vào `findings` CHỈ vấn đề mới, không lặp lại id nào ở trên; ghi đầu `comment` là "(bỏ sót vòng trước)".',
     '3. Vấn đề mới chỉ là blocker / major khi là lỗi thật: sai yêu cầu / quyết định đã chốt, mâu thuẫn giữa các mục, thiếu case làm QC test sai, mô tả sai hành vi so với code. Câu chữ, trình bày, thêm chi tiết cho đẹp → minor / nit.',
-    round >= 3 ? '4. Từ vòng này chỉ BLOCKER mới còn được tính phải sửa; major mới chỉ là đề xuất.' : '',
+    loop >= 3 ? '4. Từ vòng này chỉ BLOCKER mới còn được tính phải sửa; major mới chỉ là đề xuất.' : '',
+    scoped ? scopeOfRound(taskId) : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -1793,12 +1947,14 @@ export async function startReview(taskId: number): Promise<Started> {
   }
   const scope = taskScope(task, feature)
   const reviewCfg = getReviewConfig()
-  const round = reviewsSinceUser(taskId) + 1
+  const loop = reviewsSinceUser(taskId, replyId) + 1
   patchTask(taskId, { state: 'reviewing' })
   try {
     const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
     const result = parseAgentResult(task.result ? JSON.parse(task.result) : null)
     const isDoc = modeOf(task, feature) === 'doc'
+    // A document's round runs on over the user's part edits; the loop's own count is `loop`.
+    const round = isDoc ? docRound(taskId, replyId) : loop
     const templates = isDoc ? (isSpec(task) ? specTemplates() : templatesFor(feature, scope.repo?.id ?? '')) : []
     const docPrompt = [
       `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
@@ -1814,8 +1970,12 @@ export async function startReview(taskId: number): Promise<Started> {
       '',
       'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
       'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
-      previousReviews(taskId, round),
-      isDoc ? await reviewScope(feature, task) : '',
+      previousReviews(taskId, round, loop),
+      // Upstream's hash scope narrows every review; here the first round of each press is a full overview and
+      // later rounds are scoped by previousReviews — reviewScope only keeps its part hashes up to date.
+      isDoc ? await reviewScope(feature, task).then(() => '') : '',
+      isDoc ? await partsLine(feature, task, userPartsOf(taskId)) : '',
+      isDoc ? await reviewStyleRules(task) : '',
       // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
       await docLessonsText(isSpec(task) ? 'spec' : 'tdd').catch(() => ''),
     ]
@@ -1912,12 +2072,13 @@ async function finalizeReview(m: MessageRow) {
   let tally = ''
   if (isDoc) {
     // Points followed across rounds: the open ones are what is left to fix.
-    const round = reviewsSinceUser(task.id) + 1
+    const round = docRound(task.id, m.id)
     const raw = (res?.structured_output ?? {}) as { previous?: Array<{ id: string; status: string; note: string }> }
-    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [])
+    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [], reviewsSinceUser(task.id, m.id) + 1, userPartsOf(task.id), DOC_ROUND_LIMIT)
     patchBasis(task.id, { rv: f.state })
     const open = f.state.items.filter(isBlocking).length
     tally = round > 1 ? ` (vòng ${round}: ${f.fixed} điểm đã sửa, ${f.added} điểm mới, còn mở ${open})` : ''
+    if (f.state.closed) tally += ` · đã chốt sau ${DOC_ROUND_LIMIT} vòng: ${f.state.items.filter((x) => x.status === 'ask').length} điểm còn lại để bạn quyết, tài liệu đăng được`
     out = asReview(f.state, out.summary)
   }
   const fix = mustFix(out)
@@ -1936,6 +2097,8 @@ async function finalizeReview(m: MessageRow) {
     if (b.reviewingParts) patchBasis(task.id, { reviewedParts: b.reviewingParts })
   }
   patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
+  // A new review: its points are sent to the fix turns from the first batch again.
+  if (isDoc) patchBasis(task.id, { fixSent: [] })
   // The user wrote meanwhile: their words go first.
   if (queuedMessages(task.id).length) {
     await startTurn(task.id)
@@ -1950,6 +2113,36 @@ async function finalizeReview(m: MessageRow) {
   if (!r.ok) insertMessage({ taskId: task.id, role: 'app', body: `Không tự sửa theo review được: ${r.message}`, state: 'done' })
 }
 
+/** Must-fix points of a document sent to the fix turns at once: more and the answer (every part rewritten) gets cut off. */
+const FIX_BATCH = 5
+const findingId = (f: { title: string }) => f.title.split(' · ')[0]
+
+/** Ids of the last review's points already sent to a fix turn (task.basis.fixSent; emptied when a review ends). */
+function fixSentOf(taskId: number): string[] {
+  try {
+    const v = (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { fixSent?: unknown }).fixSent
+    return Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+/** The next points to fix: the review's must-fix ones not sent yet, a batch at a time. */
+function nextFixBatch(taskId: number, out: ReviewResult) {
+  const sent = fixSentOf(taskId)
+  return mustFix(out).filter((f) => !sent.includes(findingId(f))).slice(0, FIX_BATCH)
+}
+
+/** The last done review's result (what the fix turns since are working through). */
+function lastReviewResult(taskId: number): ReviewResult | null {
+  const m = listMessages(taskId).filter((x) => x.role === 'review' && x.state === 'done').at(-1)
+  try {
+    return m?.result ? parseReviewResult(JSON.parse(m.result)) : null
+  } catch {
+    return null
+  }
+}
+
 /** The fix turn after a review: what the reviewer found that must change, for the task's agent. */
 async function reviewFixText(task: NonNullable<ReturnType<typeof getTaskRow>>, out: ReviewResult): Promise<string> {
   const feature = getFeature(task.featureId)
@@ -1957,8 +2150,13 @@ async function reviewFixText(task: NonNullable<ReturnType<typeof getTaskRow>>, o
   const list = mustFix(out)
     .map((f, i) => `${i + 1}. [${f.severity}] ${f.file ? `\`${f.file}${f.line ? `:${f.line}` : ''}\`` : '(chung)'} — ${f.title}\n   ${f.comment.replace(/\n/g, '\n   ')}`)
     .join('\n')
-  // A document: a light, fresh session that returns only the parts it changes (see reviewFixPrompt).
-  if (isDoc) return `${REVIEW_FIX_TAG}\n${mustFix(out).map((f) => `- ${f.title} [${f.severity}]: ${f.comment.replace(/\n/g, ' ')}`).join('\n')}`
+  // A document: a light, fresh session that returns only the parts it changes (see reviewFixPrompt) —
+  // a few points a turn, so its answer is not cut off (the rest go in the next turn, before the next review).
+  if (isDoc) {
+    const batch = nextFixBatch(task.id, out)
+    patchBasis(task.id, { fixSent: [...fixSentOf(task.id), ...batch.map(findingId)] })
+    return `${REVIEW_FIX_TAG}\n${batch.map((f) => `- ${f.title} [${f.severity}]: ${f.comment.replace(/\n/g, ' ')}`).join('\n')}`
+  }
   return `Reviewer (một phiên Claude khác, chỉ đọc) vừa review thay đổi chưa commit của bạn và nêu các điểm cần sửa:\n\n${list}\n\nSửa những điểm bạn đồng ý (kèm test nếu là hành vi), chạy lại test. Điểm nào bạn KHÔNG đồng ý thì không sửa, giải thích ngắn có dẫn chứng (file:dòng) trong summary. Kết thúc như thường lệ: commits phủ toàn bộ thay đổi chưa commit.`
 }
 
@@ -1978,7 +2176,8 @@ async function approvedParts(feature: NonNullable<ReturnType<typeof getFeature>>
  * yet (the automatic fix was refused, or the loop hit its round limit).
  */
 export function pendingReview(taskId: number): ReviewResult | null {
-  const msgs = listMessages(taskId).filter((x) => x.role === 'agent' || x.role === 'review')
+  // A fix turn that failed or was stopped did not deal with the points: they are still waiting.
+  const msgs = listMessages(taskId).filter((x) => x.role === 'review' || (x.role === 'agent' && x.state !== 'failed' && x.state !== 'cancelled'))
   const last = msgs[msgs.length - 1]
   if (!last || last.role !== 'review' || last.state !== 'done') return null
   try {
@@ -2014,6 +2213,8 @@ export async function fixFromReview(taskId: number): Promise<Started> {
   const task = getTaskRow(taskId)
   const r = pendingReview(taskId)
   if (!task || !r) return { ok: false, message: 'Không có điểm review nào đang chờ sửa.' }
+  // From the first batch: an earlier fix turn may have been refused after its points were marked sent.
+  patchBasis(taskId, { fixSent: [] })
   return startTurn(taskId, await reviewFixText(task, r))
 }
 

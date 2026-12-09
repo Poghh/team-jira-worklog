@@ -23,8 +23,9 @@ import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
 import { shotLabel } from '../../shot-label'
+import { DOC_ROUND_LIMIT } from '@/lib/modules/coding/doc-findings'
 
-type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
+type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number; preparing?: boolean }
 
 export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
   const [data, setData] = useState<Data>(initial)
@@ -58,7 +59,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
     if (open) setTimeout(() => chatBox.current?.focus(), 50)
   }
   const t = data.task
-  const running = t?.state === 'running' || t?.state === 'reviewing' || data.turns.some((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
+  const running = Boolean(data.preparing) || t?.state === 'running' || t?.state === 'reviewing' || data.turns.some((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
   // What the agent is doing to the document now — shown above its parts while the user reviews them.
   const live = data.turns.find((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
   const activity: AgentActivity | null = live ? { kind: live.role === 'review' ? 'review' : 'write', since: live.createdAt } : t?.state === 'reviewing' ? { kind: 'review', since: t.updatedAt } : null
@@ -76,11 +77,24 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   }, [autoStart, investigating, initial.task, load])
   // Follow the agent at work, and a task waiting in line until its turn comes.
   const inLine = (data.waiting ?? 0) > 0
+  // A turn that ends often hands over to the next (review → fix → review): for a moment nothing runs
+  // while the next one is being prepared. Keep following a little longer, or the page stops on that moment
+  // ("Review còn N điểm chưa ai xử lý" while the agent is in fact fixing them).
+  const [grace, setGrace] = useState(false)
+  const wasRunning = useRef(running)
   useEffect(() => {
-    if (!running && !inLine) return
-    const id = setInterval(() => void load(), running ? 2500 : 5000)
+    const ended = wasRunning.current && !running
+    wasRunning.current = running
+    if (!ended) return
+    setGrace(true)
+    const id = setTimeout(() => setGrace(false), 30_000)
+    return () => clearTimeout(id)
+  }, [running])
+  useEffect(() => {
+    if (!running && !inLine && !grace) return
+    const id = setInterval(() => void load(), running ? 2500 : grace ? 3000 : 5000)
     return () => clearInterval(id)
-  }, [running, inLine, load])
+  }, [running, inLine, grace, load])
 
   if (!t) return <div className={CARD}>Không thấy task.</div>
 
@@ -464,7 +478,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
             ) : doc.reviewed ? (
               <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">✓ Review sạch — chờ bạn duyệt đăng</span>
             ) : (
-              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{t.state === 'reviewing' ? 'Đang tự review…' : reviewOutdated ? 'Đã sửa sau lần review — chờ review lại' : fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
+              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{t.state === 'reviewing' ? 'Đang tự review…' : reviewOutdated ? 'Có sửa sau lần review — xong thì bấm Review & tự sửa' : fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
             )
           ) : (
             <span className="text-[12px] text-ink-3">chưa có bản nháp</span>
@@ -476,10 +490,10 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
                 // Loud when this version has not been reviewed clean yet — the way on from here.
                 className={doc.text && !doc.published && !doc.reviewed && t.state !== 'running' && t.state !== 'reviewing' ? BTN_PRI : BTN}
                 disabled={busy || !doc.text || t.state === 'running' || t.state === 'reviewing'}
-                title="Agent review bản hiện tại rồi tự sửa theo review cho tới khi sạch"
+                title="Agent review bản hiện tại; còn điểm phải sửa thì tự sửa rồi review lại, tới khi sạch (tối đa 3 vòng mỗi lần bấm)"
                 onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onChanged() })}
               >
-                {reviewOutdated ? 'Review lại bản mới' : 'Review lại'}
+                Review &amp; tự sửa
               </button>
             )}
             <CopyButton text={doc.text} label="Copy markdown" />
@@ -512,7 +526,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
         </div>
       )}
 
-      {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} running={t.state === 'running' || t.state === 'reviewing'} />}
+      {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} rounds={t.docRounds} closed={t.docClosed} running={t.state === 'running' || t.state === 'reviewing'} />}
       {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
@@ -2032,39 +2046,48 @@ const FINDING_TONE = {
   partial: { cls: 'bg-warn-soft text-warn', text: 'sửa một phần' },
   fixed: { cls: 'bg-good-soft text-good', text: 'đã sửa' },
   minor: { cls: 'bg-surface-2 text-ink-2', text: 'góp ý nhỏ' },
+  ask: { cls: 'bg-accent-soft text-accent-ink', text: 'góp ý cho bạn' },
 } as const
 
 /**
  * The self-review points of this document, followed across rounds like a PR
  * in Code review: each with its id and where it stands now.
  */
-function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; running: boolean }) {
+function DocFindingsPanel({ items, rounds: total, closed, running }: { items: TaskView['docFindings']; rounds: number; closed: boolean; running: boolean }) {
   const [all, setAll] = useState(false)
   const rounds = Math.max(...items.map((x) => x.round))
   const open = items.filter((x) => (x.status === 'open' || x.status === 'partial') && (x.severity === 'blocker' || x.severity === 'major'))
   const fixed = items.filter((x) => x.status === 'fixed').length
-  const shown = all ? items : items.filter((x) => x.status !== 'minor' || x.round === rounds)
+  const asks = items.filter((x) => x.status === 'ask').length
+  // Short view: what is still to look at — points not fixed yet, and the latest round's suggestions.
+  const brief = items.filter((x) => (x.status === 'minor' ? x.round === rounds : x.status !== 'fixed'))
+  const hidden = items.length - brief.length
+  const shown = all ? items : brief
   return (
     <section aria-labelledby="dfp-h" className={CARD + ' flex flex-col gap-2'}>
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="dfp-h" className="text-[14px] font-semibold">
-          Điểm tự review · {rounds} vòng
+          Điểm tự review · {Math.max(total, rounds)} vòng
         </h2>
         <span className={'rounded-full px-2 py-[1px] text-[12px] font-semibold ' + (open.length ? 'bg-warn-soft text-warn' : 'bg-good-soft text-good')}>
           {open.length ? `còn mở ${open.length}` : 'không còn điểm phải sửa'}
         </span>
         <span className="text-[12px] text-ink-3">· đã sửa {fixed}</span>
+        {closed && <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] font-semibold text-good" title={`Đủ ${DOC_ROUND_LIMIT} vòng: điểm còn lại thành góp ý cho bạn, tài liệu đăng được. Viết lại cả tài liệu thì bắt đầu đợt mới.`}>đã chốt sau {DOC_ROUND_LIMIT} vòng</span>}
+        {asks > 0 && <span className="text-[12px] text-accent-ink" title="Điểm reviewer nêu ở phần bạn sửa tay: agent không tự sửa — bạn quyết (sửa tay tiếp, hoặc góp ý cho phần đó)">· {asks} góp ý cho phần bạn sửa tay</span>}
         {running && <span className="text-[12px] text-accent-ink">· đang chạy vòng tiếp…</span>}
-        <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAll(!all)}>
-          {all ? 'Ẩn góp ý nhỏ cũ' : 'Xem tất cả'}
-        </button>
+        {hidden > 0 && (
+          <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAll(!all)}>
+            {all ? 'Ẩn điểm đã sửa, góp ý nhỏ cũ' : `Xem tất cả (thêm ${hidden})`}
+          </button>
+        )}
       </div>
-      <p className="text-[12px] text-ink-3">Mỗi vòng reviewer chấm lại từng điểm còn mở (đã sửa / một phần / chưa sửa / rút lại) rồi mới nêu điều bỏ sót. Tối đa 3 vòng; từ vòng 3 chỉ lỗi nghiêm trọng mới bắt sửa tiếp — còn lại để bạn quyết.</p>
+      <p className="text-[12px] text-ink-3">Mỗi vòng reviewer chấm lại từng điểm còn mở (đã sửa / một phần / chưa sửa / rút lại) rồi mới nêu điều bỏ sót. Điểm giữ qua các lần bạn góp ý / sửa tay; viết lại cả tài liệu thì bắt đầu đợt mới. Mỗi lần tự chạy tối đa 3 vòng; từ vòng 3 chỉ lỗi nghiêm trọng mới bắt sửa tiếp. Cả đợt tối đa {DOC_ROUND_LIMIT} vòng — tới đó điểm còn mở thành góp ý cho bạn quyết, tài liệu đăng được.</p>
       {shown.map((x) => (
         <div key={x.id} className="flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px]">
           <span className="w-9 shrink-0 font-mono text-ink-3">{x.id}</span>
           <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + FINDING_TONE[x.status].cls}>{FINDING_TONE[x.status].text}</span>
-          <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}</span>
+          <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}{x.status === 'ask' && x.part ? ` · phần «${x.part}»` : ''}</span>
           <div className="min-w-0 flex-1">
             <div className={'font-medium ' + (x.status === 'fixed' ? 'text-ink-3 line-through' : '')}>{x.title}</div>
             {x.status !== 'fixed' && <div className="whitespace-pre-wrap text-ink-2">{x.comment}</div>}
