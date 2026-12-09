@@ -76,7 +76,8 @@ const parseBasis = (s: string): Basis => {
 }
 
 /** A document's text without its images (a mockup inserted into the description does not change what a mockup is made from). */
-const withoutImages = (t: string) => t.replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '').replace(/\n{3,}/g, '\n\n')
+// Images and the notes marking where an image goes: putting the chosen mockups in changes nothing a task follows.
+const withoutImages = (t: string) => t.replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '').replace(/^\s*<!--\s*hình:[^\n]*-->\s*$/gim, '').replace(/\n{3,}/g, '\n\n')
 
 async function inputsOf(f: FeatureRow, tasks: TaskView[]): Promise<Map<string, Input>> {
   const out = new Map<string, Input>()

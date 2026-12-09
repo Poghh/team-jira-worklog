@@ -24,6 +24,7 @@ import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
+import { type Stage, stagePick } from './stages'
 import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
@@ -248,7 +249,20 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       const fixAsk = mode === 'doc' ? (light(extra) ? extra : queued.length > 0 && queued.every((q) => light(q.body)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const manualAsk = mode === 'analyze' || mode === 'doc' ? (extra.startsWith(MANUAL_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(MANUAL_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const sectionTurn = Boolean(fixAsk) || Boolean(manualAsk) || (!extra && (mode === 'analyze' || mode === 'doc') && queued.length > 0 && queued.every((q) => parseSectionMessage(q.body)))
-      const resume = sectionTurn ? '' : task.sessionId
+      // A UI mockup task works screen by screen: a new screen starts a fresh session (the shared rules, the
+      // chosen sketch and the other screens' decisions come in its prompt) instead of resuming one that grew
+      // with every screen before — each turn re-reads the whole history.
+      const askScreen = task.uiMockup && !sketchAsk ? mockupScreenOf([extra, ...queued.map((q) => q.body)]) : ''
+      const prevScreen = (() => {
+        try {
+          return (JSON.parse(task.basis || '{}') as { sessionScreen?: string }).sessionScreen ?? ''
+        } catch {
+          return ''
+        }
+      })()
+      const newScreen = Boolean(askScreen && askScreen !== prevScreen)
+      if (askScreen) patchBasis(taskId, { sessionScreen: askScreen })
+      const resume = sectionTurn || newScreen ? '' : task.sessionId
       const rules = task.uiMockup && !sketchAsk ? mockupRulesText(feature.id, task.id, task.repoId) : ''
       const prompt = sketchAsk
         ? await sketchPrompt(task, feature, repo.name, sketchAsk)
@@ -283,8 +297,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         '--disallowedTools',
         (readOnly ? INVESTIGATE_DISALLOWED_TOOLS : AGENT_DISALLOWED_TOOLS).join(','),
         ...AGENT_FLAGS,
-        ...(cfg.model || reviewCfg.model ? ['--model', cfg.model || reviewCfg.model] : []),
-        ...(sketchAsk || sectionTurn || mode === 'change' ? ['--effort', 'medium'] : cfg.effort ? ['--effort', cfg.effort] : []),
+        ...pickArgs(cfg, sketchAsk ? 'sketch' : stageOf(mode, task.uiMockup, sectionTurn)),
         ...addDirs.flatMap((d) => ['--add-dir', d]),
       ]
       const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -511,11 +524,18 @@ async function finalize(m: MessageRow) {
   const log = await readLog(m.logPath)
   const res = lastResult(log)
   const out = parseAgentResult(res?.structured_output)
-  const cost = res?.total_cost_usd ?? 0
   const task = getTaskRow(m.taskId)
   if (!task) return
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
   const sectionTurn = m.logPath.endsWith(`${SECTION_LOG}.jsonl`)
+  // A resumed session reports what the WHOLE session cost so far: only the part since its last turn is this turn's.
+  let cost = res?.total_cost_usd ?? 0
+  if (res?.session_id && !sectionTurn) {
+    const seen = sessionCostOf(task.basis)
+    const before = seen[res.session_id] ?? 0
+    patchBasis(task.id, { sessionCost: { ...seen, [res.session_id]: cost } })
+    if (cost >= before) cost -= before
+  }
   // A part edit ran in a throwaway session: the document's own session stays the one to resume.
   if (res?.session_id && !sectionTurn) patchTask(task.id, { sessionId: res.session_id })
   if (!res || res.is_error || !out) {
@@ -1472,6 +1492,49 @@ function mergeScreens(prevResult: string, now: AgentResult['screens']): AgentRes
   return out
 }
 
+/** The screen a mockup ask is about ([Mockup] Màn: X / [Mockup] Kiểm tra màn «X» / [Chốt mockup] Màn «X»). */
+function mockupScreenOf(bodies: string[]): string {
+  for (const b of bodies) {
+    const m = /^\[Mockup\] Màn: (.+?)(?: \((?:mới|chỉnh sửa)\))?$/m.exec(b) ?? /^\[(?:Mockup|Chốt mockup)\][^«\n]*«([^»]+)»/m.exec(b)
+    if (m) return m[1].trim()
+  }
+  return ''
+}
+
+/** slug → spec screen the mockup task's images were tied to. */
+function mapOfScreens(basis: string): Record<string, string> {
+  try {
+    return (JSON.parse(basis || '{}') as { screenMap?: Record<string, string> }).screenMap ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** Per Claude session, the total it reported at its last turn (its cost so far). */
+function sessionCostOf(basis: string): Record<string, number> {
+  try {
+    return (JSON.parse(basis || '{}') as { sessionCost?: Record<string, number> }).sessionCost ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** Which kind of turn this is, for its model / effort (stages.ts). */
+function stageOf(mode: TaskMode, uiMockup: boolean, sectionTurn: boolean): Stage {
+  if (mode === 'analyze') return sectionTurn ? 'docEdit' : 'analyze'
+  if (mode === 'doc') return sectionTurn ? 'docEdit' : 'docWrite'
+  if (mode === 'code') return uiMockup ? 'mockup' : 'code'
+  if (mode === 'change' || mode === 'impact') return 'scan'
+  if (mode === 'plan') return 'plan'
+  if (mode === 'lessons') return 'lessons'
+  return 'investigate'
+}
+
+const pickArgs = (cfg: { stageModels?: Record<string, { model: string; effort: string }> }, stage: Stage) => {
+  const p = stagePick(cfg.stageModels, stage)
+  return ['--model', p.model, '--effort', p.effort]
+}
+
 /** Marks the app's ask to send a whole part again (sent once). */
 const CUT_TAG = '[Gửi lại đủ phần]'
 
@@ -1549,7 +1612,30 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
  */
 function reviewCap(mode: TaskMode): number {
   const n = getCodingConfig().reviewRounds
-  return mode === 'doc' && n > 0 ? Math.max(n, 3) : n
+  // A document: one review, its fix, one review of that fix — then what is left goes to the user («Review lại»).
+  return mode === 'doc' && n > 0 ? 2 : n
+}
+
+/**
+ * The parts a document review reads: only those changed since the last review that ran to the end
+ * (their hashes kept on the task), not the whole document again each round.
+ */
+async function reviewScope(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>): Promise<string> {
+  const text = stripFrontMatter(await fs.readFile(docPath(feature, task), 'utf8').catch(() => ''))
+  const parts = splitSections(text)
+  let before: Record<string, string> = {}
+  try {
+    before = (JSON.parse(task.basis || '{}') as { reviewedParts?: Record<string, string> }).reviewedParts ?? {}
+  } catch {}
+  patchBasis(task.id, { reviewingParts: Object.fromEntries(parts.map((p) => [p.title, p.hash])) })
+  if (!Object.keys(before).length) return ''
+  const changed = parts.filter((p) => before[p.title] !== p.hash)
+  if (!changed.length || changed.length === parts.length) return ''
+  return [
+    '',
+    '## Phạm vi lần này',
+    `Các phần khác đã được review ở lượt trước và không đổi. Lần này CHỈ soát các phần đã đổi: ${changed.map((p) => `«${p.title}»`).join(', ')} — đọc phần khác chỉ khi cần đối chiếu (vd một AC nhắc tới quy tắc chung). Không nêu điểm mới ở phần không đổi; điểm cũ còn mở vẫn đánh giá như hướng dẫn ở trên.`,
+  ].join('\n')
 }
 
 /** Review turns since the user last said something or approved a commit — the loop's round count. */
@@ -1671,6 +1757,7 @@ export async function startReview(taskId: number): Promise<Started> {
       'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
       'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
       previousReviews(taskId, round),
+      isDoc ? await reviewScope(feature, task) : '',
       // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
       await docLessonsText(isSpec(task) ? 'spec' : 'tdd').catch(() => ''),
     ]
@@ -1723,8 +1810,7 @@ export async function startReview(taskId: number): Promise<Started> {
       '--disallowedTools',
       INVESTIGATE_DISALLOWED_TOOLS.join(','),
       ...AGENT_FLAGS,
-      ...(reviewCfg.model ? ['--model', reviewCfg.model] : []),
-      ...(reviewCfg.effort ? ['--effort', reviewCfg.effort] : []),
+      ...pickArgs(getCodingConfig(), isDoc ? 'docReview' : 'codeReview'),
       ...[feature.folder, KIT, ...peer.dirs, ...templates.flatMap((t) => t.files.map((f) => path.dirname(f.path)))].filter((d, i, a) => d && a.indexOf(d) === i).flatMap((d) => ['--add-dir', d]),
     ]
     const child = spawn(process.execPath, [SUPERVISOR, logPath, `${logPath}.status`, claude.bin, ...args], {
@@ -1783,6 +1869,14 @@ async function finalizeReview(m: MessageRow) {
   }
   const body = `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
   if (!finishMessage(m.id, 'done', { body, result: JSON.stringify(out), costUsd: cost })) return
+  // The parts this review read (as they were): the next one reads only what changed after.
+  if (isDoc) {
+    let b: { reviewingParts?: Record<string, string> } = {}
+    try {
+      b = JSON.parse(getTaskRow(task.id)?.basis || '{}')
+    } catch {}
+    if (b.reviewingParts) patchBasis(task.id, { reviewedParts: b.reviewingParts })
+  }
   patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
   // The user wrote meanwhile: their words go first.
   if (queuedMessages(task.id).length) {
@@ -2032,16 +2126,58 @@ export async function collectMockups(feature: NonNullable<ReturnType<typeof getF
     try {
       opts = parseAgentResult(JSON.parse(fresh?.result ?? ''))?.mockupOptions ?? []
     } catch {}
-    const spec = listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)
-    if (spec) {
-      const lines = slugs.map((sl) => `- Màn «${opts.find((o) => o.slug === sl)?.screen ?? sl}»: ${finals.filter((n) => n.split('_')[0].replace(/\.(png|jpe?g)$/i, '') === sl).map((n) => `mockups/${n}`).join(', ')}`)
-      await talkToAgent(
-        spec.id,
-        `[Mockup chốt] Ảnh UI thật đã chốt (docs/mockups/):\n${lines.join('\n')}\n\nChèn đúng các ảnh này vào chỗ ghi chú hình / mục của từng màn trong tài liệu (\`![<màn — trạng thái>](mockups/<file>)\`), thay wireframe hoặc ảnh cũ của màn đó; giữ nguyên mọi phần khác. Trả lại TOÀN BỘ tài liệu trong \`doc\`.`,
-      ).catch(() => {})
+    for (const sl of slugs) {
+      const screen = opts.find((o) => o.slug === sl)?.screen ?? (mapOfScreens(fresh?.basis ?? '')[sl] || sl)
+      await placeScreenMockups(feature.id, task.repoId, screen, finals.filter((n) => n.replace(/\.(png|jpe?g)$/i, '').split('_')[0] === sl)).catch(() => {})
     }
   }
   return names.length
+}
+
+/**
+ * A screen's final mockup images into its functional description, by the app: replaces the
+ * screen's older images or its `<!-- hình: … -->` note. No agent turn, no review again (a clean
+ * review stays clean — only images changed). Nowhere to put them, or the description's agent
+ * busy: its agent is asked, as before.
+ */
+export async function placeScreenMockups(featureId: number, repoId: string, screen: string, files: string[]): Promise<{ ok: boolean; byApp: boolean; message: string }> {
+  const feature = getFeature(featureId)
+  const spec = listTasks(featureId).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
+  if (!feature?.folder || !spec || !files.length) return { ok: false, byApp: false, message: 'Chưa có task mô tả chức năng cho app này.' }
+  const ask = () =>
+    talkToAgent(
+      spec.id,
+      `[Mockup chốt] Ảnh UI thật đã chốt (docs/mockups/):\n- Màn «${screen}»: ${files.map((n) => `mockups/${n}`).join(', ')}\n\nChèn đúng các ảnh này vào chỗ ghi chú hình / mục của màn đó trong tài liệu (\`![<màn — trạng thái>](mockups/<file>)\`), thay wireframe hoặc ảnh cũ của màn đó; giữ nguyên mọi phần khác. Trả lại TOÀN BỘ tài liệu trong \`doc\`.`,
+    ).then((r) => ({ ok: r.ok, byApp: false, message: r.ok ? 'App không tìm được chỗ chèn — đã nhờ agent mô tả chức năng chèn ảnh.' : r.message }))
+  const row = getTaskRow(spec.id)
+  const busy = listMessages(spec.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || queuedMessages(spec.id).length > 0
+  if (!row || busy) return ask()
+  const file = docPath(feature, row)
+  const raw = await fs.readFile(file, 'utf8').catch(() => '')
+  if (!raw) return ask()
+  const body = stripFrontMatter(raw).trim()
+  const slug = files[0].replace(/\.(png|jpe?g)$/i, '').split('_')[0]
+  // Captions: the state titles the mockup agent gave, else the screen and the state key in words.
+  const mock = listTasks(featureId).find((t) => t.uiMockup && t.repoId === repoId)
+  const opts = mock?.result?.mockupOptions ?? []
+  const states = opts.find((o) => o.slug === slug)?.states ?? []
+  const images = files.map((n) => {
+    const k = n.replace(/\.(png|jpe?g)$/i, '').slice(slug.length + 1)
+    return { file: n, alt: states.find((x) => x.key === k)?.title ? `${screen} — ${states.find((x) => x.key === k)!.title}` : `${screen}${k ? ` — ${k.replace(/-/g, ' ')}` : ''}` }
+  })
+  const { placeMockupImages } = await import('./mockup-place')
+  const r = placeMockupImages(body, screen, slug, images)
+  if (!r.placed) return ask()
+  const before = await docFingerprint(feature.folder, body)
+  const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
+  await saveDoc(feature, row, r.text, title)
+  const after = await docFingerprint(feature.folder, stripFrontMatter(await fs.readFile(file, 'utf8')).trim())
+  // Reviewed clean before: still is — the app only put the chosen images in.
+  const pub = parsePublish(row.publish)
+  if (pub && pub.reviewedHash === before) patchTask(spec.id, { publish: JSON.stringify({ ...pub, reviewedHash: after }) })
+  insertMessage({ taskId: spec.id, role: 'app', body: `App đã tự chèn ${files.length} ảnh mockup đã chốt của màn «${screen}» vào tài liệu (${r.how === 'replaced' ? 'thay ảnh cũ của màn' : 'vào chỗ ghi chú hình'}) — không cần agent, không phải review lại.`, state: 'done' })
+  await refreshStatus(featureId)
+  return { ok: true, byApp: true, message: `Đã chèn ${files.length} ảnh vào mô tả chức năng.` }
 }
 
 /** Wireframes the agent drew, cleaned of anything active, as docs/mockups/<name>.svg. */
