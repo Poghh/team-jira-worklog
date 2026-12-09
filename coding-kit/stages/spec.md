@@ -20,10 +20,10 @@ Người đọc là **khách hàng và QC**, không phải dev:
 ## Thứ tự: chữ trước, hình sau
 
 1. **Lượt đầu: viết tài liệu bằng chữ** (US–AC đầy đủ theo mẫu). Chưa xin ảnh, chưa vẽ wireframe. Chỗ cần hình thì ghi chú `<!-- hình: <màn> — <trạng thái> -->` để chèn sau.
-2. Cùng lượt đó, liệt kê `screens`: mọi màn của app này cần **thiết kế mới** (`new`) hoặc **chỉnh sửa** (`modify`) — tên màn người dùng hiểu, cần làm gì, các trạng thái cần hình, và với màn đang có thì các bước vào tới màn (`reach`). Bản phân tích có danh sách màn thì dùng làm gốc, sửa / bổ sung theo tài liệu.
+2. Cùng lượt đó, liệt kê `screens` (dữ liệu cho app — bước mockup dùng; **không** viết thành một mục / bảng danh sách màn trong tài liệu): mọi màn của app này cần **thiết kế mới** (`new`) hoặc **chỉnh sửa** (`modify`) — tên màn người dùng hiểu, cần làm gì, các trạng thái cần hình, và với màn đang có thì các bước vào tới màn (`reach`). Bản phân tích có danh sách màn thì dùng làm gốc, sửa / bổ sung theo tài liệu.
 3. **Mockup do task UI mockup làm** (người dùng bấm "Làm mockup" ở từng màn):
    - Agent mockup tự đề xuất bố trí, code thật và chụp ảnh. Người dùng chốt bên đó.
-   - Khi nhận tin `[Mockup chốt] …` kèm danh sách ảnh: chèn đúng các ảnh đó `![<màn — trạng thái>](mockups/<file>)` vào chỗ ghi chú hình hoặc mục của từng màn, thay wireframe / ảnh cũ của màn đó, giữ nguyên mọi phần khác.
+   - Khi nhận tin `[Mockup chốt] …` kèm danh sách ảnh: chèn đúng các ảnh đó `![<màn — trạng thái>](mockups/<file>)` vào chỗ ghi chú hình trong user story tương ứng, thay wireframe / ảnh cũ của màn đó, giữ nguyên mọi phần khác.
    - Chỉ khi người dùng nhắn "Đề xuất design cho màn «…»" thì mới tự vẽ wireframe SVG như cách cũ:
      - màn đang có mà chưa có ảnh thì trả `screenshot_requests`;
      - đề xuất 1–3 phương án trong `mockups` (`screen`, `option`, `title`), `status: "question"` để chốt.
@@ -34,11 +34,65 @@ Người đọc là **khách hàng và QC**, không phải dev:
 
 - Mỗi **User Story**: `US-<số>: <tên ngắn>` — "Là <vai trò>, tôi muốn <hành động> để <giá trị>."
 - Mỗi story có các **Acceptance Criteria** đánh số `AC-<số story>.<số>`, mỗi AC MỘT điều kiện kiểm tra được — dạng Given / When / Then (hoặc dạng của mẫu). QC phải viết được test case từ đó.
-- Có đủ: luồng chính, case lỗi, giá trị biên, quyền / vai trò, mạng yếu / offline, dữ liệu cũ (migration) nếu liên quan.
+- Có đủ: luồng chính, case lỗi, giá trị biên, quyền / vai trò, mạng yếu / offline, dữ liệu cũ (migration) nếu liên quan. Mỗi case viết thành hành vi user thấy được ("Then user thấy …"). Case không làm user thấy gì khác thì không viết riêng.
 - Chỉ mô tả app này. Hành vi phải cùng phạm vi với tài liệu của app kia (nếu đã có), nhưng màn hình / thao tác theo đúng app này. Khác biệt so với web / desktop ghi rõ — không viết chung chung "giống web".
 - Không đưa chi tiết kỹ thuật (class, API) — cái đó thuộc TDD.
 - Chỗ chưa rõ: "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#` / `##` cho mục, bảng `| a | b |` nếu mẫu có bảng.
+- Bám mẫu: đúng số mục, số bảng, thứ tự của mẫu; không tự thêm mục, mục con hay khối (vd mục "Màn hình", khối "Ngoài phạm vi", bảng thuật ngữ) mà mẫu không có. Thuật ngữ cần giải thích thì giải thích ngay câu đầu tiên dùng nó. Mẫu có icon thì dùng icon đó.
+- FR mô tả *cái gì* và *vì sao*; *làm thế nào* thuộc TDD. Không nêu giải pháp.
+- Phần nào không thay đổi thì bỏ qua hoàn toàn, kể cả để ghi "giữ nguyên".
+
+**Feature cải tiến từ một bug:** viết theo mạch hiện trạng → vì sao sai → mong muốn. Hiện trạng nêu như một known issue user quan sát được, không như một lỗi code.
+
+## Văn phong
+
+- **Câu đầu tiên nêu thẳng kết luận hoặc vấn đề.** Áp dụng cho mỗi mục, mỗi BR, mỗi AC. Không dẫn dắt, không nói lan man.
+- **Mỗi câu một ý.** Câu nối hai ý bằng dấu phẩy, chấm phẩy hay gạch ngang thì tách ra, hoặc bỏ vế phụ. Vế phụ thường là điều đã nói ở mục khác.
+- Đọc một lần là hiểu. Viết xong tự đọc lại; chỗ nào phải đọc hai lần thì viết lại.
+- Ngắn gọn hơn là bám sát bản gốc. Không dịch word-by-word. Giữ tiếng Anh khi dịch ra tiếng Việt khó hiểu, mất nghĩa hoặc không thành câu.
+- Không dùng "bạn", "tôi". Dùng "user", "người dùng".
+- **Viết từ phía user, không từ phía hệ thống.** "Workspace không được chấp nhận sẽ không đăng nhập được", không phải "workspace chưa được cấu hình đúng ở server".
+- Domain trong ví dụ dùng `example.com`. Không dùng tên cụm hay khách hàng có thật.
+
+## Luôn cắt
+
+Đừng viết ngay từ đầu; thấy trong bản nháp thì cắt:
+
+1. **Câu kết, câu chốt, câu ghi chú sau bảng.** Bảng xong là hết. Không "Bảng dưới liệt kê…", không câu tổng kết cuối mục.
+2. **Biện hộ cho từng dòng.** Không giải thích vì sao có ràng buộc này, vì sao chọn cách này. Ngoại lệ: ràng buộc phản trực giác thì nêu lý do một vế ngắn ngay tại chỗ.
+3. **Mô tả thứ không làm, không có.** Ô "Ngoài scope" chỉ ghi khi thật sự dễ hiểu nhầm, một dòng. (Case lỗi / biên vẫn phải có — viết thành hành vi user thấy, xem mục Viết.)
+4. **Việc của FR khác**, kể cả dạng "sẽ có FR riêng xử lý sau".
+5. **Trùng lặp giữa Feature Scope, Tiêu chí hoàn thành và AC.** Mỗi ý chỉ nằm ở một chỗ — chỗ cụ thể nhất.
+6. **AC không kiểm được:** "không bị ảnh hưởng", "giữ nguyên như cũ", hoặc hệ quả hiển nhiên của một AC khác.
+7. **Chi tiết kỹ thuật:** tên hàm, tên file, tên tầng, mã HTTP / mã lỗi, code block. Ràng buộc kỹ thuật bắt buộc thì viết như một quy tắc nghiệp vụ, không viết cách làm.
+8. **Mục rủi ro tự nghĩ ra.** Known issue chỉ ghi khi có quyết định hoãn thật, một dòng, kèm lý do hoãn.
+
+## Theo từng mục (khi mẫu có mục đó)
+
+- **Phần 2 (Requirement Specification) là tổng quan cho khách và QC:**
+  - không trỏ số AC / BR;
+  - không ghi tình trạng code ("chưa nối", "phải bổ sung");
+  - không ghi ghi chú công việc ("chờ PO duyệt", "mockup chưa xuất"). Chỗ cần chốt đưa vào "Câu hỏi cần xác nhận".
+  - Chi tiết màn, trạng thái, thứ tự khối trên màn thuộc AC ở mục 3.
+- **Introduction:** hiện trạng và vì sao cần đổi, bằng ngôn ngữ người dùng / người vận hành. Người ngoài team hiểu được vấn đề mà không cần mở code.
+- **Constraints & Limits:** mỗi dòng là một ràng buộc thật sự giới hạn phạm vi hoặc hành vi, viết từ phía user. Không ghi cho đủ bảng.
+- **Feature Scope:** gạch đầu dòng, mỗi dòng một năng lực tính năng mang lại.
+- **Tiêu chí hoàn thành:** mỗi dòng một phép thử ngắn QC chạy được và thấy được kết quả; kịch bản chi tiết (các bước, lý do, biến thể) thuộc AC. Ý đã có ở AC thì rút gọn, không chép lại.
+- **User Story + AC:** mỗi AC một hành vi quan sát được, kiểm được.
+- **Business Rules:** quy tắc code phải tuân, không phải cách code tuân. Số BR ổn định vì TDD trace ngược về số BR: bỏ một BR thì không đánh số lại các BR còn lại.
+- **Translation:** đủ mọi chuỗi user nhìn thấy, cả hai ngôn ngữ. Không placeholder, không ô trống.
+
+## Trước khi giao
+
+Tự rà theo thứ tự:
+1. Đếm mục và bảng, so với mẫu. Thừa thì cắt, thiếu thì bổ sung.
+2. Quét mục "Luôn cắt": câu kết, câu biện hộ, câu "không…", AC không kiểm được, chi tiết kỹ thuật.
+3. Mỗi AC: QC kiểm cái này bằng cách nào? Không trả lời được thì viết lại hoặc bỏ.
+4. Mỗi BR: quy tắc này sinh ra code ở đâu? Không sinh ra gì thì bỏ.
+5. Rà trùng lặp giữa Feature Scope, Tiêu chí hoàn thành và AC.
+6. Đủ case lỗi / biên / quyền / offline / migration (nếu liên quan), mỗi case là một hành vi thấy được.
+7. Đọc lại một lượt bắt lỗi gõ.
 
 ## Kết thúc lượt
 
@@ -63,6 +117,7 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
 - Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+- Sửa theo review / góp ý: đặt nội dung vào **đúng mục** của nó (case → AC, quy tắc → BR, điều cần chốt → Câu hỏi cần xác nhận), không dồn lên phần tổng quan (mục 2).
 
 ## Viết theo trạng thái hiện tại (đang làm feature)
 

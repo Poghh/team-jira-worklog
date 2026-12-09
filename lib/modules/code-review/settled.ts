@@ -2,7 +2,7 @@ import 'server-only'
 
 import { getDiscussion, getPull, listClosedPulls, listMergedInto, listOpenPulls, type PullSummary } from './github'
 import { type CarryPoint, type CarryPr, type ChildPr, childThreadState, copilotReplyStance, isWorkBranch, isCopilot, isFixReply, latestCopilotVerdicts, parseCopilotVerdicts, where } from './model'
-import { debateMessages, lastRound, listFindings, listItems, listMessages } from './store'
+import { debateMessages, lastRound, listFindings, listItems, listMessages, listRounds } from './store'
 
 /**
  * What was settled on an earlier PR: its review threads where the author
@@ -41,9 +41,33 @@ export async function settledOf(repo: string, number: number, reviewItemId: numb
       resolved: t.isResolved,
     })
   }
-  const round = reviewItemId ? lastRound(reviewItemId) : null
-  const dismissed = round ? listFindings(round.id).filter((f) => f.status === 'dismissed').map((f) => ({ where: where(f), title: f.title })) : []
+  const dismissed = reviewItemId ? standingDismissed(reviewItemId).map(({ f }) => ({ where: where(f), title: f.title })) : []
   return { number, url: pull.url, base: pull.baseRef, title: pull.title, head: pull.headRef, points, dismissed }
+}
+
+/**
+ * Findings of a review still dismissed, from every round — not just the last: a point dismissed in round 1
+ * and not raised again stays settled. A point a later round carried on (`prevId`) counts as that later round
+ * has it (reopened / fixed there → not settled). Newest first; `chain` is the point's ids across rounds (its
+ * rebuttal may be in an earlier round's thread).
+ */
+/** Category of a finding about the seam with a paired repo (prompts.ts). */
+const CROSS_REPO = 'Lệch với PR liên quan'
+
+function standingDismissed(itemId: number): Array<{ f: ReturnType<typeof listFindings>[number]; chain: number[] }> {
+  const all = listRounds(itemId)
+    .reverse()
+    .flatMap((r) => listFindings(r.id))
+  const byId = new Map(all.map((f) => [f.id, f]))
+  const carried = new Set(all.map((f) => f.prevId).filter((x): x is number => x != null))
+  return all
+    // A loose comment about the paired repo's code (cross-repo mismatch, no file here) belongs to that repo's PR, not this one.
+    .filter((f) => f.status === 'dismissed' && !carried.has(f.id) && !(f.category === CROSS_REPO && !f.file))
+    .map((f) => {
+      const chain = [f.id]
+      for (let p = f.prevId; p != null && byId.has(p) && !chain.includes(p); p = byId.get(p)!.prevId) chain.push(p)
+      return { f, chain }
+    })
 }
 
 /**
@@ -73,8 +97,8 @@ export async function earlierPulls(
  * that branch opens (or already has): findings dismissed — with the rebuttal
  * that got them dismissed — and Copilot comments triaged as "reply and move
  * on", with the reason. Reviews of the branch are its PR reviews (head = the
- * branch) and its self reviews (run while the branch was checked out). Latest
- * round of each review; the same point from several reviews is kept once.
+ * branch) and its self reviews (run while the branch was checked out). Dismissed
+ * points from every round still standing; the same point from several reviews is kept once.
  */
 export function settledOfBranch(repoId: string, branches: string[]): CarryPr | null {
   const names = branches.filter(Boolean)
@@ -94,10 +118,11 @@ export function settledOfBranch(repoId: string, branches: string[]): CarryPr | n
   for (const item of items) {
     const round = lastRound(item.id)
     if (!round) continue
-    for (const f of listFindings(round.id)) {
-      if (f.status !== 'dismissed' || !once(f.title)) continue
-      // The rebuttal that got it dismissed: the last thing the author said in its thread.
-      const reason = debateMessages([f.id]).filter((m) => m.role === 'user' && m.body.trim()).at(-1)?.body ?? ''
+    // Dismissed in any round and not raised again since (not only the last round's).
+    for (const { f, chain } of standingDismissed(item.id)) {
+      if (!once(f.title)) continue
+      // The rebuttal that got it dismissed: the last thing the author said in its thread (in any round).
+      const reason = debateMessages(chain).filter((m) => m.role === 'user' && m.body.trim()).at(-1)?.body ?? ''
       if (!reason) {
         dismissed.push({ where: where(f), title: f.title })
         continue

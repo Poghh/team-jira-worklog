@@ -1,4 +1,4 @@
-import type { DocFinding } from './doc-findings'
+import { type DocFinding, type DocFindings, roundsOf } from './doc-findings'
 import 'server-only'
 
 import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
@@ -41,6 +41,10 @@ export interface TaskView {
   impactCr?: { id: string; base: string }
   /** Document self-review points followed across rounds (doc-findings.ts). */
   docFindings: DocFinding[]
+  /** Self-review rounds in the points' batch (rounds that added nothing count too). */
+  docRounds: number
+  /** The batch reached its round limit: what is left is the user's to decide. */
+  docClosed: boolean
   /** Change requests made from talks with this task's agent, by where they came from (a message, a sketch talk). */
   docCrs: Record<string, { id: string; base: string }>
 }
@@ -79,6 +83,15 @@ export function toTask(r: TaskRow): TaskView {
         return []
       }
     })(),
+    docRounds: (() => {
+      try {
+        const rv = (JSON.parse(r.basis || '{}') as { rv?: DocFindings }).rv
+        return rv && Array.isArray(rv.items) ? roundsOf(rv) : 0
+      } catch {
+        return 0
+      }
+    })(),
+    docClosed: /"closed":true/.test(r.basis ?? ''),
     docCrs: (() => {
       try {
         const d = (JSON.parse(r.basis || '{}') as { docCrs?: Record<string, { id: string; base: string }> }).docCrs

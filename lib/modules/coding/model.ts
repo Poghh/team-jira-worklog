@@ -212,7 +212,9 @@ export interface AgentResult {
   /** Screens to design / change (analysis, functional description): what the mockups are for. */
   screens: Screen[]
   /** A part-by-part edit: the rewritten parts, by title (the rest of the document stays as it is). */
-  parts: Array<{ title: string; markdown: string }>
+  parts: Array<{ title: string; markdown: string; removed?: string[] }>
+  /** Small changes in parts (old text → new), applied by the app — a long part is not sent back whole for a few sentences. */
+  edits: Array<{ title: string; old: string; new: string }>
   question: string
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
@@ -391,7 +393,16 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           .slice(0, 30)
       : [],
     parts: Array.isArray(r.parts)
-      ? (r.parts as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), markdown: String(x?.markdown ?? '').trim() })).filter((x) => x.title && x.markdown)
+      ? (r.parts as Array<Record<string, unknown>>)
+          .map((x) => ({
+            title: String(x?.title ?? '').trim(),
+            markdown: String(x?.markdown ?? '').trim(),
+            ...(Array.isArray(x?.removed) && x.removed.length ? { removed: (x.removed as unknown[]).map((h) => String(h).trim()).filter(Boolean) } : {}),
+          }))
+          .filter((x) => x.title && x.markdown)
+      : [],
+    edits: Array.isArray(r.edits)
+      ? (r.edits as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), old: String(x?.old ?? ''), new: String(x?.new ?? '') })).filter((x) => x.title && x.old.trim())
       : [],
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
@@ -560,6 +571,7 @@ export const DOC_SCHEMA = {
         properties: {
           title: { type: 'string', description: 'Tiêu đề phần ĐÚNG như trong tài liệu hiện tại (không kèm dấu #).' },
           markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có.' },
+          removed: { type: 'array', items: { type: 'string' }, description: 'Tiêu đề các mục con (###) CỐ Ý bỏ khỏi phần này (vd mục mẫu không có). Mục con thiếu trong `markdown` mà không ghi ở đây thì app coi là gửi thiếu và giữ bản cũ của cả phần.' },
         },
         required: ['title', 'markdown'],
       },
@@ -681,8 +693,22 @@ export const SECTION_SCHEMA = {
         properties: {
           title: { type: 'string', description: 'Tên phần ĐÚNG như danh sách phần trong prompt.' },
           markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có của phần (nếu phần có tiêu đề).' },
+          removed: { type: 'array', items: { type: 'string' }, description: 'Tiêu đề các mục con (###) CỐ Ý bỏ khỏi phần này (vd mục mẫu không có). Mục con thiếu trong `markdown` mà không ghi ở đây thì app coi là gửi thiếu và giữ bản cũ của cả phần.' },
         },
         required: ['title', 'markdown'],
+      },
+    },
+    edits: {
+      type: 'array',
+      description: 'Sửa vài câu / vài dòng trong một phần DÀI: chỉ gửi chỗ đổi, app tự thay — không chép lại cả phần. Phần đã có trong `parts` thì edits áp lên bản đó.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tên phần ĐÚNG như danh sách phần trong prompt.' },
+          old: { type: 'string', description: 'Đoạn hiện có, chép NGUYÊN VĂN từ tài liệu (kể cả dấu, markdown), đủ dài để chỉ khớp MỘT chỗ trong phần.' },
+          new: { type: 'string', description: 'Đoạn thay vào chỗ đó (rỗng = xoá đoạn đó).' },
+        },
+        required: ['title', 'old', 'new'],
       },
     },
   },

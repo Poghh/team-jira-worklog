@@ -83,7 +83,7 @@ export function splitSections(md: string): DocSection[] {
  * for byte as it was — so parts nobody touched keep their approval.
  * Returns the new text (without front matter) and the titles it could not place.
  */
-export function replaceParts(md: string, repl: Array<{ title: string; markdown: string }>): { text: string; missed: string[]; cut: Array<{ title: string; lost: string[] }> } {
+export function replaceParts(md: string, repl: Array<{ title: string; markdown: string; removed?: string[]; exact?: boolean }>): { text: string; missed: string[]; cut: Array<{ title: string; lost: string[] }> } {
   const { lines, parts } = splitRanged(md)
   const missed: string[] = []
   const cut: Array<{ title: string; lost: string[] }> = []
@@ -96,7 +96,10 @@ export function replaceParts(md: string, repl: Array<{ title: string; markdown: 
     }
     // A part sent back without some of its sub-headings (an agent that rewrote only the story it was asked about):
     // not placed — the old part stays whole rather than losing what it left out.
-    const lost = subHeadings(p.body).filter((h) => !subHeadings(r.markdown).includes(h))
+    // Sub-headings dropped on purpose pass: those the agent names in `removed`, or every one when the part was
+    // built by the app from the current text (`exact`: small edits applied — nothing could be left out by accident).
+    const meant = (r.removed ?? []).map((h) => plain(h.replace(/^#+\s*/, '')).toLowerCase())
+    const lost = r.exact ? [] : subHeadings(p.body).filter((h) => !subHeadings(r.markdown).includes(h) && !meant.includes(h))
     if (lost.length) {
       cut.push({ title: p.title, lost })
       continue
@@ -122,6 +125,47 @@ function subHeadings(md: string): string[] {
     if (m) out.push(plain(m[1]).toLowerCase())
   }
   return out
+}
+
+/** A small change in a part: `old` word for word as the part has it now, `new` in its place. */
+export interface PartEdit {
+  title: string
+  old: string
+  new: string
+}
+
+/**
+ * Small changes to parts turned into the parts rewritten whole (on top of the
+ * parts already rewritten in `parts`), so a fix of a few sentences in a long
+ * part does not have to send the whole part back. An edit whose `old` is not
+ * in its part exactly once is not applied — returned in `missed`.
+ */
+export function applyEdits<P extends { title: string; markdown: string }>(md: string, parts: P[], edits: PartEdit[]): { parts: Array<P | { title: string; markdown: string; exact: true }>; missed: PartEdit[] } {
+  const all = splitSections(md)
+  const same = (a: string, b: string) => a.trim() === b.trim() || plain(a).toLowerCase() === plain(b).toLowerCase()
+  const out: Array<P | { title: string; markdown: string; exact: true }> = parts.map((p) => ({ ...p }))
+  const missed: PartEdit[] = []
+  for (const e of edits) {
+    let target = out.find((p) => same(p.title, e.title))
+    if (!target) {
+      const doc = all.find((p) => same(p.title, e.title))
+      if (!doc) {
+        missed.push(e)
+        continue
+      }
+      // Taken from the document as it is: what the edits leave out of it, they removed on purpose.
+      target = { title: doc.title, markdown: doc.body, exact: true as const }
+      out.push(target)
+    }
+    const old = target.markdown.split(e.old).length === 2 ? e.old : target.markdown.split(e.old.trim()).length === 2 && e.old.trim() ? e.old.trim() : ''
+    if (!old) {
+      missed.push(e)
+      continue
+    }
+    target.markdown = target.markdown.replace(old, () => (old === e.old ? e.new : e.new.trim()))
+  }
+  // A part named only by edits that all missed is not rewritten.
+  return { parts: out.filter((p) => parts.some((x) => same(x.title, p.title)) || edits.some((e) => same(e.title, p.title) && !missed.includes(e))), missed }
 }
 
 export function sectionState(s: DocSection, r: SectionReview | undefined): SectionState {

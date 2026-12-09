@@ -640,7 +640,9 @@ export function DropZone({
 
 /* ── comment bodies: the little markdown Claude writes ──────────────────── */
 
-const INLINE = /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~)/g
+// Code, **bold** (an *italic* inside it allowed), ~~struck~~, then *italic* / _italic_. An italic must hug its
+// words (`*Tiếp tục*`, not `a * b`), so a stray star or a list marker stays as written.
+const INLINE = /(`[^`\n]+`|\*\*(?:[^*\n]|\*[^*\s\n](?:[^*\n]*[^*\s\n])?\*)+?\*\*|~~[^~\n]+~~|(?<![\p{L}\p{N}*])\*[^*\s\n](?:[^*\n]*[^*\s\n])?\*(?![\p{L}\p{N}*])|(?<![\p{L}\p{N}_])_[^_\s\n](?:[^_\n]*[^_\s\n])?_(?![\p{L}\p{N}_]))/gu
 
 export function Inline({ text }: { text: string }) {
   return (
@@ -652,13 +654,15 @@ export function Inline({ text }: { text: string }) {
           </code>
         ) : part.startsWith('**') && part.endsWith('**') && part.length > 4 ? (
           <b key={i} className="font-semibold">
-            {part.slice(2, -2)}
+            <Inline text={part.slice(2, -2)} />
           </b>
         ) : part.startsWith('~~') && part.endsWith('~~') && part.length > 4 ? (
           // Struck through: a question settled, an option dropped — kept readable, marked as no longer current.
           <s key={i} className="text-ink-3">
             {part.slice(2, -2)}
           </s>
+        ) : part.length > 2 && ((part.startsWith('*') && part.endsWith('*')) || (part.startsWith('_') && part.endsWith('_'))) ? (
+          <i key={i}>{part.slice(1, -1)}</i>
         ) : (
           part
         ),
