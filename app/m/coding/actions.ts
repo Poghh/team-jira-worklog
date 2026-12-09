@@ -7,6 +7,8 @@ import { promisify } from 'node:util'
 
 import { revalidatePath } from 'next/cache'
 
+import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
+
 import { getRepo, getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
@@ -888,6 +890,10 @@ export interface SectionView extends DocSection {
   beforeAt?: string
   /** Edited by hand and not checked by the agent yet. */
   manual?: boolean
+  /** Still reads as the user last wrote it by hand: "Hoàn tác sửa tay" puts back the text from before. */
+  undo?: boolean
+  /** The part before the user's hand edits, and as they left it: the changes shown in place, each undone on its own. */
+  hand?: { before: string; after: string; count: number }
   reviewedBy: string
   thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean }>
 }
@@ -1014,7 +1020,12 @@ export async function sectionsAction(target: SectionTarget): Promise<Result & { 
   const r = await resolveTarget(target)
   if (typeof r === 'string') return { ok: false, message: r }
   const edits = manualEditsOf(r.taskId)
-  const parts = (await partsOf(r)).map((p) => (edits.some((e) => e.title === p.title) ? { ...p, manual: true } : p))
+  const undo = manualUndoOf(r.taskId)
+  const parts = (await partsOf(r)).map((p) => {
+    const q = edits.some((e) => e.title === p.title) ? { ...p, manual: true } : p
+    const u = undo.find((x) => x.title === p.title && flat(x.after) === flat(p.body))
+    return u ? { ...q, undo: true, hand: { before: u.before, after: u.after, count: hunks(u.before, u.after).length } } : q
+  })
   return { ok: true, message: '', parts, manualEdits: edits.length }
 }
 
@@ -1034,6 +1045,107 @@ function manualEditsOf(taskId: number): ManualEdit[] {
   }
 }
 
+/** What a hand edit can be undone to, per part: kept after the agent checked it (unlike manualEdits). */
+function manualUndoOf(taskId: number): Array<{ title: string; before: string; after: string }> {
+  if (!taskId) return []
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { manualUndo?: Array<{ title: string; before: string; after: string }> }).manualUndo ?? []
+  } catch {
+    return []
+  }
+}
+
+const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
+
+/** A part written into its document (analysis or a doc task's file) — the hand edit and its undo share this. */
+async function writePart(r: Resolved, t: ReturnType<typeof getTaskRow>, title: string, markdown: string): Promise<string | null> {
+  const { saveAnalysis, saveDoc } = await import('@/lib/modules/coding/runner')
+  const raw = r.key === 'analysis' ? await fs.readFile(path.join(r.f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => r.md) : t ? await fs.readFile(docPath(r.f, t), 'utf8').catch(() => r.md) : r.md
+  const { text, missed } = replaceParts(raw, [{ title, markdown }])
+  if (missed.length) return null
+  if (r.key === 'analysis') {
+    await saveAnalysis(r.f, text)
+    if (t) {
+      const prev = t.result ? (JSON.parse(t.result) as Record<string, unknown>) : null
+      if (prev) patchTask(t.id, { result: JSON.stringify({ ...prev, analysis: text }) })
+    }
+  } else if (t) {
+    const docTitle = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
+    await saveDoc(r.f, t, text, docTitle)
+  }
+  return text
+}
+
+/**
+ * "Hoàn tác sửa tay" on one part: the text from before the user's hand edits comes back — only while the part
+ * still reads as they left it (an agent turn since would be undone too). Other parts are not touched.
+ */
+export async function undoPartEditAction(target: SectionTarget, id: string): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const part = (await partsOf(r)).find((p) => p.id === id)
+  if (!part) return { ok: false, message: 'Không thấy phần này (tài liệu vừa đổi?) — tải lại.' }
+  const t = r.taskId ? getTaskRow(r.taskId) : undefined
+  if (!t) return { ok: false, message: 'Máy này chưa có task viết tài liệu này — không có bản để hoàn tác.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác.' }
+  const undo = manualUndoOf(t.id)
+  const u = undo.find((x) => x.title === part.title)
+  if (!u) return { ok: false, message: 'Phần này không có chỉnh sửa tay để hoàn tác.' }
+  if (flat(u.after) !== flat(part.body)) return { ok: false, message: 'Phần này đã đổi sau lần bạn sửa tay (agent / người khác sửa) — hoàn tác sẽ mất cả thay đổi đó, nên app không làm. Sửa tay lại nếu cần.' }
+  const text = await writePart(r, t, part.title, u.before)
+  if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, {
+    manualUndo: undo.filter((x) => x !== u),
+    manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+  })
+  // Back to the text before: approved or not as the user decides again.
+  setReview(r, id, null)
+  revalidatePath(`/m/coding/${r.f.id}`)
+  return { ok: true, message: `Đã hoàn tác chỉnh sửa tay ở phần «${part.title}».` }
+}
+
+/** Places of the user's hand edits in a part (numbered as `hunks` lists them) put back; the other places stay. */
+export async function undoHunkAction(target: SectionTarget, id: string, ids: number[]): Promise<Result> {
+  if (!on()) return OFF
+  const r = await resolveTarget(target)
+  if (typeof r === 'string') return { ok: false, message: r }
+  const part = (await partsOf(r)).find((p) => p.id === id)
+  if (!part) return { ok: false, message: 'Không thấy phần này (tài liệu vừa đổi?) — tải lại.' }
+  const t = r.taskId ? getTaskRow(r.taskId) : undefined
+  if (!t) return { ok: false, message: 'Máy này chưa có task viết tài liệu này — không có bản để hoàn tác.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác.' }
+  const undo = manualUndoOf(t.id)
+  const u = undo.find((x) => x.title === part.title)
+  if (!u || flat(u.after) !== flat(part.body)) return { ok: false, message: 'Phần này đã đổi sau lần bạn sửa tay — tải lại.' }
+  const all = hunks(u.before, u.after)
+  if (!ids.length || ids.some((i) => !all[i])) return { ok: false, message: 'Không thấy chỗ sửa này — tải lại.' }
+  const next = revertHunks(u.before, u.after, ids).trim()
+  if (!next) return { ok: false, message: 'Hoàn tác chỗ này làm phần trống — dùng “Hoàn tác cả phần”.' }
+  const text = await writePart(r, t, part.title, next)
+  if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const back = flat(next) === flat(u.before)
+  if (back)
+    // Every place undone: the part is as it was before the hand edits.
+    patchBasis(t.id, {
+      manualUndo: undo.filter((x) => x !== u),
+      manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+    })
+  else {
+    patchBasis(t.id, { manualUndo: undo.map((x) => (x === u ? { ...x, after: next } : x)) })
+    const edits = manualEditsOf(t.id)
+    if (edits.some((e) => e.title === part.title)) patchBasis(t.id, { manualEdits: edits.map((e) => (e.title === part.title ? { ...e, after: next, at: new Date().toISOString() } : e)) })
+  }
+  // Their own words still (approved as they left it), or back to before (approved again by them).
+  const after = splitSections(text).find((p) => p.title === part.title)
+  if (after && !back) setReview(r, after.id, { hash: after.hash, state: 'ok' })
+  else setReview(r, id, null)
+  revalidatePath(`/m/coding/${r.f.id}`)
+  return { ok: true, message: back ? `Đã hoàn tác — phần «${part.title}» về lại bản trước khi bạn sửa tay.` : 'Đã hoàn tác chỗ này; các chỗ sửa khác giữ nguyên.' }
+}
+
 /**
  * The user rewrote a part by hand: saved into the document as it is (their
  * words — the part counts as approved by them), and kept as an edit for the
@@ -1051,20 +1163,9 @@ export async function editPartAction(target: SectionTarget, id: string, hash: st
   if (next === part.body.trim()) return { ok: true, message: 'Không có gì thay đổi.' }
   const t = r.taskId ? getTaskRow(r.taskId) : undefined
   if (t && (t.state === 'running' || t.state === 'reviewing')) return { ok: false, message: 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay, để không ghi đè lẫn nhau.' }
-  const { saveAnalysis, saveDoc, patchBasis } = await import('@/lib/modules/coding/runner')
-  const raw = r.key === 'analysis' ? await fs.readFile(path.join(r.f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => r.md) : t ? await fs.readFile(docPath(r.f, t), 'utf8').catch(() => r.md) : r.md
-  const { text, missed } = replaceParts(raw, [{ title: part.title, markdown: next }])
-  if (missed.length) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
-  if (r.key === 'analysis') {
-    await saveAnalysis(r.f, text)
-    if (t) {
-      const prev = t.result ? (JSON.parse(t.result) as Record<string, unknown>) : null
-      if (prev) patchTask(t.id, { result: JSON.stringify({ ...prev, analysis: text }) })
-    }
-  } else if (t) {
-    const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
-    await saveDoc(r.f, t, text, title)
-  }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const text = await writePart(r, t, part.title, next)
+  if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
   // Their own words: approved as written (the part's id follows a renamed heading).
   const after = splitSections(text).find((p) => p.title === part.title) ?? splitSections(text).find((p) => p.body === next)
   if (after) setReview(r, after.id, { hash: after.hash, state: 'ok' })
@@ -1072,6 +1173,10 @@ export async function editPartAction(target: SectionTarget, id: string, hash: st
     const edits = manualEditsOf(t.id)
     const same = edits.find((e) => e.title === part.title)
     patchBasis(t.id, { manualEdits: same ? edits.map((e) => (e === same ? { ...e, after: next, at: new Date().toISOString() } : e)) : [...edits, { title: part.title, before: part.body, after: next, at: new Date().toISOString() }] })
+    // The undo keeps the text from before the FIRST hand edit still standing (several saves undo together).
+    const undo = manualUndoOf(t.id)
+    const u = undo.find((x) => x.title === part.title && flat(x.after) === flat(part.body))
+    patchBasis(t.id, { manualUndo: [...undo.filter((x) => x.title !== part.title), { title: part.title, before: u ? u.before : part.body, after: next }] })
   }
   revalidatePath(`/m/coding/${r.f.id}`)
   return { ok: true, message: 'Đã lưu chỉnh sửa của bạn.' }

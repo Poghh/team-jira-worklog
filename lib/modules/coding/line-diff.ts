@@ -124,3 +124,111 @@ export function lineDiff(before: string, after: string): DiffRow[] {
   }
   return out
 }
+
+/** One place two versions differ, line by line: the lines it had (`old`), the lines it has now (`now`). */
+export interface Hunk {
+  old: string[]
+  now: string[]
+}
+
+/** The places `after` differs from `before` (runs of changed lines), in order. */
+export function hunks(before: string, after: string): Hunk[] {
+  const a = before.split('\n')
+  const b = after.split('\n')
+  const out: Hunk[] = []
+  let cur: Hunk | null = null
+  walk(a, b, lcsTable(a, b), (k, t) => {
+    if (k === ' ') {
+      cur = null
+      return
+    }
+    if (!cur) out.push((cur = { old: [], now: [] }))
+    ;(k === '-' ? cur.old : cur.now).push(t)
+  })
+  // Blank-line-only changes are spacing, not an edit to show.
+  return out.filter((h) => [...h.old, ...h.now].some((l) => l.trim()))
+}
+
+/** `after` with the places numbered in `ids` (as `hunks` lists them) put back as they were in `before`. */
+export function revertHunks(before: string, after: string, ids: number[]): string {
+  const want = new Set(ids)
+  const a = before.split('\n')
+  const b = after.split('\n')
+  const out: string[] = []
+  let n = -1
+  let run: Hunk | null = null
+  const flush = () => {
+    if (!run) return
+    // Same numbering as hunks(): runs of blank lines only are not counted.
+    const real = [...run.old, ...run.now].some((l) => l.trim())
+    if (real) n++
+    out.push(...(real && want.has(n) ? run.old : run.now))
+    run = null
+  }
+  walk(a, b, lcsTable(a, b), (k, t) => {
+    if (k === ' ') {
+      flush()
+      out.push(t)
+      return
+    }
+    if (!run) run = { old: [], now: [] }
+    ;(k === '-' ? run.old : run.now).push(t)
+  })
+  flush()
+  return out.join('\n')
+}
+
+export const revertHunk = (before: string, after: string, i: number) => revertHunks(before, after, [i])
+
+/**
+ * The text as it reads now, cut where it changed — for showing the changes in place (like an editor's
+ * inline diff). A table with a changed row is one place (with its unchanged rows) so it still draws as a
+ * table; `ids` are the `hunks` numbers inside.
+ */
+export type Segment = { k: 'same'; lines: string[] } | { k: 'hunk'; ids: number[]; old: string[]; now: string[] }
+
+export function segments(before: string, after: string): Segment[] {
+  const a = before.split('\n')
+  const b = after.split('\n')
+  const raw: Array<{ k: DiffMark; t: string }> = []
+  walk(a, b, lcsTable(a, b), (k, t) => raw.push({ k, t }))
+  // Number the real places; a run of blank lines only is spacing: read as it is now.
+  const flat: Array<{ k: DiffMark; t: string; id: number }> = []
+  let n = -1
+  for (let i = 0; i < raw.length; ) {
+    if (raw[i].k === ' ') {
+      flat.push({ ...raw[i++], id: -1 })
+      continue
+    }
+    let j = i
+    while (j < raw.length && raw[j].k !== ' ') j++
+    const run = raw.slice(i, j)
+    if (run.some((x) => x.t.trim())) {
+      n++
+      for (const x of run) flat.push({ ...x, id: n })
+    } else for (const x of run) if (x.k === '+') flat.push({ k: ' ', t: x.t, id: -1 })
+    i = j
+  }
+  const out: Segment[] = []
+  const same = (lines: string[]) => {
+    const last = out[out.length - 1]
+    if (last?.k === 'same') last.lines.push(...lines)
+    else out.push({ k: 'same', lines: [...lines] })
+  }
+  const isRow = (t: string) => /^\s*\|/.test(t)
+  for (let i = 0; i < flat.length; ) {
+    let j = i + 1
+    if (isRow(flat[i].t)) {
+      while (j < flat.length && isRow(flat[j].t)) j++
+    } else if (flat[i].k === ' ') {
+      while (j < flat.length && flat[j].k === ' ' && !isRow(flat[j].t)) j++
+    } else {
+      while (j < flat.length && flat[j].id === flat[i].id && !isRow(flat[j].t)) j++
+    }
+    const g = flat.slice(i, j)
+    if (g.every((x) => x.k === ' ')) same(g.map((x) => x.t))
+    else out.push({ k: 'hunk', ids: [...new Set(g.filter((x) => x.id >= 0).map((x) => x.id))], old: g.filter((x) => x.k !== '+').map((x) => x.t), now: g.filter((x) => x.k !== '-').map((x) => x.t) })
+    i = j
+  }
+  return out
+}
