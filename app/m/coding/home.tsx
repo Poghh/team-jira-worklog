@@ -1063,7 +1063,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <h2 className="text-[14px] font-semibold">Build &amp; test</h2>
         <div className="grid gap-3 sm:grid-cols-2">
           {field('Scheme test', 'Scheme xcodebuild dùng để chạy unit test.', <input value={c.scheme} onChange={(e) => set('scheme', e.target.value)} className={INPUT} />)}
-          {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 16', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 17,OS=27.2', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
         </div>
@@ -1171,8 +1171,8 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
               <span className="sm:col-span-2">
                 {field(
                   'Simulator riêng (destination)',
-                  `Trống = ${c.destination || 'destination chung ở trên'} — Xcode cũ không có iOS mới, vd OS=26.1 cho Xcode 26.1`,
-                  <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=26.1" className={INPUT + ' font-mono text-[12px]'} />,
+                  `Trống = ${c.destination || 'destination chung ở trên'} — simulator phải đúng iOS của Xcode chọn, vd OS=27.2 cho Xcode 27.2`,
+                  <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=27.2" className={INPUT + ' font-mono text-[12px]'} />,
                 )}
               </span>
               <span className="hidden sm:block" />
