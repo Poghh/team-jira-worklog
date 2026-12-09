@@ -273,7 +273,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume
-          ? `${followUpPrompt(queued, extra)}${rules ? `\n${rules}` : ''}`
+          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${rules ? `\n${rules}` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${extra ? `\n\n${extra}` : ''}`
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
@@ -429,9 +429,9 @@ async function firstPrompt(
   return [
     `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : mode === 'impact' ? 'Quét ảnh hưởng code mới trên master' : mode === 'change' ? 'Phân tích thay đổi yêu cầu' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
     mode === 'doc' && isSpec(task)
-      ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho app **${repoName}** — khách hàng và QC đọc. Bám theo UI / thiết kế của CHÍNH app này (app khác có thể khác) — chỉ đọc code và ảnh màn hình của app này. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`${specFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó; mô tả chức năng của app khác (\`docs/spec-*.md\`) chỉ để giữ cùng phạm vi, không chép UI. Hình minh hoạ: \`docs/mockups/\`, tên file của app này bắt đầu bằng \`${slugify(repoName, 30)}-\` (ảnh người dùng đưa vào — xem bằng Read). Thứ tự: viết tài liệu bằng chữ và liệt kê \`screens\` trước; xin ảnh / vẽ wireframe (đặt tên cùng tiền tố) chỉ khi người dùng nhắn "Đề xuất design cho màn «…»". Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
+      ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho app **${repoName}** — khách hàng và QC đọc. Bám theo UI / thiết kế của CHÍNH app này (app khác có thể khác) — chỉ đọc code và ảnh màn hình của app này. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`${specFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó; mô tả chức năng của app khác (\`docs/spec-*.md\`) chỉ để giữ cùng phạm vi, không chép UI. Hình minh hoạ: \`docs/mockups/\`, tên file của app này bắt đầu bằng \`${slugify(repoName, 30)}-\` (ảnh người dùng đưa vào — xem bằng Read). Thứ tự: viết tài liệu bằng chữ và liệt kê \`screens\` trước; xin ảnh / vẽ wireframe (đặt tên cùng tiền tố) chỉ khi người dùng nhắn "Đề xuất design cho màn «…»". ${DOC_OUTPUT_RULE}`
       : mode === 'doc'
-        ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó (và \`${specFileFor(repoName)}\` — mô tả chức năng đã duyệt của app này — nếu có; repo thư viện thì đọc mô tả chức năng của các app dùng nó). Bạn KHÔNG ghi file: trả toàn bộ tài liệu trong \`doc\`, app lưu giúp.`
+        ? `- Tài liệu này là TDD cho repo **${repoName}**. Bản nháp hiện tại (nếu có) ở \`${docFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó (và \`${specFileFor(repoName)}\` — mô tả chức năng đã duyệt của app này — nếu có; repo thư viện thì đọc mô tả chức năng của các app dùng nó). ${DOC_OUTPUT_RULE}`
         : '',
     '',
     `- Việc: ${feature.jiraKey} · ${feature.title} (loại: ${isItemKind(feature.kind) ? feature.kind : 'feature'})`,
@@ -486,6 +486,10 @@ function stageFile(mode: TaskMode, kind: string, bug = false): string {
   if (mode === 'investigate') return 'investigate.md'
   return bug || kind === 'bugfix' || kind === 'hotfix' ? 'bugfix.md' : 'code.md'
 }
+
+/** A document turn returns only the parts it changed once a draft exists: the whole document in one answer
+ *  is slow, costly and can run past the CLI's output limit. */
+const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống và chỉ trả các phần đã sửa trong `parts` (mỗi phần trả đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa).'
 
 function followUpPrompt(queued: MessageRow[], extra = ''): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
@@ -568,7 +572,16 @@ async function finalize(m: MessageRow) {
     return
   }
   if (sectionTurn) return finalizeSections(m, task, out, cost)
-  if (!finishMessage(m.id, 'done', { body: out.reply || out.summary, result: JSON.stringify(out), costUsd: cost })) return
+  const owner = getFeature(task.featureId)
+  // A document turn that sent only the parts it changed: merged into the current document here.
+  let merged: { raw: string; text: string; note: string } | null = null
+  if (owner && !out.doc && out.parts.length && modeOf(task, owner) === 'doc') {
+    merged = await mergeDocParts(m, task, owner, 'doc', out.parts).catch((err) => {
+      console.error('[coding] doc parts', err)
+      return null
+    })
+  }
+  if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}`, result: JSON.stringify(out), costUsd: cost })) return
   // Files the agent asked to delete, inside its worktree only.
   for (const rel of out.remove) {
     const full = path.resolve(task.worktree, rel)
@@ -585,6 +598,7 @@ async function finalize(m: MessageRow) {
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
+  else if (mode === 'doc' && merged) await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
@@ -1538,38 +1552,50 @@ const pickArgs = (cfg: { stageModels?: Record<string, { model: string; effort: s
 /** Marks the app's ask to send a whole part again (sent once). */
 const CUT_TAG = '[Gửi lại đủ phần]'
 
+/** Parts an agent rewrote, merged into the current document. A part sent back missing sub-sections keeps
+ *  its old text (merging it would drop them) and the agent is asked once to send the whole part again. */
+async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>) {
+  let note = ''
+  const { raw } = await docFile(feature, task, mode)
+  const r = replaceParts(raw, parts)
+  const text = r.text
+  const missed = r.missed
+  if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
+  if (r.cut.length) {
+    note += `\n\n⚠ App giữ nguyên bản cũ của ${r.cut.map((c) => `«${c.title}»`).join(', ')}: bản agent gửi thiếu mục ${r.cut.flatMap((c) => c.lost).map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó.`
+    // Asked once to send the whole part back; a second short one is left to the user.
+    const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
+    if (!asked?.body.includes(CUT_TAG))
+      for (const c of r.cut)
+        insertMessage({
+          taskId: task.id,
+          role: 'user',
+          state: 'queued',
+          body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm.`, []),
+        })
+    else note += ' Nhắn agent gửi lại đủ cả phần.'
+  }
+  return { raw, text, note }
+}
+
+function docTitleOf(raw: string): string {
+  return /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
+}
+
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
   let note = ''
   if (feature && out.parts.length) {
-    const { raw } = await docFile(feature, task, mode)
-    const r = replaceParts(raw, out.parts)
-    const text = r.text
-    const missed = r.missed
-    if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
-    if (r.cut.length) {
-      note += `\n\n⚠ App giữ nguyên bản cũ của ${r.cut.map((c) => `«${c.title}»`).join(', ')}: bản agent gửi thiếu mục ${r.cut.flatMap((c) => c.lost).map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó.`
-      // Asked once to send the whole part back; a second short one is left to the user.
-      const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
-      if (!asked?.body.includes(CUT_TAG))
-        for (const c of r.cut)
-          insertMessage({
-            taskId: task.id,
-            role: 'user',
-            state: 'queued',
-            body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm.`, []),
-          })
-      else note += ' Nhắn agent gửi lại đủ cả phần.'
-    }
+    const { raw, text, note: n } = await mergeDocParts(m, task, feature, mode, out.parts)
+    note = n
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
       // The task's result follows the document, so a later reload shows the new text.
       const prev = parseResult(task.result)
       if (prev) patchTask(task.id, { result: JSON.stringify({ ...prev, analysis: text }) })
     } else {
-      const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
-      await saveDoc(feature, task, text, title).catch((err) => console.error('[coding] doc', err))
+      await saveDoc(feature, task, text, docTitleOf(raw)).catch((err) => console.error('[coding] doc', err))
     }
   }
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
