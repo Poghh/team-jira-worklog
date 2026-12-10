@@ -1943,9 +1943,13 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                         question: { cls: 'bg-warn-soft text-warn', text: '❓ agent đang hỏi bạn', dot: true },
                         'choose-sketch': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt phác thảo', dot: false },
                         'choose-mockup': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt mockup', dot: false },
+                        recheck: { cls: 'bg-warn-soft text-warn', text: `⚠ cần kiểm tra lại · ${a.rules?.length ?? 0} quy ước mới`, dot: false },
                       }[a.state]
                       return (
-                        <span className={'flex shrink-0 items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + A.cls}>
+                        <span
+                          className={'flex shrink-0 items-center gap-1 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + A.cls}
+                          title={a.state === 'recheck' ? `Màn này chốt trước khi có quy ước chung mới (chốt ở màn khác) — mở màn để nhờ agent kiểm tra hoặc bỏ qua:\n${(a.rules ?? []).map((r) => `• ${r}`).join('\n')}` : undefined}
+                        >
                           {A.dot && <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-current" />}
                           {A.text}
                         </span>

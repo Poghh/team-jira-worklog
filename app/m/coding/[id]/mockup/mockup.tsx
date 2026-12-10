@@ -702,11 +702,14 @@ function SketchThread({ items, showScope, talk, onAnswer }: { items: NonNullable
   if (!items.length) return null
   const last = items[items.length - 1]
   const answering = Boolean(onAnswer && talk && !talk.busy)
+  // A later turn's suggestion covers an earlier one (the agent writes the whole change again): only the newest is offered.
+  const newestChange = items.reduce((at, t, i) => (t.docChange ? i : at), -1)
   return (
     <div className="flex flex-col gap-2">
       <h3 className="text-[12.5px] font-semibold text-ink-2">Trao đổi với agent · {items.length}</h3>
-      {items.map((t) => {
+      {items.map((t, i) => {
         const key = `sketch:${talk?.slug ?? ''}:${t.at}`
+        const superseded = i < newestChange && !talk?.docCrs[key]
         return (
           <div key={t.at} className="flex flex-col gap-1">
             <div className="max-w-[85%] self-end whitespace-pre-wrap rounded-md bg-accent-soft px-2.5 py-1.5 text-[12.5px]">
@@ -724,7 +727,13 @@ function SketchThread({ items, showScope, talk, onAnswer }: { items: NonNullable
                 ))}
               </ol>
             )}
-            {t.docChange && talk && <DocChange featureId={talk.featureId} taskId={talk.taskId} source={key} suggestion={t.docChange} done={talk.docCrs[key]} />}
+            {t.docChange && talk && superseded && (
+              <details className="self-start rounded-md border border-line bg-surface-2 px-2.5 py-1 text-[12px] text-ink-3">
+                <summary className="cursor-pointer">Đề xuất sửa tài liệu ở lượt này đã có bản mới hơn ở lượt sau ↓ — không cần tạo</summary>
+                <div className="mt-1 whitespace-pre-wrap">{t.docChange}</div>
+              </details>
+            )}
+            {t.docChange && talk && !superseded && <DocChange featureId={talk.featureId} taskId={talk.taskId} source={key} suggestion={t.docChange} done={talk.docCrs[key]} />}
           </div>
         )
       })}
