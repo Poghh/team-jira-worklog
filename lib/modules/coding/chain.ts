@@ -14,6 +14,8 @@ import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
 import { reviewsFor } from './team'
 import { mockupCodeFor } from './mockup-code'
+import { listChanges } from './changes'
+import { heldOf } from './held-changes'
 
 /**
  * The chain of a work: each step is made from the ones before it.
@@ -38,6 +40,8 @@ interface Basis {
   wait?: { since: number; ranges: Record<string, { from: string; to: string; source: string }> }
   /** "Quét ngay": do not wait for the other repos */
   scanNow?: boolean
+  /** Batches of held changes (change request ids) already taken as followed by this UI-mockup task. */
+  absorbed?: string[]
   /** The agent's answer to the last follow-up: no impact / updated — shown until looked at */
   lastCheck?: { at: number; what: string[]; verdict: 'clean' | 'changed' | 'unknown'; summary: string }
 }
@@ -214,6 +218,28 @@ const SYNC_MSG = (label: string) =>
   `[Nhánh có code mới] ${label}, và nhánh của task này đã rebase / merge theo. Build + chạy test của task; đọc code mới đụng tới phần task (API, model, màn hình, logic dùng chung) để xem có gì cần sửa theo. Cần sửa thì sửa (người dùng duyệt commit); không thì nói rõ.`
 
 /**
+ * The batch of held changes (held-changes.ts) a UI-mockup task's description change comes from, when every
+ * document item of its change request only writes down a held change (the mockups follow them already).
+ * `done`: every item of the request is dealt with — later changes go to the task as usual.
+ */
+async function absorbable(f: FeatureRow, t: TaskView, basis: Basis): Promise<{ cr: string; done: boolean } | null> {
+  const app = getRepo(t.repoId)?.name ?? ''
+  const { batches } = await heldOf(f.folder).catch(() => ({ batches: [] as Array<{ cr: string; at: string }> }))
+  if (!batches.length) return null
+  const crs = await listChanges(f.folder).catch(() => [])
+  for (const b of [...batches].sort((x, y) => y.at.localeCompare(x.at))) {
+    if (basis.absorbed?.includes(b.cr)) continue
+    const cr = crs.find((c) => c.id === b.cr)
+    if (!cr || cr.status !== 'ready') continue
+    // What reaches this app's description: the analysis and its own description.
+    const docs = cr.items.filter((i) => i.kind === 'doc' && i.state !== 'skipped' && (i.doc === 'analysis' || (i.doc === 'spec' && i.repo === app)))
+    if (!docs.length || !docs.every((i) => i.fromHeld)) continue
+    return { cr: cr.id, done: cr.items.every((i) => i.state !== 'todo') }
+  }
+  return null
+}
+
+/**
  * One pass over a work's chain. `act`: send what is to be sent and remember it
  * (the ticker); without it, only what to warn about (the page).
  */
@@ -291,6 +317,15 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           const inBranch = repo?.localPath && t.branch ? await contains(repo.localPath, t.branch, inputs.get(k)!.hash) : null
           if (inBranch) ready.push(k)
           else out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: `${inputs.get(k)!.label} — rebase / merge nhánh task theo rule rồi agent sẽ tự kiểm tra` })
+        }
+        // A UI-mockup task already follows the changes held while mocking up: once they reach the description
+        // (sent as one change request whose document items only write them down), nothing new to send it.
+        const absorb = t.uiMockup && docKeys.length ? await absorbable(f, t, basis) : null
+        if (absorb) {
+          take(docKeys)
+          basis.lastCheck = { at: Math.floor(Date.now() / 1000), what: docKeys.map((k) => inputs.get(k)!.label), verdict: 'clean', summary: `Chỉ là các thay đổi đã chốt lúc mockup (gửi gộp ${absorb.cr}) — agent mockup đã làm theo, không gửi lại.` }
+          if (absorb.done) basis.absorbed = [...(basis.absorbed ?? []), absorb.cr]
+          docKeys.length = 0
         }
         const send = [...docKeys, ...ready]
         if (send.length) {

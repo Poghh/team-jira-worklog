@@ -730,12 +730,22 @@ export interface PublishPlan {
  * the parent of a new one), its current version and who last edited it.
  * Nothing is written.
  */
+/** Held document changes (decided while mocking up, not sent yet): the documents are not final until they go in. */
+async function heldBlocks(folder: string, what: string): Promise<string> {
+  if (!folder) return ''
+  const { heldOf } = await import('@/lib/modules/coding/held-changes')
+  const n = (await heldOf(folder).catch(() => ({ held: [] }))).held.length
+  return n ? `Còn ${n} thay đổi tài liệu đang chờ gửi gộp (chốt lúc làm mockup) — tài liệu chưa phải bản cuối. Gửi gộp trên trang việc, áp dụng xong rồi mới ${what}.` : ''
+}
+
 export async function publishPlanAction(taskId: number, target: { mode: 'create' | 'update'; url: string; title: string }): Promise<Result & { plan?: PublishPlan }> {
   if (!on()) return OFF
   const r = await readDoc(taskId)
   if (typeof r === 'string') return { ok: false, message: r }
   const { view } = r
   if (!view.text) return { ok: false, message: 'Chưa có tài liệu.' }
+  const heldP = await heldBlocks(r.f.folder, 'đăng Confluence')
+  if (heldP) return { ok: false, message: heldP }
   if (!view.reviewed) return { ok: false, message: 'Chưa đăng được: bản tài liệu hiện tại chưa qua tự review sạch. Trên trang task — review còn điểm cần sửa thì bấm «Cho agent sửa theo review»; chưa review / review cũ (tài liệu đổi sau đó) thì bấm «Review lại»; đang review thì chờ xong.' }
   const left = await docPartsLeft(taskId)
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt: ${left.map((p) => `«${p.title}»`).join(', ')}.` }
@@ -783,6 +793,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   const { t, f, view } = r
   if (!view.reviewed) return { ok: false, message: 'Tài liệu đã đổi sau lần review sạch gần nhất — review lại trước khi đăng.' }
   if (view.published) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
+  const held = await heldBlocks(f.folder, 'đăng Confluence')
+  if (held) return { ok: false, message: held }
   const left = await docPartsLeft(taskId)
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
   const unchecked = manualEditsOf(taskId)
@@ -2344,7 +2356,9 @@ export async function docChangeAction(taskId: number, key: string, text: string)
   // A change started by hand (not from one agent reply): a key of its own.
   if (key.endsWith(':new')) key = `${key.slice(0, -4)}:${Date.now()}`
   const done = toTask(t).docCrs[key]
-  if (done) return { ok: true, message: `Đã tạo ${done.id}.`, id: done.id, base: done.base }
+  if (done && done.id !== 'HELD') return { ok: true, message: `Đã tạo ${done.id}.`, id: done.id, base: done.base }
+  // Held to be sent later, now sent on its own: out of the held list.
+  if (done?.id === 'HELD' && f.folder) await (await import('@/lib/modules/coding/held-changes')).dropHeld(f.folder, done.base).catch(() => null)
   const { patchBasis, sketchesOf } = await import('@/lib/modules/coding/runner')
   let where = `task «${t.title}»`
   let talk: string[] = []
@@ -2574,6 +2588,8 @@ export async function jiraPlanAction(featureId: number): Promise<Result & { task
   const f = getFeature(featureId)
   const fr = f ? featureRepos(f)[0] : undefined
   if (!f || !fr) return { ok: false, message: 'Không thấy việc.' }
+  const held = await heldBlocks(f.folder, 'chia task Jira')
+  if (held) return { ok: false, message: held }
   ensureCodingTicker()
   const existing = listTasks(f.id).find((t) => t.mode === 'plan')
   const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Chia task Jira', mode: 'plan', repoId: fr.repoId, baseRef: fr.baseRef })
@@ -3075,4 +3091,93 @@ export async function openFolderAction(featureId: number): Promise<Result> {
 
 export async function reposAction() {
   return getReviewConfig().repos.map((r) => ({ id: r.id, name: r.name }))
+}
+
+/* ── document changes held while mocking up (sent as one change request) ── */
+
+/** Where a held change was decided: the sketch's screen, or the task. */
+async function heldSource(t: NonNullable<ReturnType<typeof getTaskRow>>, key: string): Promise<{ screen: string; app: string }> {
+  const { sketchesOf } = await import('@/lib/modules/coding/runner')
+  const sk = /^sketch:([^:]+)/.exec(key)
+  const app = getRepo(t.repoId)?.name ?? ''
+  if (sk) return { screen: sketchesOf(t.basis)[sk[1]]?.screen ?? sk[1], app }
+  // A mockup task's reply: the screen its session works on.
+  let screen = ''
+  try {
+    screen = t.uiMockup ? String((JSON.parse(t.basis || '{}') as { sessionScreen?: string }).sessionScreen ?? '') : ''
+  } catch {}
+  return { screen, app }
+}
+
+/** "Ghi lại, gửi sau": the suggestion goes to the held list instead of a change request now. */
+export async function holdChangeAction(taskId: number, key: string, text: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f?.folder) return { ok: false, message: 'Không thấy task / thư mục chung.' }
+  if (text.trim().length < 10) return { ok: false, message: 'Ghi rõ thay đổi (đổi gì, ở đâu).' }
+  if (key.endsWith(':new')) key = `${key.slice(0, -4)}:${Date.now()}`
+  const { holdChange } = await import('@/lib/modules/coding/held-changes')
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const where = await heldSource(t, key)
+  const { held, replaced } = await holdChange(f.folder, { source: key, taskId, app: where.app, screen: where.screen, text: text.trim() })
+  // The talk shows it held (and an earlier one it replaces, no longer).
+  const crs = { ...toTask(getTaskRow(taskId)!).docCrs }
+  for (const r of replaced) if (crs[r.source]?.id === 'HELD') delete crs[r.source]
+  crs[key] = { id: 'HELD', base: held.id }
+  patchBasis(taskId, { docCrs: crs })
+  revalidatePath(`/m/coding/${f.id}`)
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: true, message: replaced.length ? 'Đã ghi lại (thay cho đề xuất trước của cùng màn).' : 'Đã ghi lại — gửi gộp khi xong mockup.' }
+}
+
+export async function heldChangesAction(featureId: number): Promise<Result & { held?: import('@/lib/modules/coding/held-changes').HeldChange[]; me?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: true, message: '', held: [], me: '' }
+  const { heldOf } = await import('@/lib/modules/coding/held-changes')
+  return { ok: true, message: '', held: (await heldOf(f.folder)).held, me: memberSlug(getCodingConfig().member) }
+}
+
+export async function dropHeldAction(featureId: number, id: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: false, message: 'Không thấy việc.' }
+  const { dropHeld } = await import('@/lib/modules/coding/held-changes')
+  const h = await dropHeld(f.folder, id)
+  if (!h) return { ok: false, message: 'Không thấy thay đổi này (của member khác, hoặc đã gửi).' }
+  const row = getTaskRow(h.taskId)
+  if (row) {
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    const crs = { ...toTask(row).docCrs }
+    if (crs[h.source]?.id === 'HELD') delete crs[h.source]
+    patchBasis(h.taskId, { docCrs: crs })
+  }
+  revalidatePath(`/m/coding/${f.id}`)
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  return { ok: true, message: 'Đã bỏ khỏi danh sách chờ gửi.' }
+}
+
+/** "Gửi gộp": my held changes as ONE change request; each talk then links to it. */
+export async function sendHeldAction(featureId: number): Promise<Result & { id?: string; base?: string }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: false, message: 'Không thấy việc.' }
+  const { batchText, heldOf, markSent } = await import('@/lib/modules/coding/held-changes')
+  const mine = (await heldOf(f.folder)).held.filter((h) => h.member === memberSlug(getCodingConfig().member))
+  if (!mine.length) return { ok: false, message: 'Không có thay đổi nào của bạn đang chờ gửi.' }
+  const r = await createChangeAction(f.id, `Gộp ${mine.length} thay đổi lúc làm mockup`, batchText(mine))
+  if (!r.ok || !r.id) return r
+  await markSent(f.folder, { id: r.id, base: r.base ?? '' })
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  for (const taskId of new Set(mine.map((h) => h.taskId))) {
+    const row = getTaskRow(taskId)
+    if (!row) continue
+    const crs = { ...toTask(row).docCrs }
+    for (const h of mine.filter((x) => x.taskId === taskId)) crs[h.source] = { id: r.id, base: r.base ?? '' }
+    patchBasis(taskId, { docCrs: crs })
+  }
+  revalidatePath(`/m/coding/${f.id}/mockup`)
+  return { ok: true, message: `Đã gửi ${mine.length} thay đổi thành ${r.id}.`, id: r.id, base: r.base }
 }
