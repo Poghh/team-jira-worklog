@@ -2081,6 +2081,7 @@ const FINDING_TONE = {
   fixed: { cls: 'bg-good-soft text-good', text: 'đã sửa' },
   minor: { cls: 'bg-surface-2 text-ink-2', text: 'góp ý nhỏ' },
   ask: { cls: 'bg-accent-soft text-accent-ink', text: 'AI hỏi lại bạn' },
+  resolved: { cls: 'bg-good-soft text-good', text: 'bạn đã giải quyết' },
 } as const
 
 /**
@@ -2091,7 +2092,7 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
   const [all, setAll] = useState(false)
   const rounds = Math.max(...items.map((x) => x.round))
   const open = items.filter((x) => (x.status === 'open' || x.status === 'partial') && (x.severity === 'blocker' || x.severity === 'major'))
-  const fixed = items.filter((x) => x.status === 'fixed').length
+  const fixed = items.filter((x) => x.status === 'fixed' || x.status === 'resolved').length
   // Points on the user's own parts: asked of them, the agent does not fix these.
   const asks = items.filter((x) => x.status === 'ask').length
   const shown = all ? items : items.filter((x) => x.status !== 'minor' || x.round === rounds)

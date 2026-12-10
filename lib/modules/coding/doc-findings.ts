@@ -17,9 +17,12 @@ export interface DocFinding {
   /**
    * open: to fix · partial: fixed in part · fixed · minor: a suggestion, not blocking ·
    * ask: a point on a part that is the user's own (they wrote it by hand, or had the agent write it their way) —
-   * theirs to decide: the agent does not change it by itself, and it does not block publishing
+   * theirs to decide: the agent does not change it by itself, and it does not block publishing ·
+   * resolved: the user said it is dealt with (their way) — closed like fixed, reopened by them only
    */
-  status: 'open' | 'partial' | 'fixed' | 'minor' | 'ask'
+  status: 'open' | 'partial' | 'fixed' | 'minor' | 'ask' | 'resolved'
+  /** Before the user marked it resolved: where it goes back to when they reopen it. */
+  was?: 'open' | 'partial' | 'minor' | 'ask'
   /** The part it is about (the reviewer's `file` for a document), when it said. */
   part?: string
   /** The reviewer's word on it in the latest round. */
@@ -50,16 +53,16 @@ export const DOC_REVIEW_PREVIOUS = {
 } as const
 
 /**
- * One round folded in. `round` 1 starts afresh. From round 3 a new major is
- * only a suggestion — only a new blocker keeps the loop going. A must-fix point
- * on a part in `userParts` (the user's own) is asked of them (`ask`), not fixed.
+ * One round folded in. `round` 1 starts afresh — unless `keep` (a review of one part the user asked for: its
+ * points join the ones already there). From round 3 a new major is only a suggestion — only a new blocker keeps
+ * the loop going. A must-fix point on a part in `userParts` (the user's own) is asked of them (`ask`), not fixed.
  */
-export function foldRound(prev: DocFindings | null, round: number, out: ReviewResult, previous: Array<{ id: string; status: string; note: string }>, userParts: string[] = []): { state: DocFindings; fixed: number; added: number } {
-  const items = round <= 1 || !prev ? [] : prev.items.map((x) => ({ ...x }))
+export function foldRound(prev: DocFindings | null, round: number, out: ReviewResult, previous: Array<{ id: string; status: string; note: string }>, userParts: string[] = [], keep = false): { state: DocFindings; fixed: number; added: number } {
+  const items = !prev || (round <= 1 && !keep) ? [] : prev.items.map((x) => ({ ...x }))
   let fixed = 0
   for (const p of previous) {
     const it = items.find((x) => x.id === p.id)
-    if (!it || it.status === 'fixed' || it.status === 'minor') continue
+    if (!it || it.status === 'fixed' || it.status === 'minor' || it.status === 'resolved') continue
     // Asked of the user: it leaves only once fixed (by them, or on their word) or dropped.
     if (it.status === 'ask' && p.status !== 'fixed' && p.status !== 'dropped') continue
     it.note = String(p.note ?? '').trim()
@@ -78,6 +81,18 @@ export function foldRound(prev: DocFindings | null, round: number, out: ReviewRe
     if (must && !theirs) added++
   }
   return { state: { items }, fixed, added }
+}
+
+/** The user's word on a point: dealt with (closed), or back to where it was. */
+export function resolvePoint(state: DocFindings, id: string, resolved: boolean): DocFindings | null {
+  const it = state.items.find((x) => x.id === id)
+  if (!it) return null
+  if (resolved) {
+    if (it.status === 'fixed' || it.status === 'resolved') return state
+    return { ...state, items: state.items.map((x) => (x === it ? { ...x, status: 'resolved' as const, was: it.status as DocFinding['was'] } : x)) }
+  }
+  if (it.status !== 'resolved') return state
+  return { ...state, items: state.items.map((x) => (x === it ? { ...x, status: it.was ?? 'open', was: undefined } : x)) }
 }
 
 /** The open points as a review result (what the fix turn and the page count). */
