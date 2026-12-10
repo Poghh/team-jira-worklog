@@ -5,9 +5,11 @@ import { type CarryPoint, type CarryPr, type ChildPr, childThreadState, copilotR
 import { debateMessages, lastRound, listFindings, listItems, listMessages, listRounds } from './store'
 
 /**
- * What was settled on an earlier PR: its review threads where the author
- * pushed back and kept the code (fixed ones are left out), plus — when this app reviewed that PR — the findings dismissed
- * there. Read-only; nothing is written to GitHub.
+ * What was settled on an earlier PR: every review thread that ended — the
+ * author pushed back and kept the code, or it was fixed (`fixed`), or it was
+ * resolved with no word — plus, when this app reviewed that PR, the findings
+ * dismissed there. Threads still open are left out. Read-only; nothing is
+ * written to GitHub.
  *
  * `reviewItemId` is the review of that PR in this app, if any.
  */
@@ -18,28 +20,34 @@ export async function settledOf(repo: string, number: number, reviewItemId: numb
     const first = t.comments[0]
     if (!first) continue
     const replies = t.comments.slice(1).filter((c) => !c.bot && !isCopilot(c.author))
-    // Only what the author argued against and kept: a thread resolved with no
-    // word, or answered "fixed", was a fix — nothing to remind the next PR of.
     // The PR author's word is the call; a reviewer's "ok" after it is not.
     const own = replies.filter((c) => c.author.toLowerCase() === pull.author.toLowerCase())
     const last = own.at(-1) ?? replies.at(-1)
-    if (!last || isFixReply(last.body)) continue
+    const base = {
+      path: t.path,
+      line: t.line,
+      raisedBy: isCopilot(first.author) ? 'Copilot' : `@${first.author}`,
+      raised: first.body,
+      url: first.url,
+      resolved: t.isResolved,
+    }
+    if (!last) {
+      // Resolved with no word: fixed when the code under it changed since
+      // (outdated), kept as is otherwise. Open with no word: nothing decided.
+      if (t.isResolved) points.push({ ...base, decidedBy: '', decision: '', fixed: t.isOutdated })
+      continue
+    }
+    if (isFixReply(last.body)) {
+      points.push({ ...base, decidedBy: `@${last.author}`, decision: last.body, fixed: true })
+      continue
+    }
     // Copilot answered the author back and is still not convinced ("needs a
     // closer look"), and nobody resolved it: an open question, not a call.
     if (!t.isResolved && isCopilot(first.author)) {
       const answer = t.comments.slice(t.comments.indexOf(last) + 1).filter((c) => isCopilot(c.author)).at(-1)
       if (answer && copilotReplyStance(answer.body) !== 'accept') continue
     }
-    points.push({
-      path: t.path,
-      line: t.line,
-      raisedBy: isCopilot(first.author) ? 'Copilot' : `@${first.author}`,
-      raised: first.body,
-      decidedBy: `@${last.author}`,
-      decision: last.body,
-      url: first.url,
-      resolved: t.isResolved,
-    })
+    points.push({ ...base, decidedBy: `@${last.author}`, decision: last.body })
   }
   const dismissed = reviewItemId ? standingDismissed(reviewItemId).map(({ f }) => ({ where: where(f), title: f.title })) : []
   return { number, url: pull.url, base: pull.baseRef, title: pull.title, head: pull.headRef, points, dismissed }

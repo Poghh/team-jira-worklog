@@ -605,9 +605,19 @@ async function finalize(m: MessageRow) {
     patchBasis(task.id, { userParts: [] })
   } else if (mode === 'doc' && merged) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
-    // The parts the agent rewrote on the user's word are no longer the user's own hand.
-    const sent = new Set(out.parts.map((x) => x.title))
-    patchBasis(task.id, { userParts: userPartsOf(task.id).filter((t) => !sent.has(t)) })
+    // Parts rewritten on the user's own word (feedback on that part, "Nhờ sửa", a review point they picked) are
+    // theirs from now on, like a hand edit: the final review asks them about these parts instead of rewriting them.
+    const sent = new Set([...out.parts.map((x) => x.title), ...out.edits.map((x) => x.title)])
+    const msgs = listMessages(task.id)
+    const asked = new Set<string>()
+    for (let j = msgs.findIndex((x) => x.id === m.id) - 1; j >= 0; j--) {
+      const u = msgs[j]!
+      if (u.role === 'agent' || u.role === 'review') break
+      const sec = u.role === 'user' && u.state !== 'cancelled' ? parseSectionMessage(u.body) : null
+      if (sec) asked.add(sec.title)
+    }
+    const mine = [...sent].filter((t) => asked.has(t))
+    if (mine.length) patchBasis(task.id, { userParts: [...new Set([...userPartsOf(task.id), ...mine])] })
   }
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
@@ -958,6 +968,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
     '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     '- Chỉ thêm phần khác vào `parts` khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
+    '- Sửa xong, đọc lại các phần KHÁC xem lần sửa này ảnh hưởng gì: phần nào giờ mâu thuẫn với nội dung mới (con số, luồng, quy tắc, tên gọi), phần nào không còn cần (vd vì vừa xoá / bỏ một chức năng), phần nào nên cập nhật theo. Ghi vào `impacts` (mỗi phần một dòng, nói rõ chỗ nào) — KHÔNG tự sửa các phần đó; người dùng xem rồi quyết.',
     '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `parts` để trống.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
@@ -1464,7 +1475,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     points,
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — người dùng TỰ SỬA TAY: KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì trả lời "Rn: phần bạn sửa tay — đề xuất …" để họ quyết' : kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — của NGƯỜI DÙNG (họ sửa / nhờ sửa theo ý họ): KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì hỏi lại họ trong \`reply\`: "Rn: … — đề xuất …, bạn muốn sửa không?"' : kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
     '',
     workScope(feature),
     '',
@@ -1474,7 +1485,9 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     chain
       ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]` hoặc `[Đã cập nhật]`, rồi nói ngắn đã sửa phần nào, vì sao.'
-      : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
+      : docFindingsOf(task.id)?.settle
+        ? '- **VÒNG CHỐT** — đã qua nhiều vòng mà các điểm này vẫn còn, lượt này phải xử lý XONG TỪNG điểm, không để lại điểm nào: (a) sửa theo đề xuất của reviewer; hoặc (b) điểm cần thông tin / quyết định chỉ PO / khách có → đưa thành một câu hỏi rõ ràng trong mục "Câu hỏi cần xác nhận" (kèm phương án đề xuất), và ở chỗ liên quan viết theo phương án đề xuất. KHÔNG được chỉ trả lời "không đồng ý" rồi giữ nguyên — trừ khi reviewer sai hẳn với quyết định đã chốt / UI thật, khi đó dẫn chứng cụ thể (file, mục quyết định). `reply`: từng id — "R3: đã sửa ở …" / "R5: đưa thành câu hỏi Qn" / "R7: reviewer sai vì … (dẫn chứng)".'
+        : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
     '- Đặt nội dung vào ĐÚNG mục của nó theo khung mẫu (case / chi tiết màn → AC, quy tắc → BR, điều cần chốt → Câu hỏi cần xác nhận); không dồn lên phần tổng quan (mục 2), không thêm mục / khối mẫu không có.',
     '- Sửa xong mỗi điểm: tìm MỌI chỗ khác trong tài liệu nói về cùng điều đó — thuật ngữ, US / AC, BR, tiêu chí hoàn thành, câu hỏi cần xác nhận, chỗ trỏ tới số mục / số câu hỏi / số BR — và sửa cho khớp; trả cả những phần đó trong `parts`. Tài liệu không được nói một điều hai kiểu. (Phần người dùng tự sửa tay thì không đổi — nêu chỗ lệch trong `reply`.)',
     '',
@@ -1639,11 +1652,18 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   }
   // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part.
   const mine = mode === 'doc' ? userPartsOf(task.id) : []
-  if (mine.length && out.parts.length) {
+  // The parts this turn is the user's own word on (feedback on a part, "Nhờ sửa", a review point they picked).
+  const askedFor: string[] = []
+  if (mode === 'doc') {
     const before = listMessages(task.id).filter((x) => x.id < m.id)
     const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
-    const asked = before.slice(from + 1).filter((x) => x.role === 'user' && x.state !== 'cancelled').map((x) => parseSectionMessage(x.body)?.title)
-    const kept = out.parts.filter((p) => mine.includes(p.title) && !asked.includes(p.title))
+    for (const x of before.slice(from + 1)) {
+      const t = x.role === 'user' && x.state !== 'cancelled' ? parseSectionMessage(x.body)?.title : undefined
+      if (t) askedFor.push(t)
+    }
+  }
+  if (mine.length && out.parts.length) {
+    const kept = out.parts.filter((p) => mine.includes(p.title) && !askedFor.includes(p.title))
     if (kept.length) {
       out = { ...out, parts: out.parts.filter((p) => !kept.includes(p)) }
       note += `\n\nGiữ nguyên phần bạn sửa tay: ${kept.map((p) => `«${p.title}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
@@ -1659,6 +1679,10 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       if (prev) patchTask(task.id, { result: JSON.stringify({ ...prev, analysis: text }) })
     } else {
       await saveDoc(feature, task, text, docTitleOf(raw)).catch((err) => console.error('[coding] doc', err))
+      // Rewritten on the user's own word: theirs from now on, like a hand edit (the review loop asks, not fixes).
+      const theirs = out.parts.map((p) => p.title).filter((t) => askedFor.includes(t))
+      const now = userPartsOf(task.id)
+      if (theirs.some((t) => !now.includes(t))) patchBasis(task.id, { userParts: [...new Set([...now, ...theirs])] })
     }
   }
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
@@ -1710,8 +1734,9 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
  */
 function reviewCap(mode: TaskMode): number {
   const n = getCodingConfig().reviewRounds
-  // A document: one review, its fix, one review of that fix — then what is left goes to the user («Review lại»).
-  return mode === 'doc' && n > 0 ? 2 : n
+  // A document: the loop runs until it is clean — its normal rounds, then the settling one (doc-findings) —
+  // so the user gets a finished document, not points left half done.
+  return mode === 'doc' && n > 0 ? DOC_ROUND_LIMIT + 1 : n
 }
 
 /**
@@ -1759,6 +1784,19 @@ function reviewsSinceUser(taskId: number, beforeId = Infinity): number {
 
 /** What the loop itself (or the chain) asks — not the user editing. */
 const loopAsk = (b: string) => b === REVIEW_MARK || b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG)
+
+/**
+ * Who asked for the agent turn `msgs[i]`: the user (feedback on a part, "Nhờ sửa", a fix of a review point they
+ * picked) or the agent's own loop (a fix after its self-review, a changed input, a check of hand edits).
+ */
+export function askedBy(msgs: Array<{ role: string; state: string; body: string }>, i: number): 'user' | 'loop' {
+  for (let j = i - 1; j >= 0; j--) {
+    const m = msgs[j]!
+    if (m.role === 'agent' || m.role === 'review') break
+    if (m.role === 'user' && m.state !== 'cancelled' && !loopAsk(m.body) && !m.body.startsWith(MANUAL_TAG)) return 'user'
+  }
+  return 'loop'
+}
 
 /**
  * A document turn the user asked for (feedback on parts, a hand edit, a
@@ -1829,8 +1867,8 @@ async function partsLine(feature: NonNullable<ReturnType<typeof getFeature>>, ta
     '',
     '## Phần của tài liệu',
     'Mỗi điểm trong `findings`: `file` = tên phần nó nói tới, đúng như dưới đây (nhiều phần thì phần chính).',
-    ...titles.map((t) => `- «${t}»${mine.includes(t) ? ' — người dùng TỰ SỬA TAY' : ''}`),
-    mine.length ? 'Phần người dùng tự sửa tay vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành góp ý cho người dùng quyết, agent không tự sửa.' : '',
+    ...titles.map((t) => `- «${t}»${mine.includes(t) ? ' — của NGƯỜI DÙNG (họ sửa / nhờ sửa theo ý họ)' : ''}`),
+    mine.length ? 'Phần đánh dấu là của người dùng (họ tự sửa, hoặc nhờ sửa theo ý họ) vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành câu HỎI LẠI người dùng, agent không tự sửa. Viết `comment` như hỏi họ: chỗ nào có vấn đề, vì sao, đề xuất sửa thế nào để họ chọn.' : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -1868,8 +1906,9 @@ function scopeOfRound(taskId: number): string {
  * blocker / major only for a real defect — not a fresh reading's taste. From
  * round 3 only a blocker keeps the loop going.
  */
-function previousReviews(taskId: number, round: number, loop: number): string {
-  const open = round >= 2 ? openFindings(taskId) : []
+function previousReviews(taskId: number, round: number, loop: number, final = false): string {
+  // The final review grades the points waiting for the user too (they may have fixed them since).
+  const open = round >= 2 ? (final ? (docFindingsOf(taskId)?.items ?? []).filter((x) => isBlocking(x) || x.status === 'ask') : openFindings(taskId)) : []
   // A round the loop runs by itself (not the first after the user pressed review / wrote): the overview was
   // done at the loop's first round — this one checks the fixes, not the whole document again.
   const scoped = loop >= 2
@@ -1894,7 +1933,7 @@ function previousReviews(taskId: number, round: number, loop: number): string {
   return [
     '',
     `## Các điểm còn mở từ vòng trước (vòng ${round})`,
-    ...open.map((x) => `- **${x.id}** [${x.severity}] ${x.title} — ${x.comment.replace(/\s+/g, ' ').slice(0, 500)}${x.status === 'partial' ? ` (vòng trước: sửa một phần — ${x.note})` : ''}`),
+    ...open.map((x) => `- **${x.id}** [${x.severity}] ${x.title} — ${x.comment.replace(/\s+/g, ' ').slice(0, 500)}${x.status === 'partial' ? ` (vòng trước: sửa một phần — ${x.note})` : x.status === 'ask' ? ' (đang chờ người dùng xác nhận — họ có thể đã sửa)' : ''}`),
     replies ? `\nNgười viết trả lời sau vòng trước: ${replies}` : '',
     '',
     '## Cách review vòng này (như Code review chấm một PR qua các vòng)',
@@ -1902,12 +1941,65 @@ function previousReviews(taskId: number, round: number, loop: number): string {
     scoped
       ? '2. KHÔNG rà lại cả tài liệu (vòng đầu của lượt này đã rà tổng thể). Chỉ xem các phần vừa đổi — mục dưới.'
       : '2. Rồi rà lại một lượt tìm điều vòng trước BỎ SÓT. Đưa vào `findings` CHỈ vấn đề mới, không lặp lại id nào ở trên; ghi đầu `comment` là "(bỏ sót vòng trước)".',
-    '3. Vấn đề mới chỉ là blocker / major khi là lỗi thật: sai yêu cầu / quyết định đã chốt, mâu thuẫn giữa các mục, thiếu case làm QC test sai, mô tả sai hành vi so với code. Câu chữ, trình bày, thêm chi tiết cho đẹp → minor / nit.',
+    '3. Vấn đề mới chỉ là blocker / major khi là lỗi thật: sai yêu cầu / quyết định đã chốt, mâu thuẫn giữa các mục, thiếu case / kết quả mơ hồ làm QC kiểm sai, mô tả sai hành vi so với code. Câu chữ, trình bày, thêm chi tiết cho đẹp → minor / nit.',
     loop >= 3 ? '4. Từ vòng này chỉ BLOCKER mới còn được tính phải sửa; major mới chỉ là đề xuất.' : '',
+    docFindingsOf(taskId)?.settle
+      ? '**VÒNG CHỐT**: mỗi id ở trên CHỈ được chấm `fixed` hoặc `dropped` — không `partial` / `not_fixed`. Đã sửa đúng ý (kể cả cách khác reviewer đề xuất) → fixed; đã chuyển thành câu hỏi rõ ràng trong "Câu hỏi cần xác nhận" → fixed; người viết dẫn chứng hợp lý → dropped. Chỉ để `not_fixed` khi tài liệu vẫn SAI rõ ràng (sai yêu cầu / quyết định đã chốt) mà không được đưa thành câu hỏi. Vòng này không thêm điểm phải sửa mới (mọi điểm mới chỉ là góp ý nhỏ).'
+      : '',
     scoped ? scopeOfRound(taskId) : '',
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/**
+ * A review of one part, after the user changed it (by hand or by asking the agent): that part read closely,
+ * with how it fits the rest; the open points about it graded again — the others stay as they are.
+ */
+function partReview(taskId: number, round: number, part: string): string {
+  // Must-fix points of this part, and those left to the user (a settled batch): both graded again here.
+  const open = round >= 2 ? (docFindingsOf(taskId)?.items ?? []).filter((x) => x.part === part && (isBlocking(x) || x.status === 'ask')) : []
+  // What the user and the writer said about the points since the last review (disagreements, answers).
+  const msgs = listMessages(taskId)
+  const last = msgs.map((m) => m.role === 'review' && m.state === 'done').lastIndexOf(true)
+  const talk: string[] = []
+  let on = false
+  for (const m of msgs.slice(last + 1)) {
+    if (m.role === 'user') {
+      const t = parseSectionMessage(m.body)
+      const id = t && t.title === part ? /^(?:Về|Sửa theo) góp ý (R\d+)/.exec(t.text)?.[1] : undefined
+      on = Boolean(id)
+      if (id && t) talk.push(`- ${id} — người dùng: ${(/\nÝ của tôi: ([\s\S]*?)\n\(/.exec(t.text)?.[1] ?? 'nhờ sửa theo đề xuất').replace(/\s+/g, ' ').trim()}`)
+    } else if (m.role === 'agent' && on && m.state === 'done') {
+      talk.push(`  người viết trả lời: ${(m.body || '').replace(/\s+/g, ' ').slice(0, 600)}`)
+      on = false
+    }
+  }
+  return [
+    '',
+    `## Phạm vi lượt này: CHỈ phần «${part}»`,
+    'Người dùng vừa chỉnh sửa phần này (tự sửa hoặc nhờ agent sửa) và muốn góp ý riêng cho nó — không review cả tài liệu.',
+    'Đọc kỹ phần này: đúng yêu cầu / quyết định đã chốt chưa, rõ chưa, đúng khung mẫu và cách viết của team chưa, còn KHỚP với phần khác không (thuật ngữ, US / AC, BR, tiêu chí hoàn thành, câu hỏi cần xác nhận, chỗ trỏ số mục / số BR). Lệch với phần khác → nêu, `file` vẫn là «' + part + '».',
+    'KHÔNG nêu vấn đề nằm hẳn ở phần khác mà không liên quan tới phần này. Mọi điểm: `file` = «' + part + '».',
+    'Rồi soát ẢNH HƯỞNG NGƯỢC của lần sửa: phần KHÁC nào giờ mâu thuẫn với nội dung mới của phần này, không còn cần nữa (vì phần này vừa bỏ / đổi điều nó nói tới), hoặc phải cập nhật theo. Có → nêu một điểm, `title` bắt đầu bằng "Ảnh hưởng tới «<tên phần khác>»: ", nói rõ chỗ nào; `file` vẫn là «' + part + '». Mâu thuẫn thật → major; chỉ thừa / nên gọn → minor.',
+    'Vấn đề chỉ là blocker / major khi là lỗi thật (sai yêu cầu, mâu thuẫn, thiếu case / kết quả mơ hồ làm QC kiểm sai, lệch khung mẫu theo mức độ ở dưới). Câu chữ, trình bày → minor / nit.',
+    ...(open.length
+      ? [
+          '',
+          '## Điểm còn mở của phần này',
+          ...open.map((x) => `- **${x.id}** [${x.severity}] ${x.title} — ${x.comment.replace(/\s+/g, ' ').slice(0, 500)}`),
+          'Với MỖI id ở trên, trả vào `previous`: fixed / partial / not_fixed / dropped kèm một câu. Đưa vào `findings` CHỈ vấn đề mới.',
+        ]
+      : []),
+    ...(talk.length
+      ? [
+          '',
+          '## Trao đổi về các góp ý từ lần review trước',
+          ...talk.slice(-30),
+          'Người dùng / người viết không đồng ý và có lý do hợp lý (theo quyết định đã chốt, theo UI thật) → điểm đó `dropped`, và KHÔNG nêu lại dưới dạng khác.',
+        ]
+      : []),
+  ].join('\n')
 }
 
 /** The points still open in this batch of self-reviews (task.basis.rv). */
@@ -1930,13 +2022,19 @@ function docFindingsOf(taskId: number): DocFindings | null {
  * rules, saved lessons). It is not the coding session, so it does not grade
  * its own work.
  */
-export async function startReview(taskId: number): Promise<Started> {
+/**
+ * A review round. `part`: only that part of a document, after the user changed it (by hand or by asking the
+ * agent) — its points join the batch, nothing is fixed by itself, and it does not count as the document's clean review.
+ */
+/** `ask`: the user's final review — every point still to fix goes to them to confirm, nothing is fixed by itself. */
+export async function startReview(taskId: number, o: { part?: string; ask?: boolean } = {}): Promise<Started> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
+    if (o.part || o.ask) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — thử lại sau.` }
     // Full: the review waits in line (a marker the queue drain turns back into a review).
     if (!queuedMessages(taskId).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'queued' })
     return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — vòng tự review đã xếp hàng.` }
@@ -1952,9 +2050,12 @@ export async function startReview(taskId: number): Promise<Started> {
   } finally {
     preparing.delete(taskId)
   }
+  // Which review is the user's final one (its points are theirs to confirm).
+  patchBasis(taskId, { askReview: o.ask ? replyId : 0 })
   const scope = taskScope(task, feature)
   const reviewCfg = getReviewConfig()
-  const loop = reviewsSinceUser(taskId, replyId) + 1
+  // The user's final review reads the whole document again, like the first round of a press.
+  const loop = o.ask ? 1 : reviewsSinceUser(taskId, replyId) + 1
   patchTask(taskId, { state: 'reviewing' })
   try {
     const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
@@ -1967,20 +2068,37 @@ export async function startReview(taskId: number): Promise<Started> {
       `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
       '',
       isSpec(task)
-        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (QC viết test case được), có case lỗi / biên / quyền / offline; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới.`
+        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới.`
         : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       isSpec(task) ? '' : await notesLine([scope.repo?.name ?? '']),
+      // Pictures come after the text: the tool's Mockup step makes them and puts them where the notes are.
+      'Ảnh mockup làm SAU ở bước Mockup của tool (sau khi tài liệu chữ xong), rồi app tự chèn vào đúng chỗ ghi chú `<!-- hình: <màn> — … -->`. Vì vậy ghi chú hình chưa có ảnh là ĐÚNG quy trình — KHÔNG nêu "thiếu ảnh / chỉ có comment HTML". Chỉ nêu (minor) khi một màn cần hình mà chưa có ghi chú hình, hoặc ghi chú không nói rõ màn / trạng thái nào. Điểm cũ về thiếu ảnh mockup → `dropped`.',
       workScope(feature),
       templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
       '',
       'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
       'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
-      previousReviews(taskId, round, loop),
+      o.part ? partReview(taskId, round, o.part) : previousReviews(taskId, round, loop, Boolean(o.ask)),
+      // The final review: the document is nearly done (reviewed, fixed, read and approved part by part) — a lighter read for conflicts.
+      isDoc && o.ask
+        ? [
+            '',
+            '## Lượt này: REVIEW CUỐI — tài liệu gần như hoàn chỉnh',
+            'Tài liệu đã qua các vòng tự review & sửa, người dùng đã đọc, sửa và duyệt từng phần. Đọc lại TOÀN BỘ một lượt, nhưng mục tiêu là tìm chỗ các mục KHÔNG KHỚP nhau, không phải chấm lại từ đầu:',
+            '- Cùng một hành vi / con số / quy tắc / thuật ngữ mà hai mục nói khác nhau.',
+            '- Chỗ trỏ số mục / US / AC / BR / câu hỏi bị sai hoặc trỏ tới thứ đã bỏ.',
+            '- Mục (hoặc đoạn) thừa vì điều nó nói tới đã bị bỏ / đổi ở mục khác; chỗ khác nhắc tới một mục không còn.',
+            '- Sai với yêu cầu / quyết định đã chốt (vẫn nêu).',
+            'KHÔNG nêu lại chuyện văn phong, trình bày, câu dài, thêm chi tiết, "có thể rõ hơn" — người dùng đã duyệt cách viết; bỏ qua hẳn, kể cả dạng minor.',
+            'Chỉ blocker / major khi là mâu thuẫn hoặc sai thật. Ít điểm mà đúng hơn nhiều điểm. Không có gì → `findings` rỗng, `verdict` = "ok".',
+            'Mọi điểm sẽ được đưa người dùng xác nhận (không ai tự sửa): `comment` nói rõ hai chỗ lệch nhau và đề xuất sửa thế nào.',
+          ].join('\n')
+        : '',
       // Upstream's hash scope narrows every review; here the first round of each press is a full overview and
       // later rounds are scoped by previousReviews — reviewScope only keeps its part hashes up to date.
-      isDoc ? await reviewScope(feature, task).then(() => '') : '',
+      isDoc && !o.part ? await reviewScope(feature, task).then(() => '') : '',
       isDoc ? await partsLine(feature, task, userPartsOf(taskId)) : '',
       isDoc ? await reviewStyleRules(task) : '',
       // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
@@ -2017,7 +2135,9 @@ export async function startReview(taskId: number): Promise<Started> {
     await fs.rm(`${logPath}.status`, { force: true })
     const accountGone = Boolean(reviewCfg.claudeAccount) && !findAccount(reviewCfg.claudeAccount)
     // The text this review looks at: a clean review of exactly this text unlocks publishing.
-    if (isDoc) {
+    // One part reviewed: not the document's clean review — the message says which part instead.
+    if (isDoc && o.part) updateMessage(replyId, { body: `part:${o.part}` })
+    else if (isDoc) {
       const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
       updateMessage(replyId, { body: `hash:${await docFingerprint(feature.folder, stripFrontMatter(text).trim())}` })
     }
@@ -2074,18 +2194,40 @@ async function finalizeReview(m: MessageRow) {
     return
   }
   const reviewedHash = /^hash:(\w+)$/.exec(m.body)?.[1] ?? ''
+  // A review of one part (its points are feedback: nothing is fixed by itself).
+  const onePart = /^part:([\s\S]+)$/.exec(m.body)?.[1] ?? ''
   const feature = getFeature(task.featureId)
   const isDoc = feature ? modeOf(task, feature) === 'doc' : false
   let tally = ''
+  // A one-part review says what it raised on that part (a settled batch turns new majors into the user's calls).
+  let partTally = ''
   if (isDoc) {
     // Points followed across rounds: the open ones are what is left to fix.
     const round = docRound(task.id, m.id)
     const raw = (res?.structured_output ?? {}) as { previous?: Array<{ id: string; status: string; note: string }> }
-    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [], reviewsSinceUser(task.id, m.id) + 1, userPartsOf(task.id), DOC_ROUND_LIMIT)
+    let askAll = false
+    try {
+      askAll = (JSON.parse(task.basis || '{}') as { askReview?: number }).askReview === m.id
+    } catch {}
+    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [], askAll ? 1 : reviewsSinceUser(task.id, m.id) + 1, userPartsOf(task.id), DOC_ROUND_LIMIT, askAll)
     patchBasis(task.id, { rv: f.state })
+    if (onePart) {
+      const mine = f.state.items.filter((x) => x.round === round && x.part === onePart)
+      const must = mine.filter((x) => x.status === 'open' || x.status === 'partial' || x.status === 'ask').length
+      const minor = mine.filter((x) => x.status === 'minor').length
+      partTally = must || minor ? [must ? `${must} điểm nên sửa${f.state.closed ? ' (bạn quyết — đợt review đã chốt)' : ''}` : '', minor ? `${minor} góp ý nhỏ` : ''].filter(Boolean).join(', ') : 'Không có gì phải sửa'
+    }
     const open = f.state.items.filter(isBlocking).length
     tally = round > 1 ? ` (vòng ${round}: ${f.fixed} điểm đã sửa, ${f.added} điểm mới, còn mở ${open})` : ''
-    if (f.state.closed) tally += ` · đã chốt sau ${DOC_ROUND_LIMIT} vòng: ${f.state.items.filter((x) => x.status === 'ask').length} điểm còn lại để bạn quyết, tài liệu đăng được`
+    if (askAll) {
+      const ask = f.state.items.filter((x) => x.status === 'ask').length
+      tally += ask ? ` · review cuối: ${ask} điểm chờ bạn xác nhận` : ''
+    }
+    if (f.state.settle) tally += ' · vòng tiếp theo là vòng chốt: agent phải xử lý xong từng điểm'
+    if (f.state.closed) {
+      const left = f.state.items.filter((x) => x.status === 'ask' && /Vòng chốt/.test(x.note)).length
+      tally += left ? ` · vòng chốt xong, còn ${left} điểm chưa xử lý được — cần bạn xem` : ' · vòng chốt xong'
+    }
     out = asReview(f.state, out.summary)
   }
   const fix = mustFix(out)
@@ -2093,7 +2235,7 @@ async function finalizeReview(m: MessageRow) {
     const prev = parsePublish(task.publish)
     patchTask(task.id, { publish: JSON.stringify({ pageId: '', url: '', title: '', version: 0, hash: '', at: '', ...prev, reviewedHash }) })
   }
-  const body = `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
+  const body = onePart ? `Góp ý phần «${onePart}»: ${partTally} — ${out.summary}` : `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
   if (!finishMessage(m.id, 'done', { body, result: JSON.stringify(out), costUsd: cost })) return
   // The parts this review read (as they were): the next one reads only what changed after.
   if (isDoc) {
@@ -2101,7 +2243,7 @@ async function finalizeReview(m: MessageRow) {
     try {
       b = JSON.parse(getTaskRow(task.id)?.basis || '{}')
     } catch {}
-    if (b.reviewingParts) patchBasis(task.id, { reviewedParts: b.reviewingParts })
+    if (b.reviewingParts && !onePart) patchBasis(task.id, { reviewedParts: b.reviewingParts })
   }
   patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
   // A new review: its points are sent to the fix turns from the first batch again.
@@ -2111,7 +2253,7 @@ async function finalizeReview(m: MessageRow) {
     await startTurn(task.id)
     return
   }
-  if (!fix.length) return
+  if (!fix.length || onePart) return
   const cfg = getCodingConfig()
   // The last allowed review stops the loop: what is left goes to the user.
   if (reviewsSinceUser(task.id) >= reviewCap(feature ? modeOf(task, feature) : 'code')) return

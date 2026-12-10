@@ -194,7 +194,10 @@ export function suggestPrBody(input: {
   if (tasks.length) out.push(`- Jira: ${tasks.map(link).join(", ")}`);
   if (fr) out.push(`- FR: ${link(fr)}${cleanSummary(fr.summary) ? ` — ${cleanSummary(fr.summary)}` : ""}`);
   // `<team>/resolve/…` theo mục 5, hoặc kiểu cũ còn gặp `ctalk/task/resolve_VTL-286_…`.
-  if (kindOfBranch(input.head) === "resolve" || /^resolve[_-]/i.test(input.head.split("/").pop() ?? ""))
+  // `replaces: []` — đã đọc GitHub, không PR nào bị thay: bỏ dòng. `undefined`
+  // (không đọc được) — để `#…` cho người viết điền.
+  const resolve = kindOfBranch(input.head) === "resolve" || /^resolve[_-]/i.test(input.head.split("/").pop() ?? "");
+  if (resolve && !(input.replaces && !input.replaces.length))
     out.push(
       `- Replaces ${input.replaces?.length ? input.replaces.map((n) => `#${n}`).join(", ") : "#…"} (review threads answered there)`,
     );

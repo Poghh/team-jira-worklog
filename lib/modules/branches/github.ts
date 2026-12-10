@@ -1128,6 +1128,12 @@ export interface PrChecklistData {
   sdkVersion: string | null;
   /** Nhánh nguồn còn trên GitHub không. */
   headExists: boolean;
+  /**
+   * PR đã đóng / merge của cặp này mà nhánh nguồn đã có commit mới sau đó (vd
+   * nhánh resolve dùng lại): không phải PR của code hiện tại — `facts` để trống
+   * (checklist, conflict, mục đã chốt tính như chưa có PR), chỉ giữ để dẫn link.
+   */
+  earlier?: { number: number; url: string; state: string } | null;
 }
 
 /**
@@ -1156,6 +1162,7 @@ export async function fetchPrChecklist(
     state: string;
     title: string;
     body: string;
+    headRefOid: string;
     mergeable: string;
     additions: number;
     deletions: number;
@@ -1168,7 +1175,7 @@ export async function fetchPrChecklist(
   const data = await graphql<{
     repository: {
       pullRequests: { nodes: Node[] };
-      ref: { name: string } | null;
+      ref: { name: string; target: { oid: string } | null } | null;
       yml: { text?: string | null } | null;
     } | null;
   }>(
@@ -1178,14 +1185,14 @@ export async function fetchPrChecklist(
         pullRequests(headRefName: $head, baseRefName: $base, first: 10,
                      orderBy: { field: CREATED_AT, direction: DESC }) {
           nodes {
-            number url state title body mergeable additions deletions changedFiles
+            number url state title body headRefOid mergeable additions deletions changedFiles
             labels(first: 20) { nodes { name } }
             files(first: 100) { nodes { path additions deletions } }
             commits(last: 100) { nodes { commit { message } } }
             tip: commits(last: 1) { nodes { commit { statusCheckRollup { state } } } }
           }
         }
-        ref(qualifiedName: $ref) { name }
+        ref(qualifiedName: $ref) { name target { oid } }
         yml: object(expression: $yml) { ... on Blob { text } }
       }
     }`,
@@ -1195,8 +1202,12 @@ export async function fetchPrChecklist(
   const r = data.repository;
   const nodes = r?.pullRequests.nodes ?? [];
   // Đang mở là thứ đang cần làm; đã merge là kết quả; đóng chỉ khi không còn gì.
-  const pr =
+  const picked =
     nodes.find((n) => n.state === "OPEN") ?? nodes.find((n) => n.state === "MERGED") ?? nodes[0] ?? null;
+  // Đã đóng / merge mà nhánh đi tiếp (commit mới sau PR đó): code hiện tại chưa có PR.
+  const tip = r?.ref?.target?.oid ?? "";
+  const moved = Boolean(picked && picked.state !== "OPEN" && tip && picked.headRefOid && picked.headRefOid !== tip);
+  const pr = moved ? null : picked;
 
   return {
     facts: pr
@@ -1218,5 +1229,6 @@ export async function fetchPrChecklist(
       : null,
     sdkVersion: r?.yml?.text ? sdkVersionFromProjectYml(r.yml.text) : null,
     headExists: Boolean(r?.ref),
+    earlier: moved && picked ? { number: picked.number, url: picked.url, state: picked.state } : null,
   };
 }

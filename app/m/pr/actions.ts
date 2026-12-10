@@ -58,6 +58,8 @@ export interface PrGuideView {
   items: CheckItem[];
   ticked: string[];
   pr: { number: number; url: string; state: string } | null;
+  /** PR trước của cặp nhánh, khi nhánh đã có commit mới sau nó (chưa có PR cho code hiện tại). */
+  earlier: { number: number; url: string; state: string } | null;
   /** Tiêu đề PR gợi ý từ summary Jira — luôn hiện ở đầu checklist. */
   suggestedTitle: string;
   /** FR (Epic Jira) mà thân tiêu đề gợi ý lấy từ; `null` khi không tìm được. */
@@ -141,7 +143,13 @@ async function carriedForward(
     );
     const prs = [...earlier.filter((p) => p !== null), ...(own ? [own] : [])];
     // Chỉ giữ điểm ở file mà diff của PR này có: Copilot chỉ comment trên diff.
-    const files = await compareFiles(repo, o.base, o.head).catch(() => null);
+    // Nhánh resolve mang code của nhánh gốc: tính cả file nhánh gốc đổi so với
+    // đích — phần đã lên đích qua PR resolve trước vẫn là việc đã chốt của nó.
+    const [own_, root] = await Promise.all([
+      compareFiles(repo, o.base, o.head).catch(() => null),
+      isResolveBranch(o.head) && o.origin ? compareFiles(repo, o.base, o.origin).catch(() => null) : Promise.resolve([] as string[]),
+    ]);
+    const files = own_ && root ? [...new Set([...own_, ...root])] : null;
     const kept = trimCarried(prs, files);
     const any = kept.some((p) => p.points.length || p.dismissed.length);
     return {
@@ -291,6 +299,7 @@ export async function prGuideAction(input: {
         items: buildChecklist(ctx, gh.facts),
         ticked: getPrChecks(pair),
         pr: gh.facts ? { number: gh.facts.number, url: gh.facts.url, state: gh.facts.state } : null,
+        earlier: gh.earlier ?? null,
         suggestedTitle: suggestPrTitle(titleIn),
         feature: frRef,
         issues,

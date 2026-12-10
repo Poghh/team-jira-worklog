@@ -17,16 +17,23 @@ export function HandDiff({
   imageBase,
   disabled,
   onRevert,
+  who = 'bạn sửa tay',
+  confirm,
 }: {
   before: string
   after: string
   imageBase?: string
   disabled?: boolean
   onRevert: (ids: number[]) => void
+  /** Who made the changes, as the marks name them ("bạn sửa tay", "AI đổi theo yêu cầu"). */
+  who?: string
+  /** Asked before undoing a place: shown inside that place's box (not elsewhere on the page). */
+  confirm?: (ids: number[], close: () => void) => React.ReactNode
 }) {
   const segs = segments(before, after)
   const changes = segs.flatMap((s, i) => (s.k === 'hunk' ? [i] : []))
   const [open, setOpen] = useState<number | null>(null)
+  const [asking, setAsking] = useState<number | null>(null)
   return (
     <div className="flex flex-col gap-1">
       {segs.map((s, i) => {
@@ -43,12 +50,12 @@ export function HandDiff({
         const at = changes.indexOf(i)
         if (open !== i)
           return (
-            <div key={i} className="relative pl-3">
+            <div key={i} data-change className="relative rounded pl-3 transition-colors">
               {/* The margin bar is the handle (the text stays selectable, to ask the agent about it). */}
               <button
                 type="button"
-                title="Chỗ bạn sửa tay — bấm để xem trước / sau và hoàn tác"
-                aria-label={`Chỗ sửa tay ${at + 1}: xem trước / sau và hoàn tác`}
+                title={`Chỗ ${who} — bấm để xem trước / sau và hoàn tác`}
+                aria-label={`Chỗ ${who} ${at + 1}: xem trước / sau và hoàn tác`}
                 className={'absolute inset-y-0 left-0 w-2 cursor-pointer border-l-[3px] hover:w-2.5 hover:bg-surface-2 ' + bar}
                 onClick={() => setOpen(i)}
               />
@@ -62,17 +69,18 @@ export function HandDiff({
             </div>
           )
         return (
-          <div key={i} className="my-1 overflow-hidden rounded-md border border-blue/50">
+          <div key={i} data-change className="my-1 overflow-hidden rounded-md border border-blue/50">
             <div className="flex items-center gap-1 border-b border-blue/40 bg-blue-soft px-2 py-1 text-[12px]">
               <span className="min-w-0 flex-1 font-semibold">
-                Chỗ sửa tay {at + 1} / {changes.length}
+                Chỗ {who} {at + 1} / {changes.length}
               </span>
               <button
                 type="button"
                 className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
                 disabled={disabled}
-                title="Hoàn tác chỗ này — các chỗ sửa khác giữ nguyên"
+                title="Hoàn tác chỗ này — các chỗ khác giữ nguyên"
                 onClick={() => {
+                  if (confirm) return setAsking(i)
                   setOpen(null)
                   onRevert(s.ids)
                 }}
@@ -89,6 +97,7 @@ export function HandDiff({
                 ✕
               </button>
             </div>
+            {confirm && asking === i && <div className="border-b border-blue/40 p-2">{confirm(s.ids, () => setAsking(null))}</div>}
             <div className="px-2 py-1.5">
               <DocDiff before={s.old.join('\n')} after={s.now.join('\n')} imageBase={imageBase} />
             </div>

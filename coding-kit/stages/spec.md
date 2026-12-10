@@ -33,7 +33,7 @@ Người đọc là **khách hàng và QC**, không phải dev:
 ## Viết
 
 - Mỗi **User Story**: `US-<số>: <tên ngắn>` — "Là <vai trò>, tôi muốn <hành động> để <giá trị>."
-- Mỗi story có các **Acceptance Criteria** đánh số `AC-<số story>.<số>`, mỗi AC MỘT điều kiện kiểm tra được — dạng Given / When / Then (hoặc dạng của mẫu). QC phải viết được test case từ đó.
+- Mỗi story có các **Acceptance Criteria** đánh số `AC-<số story>.<số>`, mỗi AC MỘT điều kiện kiểm tra được — dạng Given / When / Then (hoặc dạng của mẫu). "Kiểm tra được" = tình huống rõ và kết quả user thấy được, đối chiếu đúng / sai được; KHÔNG phải chỉ QC cách dựng tình huống (việc của QC).
 - Có đủ: luồng chính, case lỗi, giá trị biên, quyền / vai trò, mạng yếu / offline, dữ liệu cũ (migration) nếu liên quan. Mỗi case viết thành hành vi user thấy được ("Then user thấy …"). Case không làm user thấy gì khác thì không viết riêng.
 - Chỉ mô tả app này. Hành vi phải cùng phạm vi với tài liệu của app kia (nếu đã có), nhưng màn hình / thao tác theo đúng app này. Khác biệt so với web / desktop ghi rõ — không viết chung chung "giống web".
 - Không đưa chi tiết kỹ thuật (class, API) — cái đó thuộc TDD.
@@ -67,6 +67,7 @@ Người đọc là **khách hàng và QC**, không phải dev:
 6. **AC không kiểm được:** "không bị ảnh hưởng", "giữ nguyên như cũ", hoặc hệ quả hiển nhiên của một AC khác.
 7. **Chi tiết kỹ thuật:** tên hàm, tên file, tên tầng, mã HTTP / mã lỗi, code block. Ràng buộc kỹ thuật bắt buộc thì viết như một quy tắc nghiệp vụ, không viết cách làm.
 8. **Mục rủi ro tự nghĩ ra.** Known issue chỉ ghi khi có quyết định hoãn thật, một dòng, kèm lý do hoãn.
+9. **Hướng dẫn QC tái hiện:** cột / dòng "Cách tái hiện", "Điều kiện test", các bước dựng tình huống ("để tài khoản quá hạn…, từ máy khác xoá…"). Dựng tình huống thế nào là việc của QC. AC chỉ nêu tình huống (Given), thao tác (When) và điều user thấy (Then).
 
 ## Theo từng mục (khi mẫu có mục đó)
 
@@ -88,7 +89,7 @@ Người đọc là **khách hàng và QC**, không phải dev:
 Tự rà theo thứ tự:
 1. Đếm mục và bảng, so với mẫu. Thừa thì cắt, thiếu thì bổ sung.
 2. Quét mục "Luôn cắt": câu kết, câu biện hộ, câu "không…", AC không kiểm được, chi tiết kỹ thuật.
-3. Mỗi AC: QC kiểm cái này bằng cách nào? Không trả lời được thì viết lại hoặc bỏ.
+3. Mỗi AC: kết quả có rõ, thấy được, đối chiếu đúng / sai được không? Không thì viết lại hoặc bỏ. (Không viết thêm cách tái hiện / điều kiện test — việc của QC.)
 4. Mỗi BR: quy tắc này sinh ra code ở đâu? Không sinh ra gì thì bỏ.
 5. Rà trùng lặp giữa Feature Scope, Tiêu chí hoàn thành và AC.
 6. Đủ case lỗi / biên / quyền / offline / migration (nếu liên quan), mỗi case là một hành vi thấy được.

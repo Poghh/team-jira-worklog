@@ -1022,6 +1022,13 @@ export interface CarryPoint {
   decision: string
   url: string
   resolved: boolean
+  /**
+   * Fixed on that PR (a "fixed" reply, or resolved with no word after the code
+   * under it changed), not argued against. Still carried: a promotion PR gets
+   * the same comments again in its first review, and "already fixed there"
+   * is what stops them.
+   */
+  fixed?: boolean
 }
 
 /**
@@ -1198,7 +1205,7 @@ export function trimCarried(prs: CarryPr[], files?: string[] | null): CarryPr[] 
     const k = { points: new Set<number>(), dismissed: new Set<number>() }
     pr.points.forEach((p, j) => {
       if (!inDiff(p.path)) return
-      const key = `p|${p.path}|${sameDecision(p.decision) || sameDecision(p.raised)}`
+      const key = `p|${p.fixed ? 'f' : 'k'}|${p.path}|${sameDecision(p.decision) || sameDecision(p.raised)}`
       if (seen.has(key)) return
       seen.add(key)
       k.points.add(j)
@@ -1238,18 +1245,25 @@ export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi'
       ? `The code in this PR was reviewed and discussed in ${refs}. This PR brings it to \`${o.base}\`. The points below were discussed and settled — no need to raise them again while the code at these places is unchanged. A new issue is only worth raising when it falls outside the condition stated in the matching point.`
       : `Code trong PR này đã được review và trao đổi ở ${refs}. PR này đưa code đó lên \`${o.base}\`. Các điểm dưới đây đã trao đổi và chốt — không cần nêu lại nếu code ở các chỗ này không đổi. Một vấn đề mới chỉ đáng nêu khi nó nằm ngoài điều kiện đã ghi ở điểm tương ứng.`,
   ]
+  const sub = prs.length > 1 ? '####' : '###'
   for (const pr of prs) {
     if (prs.length > 1) out.push('', `### ${en ? 'From' : 'Từ'} ${pr.number ? `#${pr.number}${pr.base ? ` (→ \`${pr.base}\`)` : ''}` : carrySource(pr, en)}`)
-    out.push('')
-    for (const p of pr.points) {
+    const line = (p: CarryPoint) => {
       const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : en ? 'General comment' : 'Comment chung'
-      out.push(`- ${at} — ${defuseMentions(`${p.raisedBy}: ${gist(p.raised, 160)}`)}`)
-      const settled = en ? 'Settled' : 'Đã chốt'
-      const decision = p.decision ? defuseMentions(`${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}`) : en ? ': resolved' : ': đã resolve'
-      out.push(`  → ${settled}${decision}${p.url ? ` ([thread](${p.url}))` : ''}`)
+      const label = p.fixed ? (en ? 'Fixed' : 'Đã sửa') : en ? 'Settled' : 'Đã chốt'
+      const decision = p.decision
+        ? defuseMentions(`${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}`)
+        : p.fixed
+          ? en ? ' there; the code here has the fix' : ' ở PR đó; code ở đây đã gồm bản sửa'
+          : en ? ': kept as is (resolved without a code change)' : ': giữ nguyên (đã resolve, không đổi code)'
+      return [`- ${at} — ${defuseMentions(`${p.raisedBy}: ${gist(p.raised, 160)}`)}`, `  → ${label}${decision}${p.url ? ` ([thread](${p.url}))` : ''}`]
     }
+    const kept = pr.points.filter((p) => !p.fixed)
+    const fixed = pr.points.filter((p) => p.fixed)
+    if (kept.length) out.push('', ...kept.flatMap(line))
+    if (fixed.length) out.push('', `${sub} ${en ? 'Already fixed there' : 'Đã sửa ở PR trước'}`, ...fixed.flatMap(line))
     if (pr.dismissed.length) {
-      out.push('', `${prs.length > 1 ? '####' : '###'} ${en ? 'Considered and kept as is' : 'Đã cân nhắc và giữ nguyên'}`)
+      out.push('', `${sub} ${en ? 'Considered and kept as is' : 'Đã cân nhắc và giữ nguyên'}`)
       for (const d of pr.dismissed) out.push(`- ${d.where ? `\`${d.where}\` — ` : ''}${defuseMentions(d.title)}`)
     }
   }
