@@ -1279,17 +1279,35 @@ function ReportCard({ result: r, feature, task }: { result: AgentResult; feature
  * The images a UI-mockup agent asks about, in the question box itself: on a long page they sit further down
  * (Mockup từng màn), out of sight beside the chat.
  */
-function QuestionShots({ task: t }: { task: TaskView }) {
+function QuestionShots({ task: t, turns }: { task: TaskView; turns: number }) {
   const [files, setFiles] = useState<string[]>([])
-  useEffect(() => {
-    void mockupsAction(t.featureId).then((r) => setFiles(r.files ?? []))
-  }, [t.featureId, t.updatedAt])
   const opts = t.result?.mockupOptions ?? []
   const slugs = [...new Set(opts.map((o) => o.slug))]
-  const shots = slugs.flatMap((slug) => {
-    const options = files.filter((n) => n.startsWith(`${slug}--`))
-    return options.length ? options : files.filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`))
-  })
+  const shotsOf = (all: string[]) =>
+    slugs.flatMap((slug) => {
+      const options = all.filter((n) => n.startsWith(`${slug}--`))
+      return options.length ? options : all.filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`))
+    })
+  // The app copies the images into docs/mockups/ only after the agent's turn ends (a few seconds after the
+  // question shows): look again on every new message, and keep looking for a while until they are there.
+  useEffect(() => {
+    let stop = false
+    let tries = 0
+    const look = async () => {
+      const r = await mockupsAction(t.featureId).catch(() => ({ files: [] as string[] }))
+      if (stop) return
+      setFiles(r.files ?? [])
+      if (!shotsOf(r.files ?? []).length && slugs.length && ++tries < 20) timer = setTimeout(look, 3000)
+    }
+    let timer: ReturnType<typeof setTimeout> | undefined
+    void look()
+    return () => {
+      stop = true
+      clearTimeout(timer)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [t.featureId, t.updatedAt, turns, slugs.join('|')])
+  const shots = shotsOf(files)
   if (!shots.length) return null
   const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
   return (
@@ -1441,7 +1459,7 @@ function Chat({
       </div>
       {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" />}
 
-      {question && t.uiMockup && <QuestionShots task={t} />}
+      {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
       {question && question.options.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
           <span className="text-[12px] font-semibold text-warn">Chọn nhanh câu trả lời</span>
