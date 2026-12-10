@@ -597,8 +597,14 @@ async function finalize(m: MessageRow) {
   if (mode === 'impact' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] impact decisions', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
-  if (mode === 'doc' && out.doc) await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
-  else if (mode === 'doc' && merged) await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
+  if (mode === 'doc' && out.doc) {
+    await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
+    // Written again as a whole: no part is the user's own any more.
+    patchBasis(task.id, { userParts: [] })
+  } else if (mode === 'doc' && merged) {
+    await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
+    addUserParts(task.id, out.parts.map((x) => x.title).filter((t) => askedParts(task.id, m.id).includes(t)))
+  }
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
@@ -1420,6 +1426,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
   const text = stripFrontMatter(raw).trim()
   const parts = splitSections(text)
   const kept = await approvedParts(feature, task)
+  const mine = userPartsOf(task.id)
   const chain = ask.startsWith(CHAIN_TAG)
   const points = chain ? ask : ask.split('\n').filter((l) => l.startsWith('- ')).join('\n')
   const fence = '"""'
@@ -1435,7 +1442,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     points,
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — của NGƯỜI DÙNG (họ tự sửa / nhờ sửa theo ý họ): KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì hỏi lại họ trong `reply`: "Rn: … — đề xuất …, bạn muốn sửa không?"' : kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
     '',
     workScope(feature),
     '',
@@ -1593,9 +1600,17 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
   let note = ''
+  // Parts that are the user's own stay theirs: changed only when this turn is their own word on that part.
+  const askedFor = mode === 'doc' ? askedParts(task.id, m.id) : []
+  const mine = mode === 'doc' ? userPartsOf(task.id) : []
+  const kept = out.parts.filter((p) => mine.includes(p.title) && !askedFor.includes(p.title))
+  if (kept.length) {
+    out = { ...out, parts: out.parts.filter((p) => !kept.includes(p)) }
+    note += `\n\nGiữ nguyên phần của bạn: ${kept.map((p) => `«${p.title}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
+  }
   if (feature && out.parts.length) {
     const { raw, text, note: n } = await mergeDocParts(m, task, feature, mode, out.parts)
-    note = n
+    note = n + note
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
       // The task's result follows the document, so a later reload shows the new text.
@@ -1603,6 +1618,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       if (prev) patchTask(task.id, { result: JSON.stringify({ ...prev, analysis: text }) })
     } else {
       await saveDoc(feature, task, text, docTitleOf(raw)).catch((err) => console.error('[coding] doc', err))
+      // Rewritten on the user's own word (feedback on that part, "Nhờ sửa"): theirs from now on, like a hand edit.
+      addUserParts(task.id, out.parts.map((p) => p.title).filter((t) => askedFor.includes(t)))
     }
   }
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
@@ -1671,13 +1688,27 @@ async function reviewScope(feature: NonNullable<ReturnType<typeof getFeature>>, 
   ].join('\n')
 }
 
+/**
+ * Who asked for the agent turn `msgs[i]`: the user (feedback on a part, "Nhờ sửa", a fix of a review point they
+ * picked) or the app's own loop (a fix after its self-review, a check of hand edits).
+ */
+export function askedBy(msgs: Array<{ role: string; state: string; body: string }>, i: number): 'user' | 'loop' {
+  for (let j = i - 1; j >= 0; j--) {
+    const m = msgs[j]!
+    if (m.role === 'agent' || m.role === 'review') break
+    if (m.role === 'user' && m.state !== 'cancelled' && m.body !== REVIEW_MARK && !m.body.startsWith(REVIEW_FIX_TAG) && !m.body.startsWith(MANUAL_TAG)) return 'user'
+  }
+  return 'loop'
+}
+
 /** Review turns since the user last said something or approved a commit — the loop's round count. */
 function reviewsSinceUser(taskId: number): number {
   let n = 0
   for (const m of [...listMessages(taskId)].reverse()) {
     // The loop's own fix request (queued when the agents were full) is not the user writing.
     if ((m.role === 'user' && !m.body.startsWith(REVIEW_FIX_TAG)) || m.role === 'app') break
-    if (m.role === 'review' && m.state === 'done') n++
+    // A review of one part the user asked for is feedback, not a round of the loop.
+    if (m.role === 'review' && m.state === 'done' && !m.body.startsWith('part:')) n++
   }
   return n
 }
@@ -1729,6 +1760,55 @@ function openFindings(taskId: number): DocFinding[] {
   return (docFindingsOf(taskId)?.items ?? []).filter(isBlocking)
 }
 
+/**
+ * Parts of a document that are the user's own since it was last written as a whole: written by hand, or rewritten
+ * by the agent on their word. The review ↔ fix loop does not rewrite them — what the reviewer finds there is asked
+ * of the user (doc-findings `ask`).
+ */
+export function userPartsOf(taskId: number): string[] {
+  try {
+    const u = (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { userParts?: unknown }).userParts
+    return Array.isArray(u) ? u.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+function addUserParts(taskId: number, titles: string[]) {
+  const mine = userPartsOf(taskId)
+  const more = titles.filter((t) => !mine.includes(t))
+  if (more.length) patchBasis(taskId, { userParts: [...mine, ...more] })
+}
+
+/** The parts the user's feedback names in the messages the agent turn `beforeId` answers. */
+function askedParts(taskId: number, beforeId: number): string[] {
+  const msgs = listMessages(taskId).filter((x) => x.id < beforeId)
+  const titles: string[] = []
+  for (let j = msgs.length - 1; j >= 0; j--) {
+    const u = msgs[j]!
+    if (u.role === 'agent' || u.role === 'review') break
+    const sec = u.role === 'user' && u.state !== 'cancelled' ? parseSectionMessage(u.body) : null
+    if (sec) titles.push(sec.title)
+  }
+  return titles
+}
+
+/** For a document review: each point names its part; the parts that are the user's own are said. */
+async function partsLine(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, mine: string[]): Promise<string> {
+  const { raw } = await docFile(feature, task, 'doc').catch(() => ({ raw: '' }))
+  const titles = splitSections(stripFrontMatter(raw).trim()).map((p) => p.title)
+  if (!titles.length) return ''
+  return [
+    '',
+    '## Phần của tài liệu',
+    'Mỗi điểm trong `findings`: `file` = tên phần nó nói tới, đúng như dưới đây (nhiều phần thì phần chính).',
+    ...titles.map((t) => `- «${t}»${mine.includes(t) ? ' — của NGƯỜI DÙNG (họ tự sửa / nhờ sửa theo ý họ)' : ''}`),
+    mine.length ? 'Phần đánh dấu là của người dùng vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành câu HỎI LẠI người dùng, agent không tự sửa. Viết `comment` như hỏi họ: chỗ nào có vấn đề, vì sao, đề xuất sửa thế nào để họ chọn.' : '',
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
 function docFindingsOf(taskId: number): DocFindings | null {
   try {
     const rv = (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { rv?: DocFindings }).rv
@@ -1739,18 +1819,73 @@ function docFindingsOf(taskId: number): DocFindings | null {
 }
 
 /**
+ * A review of one part, after the user changed it (by hand or by asking the agent): that part read closely,
+ * with how it fits the rest; the open points about it graded again — the others stay as they are.
+ */
+function partReview(taskId: number, part: string): string {
+  // Must-fix points of this part, and those asked of the user: both graded again here.
+  const open = (docFindingsOf(taskId)?.items ?? []).filter((x) => x.part === part && (isBlocking(x) || x.status === 'ask'))
+  // What the user and the writer said about the points since the last review (disagreements, answers).
+  const msgs = listMessages(taskId)
+  const last = msgs.map((m) => m.role === 'review' && m.state === 'done').lastIndexOf(true)
+  const talk: string[] = []
+  let on = false
+  for (const m of msgs.slice(last + 1)) {
+    if (m.role === 'user') {
+      const t = parseSectionMessage(m.body)
+      const id = t && t.title === part ? /^(?:Về|Sửa theo) góp ý (R\d+)/.exec(t.text)?.[1] : undefined
+      on = Boolean(id)
+      if (id && t) talk.push(`- ${id} — người dùng: ${(/\nÝ của tôi: ([\s\S]*?)\n\(/.exec(t.text)?.[1] ?? 'nhờ sửa theo đề xuất').replace(/\s+/g, ' ').trim()}`)
+    } else if (m.role === 'agent' && on && m.state === 'done') {
+      talk.push(`  người viết trả lời: ${(m.body || '').replace(/\s+/g, ' ').slice(0, 600)}`)
+      on = false
+    }
+  }
+  return [
+    '',
+    `## Phạm vi lượt này: CHỈ phần «${part}»`,
+    'Người dùng vừa chỉnh sửa phần này (tự sửa hoặc nhờ agent sửa) và muốn góp ý riêng cho nó — không review cả tài liệu.',
+    'Đọc kỹ phần này: đúng yêu cầu / quyết định đã chốt chưa, rõ chưa, đúng khung mẫu chưa, còn KHỚP với phần khác không (thuật ngữ, US / AC, BR, tiêu chí hoàn thành, câu hỏi cần xác nhận, chỗ trỏ số mục / số BR). Lệch với phần khác → nêu, `file` vẫn là «' + part + '».',
+    'KHÔNG nêu vấn đề nằm hẳn ở phần khác mà không liên quan tới phần này. Mọi điểm: `file` = «' + part + '».',
+    'Rồi soát ảnh hưởng ngược của lần sửa: phần KHÁC nào giờ mâu thuẫn với nội dung mới của phần này, không còn cần nữa, hoặc phải cập nhật theo. Có → nêu một điểm, `title` bắt đầu bằng "Ảnh hưởng tới «<tên phần khác>»: ", `file` vẫn là «' + part + '».',
+    'Vấn đề chỉ là blocker / major khi là lỗi thật (sai yêu cầu, mâu thuẫn, thiếu case làm QC test sai). Câu chữ, trình bày → minor / nit.',
+    ...(open.length
+      ? [
+          '',
+          '## Điểm còn mở của phần này',
+          ...open.map((x) => `- **${x.id}** [${x.severity}] ${x.title} — ${x.comment.replace(/\s+/g, ' ').slice(0, 500)}`),
+          'Với MỖI id ở trên, trả vào `previous`: fixed / partial / not_fixed / dropped kèm một câu. Đưa vào `findings` CHỈ vấn đề mới.',
+        ]
+      : []),
+    ...(talk.length
+      ? [
+          '',
+          '## Trao đổi về các góp ý từ lần review trước',
+          ...talk.slice(-30),
+          'Người dùng / người viết không đồng ý và có lý do hợp lý (theo quyết định đã chốt, theo UI thật) → điểm đó `dropped`, và KHÔNG nêu lại dưới dạng khác.',
+        ]
+      : []),
+  ].join('\n')
+}
+
+/**
  * A separate Claude session, read-only, reviews the task's uncommitted change
  * with the same rules Code review uses for this repo (global rules, repo
  * rules, saved lessons). It is not the coding session, so it does not grade
  * its own work.
+ *
+ * `part`: only that part of a document, after the user changed it (by hand or by asking the
+ * agent) — its points join the ones already there, nothing is fixed by itself, and it does not count as the
+ * document's clean review.
  */
-export async function startReview(taskId: number): Promise<Started> {
+export async function startReview(taskId: number, o: { part?: string } = {}): Promise<Started> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
+    if (o.part) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — thử lại sau.` }
     // Full: the review waits in line (a marker the queue drain turns back into a review).
     if (!queuedMessages(taskId).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'queued' })
     return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — vòng tự review đã xếp hàng.` }
@@ -1787,10 +1922,11 @@ export async function startReview(taskId: number): Promise<Started> {
       templates.some((t) => t.note) ? `## Yêu cầu của mẫu\n${templates.map((t) => t.note).filter(Boolean).join('\n')}` : '',
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
       '',
-      'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = đường dẫn tài liệu, `line` = 0, `title` nói rõ mục nào.',
+      'Nêu vấn đề trong TÀI LIỆU: thiếu mục của mẫu, sai với yêu cầu / quyết định đã chốt, mô tả lệch với code (tên class, API, luồng), thiếu case / lỗi / migration, chỗ mơ hồ dev không làm theo được. `file` = tên phần nó nói tới (xem «Phần của tài liệu» dưới đây), `line` = 0, `title` nói rõ mục nào.',
       'Mức độ: blocker = sai yêu cầu / sai kỹ thuật nghiêm trọng; major = thiếu mục bắt buộc, thiếu case quan trọng, lệch code; minor = trình bày; nit = vặt. `verdict` = "fix" khi có blocker hoặc major.',
-      previousReviews(taskId, round),
-      isDoc ? await reviewScope(feature, task) : '',
+      o.part ? partReview(taskId, o.part) : previousReviews(taskId, round),
+      isDoc && !o.part ? await reviewScope(feature, task) : '',
+      isDoc ? await partsLine(feature, task, userPartsOf(taskId)) : '',
       // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
       await docLessonsText(isSpec(task) ? 'spec' : 'tdd').catch(() => ''),
     ]
@@ -1825,7 +1961,9 @@ export async function startReview(taskId: number): Promise<Started> {
     await fs.rm(`${logPath}.status`, { force: true })
     const accountGone = Boolean(reviewCfg.claudeAccount) && !findAccount(reviewCfg.claudeAccount)
     // The text this review looks at: a clean review of exactly this text unlocks publishing.
-    if (isDoc) {
+    // One part reviewed: not the document's clean review — the message says which part instead.
+    if (isDoc && o.part) updateMessage(replyId, { body: `part:${o.part}` })
+    else if (isDoc) {
       const text = await fs.readFile(docPath(feature, task), 'utf8').catch(() => '')
       updateMessage(replyId, { body: `hash:${await docFingerprint(feature.folder, stripFrontMatter(text).trim())}` })
     }
@@ -1882,15 +2020,27 @@ async function finalizeReview(m: MessageRow) {
     return
   }
   const reviewedHash = /^hash:(\w+)$/.exec(m.body)?.[1] ?? ''
+  // A review of one part (its points are feedback: nothing is fixed by itself).
+  const onePart = /^part:([\s\S]+)$/.exec(m.body)?.[1] ?? ''
   const feature = getFeature(task.featureId)
   const isDoc = feature ? modeOf(task, feature) === 'doc' : false
   let tally = ''
+  // A one-part review says what it raised on that part.
+  let partTally = ''
   if (isDoc) {
     // Points followed across rounds: the open ones are what is left to fix.
     const round = reviewsSinceUser(task.id) + 1
     const raw = (res?.structured_output ?? {}) as { previous?: Array<{ id: string; status: string; note: string }> }
-    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [])
+    // A one-part review adds to the points there are, whatever the round (the user's feedback before it does not start afresh).
+    const had = docFindingsOf(task.id)?.items.length ?? 0
+    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [], userPartsOf(task.id), Boolean(onePart))
     patchBasis(task.id, { rv: f.state })
+    if (onePart) {
+      const mine = f.state.items.slice(had).filter((x) => x.part === onePart)
+      const must = mine.filter((x) => x.status === 'open' || x.status === 'partial' || x.status === 'ask').length
+      const minor = mine.filter((x) => x.status === 'minor').length
+      partTally = must || minor ? [must ? `${must} điểm nên sửa` : '', minor ? `${minor} góp ý nhỏ` : ''].filter(Boolean).join(', ') : 'Không có gì phải sửa'
+    }
     const open = f.state.items.filter(isBlocking).length
     tally = round > 1 ? ` (vòng ${round}: ${f.fixed} điểm đã sửa, ${f.added} điểm mới, còn mở ${open})` : ''
     out = asReview(f.state, out.summary)
@@ -1900,7 +2050,7 @@ async function finalizeReview(m: MessageRow) {
     const prev = parsePublish(task.publish)
     patchTask(task.id, { publish: JSON.stringify({ pageId: '', url: '', title: '', version: 0, hash: '', at: '', ...prev, reviewedHash }) })
   }
-  const body = `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
+  const body = onePart ? `Góp ý phần «${onePart}»: ${partTally} — ${out.summary}` : `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
   if (!finishMessage(m.id, 'done', { body, result: JSON.stringify(out), costUsd: cost })) return
   // The parts this review read (as they were): the next one reads only what changed after.
   if (isDoc) {
@@ -1908,7 +2058,7 @@ async function finalizeReview(m: MessageRow) {
     try {
       b = JSON.parse(getTaskRow(task.id)?.basis || '{}')
     } catch {}
-    if (b.reviewingParts) patchBasis(task.id, { reviewedParts: b.reviewingParts })
+    if (b.reviewingParts && !onePart) patchBasis(task.id, { reviewedParts: b.reviewingParts })
   }
   patchTask(task.id, { state: 'ready', costUsd: task.costUsd + cost })
   // The user wrote meanwhile: their words go first.
@@ -1916,7 +2066,8 @@ async function finalizeReview(m: MessageRow) {
     await startTurn(task.id)
     return
   }
-  if (!fix.length) return
+  // A one-part review only gives feedback: the user picks what to fix.
+  if (!fix.length || onePart) return
   const cfg = getCodingConfig()
   // The last allowed review stops the loop: what is left goes to the user.
   if (reviewsSinceUser(task.id) >= reviewCap(feature ? modeOf(task, feature) : 'code')) return
