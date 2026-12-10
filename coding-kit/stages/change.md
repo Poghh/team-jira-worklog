@@ -24,6 +24,20 @@ Yêu cầu vừa đổi, có thể sau khi đã phân tích, đang code, hoặc 
 - Mô tả chức năng và TDD viết theo trạng thái hiện tại: KHÔNG tạo mục kiểu "thêm dòng lịch sử thay đổi" hay "ghi rằng quyết định X được thay bằng Y". Mục `doc` chỉ nói nội dung mới phải là gì.
 - Thay đổi không rõ hoặc mâu thuẫn với quyết định đã chốt thì trả `status: "question"` kèm câu hỏi cụ thể.
 
+## Việc làm cho cả iOS Lite và iOS Classic
+
+Hai app khác code và giao diện nhưng **logic nghiệp vụ phải giống nhau**: định nghĩa, thứ tự xử lý, quy tắc chọn / chặn, mặc định, trường hợp biên, dữ liệu ghi lên server (xem `team/products.md`).
+- Thay đổi chạm logic nghiệp vụ của một app: đọc mô tả chức năng (và TDD nếu có) của **app kia**, tìm phần tương ứng (tên mục, mã US / AC có thể khác). App kia chưa ghi đúng như vậy thì thêm mục `doc` cho tài liệu của app kia.
+- Chỗ **cố ý khác** giữa hai app (giao diện, câu chữ, kiểu hộp thoại, hành vi riêng đã chốt) thì không sửa app kia, nhưng ghi rõ trong `report` và sửa ghi chú so sánh hai app (vd "So với iOS Lite") nếu ghi chú đó không còn đúng.
+- Câu chữ dùng chung (vd bản EN của một câu báo) thì sửa cả hai nơi đang chờ chốt câu đó.
+
+## Yêu cầu gộp các thay đổi chốt lúc làm mockup
+
+Yêu cầu bắt đầu bằng "Gộp N thay đổi tài liệu đã chốt trong lúc làm mockup" là danh sách các quyết định người dùng đã chốt khi làm mockup. Agent mockup **đã làm theo** các quyết định này.
+- Mỗi thay đổi trong danh sách thành các mục `doc` như thường (mỗi tài liệu bị ảnh hưởng một mục), đặt `from_held: true`.
+- Điều bạn tìm ra thêm ngoài danh sách (một chỗ khác phải sửa theo, app kia lệch logic…) đặt `from_held: false`, để app biết mà báo cho task mockup kiểm tra lại.
+- Hai thay đổi trong danh sách mâu thuẫn nhau thì theo cái **sau** (mục đánh số lớn hơn), và nêu trong `report`.
+
 ## Khi người dùng trao đổi thêm
 
 Sau lượt phân tích đầu, khung chat là để **trao đổi**. Người dùng có thể:

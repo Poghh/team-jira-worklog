@@ -265,7 +265,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       const newScreen = Boolean(askScreen && askScreen !== prevScreen)
       if (askScreen) patchBasis(taskId, { sessionScreen: askScreen })
       const resume = sectionTurn || newScreen ? '' : task.sessionId
-      const rules = task.uiMockup && !sketchAsk ? mockupRulesText(feature.id, task.id, task.repoId) : ''
+      const rules = task.uiMockup && !sketchAsk ? [mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n\n') : ''
       const prompt = sketchAsk
         ? await sketchPrompt(task, feature, repo.name, sketchAsk)
         : manualAsk
@@ -1172,6 +1172,13 @@ function ownSketchBlock(task: NonNullable<ReturnType<typeof getTaskRow>>, slug: 
   ].join('\n')
 }
 
+/** Document changes decided while mocking up, not in the documents yet (held-changes.ts): followed by every sketch / mockup turn. */
+async function heldText(folder: string): Promise<string> {
+  if (!folder) return ''
+  const { heldBlock, heldOf } = await import('./held-changes')
+  return heldBlock((await heldOf(folder).catch(() => ({ held: [] }))).held)
+}
+
 async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, app: string, ask: string): Promise<string> {
   const a = sketchAskOf(ask)
   const prev = a ? sketchesOf(task.basis)[a.slug] : undefined
@@ -1188,7 +1195,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       ].join('\n')
     : ''
   const thread = prev?.thread?.length ? `\n## Trao đổi trước (gần nhất cuối)\n${prev.thread.slice(-6).map((t) => `- Người dùng${t.option ? ` (về ${t.option})` : ''}: ${t.q.slice(0, 400)}\n  Bạn: ${t.a.slice(0, 400)}`).join('\n')}` : ''
-  const peer = [peerSketchBlock(feature.id, task.repoId, app, prev?.screen ?? a?.screen ?? ''), a ? ownSketchBlock(task, a.slug) : '', mockupRulesText(feature.id, task.id, task.repoId)].filter(Boolean).join('\n')
+  const peer = [peerSketchBlock(feature.id, task.repoId, app, prev?.screen ?? a?.screen ?? ''), a ? ownSketchBlock(task, a.slug) : '', mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n')
   const list = prev ? prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\`${o.detail ? '' : ' (chưa có mô tả chi tiết)'}`).join('\n') : ''
   if (prev && a?.states) {
     const base = prev.options.find((o) => o.option === a.option)

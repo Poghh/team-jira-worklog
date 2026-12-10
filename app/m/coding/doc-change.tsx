@@ -2,10 +2,10 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useState, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { docChangeAction } from './actions'
+import { docChangeAction, dropHeldAction, heldChangesAction, holdChangeAction, sendHeldAction } from './actions'
 
 /**
  * A talk with an agent that means the documents must change: one click makes
@@ -19,6 +19,23 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
   const [text, setText] = useState(suggestion ?? '')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  // Kept for one change request once the mockups are done (held-changes.ts): the turns meanwhile follow it.
+  const hold = (body: string) =>
+    start(async () => {
+      const r = await holdChangeAction(taskId, source, body)
+      if (!r.ok) return setMsg(r.message)
+      setOpen(false)
+      router.refresh()
+    })
+  if (done?.id === 'HELD')
+    return (
+      <div className="flex flex-wrap items-center gap-2 self-start rounded-md border border-blue/40 bg-blue-soft px-2.5 py-1 text-[12px] text-blue-ink">
+        <span>⏸ Đã ghi lại — chờ gửi gộp với các thay đổi khác. Agent mockup đã làm theo thay đổi này.</span>
+        <Link href={`/m/coding/${featureId}#held-changes`} className="underline-offset-2 hover:underline">
+          Danh sách chờ gửi →
+        </Link>
+      </div>
+    )
   if (done)
     return (
       <Link href={`/m/coding/${featureId}/changes/${done.base || done.id}`} className="self-start text-[12px] text-accent-ink hover:underline">
@@ -33,6 +50,9 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
         {msg && <span className="mr-auto text-[12px] text-crit">{msg}</span>}
         <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => setOpen(false)}>
           Huỷ
+        </button>
+        <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy || text.trim().length < 10} onClick={() => hold(text)} title="Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.">
+          Ghi lại, gửi sau
         </button>
         <button
           type="button"
@@ -66,11 +86,17 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
           <b>⚠ Tài liệu cần sửa theo trao đổi này:</b> <span className="whitespace-pre-wrap text-ink">{suggestion}</span>
         </span>
         {!open && (
-          <button type="button" className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} onClick={() => setOpen(true)}>
-            Tạo yêu cầu thay đổi tài liệu
-          </button>
+          <div className="flex shrink-0 flex-wrap gap-1.5">
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => hold(suggestion)} title="Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.">
+              Ghi lại, gửi sau
+            </button>
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => setOpen(true)}>
+              Tạo yêu cầu thay đổi ngay
+            </button>
+          </div>
         )}
       </div>
+      {msg && !open && <span className="text-[12px] text-crit">{msg}</span>}
       {open && form}
     </div>
   )
@@ -115,5 +141,94 @@ export function AnswerQuestions({ questions, busy, onSend, redrawLabel = 'Trả 
         </button>
       </div>
     </div>
+  )
+}
+
+/**
+ * Document changes held while mocking up, to be sent as ONE change request
+ * once the screens are done. Shown on the work page (and above a screen's
+ * mockup page); nothing when there are none.
+ */
+export function HeldChanges({ featureId, compact = false }: { featureId: number; compact?: boolean }) {
+  const router = useRouter()
+  const [held, setHeld] = useState<Awaited<ReturnType<typeof heldChangesAction>>['held']>([])
+  const [me, setMe] = useState('')
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = () =>
+    heldChangesAction(featureId).then((r) => {
+      setHeld(r.held ?? [])
+      setMe(r.me ?? '')
+    })
+  useEffect(() => {
+    void load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [featureId])
+  if (!held?.length) return null
+  const mine = held.filter((h) => h.member === me)
+  return (
+    <section id="held-changes" aria-label="Thay đổi chờ gửi" className="flex scroll-mt-4 flex-col gap-2 rounded-lg border-2 border-blue/50 bg-blue-soft px-4 py-3 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-[13.5px] text-blue-ink">⏸ {held.length} thay đổi tài liệu chờ gửi</b>
+        <span className="min-w-0 flex-1 text-ink-2">
+          Chốt trong lúc làm mockup, agent mockup đã làm theo. Tài liệu chưa sửa: chưa xuất bản Confluence / chia task Jira được cho tới khi gửi. Xong mockup thì gửi gộp — chỉ một lượt sửa tài liệu, một lượt duyệt.
+        </span>
+        {mine.length > 0 && (
+          <button
+            type="button"
+            className={BTN_PRI}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await sendHeldAction(featureId)
+                setMsg(r.message)
+                if (r.ok && (r.base || r.id)) router.push(`/m/coding/${featureId}/changes/${r.base || r.id}`)
+              })
+            }
+          >
+            {busy ? 'Đang gửi…' : `Gửi gộp ${mine.length} thay đổi thành 1 yêu cầu thay đổi`}
+          </button>
+        )}
+      </div>
+      {!compact && (
+        <ol className="ml-5 list-decimal">
+          {held.map((h) => (
+            <li key={h.id} className="py-1">
+              <div className="flex flex-wrap items-start gap-2">
+                <span className="min-w-0 flex-1">
+                  <b>{h.app}</b>
+                  {h.screen ? ` · màn «${h.screen}»` : ''}
+                  {h.member !== me ? <span className="text-ink-3"> · của {h.member}</span> : ''}
+                  <span className="mt-0.5 block whitespace-pre-wrap text-ink-2">{h.text}</span>
+                </span>
+                {h.member === me && (
+                  <button
+                    type="button"
+                    className={BTN + ' shrink-0 !py-0.5 text-[11.5px]'}
+                    disabled={busy}
+                    onClick={() =>
+                      start(async () => {
+                        const r = await dropHeldAction(featureId, h.id)
+                        setMsg(r.ok ? '' : r.message)
+                        await load()
+                        router.refresh()
+                      })
+                    }
+                  >
+                    Bỏ
+                  </button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      {compact && (
+        <Link href={`/m/coding/${featureId}#held-changes`} className="self-start text-blue-ink underline-offset-2 hover:underline">
+          Xem danh sách →
+        </Link>
+      )}
+      {msg && <span className="text-[12px] text-crit">{msg}</span>}
+    </section>
   )
 }
