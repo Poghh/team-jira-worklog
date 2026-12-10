@@ -7,7 +7,8 @@ import { lineDiff } from '@/lib/modules/coding/line-diff'
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { AskSelection } from './ask-selection'
 import { DocDiff } from './doc-diff'
-import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction } from './actions'
+import { HandDiff } from './hand-diff'
+import { type SectionTarget, type SectionView, editPartAction, manualReviewAction, reviewSectionAction, sectionTalkAction, sectionsAction, undoHunkAction, undoPartEditAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
   todo: { label: 'Chưa xem', cls: 'bg-surface-2 text-ink-3' },
@@ -240,6 +241,29 @@ function Part({
               )}
             </div>
           )}
+          {editing === null && p.hand && p.hand.count > 0 && (
+            <div className="flex items-center gap-2 text-[12px]">
+              <span className="min-w-0 flex-1 text-ink-2">
+                Bạn đã sửa tay {p.hand.count} chỗ — vạch màu bên trái đánh dấu từng chỗ (xanh lá: thêm, xanh dương: sửa, đỏ: xoá); bấm vào để xem trước / sau và hoàn tác riêng chỗ đó.
+              </span>
+              <button
+                type="button"
+                className={BTN_GHOST + ' text-[12px]'}
+                disabled={busy || agentBusy}
+                title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : 'Đưa cả phần về bản trước khi bạn sửa tay — các phần khác giữ nguyên'}
+                onClick={() =>
+                  start(async () => {
+                    if (!window.confirm(`Hoàn tác mọi chỗ bạn sửa tay ở phần «${p.title}»?`)) return
+                    const r = await undoPartEditAction(target, p.id)
+                    setMsg(r.message)
+                    await reload()
+                  })
+                }
+              >
+                Hoàn tác cả phần
+              </button>
+            </div>
+          )}
           {editing !== null ? (
             // The part's markdown, as it is in the document (heading included): the user's own words, saved as written.
             <div className="flex flex-col gap-1.5">
@@ -287,6 +311,20 @@ function Part({
                 ) : (
                   <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
                 )
+              ) : p.hand && p.hand.count > 0 ? (
+                <HandDiff
+                  before={p.hand.before}
+                  after={p.hand.after}
+                  imageBase={imageBase}
+                  disabled={busy || agentBusy}
+                  onRevert={(ids) =>
+                    start(async () => {
+                      const r = await undoHunkAction(target, p.id, ids)
+                      setMsg(r.message)
+                      await reload()
+                    })
+                  }
+                />
               ) : (
                 <Markdown text={p.body} doc imageBase={imageBase} />
               )}
