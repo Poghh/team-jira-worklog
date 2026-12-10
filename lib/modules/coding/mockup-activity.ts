@@ -1,12 +1,16 @@
 import 'server-only'
 
+import { rulesOf } from './mockup-rules'
+import { mockupSlugs } from './mockup-screens'
 import { SKETCH_TAG, sketchesOf } from './runner'
 import { type TaskView, getTaskRow, listMessages } from './store'
 
 /** What the mockup agent is doing for one screen right now (or waits on the user for). */
 export interface MockupActivity {
-  state: 'sketching' | 'coding' | 'queued' | 'question' | 'choose-sketch' | 'choose-mockup'
+  state: 'sketching' | 'coding' | 'queued' | 'question' | 'choose-sketch' | 'choose-mockup' | 'recheck'
   taskId: number
+  /** recheck: the shared rules settled after this screen was, not checked against it yet. */
+  rules?: string[]
 }
 
 const low = (s: string) => s.trim().toLowerCase()
@@ -60,6 +64,18 @@ export function mockupActivity(tasks: TaskView[]): Record<string, MockupActivity
         const k = `${t.repoId}:${low(o.screen)}`
         if (!out[k] && o.option) out[k] = { state: 'choose-mockup', taskId: t.id }
       }
+    // Settled before a shared rule came from another screen: to be checked again (the screen's page asks the agent).
+    const basis = getTaskRow(t.id)?.basis ?? ''
+    const { rules, review } = rulesOf(basis)
+    const sketches = sketchesOf(basis)
+    const slugs = mockupSlugs(t.id)
+    for (const [slug, ids] of Object.entries(review)) {
+      const pending = rules.filter((r) => ids.includes(r.id)).map((r) => r.rule)
+      const screen = sketches[slug]?.screen ?? slugs.find((x) => x.slug === slug)?.screen ?? ''
+      const k = `${t.repoId}:${low(screen)}`
+      // A screen can be flagged under its sketch slug and its mockup slug: the rules of both.
+      if (screen && pending.length && (!out[k] || out[k].state === 'recheck')) out[k] = { state: 'recheck', taskId: t.id, rules: [...new Set([...(out[k]?.rules ?? []), ...pending])] }
+    }
   }
   return out
 }
