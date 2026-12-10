@@ -1862,6 +1862,9 @@ eq(baseFreshness(roundTrip, NOW).upToDate, true, 'và đọc ra đúng kết lu�
   eq(suggestPrBody({ route: 'integration', head: 'ctalk/resolve/VT-1_ctalk-develop', issues: [iss('VT-1')], changes: ['Show A'], replaces: [530, 532], settled: '## Đã review ở PR trước\n- point' }),
     '## Summaries\n\n- Jira: [VT-1](https://j/browse/VT-1)\n- Replaces #530, #532 (review threads answered there)\n- Show A\n\n## Đã review ở PR trước\n- point',
     'nhánh resolve: Replaces điền số PR thật, mục đã chốt ở cuối')
+  eq(suggestPrBody({ route: 'integration', head: 'ctalk/resolve/VT-1_develop', issues: [iss('VT-1')], changes: ['Show A'], replaces: [] }),
+    '## Summaries\n\n- Jira: [VT-1](https://j/browse/VT-1)\n- Show A',
+    'nhánh resolve không thay PR nào: không có dòng Replaces')
   eq(changesFromCommits([
     'feat(task): VT-5225 | VT-5660 | Send tasks through the send queue\n\nRef: VT-5225',
     "Merge branch 'master' into ctalk/feature/VT-1",

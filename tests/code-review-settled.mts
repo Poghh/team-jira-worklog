@@ -43,7 +43,12 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
 {
   const md = carryoverMarkdown({
     base: 'staging',
-    prs: [pr(), pr({ number: 537, url: 'https://gh/pull/537', base: 'ctalk/develop', points: [] }), pr({ number: 540, url: 'https://gh/pull/540', base: 'develop', dismissed: [{ where: 'b.rs:3', title: 'Bỏ qua X' }] })],
+    // Each PR its own point: the same decision on two PRs is kept once (tested below).
+    prs: [
+      pr(),
+      pr({ number: 537, url: 'https://gh/pull/537', base: 'ctalk/develop', points: [] }),
+      pr({ number: 540, url: 'https://gh/pull/540', base: 'develop', points: [point({ decision: 'Chỉ có ở #540.' })], dismissed: [{ where: 'b.rs:3', title: 'Bỏ qua X' }] }),
+    ],
   })
   eq(md.includes('### Từ #532 (→ `feature`)'), true, 'sub-heading for the first PR')
   eq(md.includes('#537'), false, 'PR with no settled point is left out')
@@ -76,6 +81,40 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
   const md = carryoverMarkdown({ base: 'x', prs: [pr({ points: [point({ decision })] })] })
   const line = md.split('\n').find((l) => l.includes('→ Đã chốt')) ?? ''
   eq(line.length > 300, true, 'long decision kept well past 220 characters')
+}
+
+// Fixed points and points resolved with no word are carried too, fixed ones in their own group.
+{
+  const md = carryoverMarkdown({
+    base: 'develop',
+    prs: [
+      pr({
+        points: [
+          point(),
+          point({ path: 'project.yml', line: 76, raised: 'SDK pin does not match the target format.', decidedBy: '', decision: '' }),
+          point({ path: 'src/b.swift', line: null, raised: 'Server notices can be DMs too.', decidedBy: '', decision: '', fixed: true }),
+          point({ path: 'src/c.swift', raised: 'Restore the indentation.', decision: 'Đã sửa ở 5b5fd9c45', fixed: true }),
+        ],
+      }),
+    ],
+  })
+  const lines = md.split('\n')
+  const group = lines.indexOf('### Đã sửa ở PR trước')
+  eq(group > 0, true, 'fixed points get their own group')
+  eq(lines.findIndex((l) => l.includes('Room-list retries')) < group, true, 'kept point before the fixed group')
+  eq(md.includes('→ Đã chốt: giữ nguyên (đã resolve, không đổi code)'), true, 'resolved with no word, code unchanged: kept as is')
+  eq(lines.findIndex((l) => l.includes('Server notices can be DMs')) > group, true, 'fixed point in the fixed group')
+  eq(md.includes('→ Đã sửa ở PR đó; code ở đây đã gồm bản sửa'), true, 'fixed with no word')
+  eq(md.includes('→ Đã sửa (`@me`): Đã sửa ở 5b5fd9c45'), true, 'fixed with a reply keeps the reply')
+  eq(md.includes('`src/b.swift` —'), true, 'outdated thread without a line keeps its file')
+}
+
+// The same raised point, fixed on one PR and argued on another, is kept on both.
+{
+  const a = pr({ number: 1, points: [point({ decision: '', fixed: true })] })
+  const b = pr({ number: 2, points: [point({ decision: '' })] })
+  const kept = trimCarried([a, b])
+  eq(kept.map((p) => p.points.length), [1, 1], 'fixed and kept are not the same point')
 }
 
 // A description with the generated section and a hand-written one.

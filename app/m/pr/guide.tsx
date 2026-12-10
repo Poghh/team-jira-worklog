@@ -469,6 +469,20 @@ function Guide({ target }: { target: Target }) {
         ) : (
           <span className="rounded-md border border-dashed border-line-strong px-2 py-0.5 text-[12px] text-ink-3">
             chưa có PR
+            {view.earlier && (
+              <>
+                {" · trước: "}
+                <a
+                  href={view.earlier.url}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-mono underline hover:text-ink"
+                  title="PR này đã đóng / merge, nhánh có commit mới sau đó — checklist tính cho PR sắp mở"
+                >
+                  #{view.earlier.number} {view.earlier.state.toLowerCase()} ↗
+                </a>
+              </>
+            )}
           </span>
         )}
         <button
