@@ -217,6 +217,8 @@ export interface AgentResult {
   parts: Array<{ title: string; markdown: string; removed?: string[] }>
   /** Small changes in parts (old text → new), applied by the app — a long part is not sent back whole for a few sentences. */
   edits: Array<{ title: string; old: string; new: string }>
+  /** Other parts this edit touches (part-by-part feedback): now in conflict, no longer needed, or to update — a warning, not changed. */
+  impacts: Array<{ title: string; kind: 'conflict' | 'unneeded' | 'update'; why: string }>
   question: string
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
@@ -406,6 +408,11 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       : [],
     edits: Array.isArray(r.edits)
       ? (r.edits as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), old: String(x?.old ?? ''), new: String(x?.new ?? '') })).filter((x) => x.title && x.old.trim())
+      : [],
+    impacts: Array.isArray(r.impacts)
+      ? (r.impacts as Array<Record<string, unknown>>)
+          .map((x) => ({ title: String(x?.title ?? '').trim(), kind: (x?.kind === 'unneeded' || x?.kind === 'update' ? x.kind : 'conflict') as 'conflict' | 'unneeded' | 'update', why: String(x?.why ?? '').trim() }))
+          .filter((x) => x.title && x.why)
       : [],
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
@@ -712,6 +719,19 @@ export const SECTION_SCHEMA = {
           new: { type: 'string', description: 'Đoạn thay vào chỗ đó (rỗng = xoá đoạn đó).' },
         },
         required: ['title', 'old', 'new'],
+      },
+    },
+    impacts: {
+      type: 'array',
+      description: 'Phần KHÁC (không nằm trong `parts` / `edits`) mà lần sửa này ảnh hưởng tới: giờ mâu thuẫn với nội dung mới, không còn cần nữa (vd phần vừa xoá / đổi khiến nó thừa), hoặc nên cập nhật theo. Chỉ cảnh báo — KHÔNG tự sửa các phần đó. Không có thì mảng rỗng.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Tên phần ĐÚNG như danh sách phần trong prompt.' },
+          kind: { type: 'string', enum: ['conflict', 'unneeded', 'update'], description: 'conflict = giờ mâu thuẫn với phần vừa sửa · unneeded = không còn cần (có thể bỏ) · update = nên cập nhật theo.' },
+          why: { type: 'string', description: 'Một câu tiếng Việt: chỗ nào trong phần đó, vì sao.' },
+        },
+        required: ['title', 'kind', 'why'],
       },
     },
   },

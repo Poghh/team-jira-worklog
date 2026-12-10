@@ -478,7 +478,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
             ) : doc.reviewed ? (
               <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">✓ Review sạch — chờ bạn duyệt đăng</span>
             ) : (
-              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{t.state === 'reviewing' ? 'Đang tự review…' : reviewOutdated ? 'Có sửa sau lần review — xong thì bấm Review & tự sửa' : fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
+              <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">{t.state === 'reviewing' ? 'Đang tự review…' : reviewOutdated ? 'Có sửa sau lần review — xong thì bấm Review & xác nhận' : fixes ? `Review còn ${fixes} điểm cần sửa` : 'Bản này chưa qua review sạch'}</span>
             )
           ) : (
             <span className="text-[12px] text-ink-3">chưa có bản nháp</span>
@@ -490,10 +490,10 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
                 // Loud when this version has not been reviewed clean yet — the way on from here.
                 className={doc.text && !doc.published && !doc.reviewed && t.state !== 'running' && t.state !== 'reviewing' ? BTN_PRI : BTN}
                 disabled={busy || !doc.text || t.state === 'running' || t.state === 'reviewing'}
-                title="Agent review bản hiện tại; còn điểm phải sửa thì tự sửa rồi review lại, tới khi sạch (tối đa 3 vòng mỗi lần bấm)"
+                title="Review lần cuối bản hiện tại — không tự sửa gì: điểm nào cần sửa hiện ngay trong phần đó để bạn xác nhận (sửa theo đề xuất, trao đổi, hoặc đánh dấu đã giải quyết). Chỉ còn điểm chờ xác nhận thì tài liệu đăng được."
                 onClick={() => start(async () => { const r = await reviewAction(t.id); setMsg(r.message); await onChanged() })}
               >
-                Review &amp; tự sửa
+                Review &amp; xác nhận
               </button>
             )}
             <CopyButton text={doc.text} label="Copy markdown" />
@@ -2094,7 +2094,8 @@ const FINDING_TONE = {
   partial: { cls: 'bg-warn-soft text-warn', text: 'sửa một phần' },
   fixed: { cls: 'bg-good-soft text-good', text: 'đã sửa' },
   minor: { cls: 'bg-surface-2 text-ink-2', text: 'góp ý nhỏ' },
-  ask: { cls: 'bg-accent-soft text-accent-ink', text: 'góp ý cho bạn' },
+  ask: { cls: 'bg-accent-soft text-accent-ink', text: 'chờ bạn xác nhận' },
+  resolved: { cls: 'bg-good-soft text-good', text: 'bạn đã giải quyết' },
 } as const
 
 /**
@@ -2105,10 +2106,10 @@ function DocFindingsPanel({ items, rounds: total, closed, running }: { items: Ta
   const [all, setAll] = useState(false)
   const rounds = Math.max(...items.map((x) => x.round))
   const open = items.filter((x) => (x.status === 'open' || x.status === 'partial') && (x.severity === 'blocker' || x.severity === 'major'))
-  const fixed = items.filter((x) => x.status === 'fixed').length
+  const fixed = items.filter((x) => x.status === 'fixed' || x.status === 'resolved').length
   const asks = items.filter((x) => x.status === 'ask').length
   // Short view: what is still to look at — points not fixed yet, and the latest round's suggestions.
-  const brief = items.filter((x) => (x.status === 'minor' ? x.round === rounds : x.status !== 'fixed'))
+  const brief = items.filter((x) => (x.status === 'minor' ? x.round === rounds : x.status !== 'fixed' && x.status !== 'resolved'))
   const hidden = items.length - brief.length
   const shown = all ? items : brief
   return (
@@ -2121,8 +2122,8 @@ function DocFindingsPanel({ items, rounds: total, closed, running }: { items: Ta
           {open.length ? `còn mở ${open.length}` : 'không còn điểm phải sửa'}
         </span>
         <span className="text-[12px] text-ink-3">· đã sửa {fixed}</span>
-        {closed && <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] font-semibold text-good" title={`Đủ ${DOC_ROUND_LIMIT} vòng: điểm còn lại thành góp ý cho bạn, tài liệu đăng được. Viết lại cả tài liệu thì bắt đầu đợt mới.`}>đã chốt sau {DOC_ROUND_LIMIT} vòng</span>}
-        {asks > 0 && <span className="text-[12px] text-accent-ink" title="Điểm reviewer nêu ở phần bạn sửa tay: agent không tự sửa — bạn quyết (sửa tay tiếp, hoặc góp ý cho phần đó)">· {asks} góp ý cho phần bạn sửa tay</span>}
+        {closed && <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] font-semibold text-good" title={`Sau ${DOC_ROUND_LIMIT} vòng thường và một vòng chốt (agent phải xử lý xong từng điểm). Viết lại cả tài liệu thì bắt đầu đợt mới.`}>đã chốt</span>}
+        {asks > 0 && <span className="text-[12px] text-accent-ink" title="Điểm reviewer nêu ở phần của bạn hoặc ở lần review cuối: agent không tự sửa — bạn xác nhận (sửa theo đề xuất, trao đổi, hoặc đánh dấu đã giải quyết)">· {asks} điểm chờ bạn xác nhận</span>}
         {running && <span className="text-[12px] text-accent-ink">· đang chạy vòng tiếp…</span>}
         {hidden > 0 && (
           <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAll(!all)}>
@@ -2130,15 +2131,15 @@ function DocFindingsPanel({ items, rounds: total, closed, running }: { items: Ta
           </button>
         )}
       </div>
-      <p className="text-[12px] text-ink-3">Mỗi vòng reviewer chấm lại từng điểm còn mở (đã sửa / một phần / chưa sửa / rút lại) rồi mới nêu điều bỏ sót. Điểm giữ qua các lần bạn góp ý / sửa tay; viết lại cả tài liệu thì bắt đầu đợt mới. Mỗi lần tự chạy tối đa 3 vòng; từ vòng 3 chỉ lỗi nghiêm trọng mới bắt sửa tiếp. Cả đợt tối đa {DOC_ROUND_LIMIT} vòng — tới đó điểm còn mở thành góp ý cho bạn quyết, tài liệu đăng được.</p>
+      <p className="text-[12px] text-ink-3">Mỗi vòng reviewer chấm lại từng điểm còn mở (đã sửa / một phần / chưa sửa / rút lại) rồi mới nêu điều bỏ sót. Điểm giữ qua các lần bạn góp ý / sửa tay; viết lại cả tài liệu thì bắt đầu đợt mới. Vòng tự review & sửa chạy tới khi sạch; từ vòng 3 chỉ lỗi nghiêm trọng mới bắt sửa tiếp. Sau {DOC_ROUND_LIMIT} vòng mà còn điểm thì có một vòng chốt: agent phải sửa xong từng điểm, hoặc đưa điều cần PO / khách quyết thành câu hỏi trong tài liệu.</p>
       {shown.map((x) => (
         <div key={x.id} className="flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px]">
           <span className="w-9 shrink-0 font-mono text-ink-3">{x.id}</span>
           <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + FINDING_TONE[x.status].cls}>{FINDING_TONE[x.status].text}</span>
           <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}{x.status === 'ask' && x.part ? ` · phần «${x.part}»` : ''}</span>
           <div className="min-w-0 flex-1">
-            <div className={'font-medium ' + (x.status === 'fixed' ? 'text-ink-3 line-through' : '')}>{x.title}</div>
-            {x.status !== 'fixed' && <div className="whitespace-pre-wrap text-ink-2">{x.comment}</div>}
+            <div className={'font-medium ' + (x.status === 'fixed' || x.status === 'resolved' ? 'text-ink-3 line-through' : '')}>{x.title}</div>
+            {x.status !== 'fixed' && x.status !== 'resolved' && <div className="whitespace-pre-wrap text-ink-2">{x.comment}</div>}
             {x.note && <div className="text-[12px] text-ink-3">Vòng sau: {x.note}</div>}
           </div>
         </div>

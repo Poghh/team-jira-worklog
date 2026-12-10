@@ -42,18 +42,32 @@ eq([mine.added, mine.state.items[0].status, mine.state.items[0].part], [0, 'ask'
 eq(foldRound(null, 1, onPart('Phần khác'), [], 1, ['Luồng đăng nhập']).state.items[0].status, 'open', 'phần khác vẫn phải sửa')
 const again = foldRound(mine.state, 2, res(), [{ id: 'R1', status: 'not_fixed', note: '' }], 2, ['Luồng đăng nhập'])
 eq(again.state.items[0].status, 'ask', 'góp ý không bị đổi thành còn mở')
+// A point left to the user goes away once a later review finds it fixed (or drops it after their answer).
+eq(foldRound(mine.state, 2, res(), [{ id: 'R1', status: 'fixed', note: '' }], 2, ['Luồng đăng nhập']).state.items[0].status, 'fixed', 'góp ý cho người dùng: đã sửa thì đóng')
+eq(foldRound(mine.state, 2, res(), [{ id: 'R1', status: 'dropped', note: '' }], 2, ['Luồng đăng nhập']).state.items[0].status, 'minor', 'góp ý cho người dùng: rút lại thì thành góp ý nhỏ')
 
-// The batch's round limit: at its last round what is still open goes to the user, nothing blocks.
+// The batch's round limit: its last normal round leaves points open → one settling round; nothing is left half done.
 let st = foldRound(null, 1, res('major'), [], 1, [], 5).state
 for (let r = 2; r <= 4; r++) st = foldRound(st, r, res(), [{ id: 'R1', status: 'not_fixed', note: '' }], r, [], 5).state
-eq([st.closed ?? false, st.items[0].status], [false, 'open'], 'chưa tới vòng chốt: vẫn phải sửa')
+eq([st.closed ?? false, st.settle ?? false, st.items[0].status], [false, false, 'open'], 'chưa tới vòng 5: vẫn phải sửa')
 const fifth = foldRound(st, 5, res('blocker'), [{ id: 'R1', status: 'partial', note: 'thiếu AC' }], 2, [], 5)
-eq([fifth.state.closed, fifth.added, fifth.state.items.map((x) => x.status)], [true, 0, ['ask', 'ask']], 'vòng 5: chốt, điểm còn mở thành góp ý')
-eq(fifth.state.items[0].note, 'thiếu AC Chốt sau 5 vòng — bạn quyết.', 'ghi chú vì sao thành góp ý')
+eq([fifth.state.closed ?? false, fifth.state.settle, fifth.added, fifth.state.items.map((x) => x.status)], [false, true, 1, ['partial', 'open']], 'vòng 5 còn điểm: chưa đưa người dùng, bật vòng chốt')
+const sixth = foldRound(fifth.state, 6, res('blocker'), [{ id: 'R1', status: 'fixed', note: '' }, { id: 'R2', status: 'dropped', note: 'đưa thành câu hỏi' }], 3, [], 5)
+eq([sixth.state.closed, sixth.state.settle ?? false, sixth.added, sixth.state.items.map((x) => x.status)], [true, false, 0, ['fixed', 'minor', 'minor']], 'vòng chốt: xử lý xong hết, điểm mới chỉ là góp ý nhỏ')
+const stuck = foldRound(fifth.state, 6, res(), [{ id: 'R1', status: 'not_fixed', note: 'vẫn sai' }, { id: 'R2', status: 'fixed', note: '' }], 3, [], 5)
+eq(stuck.state.items.map((x) => x.status), ['ask', 'fixed'], 'vòng chốt vẫn không xong (hiếm): mới đưa người dùng')
+eq(stuck.state.items[0].note, 'vẫn sai Vòng chốt (sau 5 vòng) vẫn chưa xử lý được — bạn quyết.', 'ghi chú vì sao đưa người dùng')
+eq(foldRound(st, 5, res(), [{ id: 'R1', status: 'fixed', note: '' }], 2, [], 5).state.settle ?? false, false, 'vòng 5 sạch: không cần vòng chốt')
 // A batch stored before the limit (no start): it counts from its next round.
 const old = foldRound({ items: [], round: 13 }, 14, res('major'), [], 1, [], 5)
 eq([old.state.start, old.state.closed ?? false, old.state.items[0].status], [14, false, 'open'], 'đợt cũ: đếm lại từ vòng kế tiếp')
-eq(foldRound({ ...old.state }, 18, res(), [], 1, [], 5).state.closed, true, 'đợt cũ chốt sau 5 vòng tính từ đó')
+eq([foldRound({ ...old.state }, 18, res(), [], 1, [], 5).state.settle, foldRound({ ...old.state }, 19, res(), [], 1, [], 5).state.closed], [true, true], 'đợt cũ: vòng chốt tính từ đó')
+
+// The user's final review (askAll): nothing is fixed by itself — every point still to fix waits for the user to confirm.
+const before = foldRound(null, 1, res('major'), [], 1)
+const fin = foldRound(before.state, 2, res('blocker'), [{ id: 'R1', status: 'not_fixed', note: '' }], 1, [], 5, true)
+eq([fin.added, fin.state.closed ?? false, fin.state.items.map((x) => x.status)], [0, false, ['ask', 'ask']], 'review cuối: mọi điểm cần sửa chờ xác nhận, không mở lượt sửa')
+eq(fin.state.items[0].note, 'Review cuối — bạn xác nhận.', 'ghi chú vì sao chờ xác nhận')
 
 // A fix of a few sentences sent as old → new: applied to its part, the rest of the part kept.
 const docMd = '## 1. Thông tin\nA dòng một.\n\n## 2. Yêu cầu\nUS 1: nút Đăng xuất.\nUS 2: nút Huỷ.\n'
