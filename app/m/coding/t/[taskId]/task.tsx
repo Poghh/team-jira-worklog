@@ -2080,6 +2080,7 @@ const FINDING_TONE = {
   partial: { cls: 'bg-warn-soft text-warn', text: 'sửa một phần' },
   fixed: { cls: 'bg-good-soft text-good', text: 'đã sửa' },
   minor: { cls: 'bg-surface-2 text-ink-2', text: 'góp ý nhỏ' },
+  ask: { cls: 'bg-accent-soft text-accent-ink', text: 'AI hỏi lại bạn' },
 } as const
 
 /**
@@ -2091,6 +2092,8 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
   const rounds = Math.max(...items.map((x) => x.round))
   const open = items.filter((x) => (x.status === 'open' || x.status === 'partial') && (x.severity === 'blocker' || x.severity === 'major'))
   const fixed = items.filter((x) => x.status === 'fixed').length
+  // Points on the user's own parts: asked of them, the agent does not fix these.
+  const asks = items.filter((x) => x.status === 'ask').length
   const shown = all ? items : items.filter((x) => x.status !== 'minor' || x.round === rounds)
   return (
     <section aria-labelledby="dfp-h" className={CARD + ' flex flex-col gap-2'}>
@@ -2102,6 +2105,7 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
           {open.length ? `còn mở ${open.length}` : 'không còn điểm phải sửa'}
         </span>
         <span className="text-[12px] text-ink-3">· đã sửa {fixed}</span>
+        {asks > 0 && <span className="text-[12px] text-accent-ink" title="Điểm reviewer nêu ở phần của bạn (bạn tự sửa / nhờ sửa theo ý bạn): agent không tự sửa — bạn quyết">· {asks} điểm hỏi lại bạn</span>}
         {running && <span className="text-[12px] text-accent-ink">· đang chạy vòng tiếp…</span>}
         <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={() => setAll(!all)}>
           {all ? 'Ẩn góp ý nhỏ cũ' : 'Xem tất cả'}
@@ -2112,7 +2116,7 @@ function DocFindingsPanel({ items, running }: { items: TaskView['docFindings']; 
         <div key={x.id} className="flex flex-wrap items-start gap-2 border-t border-line pt-2 text-[12.5px]">
           <span className="w-9 shrink-0 font-mono text-ink-3">{x.id}</span>
           <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + FINDING_TONE[x.status].cls}>{FINDING_TONE[x.status].text}</span>
-          <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}</span>
+          <span className="shrink-0 text-[11px] text-ink-3">{REVIEW_SEVERITY_LABEL[x.severity]} · vòng {x.round}{x.status === 'ask' && x.part ? ` · phần «${x.part}»` : ''}</span>
           <div className="min-w-0 flex-1">
             <div className={'font-medium ' + (x.status === 'fixed' ? 'text-ink-3 line-through' : '')}>{x.title}</div>
             {x.status !== 'fixed' && <div className="whitespace-pre-wrap text-ink-2">{x.comment}</div>}

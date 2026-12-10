@@ -14,8 +14,14 @@ export interface DocFinding {
   severity: ReviewFinding['severity']
   title: string
   comment: string
-  /** open: to fix · partial: fixed in part · fixed · minor: a suggestion, not blocking */
-  status: 'open' | 'partial' | 'fixed' | 'minor'
+  /**
+   * open: to fix · partial: fixed in part · fixed · minor: a suggestion, not blocking ·
+   * ask: a point on a part that is the user's own (they wrote it by hand, or had the agent write it their way) —
+   * theirs to decide: the agent does not change it by itself, and it does not block publishing
+   */
+  status: 'open' | 'partial' | 'fixed' | 'minor' | 'ask'
+  /** The part it is about (the reviewer's `file` for a document), when it said. */
+  part?: string
   /** The reviewer's word on it in the latest round. */
   note: string
 }
@@ -23,6 +29,9 @@ export interface DocFinding {
 export interface DocFindings {
   items: DocFinding[]
 }
+
+/** The part a document finding names (`file`: «Tên phần» or the bare name). */
+export const partOf = (file: string) => file.trim().replace(/^«(.*)»$/, '$1').trim()
 
 export const isBlocking = (f: DocFinding) => (f.status === 'open' || f.status === 'partial') && (f.severity === 'blocker' || f.severity === 'major')
 
@@ -42,14 +51,17 @@ export const DOC_REVIEW_PREVIOUS = {
 
 /**
  * One round folded in. `round` 1 starts afresh. From round 3 a new major is
- * only a suggestion — only a new blocker keeps the loop going.
+ * only a suggestion — only a new blocker keeps the loop going. A must-fix point
+ * on a part in `userParts` (the user's own) is asked of them (`ask`), not fixed.
  */
-export function foldRound(prev: DocFindings | null, round: number, out: ReviewResult, previous: Array<{ id: string; status: string; note: string }>): { state: DocFindings; fixed: number; added: number } {
+export function foldRound(prev: DocFindings | null, round: number, out: ReviewResult, previous: Array<{ id: string; status: string; note: string }>, userParts: string[] = []): { state: DocFindings; fixed: number; added: number } {
   const items = round <= 1 || !prev ? [] : prev.items.map((x) => ({ ...x }))
   let fixed = 0
   for (const p of previous) {
     const it = items.find((x) => x.id === p.id)
     if (!it || it.status === 'fixed' || it.status === 'minor') continue
+    // Asked of the user: it leaves only once fixed (by them, or on their word) or dropped.
+    if (it.status === 'ask' && p.status !== 'fixed' && p.status !== 'dropped') continue
     it.note = String(p.note ?? '').trim()
     if (p.status === 'fixed' || p.status === 'dropped') {
       it.status = p.status === 'fixed' ? 'fixed' : 'minor'
@@ -60,8 +72,10 @@ export function foldRound(prev: DocFindings | null, round: number, out: ReviewRe
   let added = 0
   for (const f of out.findings) {
     const must = f.severity === 'blocker' || (f.severity === 'major' && round < 3)
-    items.push({ id: `R${++n}`, round, severity: f.severity === 'major' && !must ? 'minor' : f.severity, title: f.title, comment: f.comment, status: must ? 'open' : 'minor', note: '' })
-    if (must) added++
+    const part = partOf(f.file)
+    const theirs = must && Boolean(part) && userParts.includes(part)
+    items.push({ id: `R${++n}`, round, severity: f.severity === 'major' && !must ? 'minor' : f.severity, title: f.title, comment: f.comment, status: theirs ? 'ask' : must ? 'open' : 'minor', note: '', ...(part ? { part } : {}) })
+    if (must && !theirs) added++
   }
   return { state: { items }, fixed, added }
 }

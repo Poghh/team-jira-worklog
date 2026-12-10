@@ -1100,8 +1100,12 @@ export async function undoPartEditAction(target: SectionTarget, id: string): Pro
   if (flat(u.after) !== flat(part.body)) return { ok: false, message: 'Phần này đã đổi sau lần bạn sửa tay (agent / người khác sửa) — hoàn tác sẽ mất cả thay đổi đó, nên app không làm. Sửa tay lại nếu cần.' }
   const text = await writePart(r, t, part.title, u.before)
   if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
-  const { patchBasis } = await import('@/lib/modules/coding/runner')
-  patchBasis(t.id, { manualUndo: undo.filter((x) => x !== u), manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title) })
+  const { patchBasis, userPartsOf } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, {
+    manualUndo: undo.filter((x) => x !== u),
+    manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+    ...(r.key !== 'analysis' ? { userParts: userPartsOf(t.id).filter((x) => x !== part.title) } : {}),
+  })
   // Back to the text before: approved or not as the user decides again.
   setReview(r, id, null)
   revalidatePath(`/m/coding/${r.f.id}`)
@@ -1127,11 +1131,15 @@ export async function undoHunkAction(target: SectionTarget, id: string, ids: num
   if (!next) return { ok: false, message: 'Hoàn tác chỗ này làm phần trống — dùng “Hoàn tác cả phần”.' }
   const text = await writePart(r, t, part.title, next)
   if (text === null) return { ok: false, message: 'Không ghép được phần này vào tài liệu — tải lại.' }
-  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const { patchBasis, userPartsOf } = await import('@/lib/modules/coding/runner')
   const back = flat(next) === flat(u.before)
   if (back)
     // Every place undone: the part is as it was before the hand edits.
-    patchBasis(t.id, { manualUndo: undo.filter((x) => x !== u), manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title) })
+    patchBasis(t.id, {
+      manualUndo: undo.filter((x) => x !== u),
+      manualEdits: manualEditsOf(t.id).filter((e) => e.title !== part.title),
+      ...(r.key !== 'analysis' ? { userParts: userPartsOf(t.id).filter((x) => x !== part.title) } : {}),
+    })
   else {
     patchBasis(t.id, { manualUndo: undo.map((x) => (x === u ? { ...x, after: next } : x)) })
     const edits = manualEditsOf(t.id)
@@ -1176,6 +1184,12 @@ export async function editPartAction(target: SectionTarget, id: string, hash: st
     const undo = manualUndoOf(t.id)
     const u = undo.find((x) => x.title === part.title && flat(x.after) === flat(part.body))
     patchBasis(t.id, { manualUndo: [...undo.filter((x) => x.title !== part.title), { title: part.title, before: u ? u.before : part.body, after: next }] })
+    // A document part written by hand: the review ↔ fix loop leaves it to them (runner userPartsOf).
+    if (r.key !== 'analysis') {
+      const { userPartsOf } = await import('@/lib/modules/coding/runner')
+      const mine = userPartsOf(t.id)
+      if (!mine.includes(part.title)) patchBasis(t.id, { userParts: [...mine, part.title] })
+    }
   }
   revalidatePath(`/m/coding/${r.f.id}`)
   return { ok: true, message: 'Đã lưu chỉnh sửa của bạn.' }
