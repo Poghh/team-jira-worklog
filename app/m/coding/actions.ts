@@ -902,7 +902,7 @@ export interface SectionView extends DocSection {
   beforeAt?: string
   /** Edited by hand and not checked by the agent yet. */
   manual?: boolean
-  /** Still reads as the user last wrote it by hand: "Hoàn tác sửa tay" puts back the text from before. */
+  /** Still reads as the user last wrote it by hand: "Hoàn tác" puts back the text from before. */
   undo?: boolean
   /** The part before the user's hand edits, and as they left it: the changes shown in place, each undone on its own. */
   hand?: { before: string; after: string; count: number }
@@ -1089,8 +1089,8 @@ async function writePart(r: Resolved, t: ReturnType<typeof getTaskRow>, title: s
 }
 
 /**
- * "Hoàn tác sửa tay" on one part: the text from before the user's hand edits comes back — only while the part
- * still reads as they left it (an agent turn since would be undone too). Other parts are not touched.
+ * "Hoàn tác cả phần": the text from before the user's hand edits comes back — only while the part still reads
+ * as they left it (an agent turn since would be undone too). Other parts are not touched.
  */
 export async function undoPartEditAction(target: SectionTarget, id: string): Promise<Result> {
   if (!on()) return OFF
