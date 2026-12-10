@@ -1289,6 +1289,53 @@ function ReportCard({ result: r, feature, task }: { result: AgentResult; feature
 
 /* ── talking to the agent ───────────────────────────────────────────────── */
 
+/**
+ * The images a UI-mockup agent asks about, in the question box itself: on a long page they sit further down
+ * (Mockup từng màn), out of sight beside the chat.
+ */
+function QuestionShots({ task: t }: { task: TaskView }) {
+  const [files, setFiles] = useState<string[]>([])
+  useEffect(() => {
+    void mockupsAction(t.featureId).then((r) => setFiles(r.files ?? []))
+  }, [t.featureId, t.updatedAt])
+  const opts = t.result?.mockupOptions ?? []
+  const slugs = [...new Set(opts.map((o) => o.slug))]
+  const shots = slugs.flatMap((slug) => {
+    const options = files.filter((n) => n.startsWith(`${slug}--`))
+    return options.length ? options : files.filter((n) => n.startsWith(`${slug}.`) || n.startsWith(`${slug}_`))
+  })
+  if (!shots.length) return null
+  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+      <div className="flex items-center gap-2">
+        <span className="text-[12px] font-semibold text-warn">Ảnh agent đang hỏi · {shots.length} ảnh</span>
+        <button
+          type="button"
+          className="ml-auto text-[11.5px] text-accent underline-offset-2 hover:underline"
+          onClick={() => document.querySelector('[aria-label="Phương án mockup"]')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}
+        >
+          Xem lớn ở mục Mockup từng màn
+        </button>
+      </div>
+      <div className="flex gap-2 overflow-x-auto pb-1">
+        {shots.map((n) => {
+          const l = shotLabel(n, opts)
+          return (
+            <figure key={n} className="flex w-[120px] shrink-0 flex-col gap-1 rounded-md border border-line bg-surface p-1.5">
+              <ZoomImg src={img(n)} alt={`${l.title} — ${n}`} className="h-[210px] w-full rounded bg-white object-contain" />
+              <figcaption className="line-clamp-2 text-[11px] font-medium" title={n}>
+                {l.option ? `${l.option} · ` : ''}
+                {l.title}
+              </figcaption>
+            </figure>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
+
 function Chat({
   task: t,
   turns,
@@ -1408,6 +1455,7 @@ function Chat({
       </div>
       {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" />}
 
+      {question && t.uiMockup && <QuestionShots task={t} />}
       {question && question.options.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
           <span className="text-[12px] font-semibold text-warn">Chọn nhanh câu trả lời</span>
