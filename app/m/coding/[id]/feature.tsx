@@ -22,6 +22,7 @@ import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
+import { HeldChanges } from '../doc-change'
 
 export interface FeatureInfo {
   id: number
@@ -168,6 +169,7 @@ export function FeatureView({
           {f.status === 'released' && <span className="text-good">Đã release</span>}
         </div>
       </header>
+      <HeldChanges featureId={f.id} />
 
       {Object.keys(stale).length > 0 && (
         <section aria-label="Cần xem lại" className="flex flex-col gap-1 rounded-[10px] border border-crit/40 bg-crit-soft px-3.5 py-2">

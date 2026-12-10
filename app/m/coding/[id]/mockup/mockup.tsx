@@ -11,7 +11,7 @@ import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
 import { placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
-import { AnswerQuestions, DocChange } from '../../doc-change'
+import { AnswerQuestions, DocChange, HeldChanges } from '../../doc-change'
 import { MockupAsk } from '../feature'
 import { ZoomImg } from '../../zoom'
 import { shotLabel } from '../../shot-label'
@@ -135,6 +135,7 @@ export function MockupScreen({
         </h1>
         <span className="text-[13px] text-ink-3">{app.name}</span>
       </header>
+      <HeldChanges featureId={f.id} compact />
       {status === 'unplaced' && (
         <section className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/60 bg-warn-soft px-4 py-2.5 text-[12.5px]">
           <span className="min-w-0 flex-1">

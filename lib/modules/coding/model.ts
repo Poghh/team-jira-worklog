@@ -184,6 +184,8 @@ export interface ChangeItemOut {
   task: string
   title: string
   note: string
+  /** A batch of changes held while mocking up: this item only writes down one of them (the mockups already follow it). */
+  fromHeld?: boolean
 }
 
 export interface Screen {
@@ -373,6 +375,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             task: String(x?.task ?? '').trim(),
             title: String(x?.title ?? '').trim(),
             note: String(x?.note ?? '').trim(),
+            fromHeld: x?.from_held === true,
           }))
           .filter((x) => x.title || x.note)
           .slice(0, 40)
@@ -741,6 +744,7 @@ export const CHANGE_SCHEMA = {
           task: { type: 'string', description: 'kind=update: nhánh của task (đúng như danh sách).' },
           title: { type: 'string', description: 'Ngắn: cần làm gì.' },
           note: { type: 'string', description: 'Cụ thể: sửa thế nào, vì sao (đủ để agent của tài liệu / task đó làm luôn).' },
+          from_held: { type: 'boolean', description: 'Chỉ với yêu cầu gộp các thay đổi chốt lúc làm mockup: true nếu mục này CHỈ ghi vào tài liệu một thay đổi có trong danh sách gộp (agent mockup đã làm theo); false nếu là điều bạn tìm ra thêm ngoài danh sách.' },
         },
         required: ['kind', 'title', 'note'],
       },
