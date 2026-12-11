@@ -645,7 +645,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
           Review bên Code review
         </h2>
         <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (live ? 'bg-accent-soft text-accent-ink' : r.clean ? 'bg-good-soft text-good' : r.open ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-2')}>
-          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn gì phải sửa` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa` : `Vòng ${r.round}: ${r.state}`}
+          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn điểm mới phải sửa${r.declined ? ` · ${r.declined} điểm agent giữ nguyên, bạn quyết` : ''}` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa` : `Vòng ${r.round}: ${r.state}`}
         </span>
         <div className="ml-auto flex gap-2">
           <a href={`/m/code-review/${r.itemId}`} target="_blank" rel="noreferrer" className={BTN}>
@@ -669,7 +669,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
         </div>
       </div>
       <p className="text-[12px] text-ink-3">
-        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm cần sửa thì agent của tài liệu này tự sửa theo{r.minor ? ` (${r.minor} góp ý nhỏ để tuỳ agent)` : ''} → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
+        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
       </p>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
