@@ -219,6 +219,8 @@ export interface AgentResult {
   edits: Array<{ part: string; find: string; replace: string }>
   /** Other parts this edit touches (part-by-part feedback): now in conflict, no longer needed, or to update — a warning, not changed. */
   impacts: Array<{ title: string; kind: 'conflict' | 'unneeded' | 'update'; why: string }>
+  /** Feedback on one part that is a general rule other places break too: the rule, and those places (not fixed). */
+  elsewhere: { rule: string; spots: Array<{ part: string; quote: string }> } | null
   question: string
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
@@ -414,6 +416,13 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           .map((x) => ({ title: String(x?.title ?? '').trim(), kind: (x?.kind === 'unneeded' || x?.kind === 'update' ? x.kind : 'conflict') as 'conflict' | 'unneeded' | 'update', why: String(x?.why ?? '').trim() }))
           .filter((x) => x.title && x.why)
       : [],
+    elsewhere: (() => {
+      const e = r.elsewhere as Record<string, unknown> | undefined
+      const rule = String(e?.rule ?? '').trim()
+      if (!rule) return null
+      const spots = Array.isArray(e?.spots) ? (e!.spots as Array<Record<string, unknown>>).map((x) => ({ part: String(x?.part ?? '').trim(), quote: String(x?.quote ?? '').trim() })).filter((x) => x.part) : []
+      return { rule, spots: spots.slice(0, 20) }
+    })(),
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
     tests: t && typeof t === 'object' ? { command: String(t.command ?? ''), passed: Number(t.passed) || 0, failed: Number(t.failed) || 0, note: String(t.note ?? '') } : null,
@@ -746,6 +755,19 @@ export const SECTION_SCHEMA = {
         },
         required: ['title', 'kind', 'why'],
       },
+    },
+    elsewhere: {
+      type: 'object',
+      description: 'CHỈ khi góp ý là một quy tắc chung (cách viết / người đọc / cách trình bày / quy tắc nghiệp vụ) mà các chỗ KHÁC trong tài liệu cũng chưa theo. KHÔNG sửa các chỗ đó (người dùng sẽ bấm cho rà cả tài liệu, cả app kia). Góp ý chỉ đúng cho phần này thì bỏ trống.',
+      properties: {
+        rule: { type: 'string', description: 'Quy tắc rút ra, một câu tổng quát dùng được cho mọi tài liệu cùng loại (vd "Tài liệu viết cho mọi người cùng đọc: không ghi câu dặn riêng QC").' },
+        spots: {
+          type: 'array',
+          description: 'Các chỗ khác trong tài liệu này chưa theo quy tắc.',
+          items: { type: 'object', properties: { part: { type: 'string', description: 'Tên phần.' }, quote: { type: 'string', description: 'Trích ngắn đoạn đó (dưới 160 ký tự).' } }, required: ['part', 'quote'] },
+        },
+      },
+      required: ['rule', 'spots'],
     },
   },
   required: ['status', 'reply'],
