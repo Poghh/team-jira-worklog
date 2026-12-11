@@ -1,6 +1,6 @@
 # Công đoạn: viết tài liệu mô tả chức năng (User Story – Acceptance Criteria)
 
-Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho **một app** (iOS Lite hoặc iOS Classic…) theo dạng US–AC. Cùng một tính năng nhưng UI mỗi app có thể khác: tài liệu này bám đúng thiết kế / UI của app đang viết; app kia có tài liệu riêng. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào `docs/spec-<app>.md`.
+Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho **một app** (iOS Lite hoặc iOS Classic…) theo dạng US–AC. Cùng một tính năng nhưng UI mỗi app có thể khác: tài liệu này bám đúng thiết kế / UI của app đang viết; app kia có tài liệu riêng. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; tài liệu trả về qua kết quả (`doc` / `parts` / `edits`, xem «Kết thúc lượt»), app lưu vào `docs/spec-<app>.md`.
 
 ## Đọc trước
 
@@ -56,7 +56,8 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 ## Kết thúc lượt
 
 - `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.
-- `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
+- `doc`: TOÀN BỘ tài liệu — CHỈ lần viết đầu hoặc khi đổi cấu trúc nhiều phần.
+- Các lượt sửa sau: `doc` để trống; sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới); phần viết lại phần lớn thì trả trong `parts`. App tự ghép, phần còn lại giữ nguyên văn.
 - Sau đó một reviewer (góc nhìn PO + QC) soát; điểm cần sửa sẽ gửi lại cho bạn. Tài liệu chỉ đăng Confluence khi review sạch và người dùng bấm duyệt.
 
 ## Logic dùng chung với app kia
@@ -75,7 +76,7 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - Nếu góp ý buộc phần khác phải đổi theo thì sửa cả phần đó, và nói rõ trong `reply`.
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
-- Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+- Chỉ trả chỗ sửa (`edits`) hoặc phần đã viết lại (`parts`); `doc` để trống.
 
 ## Viết theo trạng thái hiện tại (đang làm feature)
 

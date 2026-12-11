@@ -215,6 +215,8 @@ export interface AgentResult {
   screens: Screen[]
   /** A part-by-part edit: the rewritten parts, by title (the rest of the document stays as it is). */
   parts: Array<{ title: string; markdown: string }>
+  /** Small edits inside parts (verbatim text → new text), applied by the app. */
+  edits: Array<{ part: string; find: string; replace: string }>
   question: string
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
@@ -396,6 +398,9 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     parts: Array.isArray(r.parts)
       ? (r.parts as Array<Record<string, unknown>>).map((x) => ({ title: String(x?.title ?? '').trim(), markdown: String(x?.markdown ?? '').trim() })).filter((x) => x.title && x.markdown)
       : [],
+    edits: Array.isArray(r.edits)
+      ? (r.edits as Array<Record<string, unknown>>).map((x) => ({ part: String(x?.part ?? '').trim(), find: String(x?.find ?? ''), replace: String(x?.replace ?? '') })).filter((x) => x.part && x.find.trim())
+      : [],
     question: String(r.question ?? '').trim(),
     options: strs(r.options).slice(0, 4),
     tests: t && typeof t === 'object' ? { command: String(t.command ?? ''), passed: Number(t.passed) || 0, failed: Number(t.failed) || 0, note: String(t.note ?? '') } : null,
@@ -557,7 +562,7 @@ export const DOC_SCHEMA = {
     doc: { type: 'string', description: 'TOÀN BỘ tài liệu (markdown), đúng cấu trúc mục của mẫu — CHỈ khi viết lần đầu hoặc đổi cấu trúc nhiều phần; lượt sửa vài phần thì để trống và trả các phần đã sửa trong `parts`. Hình minh hoạ chèn bằng ![mô tả](mockups/<tên file>).' },
     parts: {
       type: 'array',
-      description: 'Lượt sửa khi tài liệu đã có: CHỈ các phần (mục cấp ## / ###) đã sửa, mỗi phần trả TOÀN BỘ nội dung mới của phần đó (giữ nguyên văn các mục con không sửa); app ghép vào tài liệu hiện tại. Có `doc` thì bỏ qua `parts`.',
+      description: 'Lượt sửa khi tài liệu đã có, phần nào VIẾT LẠI phần lớn: trả TOÀN BỘ nội dung mới của phần đó (giữ nguyên văn các mục con không sửa); app ghép vào tài liệu hiện tại. Sửa vài câu / AC / dòng bảng thì dùng `edits`. Có `doc` thì bỏ qua `parts` và `edits`.',
       items: {
         type: 'object',
         properties: {
@@ -565,6 +570,19 @@ export const DOC_SCHEMA = {
           markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có.' },
         },
         required: ['title', 'markdown'],
+      },
+    },
+    edits: {
+      type: 'array',
+      description: 'CÁCH SỬA ƯU TIÊN khi chỉ đổi vài câu / vài AC / vài dòng bảng: mỗi mục thay một đoạn. App tự ghép, phần còn lại giữ nguyên văn. Chỉ dùng `parts` khi viết lại phần lớn một phần.',
+      items: {
+        type: 'object',
+        properties: {
+          part: { type: 'string', description: 'Tên phần chứa đoạn này, ĐÚNG như trong tài liệu / danh sách phần.' },
+          find: { type: 'string', description: 'Đoạn cần thay, chép NGUYÊN VĂN từ tài liệu hiện tại (kể cả dấu, khoảng trắng, xuống dòng), đủ dài để chỉ khớp MỘT chỗ trong phần. Thêm dòng mới thì chép dòng đứng trước làm `find` và đưa dòng đó + dòng mới vào `replace`.' },
+          replace: { type: 'string', description: 'Đoạn mới thay vào. Trống = xoá đoạn.' },
+        },
+        required: ['part', 'find', 'replace'],
       },
     },
     screens: {
@@ -678,7 +696,7 @@ export const SECTION_SCHEMA = {
     question: { type: 'string' },
     parts: {
       type: 'array',
-      description: 'Các phần đã sửa — thường chỉ phần được góp ý. Trống nếu không cần sửa gì (vd góp ý chỉ là câu hỏi).',
+      description: 'Các phần VIẾT LẠI phần lớn — trả toàn bộ phần. Sửa vài câu / AC / dòng bảng thì dùng `edits`, không chép lại cả phần. Trống nếu không cần sửa gì (vd góp ý chỉ là câu hỏi).',
       items: {
         type: 'object',
         properties: {
@@ -686,6 +704,19 @@ export const SECTION_SCHEMA = {
           markdown: { type: 'string', description: 'Toàn bộ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có của phần (nếu phần có tiêu đề).' },
         },
         required: ['title', 'markdown'],
+      },
+    },
+    edits: {
+      type: 'array',
+      description: 'CÁCH SỬA ƯU TIÊN khi chỉ đổi vài câu / vài AC / vài dòng bảng: mỗi mục thay một đoạn. App tự ghép, phần còn lại giữ nguyên văn. Chỉ dùng `parts` khi viết lại phần lớn một phần.',
+      items: {
+        type: 'object',
+        properties: {
+          part: { type: 'string', description: 'Tên phần chứa đoạn này, ĐÚNG như trong tài liệu / danh sách phần.' },
+          find: { type: 'string', description: 'Đoạn cần thay, chép NGUYÊN VĂN từ tài liệu hiện tại (kể cả dấu, khoảng trắng, xuống dòng), đủ dài để chỉ khớp MỘT chỗ trong phần. Thêm dòng mới thì chép dòng đứng trước làm `find` và đưa dòng đó + dòng mới vào `replace`.' },
+          replace: { type: 'string', description: 'Đoạn mới thay vào. Trống = xoá đoạn.' },
+        },
+        required: ['part', 'find', 'replace'],
       },
     },
   },

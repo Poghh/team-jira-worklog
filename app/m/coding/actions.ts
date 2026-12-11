@@ -985,7 +985,7 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
         let changed: string[] = []
         if (m.state === 'done' && m.result)
           try {
-            changed = (parseAgentResult(JSON.parse(m.result))?.parts ?? []).map((x) => x.title)
+            changed = changedParts(m.result)
           } catch {}
         open.push({ role: 'agent', text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running', parts: changed })
         if (m.state !== 'running') open = null
@@ -1083,7 +1083,7 @@ function withChangedBy(taskId: number, parts: SectionView[]): SectionView[] {
     if (m.role !== 'agent' || m.state !== 'done' || !m.result) return
     let titles: string[] = []
     try {
-      titles = (parseAgentResult(JSON.parse(m.result))?.parts ?? []).map((x) => x.title)
+      titles = changedParts(m.result)
     } catch {}
     // The parts the user asked about in the messages this turn answers (a chat message names none: all of them).
     const asked = new Set<string>()
@@ -3396,4 +3396,10 @@ export async function sendHeldAction(featureId: number): Promise<Result & { id?:
   }
   revalidatePath(`/m/coding/${f.id}/mockup`)
   return { ok: true, message: `Đã gửi ${mine.length} thay đổi thành ${r.id}.`, id: r.id, base: r.base }
+}
+
+/** The parts an agent turn changed: rewritten whole or edited in place. */
+function changedParts(result: string): string[] {
+  const r = parseAgentResult(JSON.parse(result))
+  return [...new Set([...(r?.parts ?? []).map((x) => x.title), ...(r?.edits ?? []).map((x) => x.part)])]
 }
