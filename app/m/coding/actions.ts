@@ -610,6 +610,21 @@ export async function importDocPageAction(featureId: number, repoId: string, kin
     await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
     // The app's own header lines (title, "Trang Confluence · phiên bản …", link) are not part of the document.
     const body = md.replace(/^# .*\n+(?:> .*\n)+\n?/, '').trim()
+    // An empty page (made ahead as the place to publish): only where the document goes — nothing written, nothing published yet.
+    if (!body.replace(/_\(trang trống\)_/g, '').trim()) {
+      const target = { mode: 'update' as const, url: page.url || info.url, pageTitle: page.title }
+      if (!task) {
+        const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'new' })
+        task = listTasks(f.id).find((t) => t.id === id)!
+      }
+      const prev = parsePublish(getTaskRow(task.id)?.publish ?? '')
+      const base: DocPublish = { pageId: '', url: '', title: '', version: 0, hash: '', reviewedHash: '', at: '', ...prev }
+      patchTask(task.id, { publish: JSON.stringify({ ...base, target }) })
+      insertMessage({ taskId: task.id, role: 'app', body: `Trang Confluence "${page.title}" đang trống — nhớ làm nơi đăng. Bấm «Cho agent viết» để viết tài liệu; đăng sẽ ghi vào trang này.\n${target.url}`, state: 'done' })
+      await refreshStatus(f.id)
+      revalidatePath(`/m/coding/${f.id}`)
+      return { ok: true, message: `Trang "${page.title}" trống — đã đặt làm nơi đăng, chưa có tài liệu.`, taskId: task.id }
+    }
     if (!task) {
       const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'ready' })
       task = listTasks(f.id).find((t) => t.id === id)!

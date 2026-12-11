@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -94,8 +94,8 @@ export function FeatureView({
     if (new URLSearchParams(window.location.search).get('side') === 'history') setSide('history')
   }, [])
   const order = STEPS_OF[f.kind]
-  // The step that needs the user first; ?step= keeps the one they chose.
-  const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  // The first step not finished, in order (only a skip moves past one); ?step= keeps the one they chose.
+  const firstOpen = currentStep(f.kind, status)
   const [step, setStepState] = useState<StepId>(firstOpen)
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('step') as StepId | null

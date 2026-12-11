@@ -1132,7 +1132,7 @@ export function stepStatuses(input: {
   refs: number
   steps: FeatureSteps
   repos: string[]
-  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec' }>
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean }>
   /** Repos that are apps (have a functional description); default: every repo. */
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
@@ -1142,7 +1142,8 @@ export function stepStatuses(input: {
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
-  const code = input.tasks.filter((t) => t.mode === 'code')
+  // UI mockup code belongs to the description step, not to "Task & code".
+  const code = input.tasks.filter((t) => t.mode === 'code' && !t.uiMockup)
   const busy = (ts: typeof input.tasks) => ts.some((t) => t.state === 'running' || t.state === 'reviewing')
   const waits = (ts: typeof input.tasks) => ts.some((t) => t.state === 'question' || t.state === 'ready' || t.state === 'committed' || t.state === 'pushed')
   for (const id of STEPS_OF[input.kind]) {
@@ -1169,13 +1170,13 @@ export function stepStatuses(input: {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
         const apps = input.appRepos ?? input.repos
         const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
-        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
       case 'tdd': {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
         const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
-        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
       case 'jira': {
@@ -1198,6 +1199,16 @@ export function stepStatuses(input: {
     if (out[id] === 'done' && input.stale?.[id]) out[id] = 'waiting'
   }
   return out
+}
+
+/**
+ * The step the work stands at: the first one neither done nor skipped, in
+ * order. A later step with something waiting (a mockup to approve) does not
+ * jump ahead — only a skip moves past an unfinished step.
+ */
+export function currentStep(kind: ItemKind, status: Record<StepId, StepStatus>): StepId {
+  const order = STEPS_OF[kind]
+  return order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
 }
 
 /** What still blocks a step: the earlier steps neither done nor skipped. */
