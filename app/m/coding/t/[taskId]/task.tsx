@@ -513,7 +513,16 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
       )}
 
       {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} running={t.state === 'running' || t.state === 'reviewing'} />}
-      {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
+      {doc.external && (
+        <ExternalReview
+          task={t}
+          state={doc.external}
+          onChanged={async () => {
+            await load()
+            await onChanged()
+          }}
+        />
+      )}
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
 
@@ -621,6 +630,14 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const live = ['queued', 'preparing', 'running', 'finalizing'].includes(r.state)
+  // A round runs on the Code review side: follow it here until it ends (clean, or its findings go to the agent).
+  const refresh = useRef(onChanged)
+  refresh.current = onChanged
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => void refresh.current(), 8000)
+    return () => clearInterval(id)
+  }, [live])
   return (
     <section aria-labelledby="ext-h" className={CARD + ' flex flex-col gap-2'}>
       <div className="flex flex-wrap items-center gap-2">
