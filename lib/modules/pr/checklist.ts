@@ -388,25 +388,25 @@ export function isResolveBranch(branch: string): boolean {
 }
 
 /**
- * Nhánh gốc của một nhánh resolve trong `branches`: cùng team, cùng mã task,
- * loại feature / bugfix / task / hotfix. `""` khi không có hoặc không phải resolve.
+ * Nhánh gốc của một nhánh resolve trong `branches`: cùng team, loại feature / bugfix / task / hotfix — cùng mã
+ * task, hoặc (resolve không có mã, vd `ctalk/resolve/tasks-management_develop`) nhánh có tên là phần trước
+ * `_<đích>`. Nhiều nhánh khớp (feature và task cùng mã) thì lấy feature, rồi bugfix, hotfix, task: code đi lên
+ * môi trường là của feature. `""` khi không có hoặc không phải resolve.
  */
 export function originOfResolve(head: string, branches: readonly string[]): string {
   if (!isResolveBranch(head)) return "";
   const key = keyInBranch(head);
   const team = head.split("/")[0] ?? "";
-  if (!key) return "";
-  return (
-    branches.find((b) => {
-      const k = kindOfBranch(b);
-      return (
-        b.split("/")[0] === team &&
-        (k === "feature" || k === "bugfix" || k === "task" || k === "hotfix") &&
-        !isResolveBranch(b) &&
-        keyInBranch(b) === key
-      );
-    }) ?? ""
-  );
+  const tail = (head.split("/").pop() ?? "").replace(/^resolve[_-]/i, "");
+  const rank = ["feature", "bugfix", "hotfix", "task"];
+  const fits = branches.filter((b) => {
+    const k = kindOfBranch(b);
+    if (b.split("/")[0] !== team || !k || !rank.includes(k) || isResolveBranch(b)) return false;
+    if (key) return keyInBranch(b) === key;
+    const name = b.split("/").pop() ?? "";
+    return Boolean(name) && tail.startsWith(`${name}_`);
+  });
+  return fits.sort((a, b) => rank.indexOf(kindOfBranch(a)!) - rank.indexOf(kindOfBranch(b)!))[0] ?? "";
 }
 
 export function usesSquash(route: PrRoute, head: string): boolean {

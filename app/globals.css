@@ -510,3 +510,13 @@ main:has([data-wide]) {
 .code-hl .hljs-strong {
   font-weight: 600;
 }
+
+/* Reviewer points marked on a document part (app/m/coding/point-marks.ts): click the words to talk about them. */
+::highlight(rp-open) {
+  background-color: color-mix(in oklab, var(--color-warn) 26%, transparent);
+  text-decoration: underline wavy var(--color-warn);
+  text-decoration-thickness: 1px;
+}
+::highlight(rp-minor) {
+  background-color: color-mix(in oklab, var(--color-blue) 16%, transparent);
+}

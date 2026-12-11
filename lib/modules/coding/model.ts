@@ -224,6 +224,8 @@ export interface AgentResult {
   impacts: Array<{ title: string; kind: 'conflict' | 'unneeded' | 'update'; why: string }>
   /** Feedback on one part that is a general rule other places break too: the rule, and those places (not fixed). */
   elsewhere: { rule: string; spots: Array<{ part: string; quote: string }> } | null
+  /** A part's fix: the reviewer's points (R…) the text now deals with — the ones asked for and any it settled along the way. */
+  settled: string[]
   question: string
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
@@ -419,6 +421,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           .map((x) => ({ title: String(x?.title ?? '').trim(), kind: (x?.kind === 'unneeded' || x?.kind === 'update' ? x.kind : 'conflict') as 'conflict' | 'unneeded' | 'update', why: String(x?.why ?? '').trim() }))
           .filter((x) => x.title && x.why)
       : [],
+    settled: strs(r.settled).map((x) => x.trim().toUpperCase()).filter((x) => /^R\d+$/.test(x)),
     elsewhere: (() => {
       const e = r.elsewhere as Record<string, unknown> | undefined
       const rule = String(e?.rule ?? '').trim()
@@ -519,6 +522,8 @@ export interface ReviewFinding {
   line: number
   title: string
   comment: string
+  /** A document review: the words of the document the point is about, as they read there (to mark them on it). */
+  quote?: string
 }
 
 export interface ReviewResult {
@@ -543,6 +548,7 @@ export const REVIEW_SCHEMA = {
           line: { type: 'integer', description: 'Dòng trong file hiện tại (sau thay đổi); 0 nếu không gắn dòng.' },
           title: { type: 'string' },
           comment: { type: 'string', description: 'Vấn đề, vì sao, kịch bản lỗi, cách sửa — tiếng Việt, cụ thể.' },
+          quote: { type: 'string', description: 'Review TÀI LIỆU: đoạn chép NGUYÊN VĂN từ tài liệu mà điểm này nói tới — một câu / một dòng, không kèm ký hiệu markdown (*, #, -), đủ để tìm đúng một chỗ. App tô đoạn này lên tài liệu. Trống nếu là nhận xét chung hoặc review code.' },
         },
         required: ['severity', 'title', 'comment'],
       },
@@ -565,6 +571,7 @@ export function parseReviewResult(raw: unknown): ReviewResult | null {
           line: Number(f?.line) || 0,
           title: String(f?.title ?? '').trim(),
           comment: String(f?.comment ?? '').trim(),
+          ...(typeof f?.quote === 'string' && f.quote.trim() ? { quote: f.quote.trim() } : {}),
         }))
         .filter((f) => f.title)
     : []
@@ -771,6 +778,11 @@ export const SECTION_SCHEMA = {
         },
       },
       required: ['rule', 'spots'],
+    },
+    settled: {
+      type: 'array',
+      items: { type: 'string' },
+      description: 'Mã (R…) các góp ý của reviewer trong mục "Góp ý của reviewer còn mở" mà nội dung SAU lần sửa này đã xử lý xong — điểm được nhờ sửa, và cả điểm KHÔNG được nhờ nhưng lần sửa này giải quyết luôn. Chỉ ghi điểm thật sự đã xong (đọc lại nội dung mới); xong một phần thì không ghi. Không có thì mảng rỗng.',
     },
   },
   required: ['status', 'reply'],

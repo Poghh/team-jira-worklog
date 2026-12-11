@@ -26,6 +26,7 @@ import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
+import { hunks } from './line-diff'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -131,7 +132,22 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
   }
-  const body = text.trim()
+  let body = text.trim()
+  // A reply to the talk about one part of a document: sent into that part's light session (minutes faster than
+  // the whole document's session). "Chung:" in front keeps it in the document's session.
+  let routed = ''
+  if (owner && (modeOf(task, owner) === 'doc' || modeOf(task, owner) === 'analyze') && body) {
+    const general = /^chung\s*:\s*/i.exec(body)
+    if (general) body = body.slice(general[0].length).trim()
+    else {
+      const on = partTalkOf(taskId, body)
+      if (on) {
+        routed = on.title
+        body = sectionMessage(on.title, `${on.reply ? `(Nối tiếp trao đổi về phần này — agent vừa trả lời: «${on.reply}»)\n` : ''}${body}`, [])
+      }
+    }
+  }
+  const via = routed ? `Gửi vào trao đổi của phần «${routed}» (nối tiếp câu bạn vừa hỏi về phần đó) — agent chỉ sửa phần này nên trả lời nhanh. Muốn nói về cả tài liệu thì bắt đầu tin bằng "Chung:".` : ''
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || preparing.has(taskId)) {
     // Branch confirmed while the agent is on something that needs none (a sketch): the first coding turn waits in line.
     if (!body && branchConfirmed && !task.worktree) {
@@ -140,10 +156,36 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
     }
     if (!body) return { ok: false, message: 'Agent đang chạy rồi.' }
     insertMessage({ taskId, role: 'user', body, state: 'queued' })
-    return { ok: true, queued: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
+    return { ok: true, queued: true, message: via || 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
   }
   if (body) insertMessage({ taskId, role: 'user', body, state: 'queued' })
-  return startTurn(taskId)
+  const r = await startTurn(taskId)
+  return via && r.ok ? { ...r, message: via } : r
+}
+
+/**
+ * The part a message typed in the task's chat follows up on: the user's last word was about one part of the
+ * document (a question or a change on it), and the agent's answer to it — if it is in — is the last thing said.
+ * Not when the message names another part, or after the document's own session spoke since.
+ */
+function partTalkOf(taskId: number, text: string): { title: string; reply: string } | null {
+  if (text.startsWith('[')) return null
+  const msgs = listMessages(taskId).filter((m) => m.state !== 'cancelled' && m.role !== 'app' && !(m.role === 'user' && (m.body === REVIEW_MARK || !m.body.trim())))
+  const u = msgs.map((m) => m.role === 'user').lastIndexOf(true)
+  const sec = u >= 0 ? parseSectionMessage(msgs[u]!.body) : null
+  // An undo the user did is not a talk to follow up.
+  if (!sec || sec.text.startsWith('[Hoàn tác]')) return null
+  // An hour on, it is a new subject.
+  if (Date.now() / 1000 - msgs[u]!.createdAt > 3600) return null
+  const after = msgs.slice(u + 1)
+  // The document's session (or a review) spoke after: the user answers that, not the part.
+  if (after.some((m) => m.role === 'review' || (m.role === 'agent' && !m.logPath.endsWith(`${SECTION_LOG}.jsonl`) && m.state !== 'running'))) return null
+  // Another part named: not a follow-up on this one.
+  const named = [...text.matchAll(/«([^»]+)»/g)].map((x) => x[1]!.trim())
+  if (named.some((n) => n !== sec.title)) return null
+  const answer = after.filter((m) => m.role === 'agent' && m.state === 'done').at(-1)
+  const reply = (answer?.body ?? '').replace(/\s+/g, ' ').trim()
+  return { title: sec.title, reply: reply.length > 700 ? `${reply.slice(0, 700)}…` : reply }
 }
 
 async function startTurn(taskId: number, extra = ''): Promise<Started> {
@@ -536,7 +578,7 @@ async function finalize(m: MessageRow) {
   if (m.role === 'review') return finalizeReview(m)
   const log = await readLog(m.logPath)
   const res = lastResult(log)
-  const out = parseAgentResult(res?.structured_output)
+  let out = parseAgentResult(res?.structured_output)
   const task = getTaskRow(m.taskId)
   if (!task) return
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
@@ -584,14 +626,16 @@ async function finalize(m: MessageRow) {
   const owner = getFeature(task.featureId)
   // A document turn that sent only the parts it changed: merged into the current document here.
   let merged: { raw: string; text: string; note: string; applied: AgentResult['edits'] } | null = null
+  let editNote = ''
   if (owner && !out.doc && (out.parts.length || out.edits.length) && modeOf(task, owner) === 'doc') {
     merged = await mergeDocParts(m, task, owner, 'doc', out.parts, out.edits).catch((err) => {
       console.error('[coding] doc parts', err)
       return null
     })
     if (merged) out.edits = merged.applied
+    if (!out.edits.length) editNote += await copiedWhole(owner, task, out.parts)
   }
-  if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}`, result: JSON.stringify(out), costUsd: cost })) return
+  if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}${editNote}`, result: JSON.stringify(out), costUsd: cost })) return
   // Files the agent asked to delete, inside its worktree only.
   for (const rel of out.remove) {
     const full = path.resolve(task.worktree, rel)
@@ -930,6 +974,11 @@ async function writingRules(task: { docKind?: string }): Promise<string> {
     .join('\n\n')
 }
 
+const oneLine = (t: string, max = 220) => {
+  const x = t.replace(/\s+/g, ' ').trim()
+  return x.length > max ? `${x.slice(0, max)}…` : x
+}
+
 async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, queued: MessageRow[]): Promise<string> {
   const { raw } = await docFile(feature, task, mode)
   const text = stripFrontMatter(raw).trim()
@@ -943,6 +992,13 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     .filter((x) => x.role === 'user' && x.state === 'done' && !queued.some((q) => q.id === x.id))
     .map((x) => parseSectionMessage(x.body))
     .filter((x): x is { title: string; text: string } => Boolean(x && targets.includes(x.title)))
+    // The last few only, one line each: a long run of old asks worded like the new one buried it — the agent
+    // answered the old ones instead.
+    .slice(-8)
+    .map((h) => ({ title: h.title, text: oneLine(h.text.replace(/\n*\(Chỉ sửa đúng đoạn này[\s\S]*?\)/, '')) }))
+  const ask = asks.map((a, i) => `${asks.length > 1 ? `${i + 1}. ` : '- '}Phần «${a.title}»: ${a.text}`)
+  // The reviewer's points still open on these parts: the fix may settle some it was not asked about (said in `settled`).
+  const openPoints = (docFindingsOf(task.id)?.items ?? []).filter((x) => x.part && targets.includes(x.part) && x.status !== 'fixed' && x.status !== 'resolved')
   const what = mode === 'analyze' ? `bản phân tích yêu cầu của ${feature.jiraKey}` : `tài liệu "${task.title}" của ${feature.jiraKey}`
   const fence = '"""'
   return [
@@ -951,9 +1007,10 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
     '',
-    '## Góp ý',
-    ...asks.map((a) => `- Phần «${a.title}»: ${a.text}`),
-    ...(history.length ? ['', 'Góp ý trước đó cho các phần này (đã xử lý — đừng làm ngược lại):', ...history.map((h) => `- «${h.title}»: ${h.text}`)] : []),
+    '## Góp ý cần xử lý BÂY GIỜ',
+    ...ask,
+    '',
+    'Chỉ xử lý và trả lời đúng góp ý trên. `reply` nói về góp ý này, không nhắc lại góp ý cũ.',
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
     ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? ' — ĐÃ DUYỆT, không đổi' : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}`),
@@ -972,11 +1029,23 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
       : []),
     mode === 'doc' ? `\n## Cách viết của team (phần viết lại phải theo)\n${await writingRules(task)}` : '',
+    ...(openPoints.length
+      ? [
+          '',
+          '## Góp ý của reviewer còn mở ở các phần này',
+          'Không tự sửa theo các điểm này nếu không được nhờ. Sửa xong, đọc lại nội dung mới: điểm nào giờ đã xử lý xong (được nhờ, hoặc lần sửa này giải quyết luôn) thì ghi mã vào `settled`.',
+          ...openPoints.map((x) => `- ${x.id} · ${x.title}: ${oneLine(x.comment, 300)}`),
+        ]
+      : []),
+    ...(history.length ? ['', '## Góp ý CŨ cho các phần này — đã xử lý xong', 'Chỉ để không làm ngược lại điều đã chốt. KHÔNG xử lý lại, KHÔNG trả lời các góp ý này.', ...history.map((h) => `- «${h.title}»: ${h.text}`)] : []),
     '',
     '## Tài liệu hiện tại',
     fence,
     text,
     fence,
+    '',
+    '## Nhắc lại — góp ý cần xử lý bây giờ',
+    ...ask,
   ].join('\n')
 }
 
@@ -1613,7 +1682,9 @@ const EDIT_TAG = '[Gửi lại chỗ sửa]'
 async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>, edits: AgentResult['edits'] = []) {
   let note = ''
   const { raw } = await docFile(feature, task, mode)
-  const r = replaceParts(raw, parts)
+  // A document with no parts yet (its first write never came through): the parts sent ARE the document — there is
+  // nothing to place them into, and dropping them leaves it empty while the agent believes it wrote it.
+  const r = !splitSections(raw).length && parts.length ? { text: `${parts.map((p) => p.markdown.trim()).join('\n\n')}\n`, missed: [] as string[], cut: [] as Array<{ title: string; lost: string[] }> } : replaceParts(raw, parts)
   // Small edits on top: verbatim text → new text, inside the part they name.
   const e = edits.length ? applyEdits(r.text, edits) : { text: r.text, failed: [], touched: [], applied: [] }
   const text = e.text
@@ -1653,6 +1724,22 @@ function docTitleOf(raw: string): string {
   return /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
 }
 
+/**
+ * Long parts sent back whole for a few changed lines (the slow way — every character is written out again):
+ * said in the turn's message, so it shows why the turn took minutes.
+ */
+async function copiedWhole(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, parts: Array<{ title: string; markdown: string }>): Promise<string> {
+  const { raw } = await docFile(feature, task, 'doc').catch(() => ({ raw: '' }))
+  const now = splitSections(stripFrontMatter(raw).trim())
+  const slow = parts.flatMap((p) => {
+    const old = now.find((x) => x.title === p.title)
+    if (!old || old.body.length < 8000) return []
+    const changed = hunks(old.body, p.markdown).reduce((n, h) => n + Math.max(h.old.length, h.now.length), 0)
+    return changed / Math.max(1, old.body.split('\n').length) < 0.2 ? [`«${p.title}» (${Math.round(p.markdown.length / 1000)}k ký tự, đổi ${changed} dòng)`] : []
+  })
+  return slow.length ? `\n\n_Agent chép lại cả phần dài chỉ để đổi vài dòng: ${slow.join(', ')} — vì vậy lượt này lâu._` : ''
+}
+
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
@@ -1675,6 +1762,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
     out = { ...out, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
     note += `\n\nGiữ nguyên phần của bạn: ${kept.map((t) => `«${t}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
   }
+  // The reviewer's points this fix dealt with (asked for, or settled along the way): marked fixed — once the change is in.
+  const settle = mode === 'doc' && out.settled.length && (out.parts.length || out.edits.length) ? out.settled : []
   if (feature && (out.parts.length || out.edits.length)) {
     const { raw, text, note: n, applied } = await mergeDocParts(m, task, feature, mode, out.parts, out.edits)
     out = { ...out, edits: applied }
@@ -1711,6 +1800,17 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       edits = (JSON.parse(getTaskRow(task.id)?.basis || '{}') as { manualEdits?: Array<{ title: string; at: string }> }).manualEdits ?? []
     } catch {}
     patchBasis(task.id, { manualEdits: edits.filter((e) => !looked.includes(e.title) || Date.parse(e.at) > at) })
+  }
+  if (settle.length) {
+    const rv = docFindingsOf(task.id)
+    // Only the points of the parts this turn changed, not dealt with already.
+    const changed = new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)])
+    const done = (rv?.items ?? []).filter((x) => settle.includes(x.id) && x.status !== 'fixed' && x.status !== 'resolved' && (!x.part || changed.has(x.part)))
+    if (rv && done.length) {
+      const ids = new Set(done.map((x) => x.id))
+      patchBasis(task.id, { rv: { ...rv, items: rv.items.map((x) => (ids.has(x.id) ? { ...x, status: 'fixed' as const, note: 'Agent đã xử lý ở lần sửa phần này (chưa qua reviewer xác nhận).' } : x)) } })
+      note += `\n\nĐã xử lý xong góp ý của reviewer: ${done.map((x) => x.id).join(', ')}.`
+    }
   }
   const reply = `${out.reply || out.summary || (out.status === 'question' ? out.question : '')}${note}`
   if (!finishMessage(m.id, out.status === 'blocked' ? 'failed' : 'done', { body: reply, message: out.status === 'blocked' ? reply : '', result: JSON.stringify(out), costUsd: cost })) return
@@ -2693,6 +2793,8 @@ export interface TurnView {
   costUsd: number
   createdAt: number
   activity: LogLine[]
+  /** A running turn: when its log last grew (epoch seconds) — quiet for long means it is writing its answer. */
+  lastLogAt?: number
 }
 
 export async function listTurns(taskId: number): Promise<TurnView[]> {
@@ -2718,6 +2820,7 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
         createdAt: m.createdAt,
         review: m.role === 'review' && m.result ? (() => { try { return parseReviewResult(JSON.parse(m.result)) } catch { return null } })() : null,
         activity: (m.role === 'agent' || m.role === 'review') && m.logPath ? parseLog(await readLog(m.logPath), m.workdir, m.state === 'running' ? 60 : 200) : [],
+        ...(m.state === 'running' && m.logPath ? { lastLogAt: await fs.stat(m.logPath).then((x) => Math.floor(x.mtimeMs / 1000)).catch(() => undefined) } : {}),
       }
     }),
   )
