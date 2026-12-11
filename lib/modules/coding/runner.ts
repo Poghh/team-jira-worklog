@@ -940,6 +940,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '- Viết lại phần lớn một phần: `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
     '- Chỉ sửa phần khác (`edits` / `parts`) khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
     '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `edits` và `parts` để trống.',
+    '- Góp ý là một quy tắc chung (vd "đừng viết câu dặn riêng QC", "không ghi tình trạng làm việc") mà chỗ khác trong tài liệu cũng vi phạm: chỉ sửa phần được góp ý, rồi điền `elsewhere` (quy tắc + các chỗ khác). KHÔNG tự sửa các chỗ đó — app hiện cho người dùng bấm rà cả tài liệu, cả tài liệu của app kia.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
@@ -1647,6 +1648,12 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
   const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
   const manualTurn = Boolean(asked?.body.startsWith(MANUAL_TAG))
+  // Feedback on one part that states a general rule: a writing lesson too, for every document agent and reviewer (both apps).
+  if (!manualTurn && feature && out.elsewhere?.rule && mode === 'doc') {
+    const said = asked ? parseSectionMessage(asked.body)?.text ?? '' : ''
+    const n = await addDocLessons(isSpec(task) ? 'spec' : 'tdd', feature.jiraKey, [{ text: out.elsewhere.rule, why: said ? `Góp ý: ${said.slice(0, 200)}` : '' }]).catch(() => 0)
+    if (n) note += `\n\nĐã ghi bài học cách viết: «${out.elsewhere.rule}»`
+  }
   if (manualTurn && feature) {
     const lessons = (out.lessons ?? []).map((l) => ({ text: l.text, why: l.why }))
     const n = lessons.length ? await addDocLessons(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd', feature.jiraKey, lessons).catch(() => 0) : 0
