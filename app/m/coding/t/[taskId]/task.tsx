@@ -125,7 +125,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
           ) : (
-            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} />
+            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
@@ -683,7 +683,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
         </div>
       </div>
       <p className="text-[12px] text-ink-3">
-        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
+        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới. Khi một vòng đã sạch, các lần đăng sau không tự review nữa; cần thì bấm «Review lại trang».
       </p>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>

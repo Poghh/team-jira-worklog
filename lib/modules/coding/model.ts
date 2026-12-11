@@ -75,7 +75,7 @@ export interface DocPublish {
    * (a doc item reading the page): `itemId` there, the last round whose
    * findings went to the agent, and the last round that found nothing to fix.
    */
-  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number }
+  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number; sent?: Record<string, string> }
   /** Brought in from a page that already existed (not written here): the agent has not checked it yet. */
   imported?: boolean
 }
