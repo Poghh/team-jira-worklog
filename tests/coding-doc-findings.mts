@@ -69,22 +69,21 @@ const fin = foldRound(before.state, 2, res('blocker'), [{ id: 'R1', status: 'not
 eq([fin.added, fin.state.closed ?? false, fin.state.items.map((x) => x.status)], [0, false, ['ask', 'ask']], 'review cuối: mọi điểm cần sửa chờ xác nhận, không mở lượt sửa')
 eq(fin.state.items[0].note, 'Review cuối — bạn xác nhận.', 'ghi chú vì sao chờ xác nhận')
 
-// A fix of a few sentences sent as old → new: applied to its part, the rest of the part kept.
+// A fix of a few sentences sent as find → replace: applied in its part, the rest of the document kept word for word.
 const docMd = '## 1. Thông tin\nA dòng một.\n\n## 2. Yêu cầu\nUS 1: nút Đăng xuất.\nUS 2: nút Huỷ.\n'
-const ed = applyEdits(docMd, [], [
-  { title: '2. Yêu cầu', old: 'nút Đăng xuất', new: 'nút Xoá dữ liệu' },
-  { title: '2. Yêu cầu', old: 'nút', new: 'x' },
-  { title: 'Không có', old: 'a', new: 'b' },
+const ed = applyEdits(docMd, [
+  { part: '2. Yêu cầu', find: 'nút Đăng xuất', replace: 'nút Xoá dữ liệu' },
+  { part: '2. Yêu cầu', find: 'nút', replace: 'x' },
+  { part: 'Không có', find: 'a', replace: 'b' },
 ])
-eq(ed.parts, [{ title: '2. Yêu cầu', markdown: '## 2. Yêu cầu\nUS 1: nút Xoá dữ liệu.\nUS 2: nút Huỷ.', exact: true }], 'áp đúng chỗ, giữ phần còn lại')
-eq(ed.missed.map((e) => e.old), ['nút', 'a'], 'đoạn cũ khớp nhiều chỗ / phần không có: không áp')
-eq(applyEdits(docMd, [{ title: '1. Thông tin', markdown: '## 1. Thông tin\nB.' }], [{ title: '1. Thông tin', old: 'B.', new: 'C.' }]).parts[0].markdown, '## 1. Thông tin\nC.', 'áp lên bản đã viết lại trong parts')
+eq(ed.text, '## 1. Thông tin\nA dòng một.\n\n## 2. Yêu cầu\nUS 1: nút Xoá dữ liệu.\nUS 2: nút Huỷ.', 'áp đúng chỗ, giữ phần còn lại')
+eq([ed.touched, ed.failed.map((e) => e.find)], [['2. Yêu cầu'], ['nút', 'a']], 'đoạn cũ khớp nhiều chỗ / phần không có: không áp')
 
 // A sub-section dropped on purpose (named in `removed`, or by edits on the current text) is merged; one just left out is not.
 const subMd = '## 3. FR\n### Thuật ngữ\nA\n### 3.1 US\nB'
 eq(replaceParts(subMd, [{ title: '3. FR', markdown: '## 3. FR\n### 3.1 US\nB' }]).cut.map((c) => c.lost), [['thuật ngữ']], 'thiếu mục con mà không nói: giữ bản cũ')
 eq(replaceParts(subMd, [{ title: '3. FR', markdown: '## 3. FR\n### 3.1 US\nB', removed: ['Thuật ngữ'] }]).text, '## 3. FR\n### 3.1 US\nB', 'mục con ghi trong removed: bỏ')
-eq(replaceParts(subMd, applyEdits(subMd, [], [{ title: '3. FR', old: '### Thuật ngữ\nA\n', new: '' }]).parts).text, '## 3. FR\n### 3.1 US\nB', 'xoá mục con bằng edits: bỏ')
+eq(applyEdits(subMd, [{ part: '3. FR', find: '### Thuật ngữ\nA\n', replace: '' }]).text, '## 3. FR\n### 3.1 US\nB', 'xoá mục con bằng edits: bỏ')
 
 console.log(`${n - bad}/${n} ok`)
 if (bad) process.exit(1)

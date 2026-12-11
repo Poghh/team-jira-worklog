@@ -115,6 +115,47 @@ export function replaceParts(md: string, repl: Array<{ title: string; markdown: 
   return { text: out.join('\n').trim(), missed, cut }
 }
 
+/**
+ * Small edits inside parts: each `find` (verbatim text of the part, found exactly once there) becomes `replace`.
+ * Cheaper than sending a whole part back for a sentence or an AC. An edit that does not match once, or that
+ * would drop a part heading, is not applied and comes back in `failed`.
+ */
+export function applyEdits(md: string, edits: Array<{ part: string; find: string; replace: string }>): { text: string; failed: Array<{ part: string; find: string; why: string }>; touched: string[]; applied: Array<{ part: string; find: string; replace: string }> } {
+  let text = stripFrontMatter(md).replace(/\r/g, '').trim()
+  const failed: Array<{ part: string; find: string; why: string }> = []
+  const touched: string[] = []
+  const applied: Array<{ part: string; find: string; replace: string }> = []
+  for (const e of edits) {
+    const find = e.find.replace(/\r/g, '')
+    if (!find.trim()) {
+      failed.push({ ...e, why: 'đoạn cần thay trống' })
+      continue
+    }
+    const { lines, parts } = splitRanged(text)
+    const p = parts.find((x) => x.title === e.part.trim()) ?? parts.find((x) => plain(x.title).toLowerCase() === plain(e.part).toLowerCase())
+    if (!p) {
+      failed.push({ ...e, why: 'không thấy phần này' })
+      continue
+    }
+    const own = lines.slice(p.start, p.end).join('\n')
+    const at = own.indexOf(find)
+    if (at < 0 || own.indexOf(find, at + 1) >= 0) {
+      failed.push({ ...e, why: at < 0 ? 'không thấy nguyên văn đoạn này trong phần' : 'đoạn này có nhiều chỗ trong phần — chép dài hơn cho đủ phân biệt' })
+      continue
+    }
+    const heads = (t: string) => t.split('\n').filter((l) => /^##\s/.test(l))
+    if (heads(find).some((h) => !heads(e.replace).includes(h))) {
+      failed.push({ ...e, why: 'sửa làm mất tiêu đề phần — gửi lại cả phần trong `parts`' })
+      continue
+    }
+    const next = own.slice(0, at) + e.replace + own.slice(at + find.length)
+    text = [...lines.slice(0, p.start), ...next.split('\n'), ...lines.slice(p.end)].join('\n').trim()
+    if (!touched.includes(p.title)) touched.push(p.title)
+    applied.push({ ...e, part: p.title })
+  }
+  return { text, failed, touched, applied }
+}
+
 /** The ### headings inside a part (outside code), compared without numbering / emphasis. */
 function subHeadings(md: string): string[] {
   let fence = false
@@ -125,47 +166,6 @@ function subHeadings(md: string): string[] {
     if (m) out.push(plain(m[1]).toLowerCase())
   }
   return out
-}
-
-/** A small change in a part: `old` word for word as the part has it now, `new` in its place. */
-export interface PartEdit {
-  title: string
-  old: string
-  new: string
-}
-
-/**
- * Small changes to parts turned into the parts rewritten whole (on top of the
- * parts already rewritten in `parts`), so a fix of a few sentences in a long
- * part does not have to send the whole part back. An edit whose `old` is not
- * in its part exactly once is not applied — returned in `missed`.
- */
-export function applyEdits<P extends { title: string; markdown: string }>(md: string, parts: P[], edits: PartEdit[]): { parts: Array<P | { title: string; markdown: string; exact: true }>; missed: PartEdit[] } {
-  const all = splitSections(md)
-  const same = (a: string, b: string) => a.trim() === b.trim() || plain(a).toLowerCase() === plain(b).toLowerCase()
-  const out: Array<P | { title: string; markdown: string; exact: true }> = parts.map((p) => ({ ...p }))
-  const missed: PartEdit[] = []
-  for (const e of edits) {
-    let target = out.find((p) => same(p.title, e.title))
-    if (!target) {
-      const doc = all.find((p) => same(p.title, e.title))
-      if (!doc) {
-        missed.push(e)
-        continue
-      }
-      // Taken from the document as it is: what the edits leave out of it, they removed on purpose.
-      target = { title: doc.title, markdown: doc.body, exact: true as const }
-      out.push(target)
-    }
-    const old = target.markdown.split(e.old).length === 2 ? e.old : target.markdown.split(e.old.trim()).length === 2 && e.old.trim() ? e.old.trim() : ''
-    if (!old) {
-      missed.push(e)
-      continue
-    }
-    target.markdown = target.markdown.replace(old, () => (old === e.old ? e.new : e.new.trim()))
-  }
-  // A part named only by edits that all missed is not rewritten.
-  return { parts: out.filter((p) => parts.some((x) => same(x.title, p.title)) || edits.some((e) => same(e.title, p.title) && !missed.includes(e))), missed }
 }
 
 export function sectionState(s: DocSection, r: SectionReview | undefined): SectionState {

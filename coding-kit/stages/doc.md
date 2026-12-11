@@ -1,6 +1,6 @@
 # Công đoạn: viết tài liệu TDD cho một repo
 
-Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng mẫu của team. Bạn chỉ đọc code — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào thư mục dùng chung (`docs/tdd-<repo>.md`).
+Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng mẫu của team. Bạn chỉ đọc code — **không sửa file nào**; tài liệu trả về qua kết quả (`doc` / `parts` / `edits`, xem «Kết thúc lượt»), app lưu vào thư mục dùng chung (`docs/tdd-<repo>.md`).
 
 ## Đọc trước
 
@@ -83,7 +83,8 @@ Tự rà theo thứ tự:
 ## Kết thúc lượt
 
 - `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.
-- `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
+- `doc`: TOÀN BỘ tài liệu — CHỈ lần viết đầu hoặc khi đổi cấu trúc nhiều phần.
+- Các lượt sửa sau: `doc` để trống; sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới); phần viết lại phần lớn thì trả trong `parts`. App tự ghép, phần còn lại giữ nguyên văn.
 - Sau đó một reviewer khác soát tài liệu; điểm cần sửa sẽ được gửi lại cho bạn. Tài liệu chỉ được đăng lên Confluence khi review sạch và người dùng bấm duyệt.
 
 ## Logic dùng chung với app kia
@@ -102,7 +103,7 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - Nếu góp ý buộc phần khác phải đổi theo thì sửa cả phần đó, và nói rõ trong `reply`.
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
-- Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+- Chỉ trả chỗ sửa (`edits`) hoặc phần đã viết lại (`parts`); `doc` để trống.
 
 ## Viết theo trạng thái hiện tại (đang làm feature)
 

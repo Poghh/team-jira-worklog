@@ -994,7 +994,7 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
         if (m.state === 'done' && m.result)
           try {
             const out = parseAgentResult(JSON.parse(m.result))
-            changed = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.title)]
+            changed = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
           } catch {}
         const item = { role: 'agent' as const, text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running', parts: changed }
         for (const list of open) list.push(item)
@@ -1098,7 +1098,7 @@ function withChangedBy(taskId: number, parts: SectionView[]): SectionView[] {
     let raised: Array<{ title: string; kind: 'conflict' | 'unneeded' | 'update'; why: string }> = []
     try {
       const out = parseAgentResult(JSON.parse(m.result))
-      titles = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.title)]
+      titles = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
       raised = out?.impacts ?? []
     } catch {}
     for (const t of titles) impacts.delete(t)
