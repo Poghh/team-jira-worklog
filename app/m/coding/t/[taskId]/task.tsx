@@ -111,7 +111,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
           ) : (
-            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
+            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} />
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>

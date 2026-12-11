@@ -6,7 +6,7 @@ import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { codingFeatures, codingMessages, codingTasks } from '@/lib/db/schema'
 
-import { type AgentResult, type DocPublish, type TaskMode, type TaskState, isTaskMode, parseAgentResult, parsePublish } from './model'
+import { type AgentResult, type DocPublish, type DocStage, type TaskMode, type TaskState, isTaskMode, parseAgentResult, parsePublish } from './model'
 
 export type FeatureRow = typeof codingFeatures.$inferSelect
 export type TaskRow = typeof codingTasks.$inferSelect
@@ -43,6 +43,8 @@ export interface TaskView {
   docFindings: DocFinding[]
   /** Change requests made from talks with this task's agent, by where they came from (a message, a sketch talk). */
   docCrs: Record<string, { id: string; base: string }>
+  /** Document tasks: where the document is between written and published (doc-stage.ts). */
+  docStage: DocStage | null
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -78,6 +80,10 @@ export function toTask(r: TaskRow): TaskView {
       } catch {
         return []
       }
+    })(),
+    docStage: (() => {
+      const s = /"docStage":"(\w+)"/.exec(r.basis ?? '')?.[1]
+      return s === 'review' || s === 'parts' || s === 'publish' || s === 'published' ? s : null
     })(),
     docCrs: (() => {
       try {

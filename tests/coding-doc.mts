@@ -49,7 +49,17 @@ eq(blocked('PUT', '/wiki/rest/api/content/123/child/attachment', { update: '123'
 eq(blocked('PUT', '/wiki/rest/api/content/124/child/attachment', { update: '123' }), true, 'attach to another page')
 eq(blocked('DELETE', '/wiki/rest/api/content/123/child/attachment/att1', { update: '123' }), true, 'never delete attachments')
 
-eq(markdownToStorageDoc('![Màn sửa folder](mockups/folder-edit.svg)'), '<p><ac:image ac:alt="Màn sửa folder" ac:width="420"><ri:attachment ri:filename="folder-edit.svg" /></ac:image></p>', 'image → attachment')
+eq(markdownToStorageDoc('Xem ![Màn sửa folder](mockups/folder-edit.svg) nhé'), '<p>Xem <ac:image ac:alt="Màn sửa folder" ac:width="420"><ri:attachment ri:filename="folder-edit.svg" /></ac:image> nhé</p>', 'inline image → attachment')
+eq(markdownToStorageDoc('![Màn sửa folder](mockups/folder-edit.svg)'), '<table data-layout="default"><tbody><tr><td class="highlight-grey" data-highlight-colour="grey" style="text-align: center; vertical-align: top;"><p style="text-align: center;"><ac:image ac:align="center" ac:border="true" ac:width="260" ac:alt="Màn sửa folder"><ri:attachment ri:filename="folder-edit.svg" /></ac:image></p><p style="text-align: center;"><sub>Màn sửa folder</sub></p></td></tr></tbody></table>', 'one image → bordered, on a grey cell, with caption')
+eq((markdownToStorageDoc('![A](mockups/a.png)\n![B](mockups/b.png)').match(/ac:border="true"/g) ?? []).length, 2, 'every screen has a border')
+{
+  const g = markdownToStorageDoc('Đoạn đầu\n\n![A](mockups/a.png)\n\n![B — **mới**](mockups/b.png)\n![C](mockups/c.png)\n\n![D](refs/d.jpg)\n\nĐoạn sau')
+  eq(g.startsWith('<p>Đoạn đầu</p><table data-layout="default"><tbody><tr>'), true, 'images in a row → one table after the paragraph')
+  eq((g.match(/<tr>/g) ?? []).length, 2, '4 images → 2 rows of 3')
+  eq((g.match(/<sub>/g) ?? []).length, 4, 'a caption per image')
+  eq(g.includes('<sub>B — <strong>mới</strong></sub>'), true, 'caption keeps inline marks')
+  eq(g.endsWith('</tbody></table><p>Đoạn sau</p>'), true, 'paragraph after the gallery')
+}
 eq(markdownToStorageDoc('![x](https://evil.example/a.png)'), '<p>!<a href="https://evil.example/a.png">x</a></p>', 'outside image stays a link')
 eq(docImages('a ![A](mockups/a.png) b ![B](refs/b.jpg) ![A](mockups/a.png) ![C](../c.png)'), [{ alt: 'A', rel: 'mockups/a.png' }, { alt: 'B', rel: 'refs/b.jpg' }], 'images of the document')
 eq(cleanSvg('<svg onload="x()"><script>alert(1)</script><a href="https://e.x">l</a><use href="#ok"/><rect style="fill:url(https://e.x)"/></svg>'), '<svg><a>l</a><use href="#ok"/><rect style="fill:none"/></svg>', 'svg sanitized')

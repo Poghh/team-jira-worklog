@@ -24,6 +24,7 @@ import { type Change, aheadCount, cherryPick, newOnMaster, taskBranchesOf, autho
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
+import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
@@ -664,6 +665,8 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   // Once Code review reviews the page, the in-app self review no longer gates publishing: each publish is what gets reviewed there.
   const reviewed = Boolean(hash && (publish?.reviewedHash === hash || external))
   const imported = Boolean(publish?.imported && !wroteAt)
+  // The status pill follows what the page shows.
+  void refreshDocStage(t.id).catch(() => {})
   return { t, f, view: { file, title, text, hash, reviewed, published: Boolean(hash && publish?.hash === hash), publish, external, analysisNewer, imported } }
 }
 
@@ -834,6 +837,7 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
     const pub: DocPublish = { pageId: page.id, url: page.url, title: page.title, version: page.version, hash: view.hash, reviewedHash: view.hash, at: new Date().toISOString(), target: view.publish?.target }
     patchTask(t.id, { publish: JSON.stringify({ ...pub, review: view.publish?.review }) })
     insertMessage({ taskId: t.id, role: 'app', body: `Đã ${plan.mode === 'create' ? 'tạo' : 'cập nhật'} trang Confluence "${page.title}" (bản ${page.version}).\n${page.url}`, state: 'done' })
+    await refreshDocStage(t.id).catch(() => null)
     // From the first publish on, the page is reviewed by the Code review module — a round per publish.
     const q = queueDocReview(t.id)
     return { ok: true, message: `Đã đăng lên Confluence (bản ${page.version}). ${q.message}`, url: page.url }
@@ -1465,6 +1469,7 @@ function setReview(r: Resolved, id: string, review: { hash: string; state: 'ok' 
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, sectionReviews: { ...(steps.sectionReviews ?? {}), [r.key]: all } }) })
   // Teammates see it through this member's status file.
   void refreshStatus(f.id)
+  if (r.taskId && r.key.startsWith('doc:')) void refreshDocStage(r.taskId).catch(() => {})
 }
 
 /** Approve one part as it reads now (hash), or take the approval back. */

@@ -80,6 +80,9 @@ export interface DocPublish {
   imported?: boolean
 }
 
+/** A document task between written and published (doc-stage.ts). */
+export type DocStage = 'review' | 'parts' | 'publish' | 'published'
+
 export function parsePublish(raw: string): DocPublish | null {
   try {
     const v = JSON.parse(raw)

@@ -64,6 +64,30 @@ function list(lines: string[], start: number): { html: string; next: number } {
   return { html: `<${tag}>${items.map((x) => `<li>${x}</li>`).join('')}</${tag}>`, next: i }
 }
 
+/** A line that is only an image of the document's own folder. */
+const IMG_LINE = /^\s*!\[([^\]]*)\]\((?:mockups|refs)\/([^)\s/]+\.(?:png|jpe?g|svg))\)\s*$/i
+/** Screens side by side on a Confluence page (a phone screen at this width stays readable; click opens it full size). */
+const GALLERY_COLS = 3
+const SHOT_WIDTH = 220
+
+/**
+ * Images standing on their own lines (with only blank lines between): one row of screens with a caption under
+ * each (its alt text), instead of one big image after another down the left edge.
+ */
+function gallery(shots: Array<{ alt: string; file: string }>): string {
+  // White screens on a white page: each sits on a grey cell with a thin border, so where one ends is clear.
+  const img = (x: { alt: string; file: string }, w: number) => `<p style="text-align: center;"><ac:image ac:align="center" ac:border="true" ac:width="${w}" ac:alt="${esc(x.alt)}"><ri:attachment ri:filename="${esc(x.file)}" /></ac:image></p>`
+  const cap = (x: { alt: string }) => (x.alt ? `<p style="text-align: center;"><sub>${inline(x.alt)}</sub></p>` : '')
+  const cell = (x: { alt: string; file: string }, w: number) => `<td class="highlight-grey" data-highlight-colour="grey" style="text-align: center; vertical-align: top;">${img(x, w)}${cap(x)}</td>`
+  if (shots.length === 1) return `<table data-layout="default"><tbody><tr>${cell(shots[0], SHOT_WIDTH + 40)}</tr></tbody></table>`
+  const rows: string[] = []
+  for (let k = 0; k < shots.length; k += GALLERY_COLS) {
+    const row = shots.slice(k, k + GALLERY_COLS)
+    rows.push(`<tr>${row.map((x) => cell(x, SHOT_WIDTH)).join('')}${'<td></td>'.repeat(shots.length > GALLERY_COLS ? GALLERY_COLS - row.length : 0)}</tr>`)
+  }
+  return `<table data-layout="default"><tbody>${rows.join('')}</tbody></table>`
+}
+
 export function markdownToStorageDoc(md: string): string {
   const lines = md.replace(/\r/g, '').split('\n')
   const out: string[] = []
@@ -113,6 +137,16 @@ export function markdownToStorageDoc(md: string): string {
       out.push(`<blockquote><p>${q.map(inline).join('<br />')}</p></blockquote>`)
       continue
     }
+    if (IMG_LINE.test(l)) {
+      const shots: Array<{ alt: string; file: string }> = []
+      while (i < lines.length && (IMG_LINE.test(lines[i]) || (!lines[i].trim() && lines.slice(i).find((x) => x.trim()) !== undefined && IMG_LINE.test(lines.slice(i).find((x) => x.trim())!)))) {
+        const m = IMG_LINE.exec(lines[i])
+        if (m) shots.push({ alt: m[1].trim(), file: m[2] })
+        i++
+      }
+      out.push(gallery(shots))
+      continue
+    }
     if (!l.trim() || /^<!--.*-->\s*$/.test(l)) {
       i++
       continue
@@ -125,6 +159,7 @@ export function markdownToStorageDoc(md: string): string {
       !/^#{1,6}\s/.test(lines[i]) &&
       !LIST.test(lines[i]) &&
       !/^>\s?/.test(lines[i]) &&
+      !IMG_LINE.test(lines[i]) &&
       !(lines[i].includes('|') && i + 1 < lines.length && TABLE_SEP.test(lines[i + 1]))
     ) {
       para.push(lines[i++])
