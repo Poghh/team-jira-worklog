@@ -846,8 +846,10 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
     patchTask(t.id, { publish: JSON.stringify({ ...pub, review: view.publish?.review }) })
     insertMessage({ taskId: t.id, role: 'app', body: `Đã ${plan.mode === 'create' ? 'tạo' : 'cập nhật'} trang Confluence "${page.title}" (bản ${page.version}).\n${page.url}`, state: 'done' })
     await refreshDocStage(t.id).catch(() => null)
-    // From the first publish on, the page is reviewed by the Code review module — a round per publish.
-    const q = queueDocReview(t.id)
+    // From the first publish on, the page is reviewed by the Code review module — a round per publish,
+    // until a round comes back clean: what is published after that (the agent's minor touches, already
+    // self-reviewed here) is not reviewed again unless the user asks («Review lại trang»).
+    const q = view.external?.clean ? { message: 'Không xếp review mới bên Code review vì vòng trước đã sạch. Cần thì bấm «Review lại trang».' } : queueDocReview(t.id)
     return { ok: true, message: `Đã đăng lên Confluence (bản ${page.version}). ${q.message}`, url: page.url }
   } catch (err) {
     return { ok: false, message: (err as Error).message }

@@ -669,7 +669,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
         </div>
       </div>
       <p className="text-[12px] text-ink-3">
-        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
+        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới. Khi một vòng đã sạch, các lần đăng sau không tự review nữa; cần thì bấm «Review lại trang».
       </p>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
