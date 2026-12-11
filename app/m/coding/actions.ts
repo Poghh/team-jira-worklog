@@ -40,6 +40,7 @@ import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeA
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
+import { type ServerHealth, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
 
@@ -3523,4 +3524,15 @@ export async function sendHeldAction(featureId: number): Promise<Result & { id?:
   }
   revalidatePath(`/m/coding/${f.id}/mockup`)
   return { ok: true, message: `Đã gửi ${mine.length} thay đổi thành ${r.id}.`, id: r.id, base: r.base }
+}
+
+/** The parts an agent turn changed: rewritten whole or edited in place. */
+function changedParts(result: string): string[] {
+  const r = parseAgentResult(JSON.parse(result))
+  return [...new Set([...(r?.parts ?? []).map((x) => x.title), ...(r?.edits ?? []).map((x) => x.part)])]
+}
+
+/** The app server's memory and the work still running anywhere: whether it can (and should) be restarted now. */
+export async function serverHealthAction(): Promise<ServerHealth> {
+  return serverHealth()
 }
