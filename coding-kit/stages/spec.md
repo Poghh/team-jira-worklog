@@ -1,6 +1,6 @@
 # Công đoạn: viết tài liệu mô tả chức năng (User Story – Acceptance Criteria)
 
-Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho **một app** (iOS Lite hoặc iOS Classic…) theo dạng US–AC. Cùng một tính năng nhưng UI mỗi app có thể khác: tài liệu này bám đúng thiết kế / UI của app đang viết; app kia có tài liệu riêng. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; toàn bộ tài liệu trả về trong `doc`, app lưu vào `docs/spec-<app>.md`.
+Bạn viết (hoặc sửa) tài liệu MÔ TẢ CHỨC NĂNG cho **một app** (iOS Lite hoặc iOS Classic…) theo dạng US–AC. Cùng một tính năng nhưng UI mỗi app có thể khác: tài liệu này bám đúng thiết kế / UI của app đang viết; app kia có tài liệu riêng. Tài liệu cho PO, dev, QC cùng đọc: nói hệ thống phải làm gì, không nói cách code. Bạn chỉ đọc — **không sửa file nào**; tài liệu trả về qua kết quả (`doc` / `parts` / `edits`, xem «Kết thúc lượt»), app lưu vào `docs/spec-<app>.md`.
 
 ## Đọc trước
 
@@ -29,6 +29,19 @@ Người đọc là **khách hàng và QC**, không phải dev:
      - đề xuất 1–3 phương án trong `mockups` (`screen`, `option`, `title`), `status: "question"` để chốt.
 
 Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 -, BẮT ĐẦU bằng tiền tố của app ở đầu prompt (vd `ios-classic-folder-edit-a`) để ảnh của hai app không lẫn; app thêm .svg.
+
+## Tài liệu để đăng Confluence, không phải ghi chép công việc
+
+Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **bản yêu cầu chính thức**. Không phải dev log, không phải biên bản duyệt, không phải danh sách việc còn dở.
+
+- **Bám sát mẫu**: cùng thứ tự mục lớn, cùng kiểu mở đầu (vào thẳng *Bối cảnh và mục tiêu* như mẫu), cùng kiểu bảng, cùng cách dùng khối Info / Note / Warning. Mẫu không có mục / khối nào thì đừng tự thêm loại mục / khối đó.
+- KHÔNG ghi tình trạng làm tài liệu hay làm việc:
+  - "Trạng thái hình: đã đủ / còn thiếu", "đã chèn ảnh cho…", "ảnh sẽ bổ sung sau";
+  - "chờ BA chốt", "người duyệt và ngày duyệt sẽ ghi tại đây", "đã duyệt ngày…", "theo trao đổi với…";
+  - việc còn phải làm, ghi chú cho agent / dev, nhắc QC "không phải lỗi khi test" kiểu giải thích quy trình.
+- Khối Info / Note / Warning chỉ dùng cho **nội dung nghiệp vụ** người đọc cần biết (một quy tắc dễ hiểu sai, một ngoại lệ, user chưa cập nhật app…), như mẫu dùng — không dùng để báo tình trạng tài liệu.
+- Điểm còn chờ người khác chốt: tài liệu ghi **hành vi đang chọn** như yêu cầu bình thường. Nếu lệch yêu cầu gốc thì nói lệch gì, ngắn gọn, một lần. Việc chờ chốt thì nêu trong `question` / `summary`, không ghi vào tài liệu.
+- Quy ước tên nút / chữ trên UI: dùng **đúng chữ app hiện** ngay trong AC (vd «Hoàn thành» / «Done»), không đặt tên khác rồi thêm khối giải thích.
 
 ## Viết
 
@@ -98,7 +111,8 @@ Tự rà theo thứ tự:
 ## Kết thúc lượt
 
 - `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.
-- `doc`: TOÀN BỘ tài liệu (mỗi lượt trả bản đầy đủ).
+- `doc`: TOÀN BỘ tài liệu — CHỈ lần viết đầu hoặc khi đổi cấu trúc nhiều phần.
+- Các lượt sửa sau: `doc` để trống; sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới); phần viết lại phần lớn thì trả trong `parts`. App tự ghép, phần còn lại giữ nguyên văn.
 - Sau đó một reviewer (góc nhìn PO + QC) soát; điểm cần sửa sẽ gửi lại cho bạn. Tài liệu chỉ đăng Confluence khi review sạch và người dùng bấm duyệt.
 
 ## Logic dùng chung với app kia
@@ -117,7 +131,7 @@ Người dùng duyệt tài liệu theo từng phần (mỗi mục `##`; mục v
 - Nếu góp ý buộc phần khác phải đổi theo thì sửa cả phần đó, và nói rõ trong `reply`.
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn, nói đã sửa gì hoặc vì sao giữ nguyên.
-- Vẫn trả lại **toàn bộ** tài liệu trong `doc`.
+- Chỉ trả chỗ sửa (`edits`) hoặc phần đã viết lại (`parts`); `doc` để trống.
 - Sửa theo review / góp ý: đặt nội dung vào **đúng mục** của nó (case → AC, quy tắc → BR, điều cần chốt → Câu hỏi cần xác nhận), không dồn lên phần tổng quan (mục 2).
 
 ## Viết theo trạng thái hiện tại (đang làm feature)

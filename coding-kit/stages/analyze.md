@@ -55,4 +55,4 @@ Người dùng duyệt bản phân tích theo từng phần (mỗi mục `##`; m
 - Góp ý buộc phần khác phải đổi theo (vd trả lời một câu hỏi làm đổi việc của một repo): sửa cả phần đó và nói rõ trong `reply`.
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
 - `reply`: trả lời ngắn — đã sửa gì, hoặc vì sao giữ nguyên. `summary` vẫn là tóm tắt cả bản phân tích.
-- Trả lại **toàn bộ** bản phân tích trong `analysis` như mọi lần.
+- Chỉ trả chỗ sửa: sửa vài câu / dòng bảng trong `edits` (đoạn chép nguyên văn → đoạn mới), phần viết lại phần lớn trong `parts`. App tự ghép, phần còn lại giữ nguyên văn.

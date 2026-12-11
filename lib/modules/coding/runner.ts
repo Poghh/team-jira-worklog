@@ -491,7 +491,7 @@ function stageFile(mode: TaskMode, kind: string, bug = false): string {
 
 /** A document turn returns only the parts it changed once a draft exists: the whole document in one answer
  *  is slow, costly and can run past the CLI's output limit. */
-const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống và chỉ trả các phần đã sửa trong `parts` (mỗi phần trả đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa).'
+const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống. Sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới), KHÔNG chép lại cả phần; chỉ phần viết lại phần lớn mới trả trong `parts` (đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa).'
 
 function followUpPrompt(queued: MessageRow[], extra = ''): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
@@ -576,12 +576,13 @@ async function finalize(m: MessageRow) {
   if (sectionTurn) return finalizeSections(m, task, out, cost)
   const owner = getFeature(task.featureId)
   // A document turn that sent only the parts it changed: merged into the current document here.
-  let merged: { raw: string; text: string; note: string } | null = null
-  if (owner && !out.doc && out.parts.length && modeOf(task, owner) === 'doc') {
-    merged = await mergeDocParts(m, task, owner, 'doc', out.parts).catch((err) => {
+  let merged: { raw: string; text: string; note: string; applied: AgentResult['edits'] } | null = null
+  if (owner && !out.doc && (out.parts.length || out.edits.length) && modeOf(task, owner) === 'doc') {
+    merged = await mergeDocParts(m, task, owner, 'doc', out.parts, out.edits).catch((err) => {
       console.error('[coding] doc parts', err)
       return null
     })
+    if (merged) out.edits = merged.applied
   }
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}`, result: JSON.stringify(out), costUsd: cost })) return
   // Files the agent asked to delete, inside its worktree only.
@@ -605,19 +606,7 @@ async function finalize(m: MessageRow) {
     patchBasis(task.id, { userParts: [] })
   } else if (mode === 'doc' && merged) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
-    // Parts rewritten on the user's own word (feedback on that part, "Nhờ sửa", a review point they picked) are
-    // theirs from now on, like a hand edit: the final review asks them about these parts instead of rewriting them.
-    const sent = new Set([...out.parts.map((x) => x.title), ...out.edits.map((x) => x.title)])
-    const msgs = listMessages(task.id)
-    const asked = new Set<string>()
-    for (let j = msgs.findIndex((x) => x.id === m.id) - 1; j >= 0; j--) {
-      const u = msgs[j]!
-      if (u.role === 'agent' || u.role === 'review') break
-      const sec = u.role === 'user' && u.state !== 'cancelled' ? parseSectionMessage(u.body) : null
-      if (sec) asked.add(sec.title)
-    }
-    const mine = [...sent].filter((t) => asked.has(t))
-    if (mine.length) patchBasis(task.id, { userParts: [...new Set([...userPartsOf(task.id), ...mine])] })
+    addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
@@ -952,7 +941,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
   return [
     `# Sửa theo góp ý — ${what}`,
     '',
-    `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả lại phần đã sửa trong \`parts\`, app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
+    `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
     '',
     '## Góp ý',
@@ -965,11 +954,11 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     workScope(feature),
     '',
     '## Quy tắc',
-    '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
-    '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
-    '- Chỉ thêm phần khác vào `parts` khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
+    '- Sửa vài câu / AC / dòng bảng: trả `edits` — `find` chép NGUYÊN VĂN đoạn cũ (đủ dài để chỉ khớp một chỗ trong phần), `replace` là đoạn mới. KHÔNG chép lại cả phần chỉ để đổi vài dòng.',
+    '- Viết lại phần lớn một phần: `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
+    '- Chỉ sửa phần khác (`edits` / `parts`) khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
     '- Sửa xong, đọc lại các phần KHÁC xem lần sửa này ảnh hưởng gì: phần nào giờ mâu thuẫn với nội dung mới (con số, luồng, quy tắc, tên gọi), phần nào không còn cần (vd vì vừa xoá / bỏ một chức năng), phần nào nên cập nhật theo. Ghi vào `impacts` (mỗi phần một dòng, nói rõ chỗ nào) — KHÔNG tự sửa các phần đó; người dùng xem rồi quyết.',
-    '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `parts` để trống.',
+    '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `edits` và `parts` để trống.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
@@ -1467,8 +1456,8 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     chain ? `# Cập nhật theo thay đổi phía trước — tài liệu "${task.title}" của ${feature.jiraKey}` : `# Sửa theo review — tài liệu "${task.title}" của ${feature.jiraKey}`,
     '',
     chain
-      ? 'Tài liệu phía trước (bản phân tích / mô tả chức năng) vừa đổi — chỗ đổi ở dưới. Cập nhật các phần của tài liệu này bị ảnh hưởng; trả lại CHỈ các phần đã sửa trong `parts` — app tự ghép, các phần khác giữ nguyên văn. Không ảnh hưởng thì `parts` để trống.'
-      : 'Một reviewer (phiên Claude khác, chỉ đọc) nêu các điểm còn mở dưới đây. Sửa những điểm bạn đồng ý; trả lại CHỈ các phần đã sửa trong `parts` — app tự ghép, các phần khác giữ nguyên văn.',
+      ? 'Tài liệu phía trước (bản phân tích / mô tả chức năng) vừa đổi — chỗ đổi ở dưới. Cập nhật các phần của tài liệu này bị ảnh hưởng: sửa nhỏ trả trong `edits`, phần viết lại phần lớn trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn. Không ảnh hưởng thì để trống cả hai.'
+      : 'Một reviewer (phiên Claude khác, chỉ đọc) nêu các điểm còn mở dưới đây. Sửa những điểm bạn đồng ý: sửa nhỏ (một AC, một câu, một dòng bảng) trả trong `edits`, chỉ phần viết lại phần lớn mới trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn.',
     `Bạn ở bản sao CHỈ ĐỌC của repo (và thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (decisions/, docs/analysis.md, vài file code) — KHÔNG viết lại tài liệu từ đầu. Mỗi lần gọi Bash một lệnh.`,
     '',
     chain ? '## Thay đổi' : '## Điểm còn mở',
@@ -1480,9 +1469,9 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     workScope(feature),
     '',
     '## Quy tắc',
-    '- `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có. Giữ ngôn ngữ, văn phong, định dạng. Viết theo trạng thái hiện tại, không ghi lịch sử thay đổi.',
+    '- Sửa vài câu / AC / dòng bảng: trả `edits` — `find` chép NGUYÊN VĂN đoạn cũ (đủ dài để chỉ khớp một chỗ trong phần), `replace` là đoạn mới. KHÔNG chép lại cả phần chỉ để đổi vài dòng.',
+    '- `parts[].markdown` (chỉ khi viết lại phần lớn) là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có. Giữ ngôn ngữ, văn phong, định dạng. Viết theo trạng thái hiện tại, không ghi lịch sử thay đổi.',
     '- Bỏ hẳn một mục con (`###`) của phần: ghi tiêu đề của nó vào `parts[].removed` (hoặc xoá bằng `edits`). Mục con thiếu mà không ghi ở `removed` thì app coi là gửi thiếu và giữ bản cũ của cả phần.',
-    '- Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     chain
       ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]` hoặc `[Đã cập nhật]`, rồi nói ngắn đã sửa phần nào, vì sao.'
       : docFindingsOf(task.id)?.settle
@@ -1524,7 +1513,7 @@ async function manualReviewPrompt(task: NonNullable<ReturnType<typeof getTaskRow
     'Chỗ người dùng sửa là Ý CỦA HỌ — không hoàn tác, không viết lại phần họ đã sửa. Việc của bạn:',
     '1. `reply` (tiếng Việt, ngắn, theo từng phần): người dùng đã đổi gì — lược bỏ, đổi logic / hành vi, đổi câu chữ, thêm case… — và điều đó kéo theo gì (AC khác, quy tắc dùng chung, câu hỏi cần xác nhận, code / TDD phải theo).',
     '2. Chỗ họ sửa có mâu thuẫn với phần khác, với bản phân tích, `decisions/` hay code thật không → nói rõ trong `reply` để họ quyết; KHÔNG tự sửa phần họ đã sửa.',
-    '3. Các phần KHÁC phải đổi theo cho khớp (vd quy tắc dùng chung, câu hỏi cần xác nhận, mục liên quan) → trả trong `parts` (toàn bộ nội dung mới của phần, bắt đầu bằng dòng tiêu đề). Không cần thì để trống.',
+    '3. Các phần KHÁC phải đổi theo cho khớp (vd quy tắc dùng chung, câu hỏi cần xác nhận, mục liên quan) → sửa nhỏ trả trong `edits` (đoạn chép nguyên văn → đoạn mới), viết lại phần lớn thì trả trong `parts` (toàn bộ nội dung mới của phần, bắt đầu bằng dòng tiêu đề). Không cần thì để trống.',
     '4. `lessons`: điều người dùng muốn về CÁCH VIẾT tài liệu, tổng quát để lần sau tự làm đúng (vd "Không lặp lại quy tắc trong từng AC", "Bỏ phần giải thích kỹ thuật cho khách"). Chỉ khi chỉnh sửa thể hiện rõ.',
     '5. Sửa vài câu / vài dòng trong một phần dài: dùng `edits` (`old` chép NGUYÊN VĂN đoạn hiện có, đủ dài để chỉ khớp một chỗ; `new` là đoạn thay) — KHÔNG chép lại cả phần. Chỉ trả cả phần trong `parts` khi viết lại phần lớn phần đó hoặc phần ngắn.',
     `Bạn ở bản sao CHỈ ĐỌC của repo và thư mục dùng chung ${feature.folder}. Cần kiểm chứng thì đọc nhanh đúng chỗ. Mỗi lần gọi Bash một lệnh.`,
@@ -1608,15 +1597,31 @@ const pickArgs = (cfg: { stageModels?: Record<string, { model: string; effort: s
 
 /** Marks the app's ask to send a whole part again (sent once). */
 const CUT_TAG = '[Gửi lại đủ phần]'
+/** Marks the app's ask to send small edits again that did not match (sent once). */
+const EDIT_TAG = '[Gửi lại chỗ sửa]'
 
 /** Parts an agent rewrote, merged into the current document. A part sent back missing sub-sections keeps
  *  its old text (merging it would drop them) and the agent is asked once to send the whole part again. */
-async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>) {
+async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>, edits: AgentResult['edits'] = []) {
   let note = ''
   const { raw } = await docFile(feature, task, mode)
   const r = replaceParts(raw, parts)
-  const text = r.text
+  // Small edits on top: verbatim text → new text, inside the part they name.
+  const e = edits.length ? applyEdits(r.text, edits) : { text: r.text, failed: [], touched: [], applied: [] }
+  const text = e.text
   const missed = r.missed
+  if (e.failed.length) {
+    note += `\n\n⚠ App chưa áp dụng được ${e.failed.length} chỗ sửa: ${e.failed.map((f) => `«${f.part}» (${f.why})`).join('; ')}.`
+    const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
+    if (!asked?.body.includes(EDIT_TAG))
+      insertMessage({
+        taskId: task.id,
+        role: 'user',
+        state: 'queued',
+        body: sectionMessage(e.failed[0].part, `${EDIT_TAG} App chưa áp dụng được các chỗ sửa sau, vì đoạn \`find\` không khớp đúng một chỗ trong tài liệu hiện tại:\n${e.failed.map((f) => `- «${f.part}» — ${f.why}: "${f.find.slice(0, 160).replace(/\n/g, ' ')}${f.find.length > 160 ? '…' : ''}"`).join('\n')}\n\nĐọc lại đúng các đoạn đó trong tài liệu và gửi lại các chỗ sửa này (chép nguyên văn, đủ dài để chỉ khớp một chỗ). Không làm lại các chỗ sửa khác.`, []),
+      })
+    else note += ' Nhắn agent gửi lại các chỗ sửa đó.'
+  }
   if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
   if (r.cut.length) {
     note += `\n\n⚠ App giữ nguyên bản cũ của ${r.cut.map((c) => `«${c.title}»`).join(', ')}: bản agent gửi thiếu mục ${r.cut.flatMap((c) => c.lost).map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó.`
@@ -1632,7 +1637,8 @@ async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof 
         })
     else note += ' Nhắn agent gửi lại đủ cả phần.'
   }
-  return { raw, text, note }
+  // The edits that went in, under the document's own part titles (what the screens track per part).
+  return { raw, text, note, applied: e.applied }
 }
 
 function docTitleOf(raw: string): string {
@@ -1643,13 +1649,6 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
   let note = ''
-  // Small changes sent as old → new: turned into the parts they rewrite, on the document as it is now.
-  if (feature && out.edits.length) {
-    const { raw } = await docFile(feature, task, mode)
-    const r = applyEdits(raw, out.parts, out.edits)
-    out = { ...out, parts: r.parts }
-    if (r.missed.length) note += `\n\nKhông áp được ${r.missed.length} chỗ sửa (đoạn cũ không khớp đúng một chỗ): ${r.missed.map((e) => `«${e.title}»: "${e.old.replace(/\s+/g, ' ').slice(0, 60)}…"`).join('; ')}`
-  }
   // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part.
   const mine = mode === 'doc' ? userPartsOf(task.id) : []
   // The parts this turn is the user's own word on (feedback on a part, "Nhờ sửa", a review point they picked).
@@ -1662,15 +1661,15 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       if (t) askedFor.push(t)
     }
   }
-  if (mine.length && out.parts.length) {
-    const kept = out.parts.filter((p) => mine.includes(p.title) && !askedFor.includes(p.title))
-    if (kept.length) {
-      out = { ...out, parts: out.parts.filter((p) => !kept.includes(p)) }
-      note += `\n\nGiữ nguyên phần bạn sửa tay: ${kept.map((p) => `«${p.title}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
-    }
+  const theirs = (t: string) => mine.includes(t) && !askedFor.includes(t)
+  const kept = [...new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter(theirs))]
+  if (kept.length) {
+    out = { ...out, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
+    note += `\n\nGiữ nguyên phần của bạn: ${kept.map((t) => `«${t}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
   }
-  if (feature && out.parts.length) {
-    const { raw, text, note: n } = await mergeDocParts(m, task, feature, mode, out.parts)
+  if (feature && (out.parts.length || out.edits.length)) {
+    const { raw, text, note: n, applied } = await mergeDocParts(m, task, feature, mode, out.parts, out.edits)
+    out = { ...out, edits: applied }
     note = n + note
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
@@ -1679,10 +1678,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       if (prev) patchTask(task.id, { result: JSON.stringify({ ...prev, analysis: text }) })
     } else {
       await saveDoc(feature, task, text, docTitleOf(raw)).catch((err) => console.error('[coding] doc', err))
-      // Rewritten on the user's own word: theirs from now on, like a hand edit (the review loop asks, not fixes).
-      const theirs = out.parts.map((p) => p.title).filter((t) => askedFor.includes(t))
-      const now = userPartsOf(task.id)
-      if (theirs.some((t) => !now.includes(t))) patchBasis(task.id, { userParts: [...new Set([...now, ...theirs])] })
+      // Rewritten on the user's own word (feedback on that part, "Nhờ sửa"): theirs from now on, like a hand edit.
+      addUserParts(task.id, [...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter((t) => askedFor.includes(t)))
     }
   }
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
@@ -1722,7 +1719,7 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
     }
   }
   // After a fix turn, the next round runs even when nothing changed: the reviewer judges the writer's objections.
-  if (mode === 'doc' && (out.parts.length || openFindings(task.id).length || manualTurn) && !external && !userEditing(task.id, m.id) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  if (mode === 'doc' && (out.parts.length || out.edits.length || openFindings(task.id).length || manualTurn) && !external && !userEditing(task.id, m.id) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /* ── self review ↔ fix ──────────────────────────────────────────────────── */
@@ -1824,6 +1821,25 @@ export function userPartsOf(taskId: number): string[] {
   } catch {
     return []
   }
+}
+
+function addUserParts(taskId: number, titles: string[]) {
+  const mine = userPartsOf(taskId)
+  const more = titles.filter((t) => !mine.includes(t))
+  if (more.length) patchBasis(taskId, { userParts: [...mine, ...more] })
+}
+
+/** The parts the user's feedback names in the messages the agent turn `beforeId` answers. */
+function askedParts(taskId: number, beforeId: number): string[] {
+  const msgs = listMessages(taskId).filter((x) => x.id < beforeId)
+  const titles: string[] = []
+  for (let j = msgs.length - 1; j >= 0; j--) {
+    const u = msgs[j]!
+    if (u.role === 'agent' || u.role === 'review') break
+    const sec = u.role === 'user' && u.state !== 'cancelled' ? parseSectionMessage(u.body) : null
+    if (sec) titles.push(sec.title)
+  }
+  return titles
 }
 
 /** Messages that change a document part by part — its self-review points carry over them. */
@@ -2068,7 +2084,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
       '',
       isSpec(task)
-        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới.`
+        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới. Tài liệu sẽ đăng Confluence như bản yêu cầu chính thức: đối chiếu với mẫu (thứ tự mục, kiểu mở đầu, kiểu bảng, cách dùng khối Info / Note / Warning) và bắt lỗi mọi chỗ ghi tình trạng làm việc thay vì nghiệp vụ — "trạng thái hình đã đủ", "đã chèn ảnh…", "chờ BA chốt", "người duyệt / ngày duyệt sẽ ghi…", "đã duyệt", lịch sử thay đổi, ghi chú cho dev / agent, quy ước đặt tên khác chữ app rồi giải thích.`
         : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       isSpec(task) ? '' : await notesLine([scope.repo?.name ?? '']),
