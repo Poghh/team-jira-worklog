@@ -2486,6 +2486,9 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
       try {
         result = m.result ? parseAgentResult(JSON.parse(m.result)) : null
       } catch {}
+      // The chat never shows the document a turn wrote (the document panel reads the file): sent whole on
+      // every poll it made the task page megabytes. What the turn changed stays — part titles, edit places.
+      if (result) result = { ...result, doc: '', parts: result.parts.map((x) => ({ ...x, markdown: '' })), edits: result.edits.map((x) => ({ part: x.part, find: '', replace: '' })) }
       return {
         id: m.id,
         role: (m.role === 'agent' || m.role === 'app' || m.role === 'review' ? m.role : 'user') as TurnView['role'],
