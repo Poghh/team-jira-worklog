@@ -27,6 +27,8 @@ export interface DocFinding {
   part?: string
   /** The reviewer's word on it in the latest round. */
   note: string
+  /** The words of the document it is about (marked on the document). */
+  quote?: string
 }
 
 export interface DocFindings {
@@ -117,7 +119,7 @@ export function foldRound(prev: DocFindings | null, round: number, out: ReviewRe
     const must = !closing && (f.severity === 'blocker' || (f.severity === 'major' && loop < 3))
     const part = partOf(f.file)
     const theirs = must && (askAll || (Boolean(part) && userParts.includes(part)))
-    items.push({ id: `R${++n}`, round, severity: f.severity === 'major' && !must ? 'minor' : f.severity, title: f.title, comment: f.comment, status: theirs ? 'ask' : must ? 'open' : 'minor', note: '', ...(part ? { part } : {}) })
+    items.push({ id: `R${++n}`, round, severity: f.severity === 'major' && !must ? 'minor' : f.severity, title: f.title, comment: f.comment, status: theirs ? 'ask' : must ? 'open' : 'minor', note: '', ...(part ? { part } : {}), ...(f.quote ? { quote: f.quote } : {}) })
     if (must && !theirs) added++
   }
   if (closing || askAll)

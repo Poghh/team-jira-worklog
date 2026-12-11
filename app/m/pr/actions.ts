@@ -124,17 +124,24 @@ async function carriedForward(
     // Nhánh làm việc PR thẳng vào môi trường thường đã có PR vào ctalk/develop
     // (cùng nhánh): mang các điểm đã chốt ở đó sang.
     const carries = isResolveBranch(o.head) || o.direct;
+    // Việc mà code PR này mang đi: nhánh gốc (feature) của nhánh resolve, hoặc chính nhánh làm việc.
+    const work = o.origin || (isResolveBranch(o.head) ? "" : o.head);
     const pulls = carries
       ? await earlierPulls(repo, {
           heads: [o.head, o.origin],
           keys: o.keys.length ? o.keys : [keyInBranch(o.head)].filter(Boolean),
           exclude: o.current ? [o.current] : [],
+          // Mọi nhánh resolve tách từ feature, vào bất kỳ môi trường nào: xem như PR của feature vào đó.
+          also: (h) => Boolean(work) && isResolveBranch(h) && originOfResolve(h, [work]) === work,
+          limit: 30,
         })
       : [];
-    // PR con đã merge vào nhánh này (task → feature): điểm đã chốt ở đó cũng
-    // là của code PR này mang đi.
+    // PR con đã merge vào nhánh này (task → feature, task con → task): điểm đã
+    // chốt ở đó cũng là của code PR này mang đi — mọi nhánh vào feature.
     const children = await mergedChildren(repo, [o.head, o.origin], {
       exclude: [...(o.current ? [o.current] : []), ...pulls.map((p) => p.number)],
+      depth: 3,
+      limit: 40,
     }).catch(() => []);
     const earlier = await Promise.all(
       [...pulls, ...children].map((p) =>

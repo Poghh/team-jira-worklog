@@ -1,6 +1,6 @@
 import 'server-only'
 
-import { getDiscussion, getPull, listClosedPulls, listMergedInto, listOpenPulls, type PullSummary } from './github'
+import { getDiscussion, getPull, listAllPulls, listMergedInto, type PullSummary } from './github'
 import { type CarryPoint, type CarryPr, type ChildPr, childThreadState, copilotReplyStance, isWorkBranch, isCopilot, isFixReply, latestCopilotVerdicts, parseCopilotVerdicts, where } from './model'
 import { debateMessages, lastRound, listFindings, listItems, listMessages, listRounds } from './store'
 
@@ -84,18 +84,18 @@ function standingDismissed(itemId: number): Array<{ f: ReturnType<typeof listFin
  * or a head naming one of the same tickets (`ctalk/task/VT-1_x` → feature,
  * then `ctalk/resolve/VT-1_…` → `ctalk/develop`). A PR closed without merging
  * stays in: a resolve branch replaces exactly such a PR, and the threads
- * answered there are the ones to carry. Oldest first, at most `limit`.
+ * answered there are the ones to carry. `also`: other heads of the same work (every resolve branch cut from the
+ * feature, whatever environment it went to — the feature going there). Oldest first, at most `limit`.
  */
 export async function earlierPulls(
   repo: string,
-  o: { heads: string[]; keys: string[]; exclude: number[]; limit?: number },
+  o: { heads: string[]; keys: string[]; exclude: number[]; limit?: number; also?: (head: string) => boolean },
 ): Promise<PullSummary[]> {
-  const [open, closed] = await Promise.all([listOpenPulls(repo), listClosedPulls(repo)])
   const heads = o.heads.filter(Boolean)
   const keys = o.keys.filter(Boolean)
-  return [...open, ...closed]
+  return (await listAllPulls(repo))
     .filter((p) => !o.exclude.includes(p.number))
-    .filter((p) => heads.includes(p.headRef) || keys.some((k) => p.headRef.includes(k)))
+    .filter((p) => heads.includes(p.headRef) || keys.some((k) => p.headRef.includes(k)) || Boolean(o.also?.(p.headRef)))
     .sort((a, b) => a.number - b.number)
     .slice(-(o.limit ?? 4))
 }

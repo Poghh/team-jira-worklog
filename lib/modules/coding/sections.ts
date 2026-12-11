@@ -148,7 +148,9 @@ export function applyEdits(md: string, edits: Array<{ part: string; find: string
       failed.push({ ...e, why: 'sửa làm mất tiêu đề phần — gửi lại cả phần trong `parts`' })
       continue
     }
-    const next = own.slice(0, at) + e.replace + own.slice(at + find.length)
+    // A paragraph taken out leaves the blank lines around it behind: one blank line where the seams meet, not a gap.
+    const seam = (x: string, y: string) => (/\n*$/.exec(x)![0].length + /^\n*/.exec(y)![0].length > 2 ? `${x.replace(/\n+$/, '')}\n\n${y.replace(/^\n+/, '')}` : x + y)
+    const next = seam(seam(own.slice(0, at), e.replace), own.slice(at + find.length))
     text = [...lines.slice(0, p.start), ...next.split('\n'), ...lines.slice(p.end)].join('\n').trim()
     if (!touched.includes(p.title)) touched.push(p.title)
     applied.push({ ...e, part: p.title })

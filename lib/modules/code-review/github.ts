@@ -113,6 +113,7 @@ interface RawPull {
   base: { ref: string; sha: string }
   html_url: string
   merged_at?: string | null
+  state?: string
   draft?: boolean
   updated_at: string
   body: string | null
@@ -139,6 +140,20 @@ export async function listOpenPulls(repo: string): Promise<PullSummary[]> {
 export async function listClosedPulls(repo: string): Promise<PullSummary[]> {
   const rows = await gh<RawPull[]>(`/repos/${repo}/pulls?state=closed&per_page=50&sort=updated&direction=desc`)
   return rows.map((p) => ({ ...toSummary(p), closedAs: p.merged_at ? 'merged' : 'closed', baseSha: p.base.sha }))
+}
+
+/**
+ * PR mọi trạng thái (mở, đóng, đã merge), mới cập nhật trước, tối đa `pages` trang 100 PR — để gom các PR của
+ * cùng một việc kể cả những PR cũ (PR task vào feature từ tuần trước). Chỉ đọc.
+ */
+export async function listAllPulls(repo: string, pages = 3): Promise<PullSummary[]> {
+  const out: PullSummary[] = []
+  for (let page = 1; page <= pages; page++) {
+    const rows = await gh<RawPull[]>(`/repos/${repo}/pulls?state=all&per_page=100&page=${page}&sort=updated&direction=desc`)
+    out.push(...rows.map((p) => (p.state === 'open' ? toSummary(p) : { ...toSummary(p), closedAs: (p.merged_at ? 'merged' : 'closed') as 'merged' | 'closed', baseSha: p.base.sha })))
+    if (rows.length < 100) break
+  }
+  return out
 }
 
 /** PR đã merge vào `base` (task → feature…), mới cập nhật trước. Chỉ đọc. */

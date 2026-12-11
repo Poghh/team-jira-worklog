@@ -40,6 +40,7 @@ import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeA
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
+import { isPointAsk, pointsLeft } from '@/lib/modules/coding/point-talks'
 import { type ServerHealth, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
@@ -929,6 +930,13 @@ export interface SectionView extends DocSection {
   alongWith?: string[]
   /** That last change can be undone (it came from a turn the user asked for) — and the talk it touches, in any part. */
   undoAgent?: { talk: Array<{ part: string; partTitle: string; i: number; role: 'user' | 'agent'; text: string }> }
+  /** The version before is the one staged when the reviewer was asked ("Góp ý phần này"), not a saved version. */
+  staged?: boolean
+  /**
+   * "Góp ý phần này" makes sense again: the part changed since it was last staged by the user's own hand, or by the
+   * agent at a new ask of theirs — not by fixes of the reviewer's points (those are checked in the diff, then approved).
+   */
+  reviewAgain?: boolean
   /** The reviewer is reading this part alone right now ("Góp ý phần này"). */
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
@@ -940,11 +948,11 @@ export interface SectionView extends DocSection {
     open: number
     minor: number
     at: number
-    items: Array<{ id: string; status: string; severity: string; title: string; comment: string; note: string }>
+    items: Array<{ id: string; status: string; severity: string; title: string; comment: string; note: string; quote?: string }>
   }
   reviewedBy: string
   /** `parts`: on an agent turn, the parts it rewrote (it may also only answer). */
-  thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean; parts?: string[]; msgId?: number; elsewhere?: { rule: string; spots: Array<{ part: string; quote: string }>; sent: boolean } | null }>
+  thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean; parts?: string[]; msgId?: number; elsewhere?: { rule: string; spots: Array<{ part: string; quote: string }>; sent: boolean; covered?: boolean; sweep?: Array<{ title: string; state: 'queued' | 'running' | 'done' | 'failed'; reply: string }> } | null }>
 }
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -986,10 +994,39 @@ function sharedKeyOf(r: Resolved): string {
 async function partsOf(r: Resolved): Promise<SectionView[]> {
   const reviews = await reviewsFor(r.f, r.key, sharedKeyOf(r))
   const threads = new Map<string, SectionView['thread']>()
+  // Parts where the user put back only some places of the agent's last change: the version those places went
+  // back to (its stamp, as the undo said). Versions saved since hold the agent's text — that one stays the version before.
+  const partlyUndone = new Map<string, string>()
+  // When the agent's run of changes to each part began (unbroken by the user putting the part back whole): the
+  // diff shows them all together, not just the last turn's — two asks in a row keep the first one's marks.
+  const runFrom = new Map<string, number>()
+  const runLast = new Map<string, number>()
+  if (r.taskId)
+    for (const m of listMessages(r.taskId)) {
+      if (m.role === 'agent' && m.state === 'done' && m.result) {
+        try {
+          const out = parseAgentResult(JSON.parse(m.result))
+          for (const t of [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]) {
+            partlyUndone.delete(t)
+            if (!runFrom.has(t)) runFrom.set(t, m.createdAt)
+            runLast.set(t, m.createdAt)
+          }
+        } catch {}
+      }
+      const u = m.role === 'user' && m.state === 'done' ? parseSectionMessage(m.body) : null
+      const at = u && isPartialUndo(u.text) ? /về như bản (\d{2}:\d{2} \d{2}\/\d{2})/.exec(u.text)?.[1] : undefined
+      if (u && at && !partlyUndone.has(u.title)) partlyUndone.set(u.title, at)
+      if (u && u.text.startsWith(UNDO_TAG) && !isPartialUndo(u.text)) {
+        runFrom.delete(u.title)
+        runLast.delete(u.title)
+      }
+    }
   if (r.taskId) {
     // Feedback sent together (several parts at once, e.g. a change request applied) is answered by ONE agent
     // turn: that turn belongs to every part in the run, not just the last one.
     let open: SectionView['thread'][] = []
+    const sentRules = sentEverywhere(r.taskId)
+    const dropped = new Set(dismissedEverywhere(r.taskId))
     for (const m of listMessages(r.taskId)) {
       // Feedback taken back before the agent read it is not part of the thread.
       if (m.role === 'user' && m.state === 'cancelled') continue
@@ -1012,13 +1049,20 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
             const out = parseAgentResult(JSON.parse(m.result))
             changed = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
             const e = out?.elsewhere
-            if (e) elsewhere = { ...e, sent: sentEverywhere(r.taskId).includes(m.id) }
+            if (e && !dropped.has(m.id)) elsewhere = { ...e, sent: sentRules.includes(m.id) }
           } catch {}
         const item = { role: 'agent' as const, text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running', parts: changed, msgId: m.id, elsewhere }
         for (const list of open) list.push(item)
         if (m.state !== 'running') open = []
       }
     }
+    // The agent often names the same rule again on later turns: once one of them went to every document, the
+    // others read as done too (the sweep covers the whole document), not as more boxes to send.
+    const items = [...threads.values()].flat().filter((x) => x.elsewhere)
+    const sent = items.filter((x) => x.elsewhere!.sent && !x.elsewhere!.covered).map((x) => x.elsewhere!.rule)
+    for (const x of items) if (!x.elsewhere!.sent && sent.some((y) => sameRule(y, x.elsewhere!.rule))) x.elsewhere = { ...x.elsewhere!, sent: true, covered: true }
+    // Sent: how each document's sweep is going, so the box does not just sit there while agents work.
+    for (const x of items) if (x.elsewhere!.sent && !x.elsewhere!.covered) x.elsewhere = { ...x.elsewhere!, sweep: sweepsOf(r.taskId, x.elsewhere!.rule) }
   }
   const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
@@ -1030,8 +1074,16 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     return t ? docPath(r.f, t) : ''
   })()
   const dir = file ? path.join(r.f.folder, 'docs', 'history', path.basename(file, '.md')) : ''
-  const versions = dir ? (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.md')).sort().reverse().slice(0, 30) : []
-  const reviewedAt = new Map(parts.filter((p) => p.state !== 'ok' && reviews[p.id] && reviews[p.id].hash !== p.hash).map((p) => [p.id, reviews[p.id].hash]))
+  const names = dir ? (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => n.endsWith('.md')).sort() : []
+  const versions = names.slice(-30).reverse()
+  const read = new Map<string, Promise<ReturnType<typeof splitSections>>>()
+  const sectionsOf = (v: string) => {
+    if (!read.has(v)) read.set(v, fs.readFile(path.join(dir, v), 'utf8').then(splitSections, () => []))
+    return read.get(v)!
+  }
+  // Approved, then changed: the diff runs from the approved version. (A 'fix' mark only says feedback was sent at that
+  // hash — taking it as the baseline would drop every earlier change of the run.)
+  const reviewedAt = new Map(parts.filter((p) => p.state !== 'ok' && reviews[p.id]?.state === 'ok' && reviews[p.id].hash !== p.hash).map((p) => [p.id, reviews[p.id].hash]))
   const stamp = (v: string) => {
     const m = /^(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})/.exec(v)
     return m ? `${m[4]}:${m[5]} ${m[3]}/${m[2]}` : v
@@ -1041,14 +1093,48 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     return m ? Math.floor(new Date(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +(m[6] ?? 0)).getTime() / 1000) : undefined
   }
   const todo = new Set(parts.map((p) => p.id))
+  // Not approved since, changed by the agent in a run: the version from before the run's first write — that day's,
+  // at the earliest (a run going back days would show the whole week as one change). Found by name in the whole
+  // history: a busy day saves far more than the last few versions. A version's stamp is when it was put aside
+  // (minutes only: anything in the run's first minute counts).
+  for (const p of parts) {
+    const first = runFrom.get(p.title)
+    if (first === undefined || partlyUndone.has(p.title) || reviewedAt.has(p.id) || p.state === 'ok') continue
+    const day = new Date(runLast.get(p.title)! * 1000)
+    day.setHours(0, 0, 0, 0)
+    const from = Math.max(first, day.getTime() / 1000)
+    const v = names.find((n) => {
+      const t = secs(n)
+      return t !== undefined && t + 59 >= from
+    })
+    todo.delete(p.id)
+    const o = v ? (await sectionsOf(v)).find((x) => x.id === p.id) : undefined
+    if (v && o && o.hash !== p.hash) {
+      p.before = o.body
+      p.beforeAt = stamp(v)
+      p.beforeTs = secs(v)
+    }
+  }
   for (const v of versions) {
     if (!todo.size) break
-    const old = splitSections(await fs.readFile(path.join(dir, v), 'utf8').catch(() => ''))
+    const old = await sectionsOf(v)
     for (const p of parts) {
       if (!todo.has(p.id)) continue
+      // Partly undone: the version before is the one the undo went back to, whatever was saved since.
+      const want0 = partlyUndone.get(p.title)
+      if (want0) {
+        const o0 = stamp(v) === want0 ? old.find((x) => x.id === p.id) : undefined
+        if (o0) {
+          p.before = o0.body
+          p.beforeAt = stamp(v)
+          p.beforeTs = secs(v)
+          todo.delete(p.id)
+        }
+        continue
+      }
       const o = old.find((x) => x.id === p.id)
-      if (!o || o.hash === p.hash) continue
       const want = reviewedAt.get(p.id)
+      if (!o || o.hash === p.hash) continue
       // Changed since reviewed: keep looking for the reviewed version; the first different one meanwhile.
       if (p.before === undefined) {
         p.before = o.body
@@ -1064,6 +1150,18 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
         todo.delete(p.id)
       }
     }
+  }
+  // Staged ("Góp ý phần này" pressed): what changed since shows from the text then, whatever came before it.
+  const staged = r.taskId ? stagedOf(r.taskId) : {}
+  for (const p of parts) {
+    const s = staged[p.title]
+    if (!s || p.state === 'ok') continue
+    const d = new Date(s.at * 1000)
+    const p2 = (n: number) => String(n).padStart(2, '0')
+    p.before = s.hash === p.hash ? undefined : s.body
+    p.beforeAt = s.hash === p.hash ? undefined : `${p2(d.getHours())}:${p2(d.getMinutes())} ${p2(d.getDate())}/${p2(d.getMonth() + 1)}`
+    p.beforeTs = s.hash === p.hash ? undefined : s.at
+    p.staged = s.hash !== p.hash
   }
   return parts
 }
@@ -1102,10 +1200,15 @@ function withChangedBy(taskId: number, parts: SectionView[]): SectionView[] {
   const impacts = new Map<string, NonNullable<SectionView['impacts']>>()
   // Parts whose last change came from a turn the user asked for (with the parts they asked about when it followed them).
   const userTurn = new Map<string, string[]>()
+  // Parts the agent changed at a new ask of the user's since they were staged (not a fix of the reviewer's points).
+  const staged = stagedOf(taskId)
+  const fresh = new Set<string>()
+  // What the last real ask was about, per part: a retry the app sent ("[Gửi lại …]") carries on from it.
+  let lastNew = true
   msgs.forEach((m, i) => {
     // The user put an agent change back: the part reads as they chose.
     const undone = m.role === 'user' && m.state === 'done' ? parseSectionMessage(m.body) : null
-    if (undone && undone.text.startsWith(UNDO_TAG)) {
+    if (undone && undone.text.startsWith(UNDO_TAG) && !isPartialUndo(undone.text)) {
       last.set(undone.title, 'hand')
       impacts.delete(undone.title)
       userTurn.delete(undone.title)
@@ -1138,6 +1241,21 @@ function withChangedBy(taskId: number, parts: SectionView[]): SectionView[] {
       else chat = true
     }
     const byUser = askedBy(msgs, i) === 'user'
+    // A new ask: a chat message, or feedback on a part that is not about a reviewer point / an undo / the app's retry.
+    let isNew = false
+    let any = false
+    for (let j = i - 1; j >= 0; j--) {
+      const u = msgs[j]!
+      if (u.role === 'agent' || u.role === 'review') break
+      if (u.role !== 'user' || u.state === 'cancelled') continue
+      const sec = parseSectionMessage(u.body)
+      const text = sec ? sec.text : u.body
+      if (/^\[Gửi lại (chỗ sửa|đủ phần)\]/.test(text)) continue
+      any = true
+      if (!isPointAsk(text) && !text.startsWith(UNDO_TAG) && !/^\[(Sửa theo review|Đầu vào đổi)\]/.test(text)) isNew = true
+    }
+    if (any) lastNew = isNew
+    for (const t of titles) if (byUser && lastNew && staged[t] && m.createdAt >= staged[t].at) fresh.add(t)
     // A part changed only to follow the one asked about is the agent's own change — but still one the user's
     // request brought, so it can be undone like the rest.
     for (const t of titles) {
@@ -1147,11 +1265,17 @@ function withChangedBy(taskId: number, parts: SectionView[]): SectionView[] {
     }
   })
   const seen = new Set(impactSeenOf(taskId))
+  // Hand edits not looked at yet (cleared when the part is staged): a change of the user's own.
+  const hands = new Set(manualEditsOf(taskId).map((e) => e.title))
   return parts.map((p) => {
-    const by = (p.hand && p.hand.count > 0) || p.manual ? 'hand' : last.get(p.title)
+    // Still as the user left it: theirs. Edited by hand earlier but changed by the agent since (the hand edit not
+    // checked yet does not matter): the agent's change, which can be undone like any other.
+    const by = p.hand && p.hand.count > 0 ? 'hand' : (last.get(p.title) ?? (p.manual ? 'hand' : undefined))
     const warn = (impacts.get(p.title) ?? []).filter((x) => !seen.has(x.key))
     const along = by !== 'hand' ? userTurn.get(p.title) : undefined
-    return { ...p, ...(by ? { changedBy: by } : {}), ...(warn.length ? { impacts: warn } : {}), ...(along ? { undoAgent: { talk: [] }, ...(along.length ? { alongWith: along } : {}) } : {}) }
+    // Staged: asked again only after a change of the user's own (by hand, or a new ask to the agent).
+    const reviewAgain = !staged[p.title] || fresh.has(p.title) || hands.has(p.title)
+    return { ...p, reviewAgain, ...(by ? { changedBy: by } : {}), ...(warn.length ? { impacts: warn } : {}), ...(along ? { undoAgent: { talk: [] }, ...(along.length ? { alongWith: along } : {}) } : {}) }
   })
 }
 
@@ -1164,7 +1288,8 @@ function withUndoTalk(parts: SectionView[]): SectionView[] {
   return parts.map((p) => {
     if (!p.undoAgent || p.before === undefined) return p
     const made = all.filter((x) => x.role === 'agent' && !x.running && x.parts?.includes(p.title) && (!p.beforeTs || x.at <= p.beforeTs + 5))
-    const from = made.length ? Math.max(...made.map((x) => x.at)) : (p.beforeTs ?? 0)
+    // Staged: the talk since the reviewer was asked. Else from the turn that ended near when the version was put aside.
+    const from = p.staged ? (p.beforeTs ?? 0) : made.length ? Math.max(...made.map((x) => x.at)) : (p.beforeTs ?? 0)
     const seen = new Set<string>()
     const talk = all
       .filter((x) => x.at >= from && (x.part === p.id || x.parts?.includes(p.title) || (x.role === 'user' && x.next?.role === 'agent' && x.next.parts?.includes(p.title))))
@@ -1206,13 +1331,36 @@ export async function dismissImpactAction(target: SectionTarget, title: string, 
   return { ok: true, message: 'Đã ẩn cảnh báo.' }
 }
 
+/**
+ * A part "staged" when the user asked the reviewer about it ("Góp ý phần này"): its text then is where what changes
+ * next is shown from — like `git add` before more edits. Gone once the part is approved.
+ */
+type Staged = Record<string, { hash: string; body: string; at: number }>
+
+function stagedOf(taskId: number): Staged {
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { staged?: Staged }).staged ?? {}
+  } catch {
+    return {}
+  }
+}
+
+async function setStaged(taskId: number, title: string, value: Staged[string] | null) {
+  if (!taskId) return
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const all = { ...stagedOf(taskId) }
+  if (value) all[title] = value
+  else delete all[title]
+  patchBasis(taskId, { staged: all })
+}
+
 /** Where "Góp ý phần này" stands per part: running now, or what its last run left to look at. */
 function withPartReviews(taskId: number, parts: SectionView[]): SectionView[] {
   if (!taskId) return parts
   // A one-part review: "part:<title>" while it runs, "Góp ý phần «<title>»: …" once done.
   const partOf = (body: string) => /^part:(.+)$/.exec(body.split('\n')[0])?.[1]?.trim() ?? /^Góp ý phần «(.+?)»:/.exec(body)?.[1] ?? ''
   const reviews = listMessages(taskId).filter((m) => m.role === 'review' && partOf(m.body))
-  let items: Array<{ id: string; part?: string; status: string; severity: string; round: number; title: string; comment: string; note?: string }> = []
+  let items: Array<{ id: string; part?: string; status: string; severity: string; round: number; title: string; comment: string; note?: string; quote?: string }> = []
   try {
     items = (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { rv?: { items?: typeof items } }).rv?.items ?? []
   } catch {}
@@ -1231,7 +1379,7 @@ function withPartReviews(taskId: number, parts: SectionView[]): SectionView[] {
     return {
       ...p,
       partReview: {
-        items: shown.map((x) => ({ id: x.id, status: x.status, severity: x.severity, title: x.title, comment: x.comment, note: x.note ?? '' })),
+        items: shown.map((x) => ({ id: x.id, status: x.status, severity: x.severity, title: x.title, comment: x.comment, note: x.note ?? '', ...(x.quote ? { quote: x.quote } : {}) })),
         open: live.filter((x) => x.status !== 'minor').length,
         minor: live.filter((x) => x.status === 'minor').length,
         at: last?.createdAt ?? 0,
@@ -1273,8 +1421,10 @@ const flat = (s: string) => s.replace(/\s+/g, ' ').trim()
 async function writePart(r: Resolved, t: ReturnType<typeof getTaskRow>, title: string, markdown: string): Promise<string | null> {
   const { saveAnalysis, saveDoc } = await import('@/lib/modules/coding/runner')
   const raw = r.key === 'analysis' ? await fs.readFile(path.join(r.f.folder, 'docs', 'analysis.md'), 'utf8').catch(() => r.md) : t ? await fs.readFile(docPath(r.f, t), 'utf8').catch(() => r.md) : r.md
-  const { text, missed } = replaceParts(raw, [{ title, markdown }])
-  if (missed.length) return null
+  // The user's own text (a hand edit, or a version they put back): written as it is — a sub-heading it drops or
+  // renames is meant, not an agent leaving part of the text out.
+  const { text, missed, cut } = replaceParts(raw, [{ title, markdown, exact: true }])
+  if (missed.length || cut.length) return null
   if (r.key === 'analysis') {
     await saveAnalysis(r.f, text)
     if (t) {
@@ -1320,6 +1470,8 @@ export async function undoPartEditAction(target: SectionTarget, id: string): Pro
 }
 
 const UNDO_TAG = '[Hoàn tác]'
+/** Some places of the agent's change put back, not all: the rest is still the agent's change, undoable. */
+const isPartialUndo = (text: string) => /^\[Hoàn tác\] Tôi đã hoàn tác \d+ chỗ agent đổi/.test(text)
 
 /**
  * An agent's change made at the user's request put back — some places (numbered as `hunks` lists them between the part's previous
@@ -1355,8 +1507,9 @@ export async function undoRequestedEditAction(target: SectionTarget, id: string,
     state: 'done',
     body: sectionMessage(part.title, `${UNDO_TAG} Tôi đã hoàn tác ${whole ? 'thay đổi của agent ở phần này — về lại bản' : `${n} chỗ agent đổi ở phần này — về như bản`} ${part.beforeAt ?? 'trước'}. Các trả lời trước của agent về thay đổi đó không còn đúng với nội dung hiện tại. Đừng đưa lại thay đổi đó trừ khi tôi yêu cầu.`, []),
   })
-  // Back to a version the user now has to read again.
-  setReview(r, id, null)
+  // Back to a version the user now has to read again. Only some places put back: the mark stays — it anchors the
+  // version before the agent, so the places left can still be undone.
+  if (whole) setReview(r, id, null)
   revalidatePath(`/m/coding/${r.f.id}`)
   return { ok: true, message: whole ? `Đã hoàn tác phần «${part.title}» về bản ${part.beforeAt ?? 'trước'}.` : `Đã hoàn tác ${n} chỗ; các chỗ khác giữ nguyên.` }
 }
@@ -1519,6 +1672,8 @@ export async function reviewPartAction(target: SectionTarget, id: string): Promi
   if (!res.ok) return res
   // Reviewed as it reads now: "Đã góp ý" (like feedback sent on it) — the next change shows against this version.
   setReview(r, id, { hash: part.hash, state: 'fix' })
+  // Staged as it reads now: what the agent changes after the reviewer's points shows from here.
+  await setStaged(t.id, part.title, { hash: part.hash, body: part.body, at: Math.floor(Date.now() / 1000) })
   const edits = manualEditsOf(t.id)
   if (edits.some((e) => e.title === part.title)) patchBasis(t.id, { manualEdits: edits.filter((e) => e.title !== part.title) })
   revalidatePath(`/m/coding/${r.f.id}`)
@@ -1545,9 +1700,16 @@ export async function reviewSectionAction(target: SectionTarget, id: string, has
   const part = (await partsOf(r)).find((p) => p.id === id)
   if (!part) return { ok: false, message: 'Không thấy phần này (tài liệu vừa đổi?) — tải lại.' }
   if (ok && part.hash !== hash) return { ok: false, message: 'Phần này vừa được sửa — đọc lại rồi duyệt.' }
+  // Every reviewer point on it dealt with first: fixed, or resolved by the user ("Đã giải quyết").
+  if (ok && r.taskId) {
+    const p2 = withPartReviews(r.taskId, [part])[0]!
+    const left = pointsLeft(p2.partReview?.items ?? [], p2.thread, p2.title)
+    if (left.length) return { ok: false, message: `Còn ${left.length} góp ý của reviewer chưa xử lý (${left.map((x) => x.id).join(', ')}) — sửa, hoặc bấm “Đã giải quyết” ở từng góp ý, rồi duyệt.` }
+  }
   setReview(r, id, ok ? { hash: part.hash, state: 'ok' } : null)
   // Approved as it is, warnings on it included: they are settled.
   if (ok) await seeImpacts(r.taskId, part.title)
+  if (ok) await setStaged(r.taskId, part.title, null)
   return { ok: true, message: '' }
 }
 
@@ -1577,6 +1739,58 @@ function sentEverywhere(taskId: number): number[] {
   }
 }
 
+const SWEEP_TAG = '[Áp dụng góp ý cho cả tài liệu]'
+
+/** The turns a rule sent to every document of this kind (applyEverywhereAction): where each one is. */
+function sweepsOf(taskId: number, rule: string): Array<{ title: string; state: 'queued' | 'running' | 'done' | 'failed'; reply: string }> {
+  const t = getTaskRow(taskId)
+  if (!t) return []
+  const head = `${SWEEP_TAG} Quy tắc: ${rule}`
+  const out: Array<{ title: string; state: 'queued' | 'running' | 'done' | 'failed'; reply: string }> = []
+  for (const d of listTasks(t.featureId).filter((x) => x.mode === 'doc' && x.docKind === t.docKind)) {
+    const msgs = listMessages(d.id)
+    const i = msgs.findLastIndex((m) => m.role === 'user' && m.state !== 'cancelled' && m.body.startsWith(head))
+    if (i < 0) continue
+    const answer = msgs[i]!.state === 'queued' ? undefined : msgs.slice(i + 1).find((m) => m.role === 'agent')
+    const state = !answer ? (msgs[i]!.state === 'queued' ? 'queued' : 'running') : answer.state === 'running' ? 'running' : answer.state === 'done' ? 'done' : 'failed'
+    out.push({ title: d.title, state, reply: answer && answer.state !== 'running' ? (answer.body || answer.message).slice(0, 300) : '' })
+  }
+  return out
+}
+
+/** Agent replies whose "applies elsewhere too" the user set aside. */
+function dismissedEverywhere(taskId: number): number[] {
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { everywhereDismissed?: number[] }).everywhereDismissed ?? []
+  } catch {
+    return []
+  }
+}
+
+/** Two rules the agent worded differently but mean the same (most of their words shared). */
+function sameRule(a: string, b: string): boolean {
+  const words = (s: string) => new Set(s.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [])
+  const x = words(a)
+  const y = words(b)
+  if (!x.size || !y.size) return false
+  let both = 0
+  for (const w of x) if (y.has(w)) both++
+  return (2 * both) / (x.size + y.size) >= 0.5
+}
+
+/** Set aside an agent reply's "applies elsewhere too" without sending it. */
+export async function dismissEverywhereAction(taskId: number, msgId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy việc này.' }
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(t.basis || '{}')
+  } catch {}
+  patchTask(t.id, { basis: JSON.stringify({ ...basis, everywhereDismissed: [...new Set([...dismissedEverywhere(t.id), msgId])] }) })
+  return { ok: true, message: '' }
+}
+
 /**
  * Feedback given on one part turned out to be a general rule: every document of the same kind of the work (spec of
  * iOS Lite and iOS Classic…) gets a turn to go through the whole document and fix what does not follow it.
@@ -1599,10 +1813,16 @@ export async function applyEverywhereAction(taskId: number, msgId: number): Prom
   const sent: string[] = []
   const failed: string[] = []
   for (const d of docs) {
+    // Nothing written yet: nothing to go through (the agent would report fixes it could not have made).
+    const raw = await fs.readFile(docPath(f, d), 'utf8').catch(() => '')
+    if (!splitSections(raw).length) {
+      failed.push(`${d.title}: tài liệu chưa có nội dung`)
+      continue
+    }
     const mine = d.id === t.id
     const spots = mine && e.spots.length ? `\n\nCác chỗ đã thấy trong tài liệu này (rà thêm, có thể còn):\n${e.spots.map((s) => `- «${s.part}»: "${s.quote}"`).join('\n')}` : ''
     const origin = ask ? `\n\nGóp ý gốc của người dùng${mine ? '' : ` (ở tài liệu «${t.title}»)`}, phần «${ask.title}»: "${ask.text}"` : ''
-    const body = `[Áp dụng góp ý cho cả tài liệu] Quy tắc: ${e.rule}${origin}${spots}\n\nRà TOÀN BỘ tài liệu này và sửa mọi chỗ chưa theo quy tắc, kể cả phần đã duyệt. Chỉ trả \`edits\` (đoạn chép nguyên văn → đoạn mới), \`doc\` để trống. Giữ nguyên nghĩa nghiệp vụ, không đổi gì khác. Phần do người dùng tự viết thì không sửa, chỉ nêu trong \`reply\`. Không có chỗ nào thì không trả \`edits\` và nói rõ trong \`reply\`.`
+    const body = `${SWEEP_TAG} Quy tắc: ${e.rule}${origin}${spots}\n\nRà TOÀN BỘ tài liệu này và sửa mọi chỗ chưa theo quy tắc, kể cả phần đã duyệt. Chỉ trả \`edits\` (đoạn chép nguyên văn → đoạn mới), \`doc\` để trống. Giữ nguyên nghĩa nghiệp vụ, không đổi gì khác. Phần do người dùng tự viết thì không sửa, chỉ nêu trong \`reply\`. Không có chỗ nào thì không trả \`edits\` và nói rõ trong \`reply\`.`
     const r = await talkToAgent(d.id, body)
     if (r.ok) sent.push(d.title)
     else failed.push(`${d.title}: ${r.message}`)

@@ -1388,7 +1388,6 @@ function Chat({
   onNeedsBranch: (text: string) => void
   onFold: () => void
 }) {
-  const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const end = useRef<HTMLDivElement>(null)
@@ -1396,18 +1395,21 @@ function Chat({
     end.current?.scrollIntoView({ block: 'nearest' })
   }, [turns.length])
 
+  // Resolves true when the text was taken (sent, or waiting on the branch question): the box empties then.
   const send = (body: string) =>
-    start(async () => {
-      const r = await talkAction(t.id, body)
-      if (r.needsBranch) {
-        onNeedsBranch(body)
-        setText('')
-        return
-      }
-      setMsg(r.ok ? (r.message === 'Agent bắt đầu làm.' ? '' : r.message) : r.message)
-      if (r.ok) setText('')
-      await onSent()
-    })
+    new Promise<boolean>((done) =>
+      start(async () => {
+        const r = await talkAction(t.id, body)
+        if (r.needsBranch) {
+          onNeedsBranch(body)
+          done(true)
+          return
+        }
+        setMsg(r.ok ? (r.message === 'Agent bắt đầu làm.' ? '' : r.message) : r.message)
+        done(r.ok)
+        await onSent()
+      }),
+    )
 
   const question = t.state === 'question' ? t.result : null
 
@@ -1462,7 +1464,7 @@ function Chat({
                 {m.costUsd ? ` · $${m.costUsd.toFixed(2)}` : ''}
               </div>
               {m.state === 'running' ? (
-                <span className="animate-pulse text-ink-2">Đang làm…</span>
+                <RunningNote startedAt={m.createdAt} lastLogAt={m.lastLogAt} activity={m.activity} />
               ) : m.state === 'done' ? (
                 <>
                   <Markdown text={m.body} doc />
@@ -1505,30 +1507,7 @@ function Chat({
         </div>
       )}
 
-      <label className="flex flex-col gap-1">
-        <span className="text-[12px] text-ink-2">{question ? 'Trả lời agent' : 'Nhắn cho agent'}</span>
-        <textarea
-          ref={box}
-          value={text}
-          onChange={(e) => setText(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) {
-              e.preventDefault()
-              send(text)
-            }
-          }}
-          rows={3}
-          className={INPUT}
-          placeholder={running ? 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại…' : 'Vd: đổi chữ banner, thêm test cho iPad, sửa theo comment review…'}
-        />
-      </label>
-      <div className="flex items-center gap-2">
-        <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => send(text)}>
-          Gửi
-        </button>
-        <span className="text-[11.5px] text-ink-3">⌘ + Enter</span>
-        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
-      </div>
+      <Composer box={box} asking={Boolean(question)} running={running} busy={busy} msg={msg} onSend={send} />
     </section>
   )
 }
@@ -2235,5 +2214,71 @@ function PublishPreview({ title, text }: { title: string; text: string }) {
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * What a running agent turn is doing, from its log: time so far, steps taken, the latest one — and, when the log
+ * has been quiet a while after its last step, that it is writing its answer (a long part takes minutes).
+ */
+function RunningNote({ startedAt, lastLogAt, activity }: { startedAt: number; lastLogAt?: number; activity: Array<{ kind: string; text: string }> }) {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
+    return () => clearInterval(id)
+  }, [])
+  const clock = (s: number) => `${Math.floor(s / 60)}:${String(Math.max(0, s) % 60).padStart(2, '0')}`
+  const steps = activity.filter((x) => x.kind === 'tool').length
+  const last = [...activity].reverse().find((x) => x.kind === 'tool' || x.kind === 'text')
+  const quiet = lastLogAt ? now - lastLogAt : 0
+  const writing = activity.length > 0 && quiet >= 20
+  return (
+    <div className="flex flex-col gap-0.5 text-ink-2">
+      <span className="animate-pulse">
+        {writing ? 'Đang soạn câu trả lời' : activity.length ? 'Đang làm' : 'Đang bắt đầu'}… <span className="text-ink-3">· {clock(now - startedAt)}{steps ? ` · ${steps} bước` : ''}</span>
+      </span>
+      {last && <span className="truncate text-[11.5px] text-ink-3" title={last.text}>{last.kind === 'tool' ? '↳ ' : '“'}{last.text}{last.kind === 'tool' ? '' : '”'}</span>}
+      {writing && quiet >= 60 && <span className="text-[11.5px] text-ink-3">Đã {clock(quiet)} không có bước mới — agent đang viết (sửa phần dài có thể mất vài phút).</span>}
+    </div>
+  )
+}
+
+/**
+ * The message box under the chat. Its text lives here, not in the chat: a keystroke redraws this box only, not
+ * every message above it (markdown, agent activity) — typing in a long talk stays smooth.
+ */
+function Composer({ box, asking, running, busy, msg, onSend }: { box: React.RefObject<HTMLTextAreaElement | null>; asking: boolean; running: boolean; busy: boolean; msg: string; onSend: (text: string) => Promise<boolean> }) {
+  const [text, setText] = useState('')
+  const send = async () => {
+    if (!text.trim()) return
+    if (await onSend(text)) setText('')
+  }
+  return (
+    <>
+      <label className="flex flex-col gap-1">
+        <span className="text-[12px] text-ink-2">{asking ? 'Trả lời agent' : 'Nhắn cho agent'}</span>
+        <textarea
+          ref={box}
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && text.trim()) {
+              e.preventDefault()
+              void send()
+            }
+          }}
+          rows={3}
+          className={INPUT}
+          placeholder={running ? 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại…' : 'Vd: đổi chữ banner, thêm test cho iPad, sửa theo comment review…'}
+        />
+      </label>
+      <div className="flex items-center gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => void send()}>
+          Gửi
+        </button>
+        <span className="text-[11.5px] text-ink-3">⌘ + Enter</span>
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
+    </>
   )
 }
