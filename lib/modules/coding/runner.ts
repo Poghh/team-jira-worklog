@@ -85,7 +85,14 @@ export async function codingTick() {
   try {
     await reap()
     // Documents reviewed by the Code review module: a finished round's findings go to the document's agent.
-    await pollDocReviews((taskId, text) => talkToAgent(taskId, text))
+    await pollDocReviews(
+      (taskId, text) => talkToAgent(taskId, text),
+      async (taskId) => {
+        const t = getTaskRow(taskId)
+        const f = t ? getFeature(t.featureId) : undefined
+        return t && f?.folder ? fs.readFile(docPath(f, t), 'utf8') : ''
+      },
+    )
     // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
     await drainQueue()
     // What changed up the chain (documents approved anew, master synced) goes down to the tasks made from it.

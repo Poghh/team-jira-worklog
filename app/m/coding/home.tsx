@@ -67,9 +67,18 @@ const DOC_STAGE: Record<string, { text: string; cls: string }> = {
   published: { text: 'Đã đăng Confluence', cls: 'bg-good-soft text-good' },
 }
 
-export function StatePill({ s, mode, blocked, docStage }: { s: TaskState; mode?: string; blocked?: boolean; docStage?: string | null }) {
-  // A written document: where it is on the way to Confluence.
-  const stage = mode === 'doc' && s === 'ready' && docStage ? DOC_STAGE[docStage] : undefined
+/** A published document: what the Code review module says of the page. */
+function publishedStage(review: string): { text: string; cls: string } {
+  if (review === 'running') return { text: 'Đã đăng · đang review', cls: 'bg-blue-soft text-blue-ink' }
+  if (review === 'clean') return { text: 'Đã đăng · review sạch', cls: 'bg-good-soft text-good' }
+  const n = /^open:(\d+)$/.exec(review)?.[1]
+  if (n) return { text: `Đã đăng · còn ${n} điểm review`, cls: 'bg-warn-soft text-warn' }
+  return DOC_STAGE.published
+}
+
+export function StatePill({ s, mode, blocked, docStage, docReview = '' }: { s: TaskState; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string }) {
+  // A written document: where it is on the way to Confluence (and, once there, what Code review says of it).
+  const stage = mode === 'doc' && s === 'ready' && docStage ? (docStage === 'published' ? publishedStage(docReview) : DOC_STAGE[docStage]) : undefined
   if (stage) return <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + stage.cls}>{stage.text}</span>
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
@@ -182,7 +191,7 @@ export function CodingHome({
                   <div key={t.id} className="flex items-center gap-3 border-t border-line px-4 py-2 first:border-t-0">
                     {/* Fixed width so the titles line up; the pill itself stays its own size. */}
                     <span className="w-[136px] shrink-0">
-                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} />
+                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">
