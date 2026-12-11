@@ -105,6 +105,25 @@ export function queueDocReview(taskId: number): { ok: boolean; message: string; 
   return { ok: true, message: 'Đã xếp hàng review tài liệu bên Code review.', itemId }
 }
 
+/** The Code review side in a word, for the status pill of a published document: running | clean | open:N | ''. */
+export function reviewLabel(pub: DocPublish | null): string {
+  const s = docReviewState(pub)
+  if (!s) return ''
+  if (['queued', 'preparing', 'running', 'finalizing'].includes(s.state)) return 'running'
+  if (s.clean) return 'clean'
+  return s.open ? `open:${s.open}` : ''
+}
+
+/** Kept in the task's basis (as docStage is), written only when it changed. */
+function syncReviewLabel(t: ReturnType<typeof reviewedDocTasks>[number]) {
+  const want = reviewLabel(parsePublish(t.publish))
+  let b: Record<string, unknown> = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  if ((b.docReview ?? '') !== want) patchTask(t.id, { basis: JSON.stringify({ src: {}, ...b, docReview: want }) })
+}
+
 export interface DocReviewState {
   itemId: number
   round: number
@@ -209,4 +228,6 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
       savePublish(t.id, { ...pub, review: { ...r, blockedRound: done.id } })
     }
   }
+  // The status pill follows the Code review side (a round started, ended clean, left points).
+  for (const t of reviewedDocTasks()) syncReviewLabel(t)
 }

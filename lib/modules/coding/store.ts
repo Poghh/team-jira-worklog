@@ -45,6 +45,8 @@ export interface TaskView {
   docCrs: Record<string, { id: string; base: string }>
   /** Document tasks: where the document is between written and published (doc-stage.ts). */
   docStage: DocStage | null
+  /** Published documents: the Code review side — running | clean | open:N | '' (doc-review.ts). */
+  docReview: string
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -85,6 +87,7 @@ export function toTask(r: TaskRow): TaskView {
       const s = /"docStage":"(\w+)"/.exec(r.basis ?? '')?.[1]
       return s === 'review' || s === 'parts' || s === 'publish' || s === 'published' ? s : null
     })(),
+    docReview: /"docReview":"([\w:]*)"/.exec(r.basis ?? '')?.[1] ?? '',
     docCrs: (() => {
       try {
         const d = (JSON.parse(r.basis || '{}') as { docCrs?: Record<string, { id: string; base: string }> }).docCrs
