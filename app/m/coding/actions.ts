@@ -1,6 +1,7 @@
 'use server'
 
 import { execFile } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
@@ -28,7 +29,7 @@ import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
-import { attachFile, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
+import { attachFile, attachmentHashes, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
 import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
@@ -815,8 +816,15 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
     )
     const missing = docImages(view.text).filter((_, i) => !images[i])
     if (missing.length) return { ok: false, message: `Tài liệu chèn ảnh chưa có trong thư mục: ${missing.map((m) => m.rel).join(', ')}.` }
+    // Only images that are new or changed since the last publish: the rest are on the page already.
     const attach = async (pageId: string) => {
-      for (const im of images) if (im) await attachFile(pageId, im.name, im.bytes, im.type)
+      const have = plan.mode === 'create' ? new Map<string, string>() : await attachmentHashes(pageId)
+      for (const im of images) {
+        if (!im) continue
+        const sha1 = createHash('sha1').update(im.bytes).digest('hex')
+        if (have.get(im.name) === sha1) continue
+        await attachFile(pageId, im.name, im.bytes, im.type, sha1)
+      }
     }
     let page
     if (plan.mode === 'create') {

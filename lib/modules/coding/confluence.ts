@@ -27,18 +27,45 @@ function site() {
   return { origin: u.origin, host: u.host, auth: 'Basic ' + Buffer.from(`${c.email}:${c.apiToken}`).toString('base64') }
 }
 
+/** A dropped connection (fetch's bare "fetch failed"), told with its cause. */
+function netError(err: unknown, what: string): DocPublishError {
+  const c = (err as { cause?: { code?: string; message?: string } })?.cause
+  const why = c?.code || c?.message || (err as Error)?.message || String(err)
+  return new DocPublishError(`Mất kết nối tới Confluence khi ${what} (${why}). Thử lại — phần đã xong được giữ, không làm lại.`, 0)
+}
+
+/**
+ * fetch, tried again on a dropped connection (Atlassian closes idle sockets
+ * mid-publish now and then) — only for calls safe to repeat.
+ */
+async function send(url: URL, init: RequestInit, what: string, retry: boolean): Promise<Response> {
+  for (let i = 0; ; i++) {
+    try {
+      return await fetch(url, init)
+    } catch (err) {
+      if (!retry || i >= 2 || !(err instanceof TypeError)) throw netError(err, what)
+      await new Promise((r) => setTimeout(r, 1000 * (i + 1)))
+    }
+  }
+}
+
 async function call<T>(method: 'GET' | 'POST' | 'PUT', pathname: string, body?: unknown, approved?: { create?: boolean; update?: string }): Promise<T> {
   const s = site()
   const url = new URL(pathname, s.origin)
   if (url.origin !== s.origin) throw new DocPublishError('Chặn: link không thuộc site Atlassian đã cấu hình.', 0)
   assertCodingConfluence(method, url.pathname, approved)
-  const res = await fetch(url, {
-    method,
-    headers: { Authorization: s.auth, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
-    body: body ? JSON.stringify(body) : undefined,
-    redirect: 'error',
-    cache: 'no-store',
-  })
+  const res = await send(
+    url,
+    {
+      method,
+      headers: { Authorization: s.auth, Accept: 'application/json', ...(body ? { 'Content-Type': 'application/json' } : {}) },
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: 'error',
+      cache: 'no-store',
+    },
+    method === 'GET' ? 'đọc trang' : method === 'POST' ? 'tạo trang' : 'cập nhật trang',
+    method === 'GET',
+  )
   if (!res.ok) {
     const text = await res.text().catch(() => '')
     let msg = ''
@@ -109,23 +136,46 @@ export async function createPage(input: { spaceId: string; parentId: string; tit
 
 /** Confirmed by the user: replace the body of `pageId`, which must still be at version `expected`. */
 export async function updatePage(input: { pageId: string; title: string; storage: string; expected: number; message: string }): Promise<PageState> {
-  await call<PageJson>(
-    'PUT',
-    `/wiki/api/v2/pages/${encodeURIComponent(input.pageId)}`,
-    { id: input.pageId, status: 'current', title: input.title, body: { representation: 'storage', value: input.storage }, version: { number: input.expected + 1, message: input.message } },
-    { update: input.pageId },
-  )
+  try {
+    await call<PageJson>(
+      'PUT',
+      `/wiki/api/v2/pages/${encodeURIComponent(input.pageId)}`,
+      { id: input.pageId, status: 'current', title: input.title, body: { representation: 'storage', value: input.storage }, version: { number: input.expected + 1, message: input.message } },
+      { update: input.pageId },
+    )
+  } catch (err) {
+    // The connection dropped after Confluence may have taken the update: it went through if the page is now at the version this call wrote.
+    if (!(err instanceof DocPublishError) || err.status !== 0) throw err
+    const now = await pageState(input.pageId).catch(() => null)
+    if (now?.version === input.expected + 1) return now
+    throw err
+  }
   return pageState(input.pageId)
 }
 
+/** The page's attachments by file name → the content hash this app recorded when it attached them ('' if unknown). */
+export async function attachmentHashes(pageId: string): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  let next: string | undefined = `/wiki/rest/api/content/${encodeURIComponent(pageId)}/child/attachment?limit=100`
+  while (next) {
+    const j: { results?: Array<{ title?: string; metadata?: { comment?: string } }>; _links?: { next?: string } } = await call('GET', next)
+    for (const a of j.results ?? []) if (a.title) out.set(a.title, /^sha1:([0-9a-f]{40})$/.exec(a.metadata?.comment ?? '')?.[1] ?? '')
+    next = j._links?.next ? (j._links.next.startsWith('/wiki/') ? j._links.next : `/wiki${j._links.next}`) : undefined
+  }
+  return out
+}
+
 /** Confirmed with the page's publish: one image of the document, attached (or replaced by file name). */
-export async function attachFile(pageId: string, filename: string, bytes: Buffer, contentType: string): Promise<void> {
+export async function attachFile(pageId: string, filename: string, bytes: Buffer, contentType: string, sha1 = ''): Promise<void> {
   const s = site()
   const url = new URL(`/wiki/rest/api/content/${encodeURIComponent(pageId)}/child/attachment`, s.origin)
   assertCodingConfluence('PUT', url.pathname, { update: pageId })
   const form = new FormData()
   form.append('file', new Blob([new Uint8Array(bytes)], { type: contentType }), filename)
   form.append('minorEdit', 'true')
-  const res = await fetch(url, { method: 'PUT', headers: { Authorization: s.auth, 'X-Atlassian-Token': 'no-check' }, body: form, redirect: 'error', cache: 'no-store' })
+  // Recorded so the next publish skips an image that did not change.
+  if (sha1) form.append('comment', `sha1:${sha1}`)
+  // Attaching by name is a create-or-replace: safe to send again if the connection drops.
+  const res = await send(url, { method: 'PUT', headers: { Authorization: s.auth, 'X-Atlassian-Token': 'no-check' }, body: form, redirect: 'error', cache: 'no-store' }, `đính kèm ảnh "${filename}"`, true)
   if (!res.ok) throw new DocPublishError(`Không đính kèm được "${filename}" (Confluence ${res.status}).`, res.status)
 }
