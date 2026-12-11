@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { createHash } from 'node:crypto'
+
 import { getTemplates } from '../code-review/config'
 import { ensureTicker, tick } from '../code-review/runner'
 import { createItem, getItem, hasLiveRound, listFindings, listRounds, queueRound } from '../code-review/store'
@@ -25,6 +27,44 @@ const OPEN: ReadonlyArray<string> = ['open', 'partial', 'not_fixed']
  * left to the user instead.
  */
 const TODO: ReadonlyArray<string> = ['open', 'partial']
+
+const norm = (s: string) =>
+  s
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, ' ')
+    .replace(/[`*_>|\\#]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .toLowerCase()
+
+/**
+ * The passage of the document a finding is about: the smallest heading block
+ * holding its quote (else the block whose heading its location names), as a
+ * hash — '' when it cannot be placed.
+ */
+export function passageHash(md: string, quote: string, location: string): string {
+  const blocks: Array<{ head: string; text: string }> = []
+  for (const line of md.split('\n')) {
+    const h = /^#{1,6}\s+(.*)$/.exec(line)
+    if (h || !blocks.length) blocks.push({ head: h ? norm(h[1]) : '', text: '' })
+    blocks[blocks.length - 1].text += line + '\n'
+  }
+  const q = norm(quote).slice(0, 160)
+  let hit = q.length >= 12 ? blocks.find((b) => norm(b.text).includes(q)) : undefined
+  if (!hit) {
+    // The quote may be from an older wording: place it by the story / item codes its location names (US-02, US-02.9…), most specific first.
+    const codes = [...new Set((location.match(/\b[A-Z]{1,5}-\d+(?:\.\d+)*/gi) ?? []).flatMap((c) => c.toLowerCase().split('.').map((_, i, xs) => xs.slice(0, i + 1).join('.'))))].sort((a, b) => b.length - a.length)
+    for (const c of codes) {
+      const re = new RegExp(`(^|[^\\w.-])${c.replace(/[.]/g, '\\.')}(?![\\w.]?\\d)`)
+      hit = blocks.find((b) => re.test(b.head))
+      if (hit) break
+    }
+  }
+  if (!hit) {
+    const loc = norm(location)
+    hit = blocks.filter((b) => b.head.length >= 4 && loc.includes(b.head)).sort((a, b) => b.head.length - a.head.length)[0]
+  }
+  return hit ? createHash('sha1').update(norm(hit.text)).digest('hex').slice(0, 16) : ''
+}
 
 function savePublish(taskId: number, pub: DocPublish) {
   patchTask(taskId, { publish: JSON.stringify(pub) })
@@ -102,7 +142,7 @@ export function docReviewState(pub: DocPublish | null): DocReviewState | null {
  * to the agent once, to fix only what it finds worth it.
  * `start` is the runner's turn starter (passed in: no import cycle).
  */
-export async function pollDocReviews(start: (taskId: number, text: string) => Promise<{ ok: boolean; message: string }>) {
+export async function pollDocReviews(start: (taskId: number, text: string) => Promise<{ ok: boolean; message: string }>, readDoc: (taskId: number) => Promise<string>) {
   for (const t of reviewedDocTasks()) {
     const pub = parsePublish(t.publish)
     const r = pub?.review
@@ -110,15 +150,36 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
     const rounds = listRounds(r.itemId)
     const done = [...rounds].reverse().find((x) => x.state === 'done')
     if (!done || done.id <= r.handledRound) continue
-    const findings = listFindings(done.id).filter((x) => OPEN.includes(x.status))
-    const must = findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status))
-    const declined = findings.filter((x) => MUST.includes(x.severity) && !TODO.includes(x.status))
-    const minor = findings.filter((x) => x.severity === 'minor' && TODO.includes(x.status))
     if (t.state === 'running' || t.state === 'reviewing') continue
+    // A point carried from an earlier round goes back to the agent only when the passage it is about changed
+    // since it was last sent: the same passage judged again gets the same answer — that only loops.
+    const md = await readDoc(t.id).catch(() => '')
+    const byId = new Map(rounds.filter((x) => x.id <= done.id).flatMap((x) => listFindings(x.id)).map((x) => [x.id, x] as const))
+    type F = NonNullable<ReturnType<typeof byId.get>>
+    const rootOf = (x: F) => {
+      let cur = x
+      for (let i = 0; cur.prevId && byId.has(cur.prevId) && i < 50; i++) cur = byId.get(cur.prevId)!
+      return String(cur.id)
+    }
+    const sent = { ...(r.sent ?? {}) }
+    const stale = (x: F) => {
+      if (!x.prevId) return false
+      const was = sent[rootOf(x)]
+      return Boolean(was && was === passageHash(md, x.quote, x.location))
+    }
+    const all = listFindings(done.id).filter((x) => OPEN.includes(x.status))
+    const findings = all.filter((x) => !(TODO.includes(x.status) && stale(x)))
+    const must = findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status))
+    const declined = all.filter((x) => MUST.includes(x.severity) && !must.includes(x))
+    const minor = findings.filter((x) => x.severity === 'minor' && TODO.includes(x.status))
+    for (const x of [...must, ...minor]) {
+      const h = passageHash(md, x.quote, x.location)
+      if (h) sent[rootOf(x)] = h
+    }
     const fmt = (x: (typeof findings)[number], i: number) => `${i + 1}. [${x.severity}] ${x.location ? `(${x.location}) ` : ''}${x.title}\n   ${x.body.replace(/\n/g, '\n   ')}${x.quote ? `\n   Đoạn: "${x.quote.slice(0, 200)}"` : ''}`
     const minorText = minor.length ? `\n\nGóp ý nhỏ (minor) — tuỳ bạn cân nhắc: chỉ sửa điểm thật sự làm tài liệu rõ hoặc đúng hơn, còn lại bỏ qua, không cần giải thích dài:\n\n${minor.map(fmt).join('\n')}` : ''
     if (!must.length) {
-      savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id, cleanRound: done.id } })
+      savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id, cleanRound: done.id, sent } })
       if (minor.length) {
         // Clean already; the agent weighs the minor points once (refused → the user can pass them on).
         const res = await start(
@@ -131,7 +192,7 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
         insertMessage({
           taskId: t.id,
           role: 'app',
-          body: `Code review vòng ${done.round}: không còn điểm mới phải sửa. Còn ${declined.length} điểm agent đã giải thích giữ nguyên ở các vòng trước — bạn quyết định (muốn sửa thì nhắn agent):\n${declined.map((x) => `- [${x.severity}] ${x.title}`).join('\n')}`,
+          body: `Code review vòng ${done.round}: không còn điểm mới phải sửa. Còn ${declined.length} điểm agent đã giải thích giữ nguyên ở các vòng trước (đoạn đó chưa đổi) — bạn quyết định (muốn sửa thì nhắn agent):\n${declined.map((x) => `- [${x.severity}] ${x.title}`).join('\n')}`,
           state: 'done',
         })
       continue
@@ -141,7 +202,7 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
       t.id,
       `[Code review — vòng ${done.round}] Module Code review đã review trang Confluence của tài liệu này và nêu ${must.length} điểm cần sửa:\n\n${list}${minorText}\n\nSửa những điểm cần sửa mà bạn đồng ý; điểm không đồng ý thì giải thích ngắn trong summary (điểm đã giải thích sẽ không bị gửi lại). Chỉ trả chỗ sửa trong \`edits\` (hoặc \`parts\` nếu viết lại lớn cả phần) — không chép lại cả tài liệu trong \`doc\`.${declined.length ? `\n\n(Ngoài ra còn ${declined.length} điểm bạn đã giải thích giữ nguyên ở vòng trước — không cần trả lời lại.)` : ''}`,
     )
-    if (res.ok) savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id } })
+    if (res.ok) savePublish(t.id, { ...pub, review: { ...r, handledRound: done.id, sent } })
     else if (r.blockedRound !== done.id) {
       // Refused (cost limit…): said once; tried again each tick until it goes through.
       insertMessage({ taskId: t.id, role: 'app', body: `Không tự sửa theo Code review vòng ${done.round} được: ${res.message}`, state: 'done' })
