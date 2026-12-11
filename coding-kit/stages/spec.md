@@ -30,6 +30,19 @@ Người đọc là **khách hàng và QC**, không phải dev:
 
 Ảnh người dùng đưa vào (chụp simulator, Figma…) luôn ưu tiên hơn wireframe. Wireframe chỉ khung, chữ, nút — không script, không ảnh ngoài. Tên file a-z 0-9 -, BẮT ĐẦU bằng tiền tố của app ở đầu prompt (vd `ios-classic-folder-edit-a`) để ảnh của hai app không lẫn; app thêm .svg.
 
+## Tài liệu để đăng Confluence, không phải ghi chép công việc
+
+Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **bản yêu cầu chính thức**. Không phải dev log, không phải biên bản duyệt, không phải danh sách việc còn dở.
+
+- **Bám sát mẫu**: cùng thứ tự mục lớn, cùng kiểu mở đầu (vào thẳng *Bối cảnh và mục tiêu* như mẫu), cùng kiểu bảng, cùng cách dùng khối Info / Note / Warning. Mẫu không có mục / khối nào thì đừng tự thêm loại mục / khối đó.
+- KHÔNG ghi tình trạng làm tài liệu hay làm việc:
+  - "Trạng thái hình: đã đủ / còn thiếu", "đã chèn ảnh cho…", "ảnh sẽ bổ sung sau";
+  - "chờ BA chốt", "người duyệt và ngày duyệt sẽ ghi tại đây", "đã duyệt ngày…", "theo trao đổi với…";
+  - việc còn phải làm, ghi chú cho agent / dev, nhắc QC "không phải lỗi khi test" kiểu giải thích quy trình.
+- Khối Info / Note / Warning chỉ dùng cho **nội dung nghiệp vụ** người đọc cần biết (một quy tắc dễ hiểu sai, một ngoại lệ, user chưa cập nhật app…), như mẫu dùng — không dùng để báo tình trạng tài liệu.
+- Điểm còn chờ người khác chốt: tài liệu ghi **hành vi đang chọn** như yêu cầu bình thường. Nếu lệch yêu cầu gốc thì nói lệch gì, ngắn gọn, một lần. Việc chờ chốt thì nêu trong `question` / `summary`, không ghi vào tài liệu.
+- Quy ước tên nút / chữ trên UI: dùng **đúng chữ app hiện** ngay trong AC (vd «Hoàn thành» / «Done»), không đặt tên khác rồi thêm khối giải thích.
+
 ## Viết
 
 - Mỗi **User Story**: `US-<số>: <tên ngắn>` — "Là <vai trò>, tôi muốn <hành động> để <giá trị>."
