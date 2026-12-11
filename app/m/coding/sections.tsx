@@ -10,7 +10,7 @@ import { AskSelection } from './ask-selection'
 import { DocDiff } from './doc-diff'
 import { HandDiff } from './hand-diff'
 import { RichEdit } from './rich-edit'
-import { type SectionTarget, type SectionView, dismissImpactAction, editPartAction, manualReviewAction, reviewSectionAction, resolvePointAction, reviewPartAction, sectionTalkAction, sectionsAction, undoHunkAction, undoPartEditAction, undoRequestedEditAction } from './actions'
+import { type SectionTarget, type SectionView, applyEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, undoHunkAction, undoPartEditAction, undoRequestedEditAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
   todo: { label: 'Chưa xem', cls: 'bg-surface-2 text-ink-3' },
@@ -649,6 +649,7 @@ function Part({
                 <div key={i} id={`talk-${p.id}-${i}`} className="scroll-mt-24 rounded text-[12.5px] transition-colors">
                   <span className={'font-semibold ' + (x.role === 'user' ? 'text-accent-ink' : 'text-ink-2')}>{x.role === 'user' ? 'Bạn' : 'Agent'}: </span>
                   <span className="whitespace-pre-wrap">{x.text}</span>
+                  {x.elsewhere && x.msgId && target.kind === 'doc' && <Elsewhere taskId={target.taskId} msgId={x.msgId} e={x.elsewhere} onSent={reload} />}
                 </div>
               ))}
             </div>
@@ -1156,6 +1157,49 @@ function Clamp({ text }: { text: string }) {
           {all ? 'Thu gọn' : 'Xem thêm'}
         </button>
       )}
+    </div>
+  )
+}
+
+/** Feedback on one part that is a general rule: where else it applies, and one click to fix every document of that kind. */
+function Elsewhere({ taskId, msgId, e, onSent }: { taskId: number; msgId: number; e: NonNullable<SectionView['thread'][number]['elsewhere']>; onSent: () => Promise<void> | void }) {
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  return (
+    <div className="mt-1.5 flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+      <div className="text-[12px] font-semibold text-warn">⚠ Góp ý này là quy tắc chung — có thể còn ở chỗ khác</div>
+      <div className="text-[12px]">Quy tắc: {e.rule}</div>
+      {e.spots.length > 0 && (
+        <ul className="ml-4 list-disc text-[12px] text-ink-2">
+          {e.spots.map((s, i) => (
+            <li key={i}>
+              «{s.part}»: “{s.quote}”
+            </li>
+          ))}
+        </ul>
+      )}
+      {e.sent ? (
+        <div className="text-[12px] text-ink-3">Đã gửi cho agent rà và sửa cả tài liệu (mọi app).</div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className={BTN_PRI}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await applyEverywhereAction(taskId, msgId)
+                setMsg(r.message)
+                await onSent()
+              })
+            }
+          >
+            Cho agent rà và sửa cả tài liệu (mọi app)
+          </button>
+          <span className="text-[11.5px] text-ink-3">Agent của từng tài liệu cùng loại (vd mô tả chức năng iOS Lite và iOS Classic) rà toàn bộ và sửa theo quy tắc này. Quy tắc cũng đã thành bài học cách viết.</span>
+        </div>
+      )}
+      {msg && <div className="text-[12px] text-ink-2">{msg}</div>}
     </div>
   )
 }

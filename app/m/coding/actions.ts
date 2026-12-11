@@ -929,7 +929,7 @@ export interface SectionView extends DocSection {
   }
   reviewedBy: string
   /** `parts`: on an agent turn, the parts it rewrote (it may also only answer). */
-  thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean; parts?: string[] }>
+  thread: Array<{ role: 'user' | 'agent'; text: string; at: number; running?: boolean; parts?: string[]; msgId?: number; elsewhere?: { rule: string; spots: Array<{ part: string; quote: string }>; sent: boolean } | null }>
 }
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -991,12 +991,15 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
         if (!open.includes(list)) open.push(list)
       } else if (m.role === 'agent' && open.length) {
         let changed: string[] = []
+        let elsewhere: SectionView['thread'][number]['elsewhere'] = null
         if (m.state === 'done' && m.result)
           try {
             const out = parseAgentResult(JSON.parse(m.result))
             changed = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
+            const e = out?.elsewhere
+            if (e) elsewhere = { ...e, sent: sentEverywhere(r.taskId).includes(m.id) }
           } catch {}
-        const item = { role: 'agent' as const, text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running', parts: changed }
+        const item = { role: 'agent' as const, text: m.state === 'running' ? 'Agent đang sửa…' : m.body || m.message, at: m.createdAt, running: m.state === 'running', parts: changed, msgId: m.id, elsewhere }
         for (const list of open) list.push(item)
         if (m.state !== 'running') open = []
       }
@@ -1547,6 +1550,56 @@ export async function sectionTalkAction(target: SectionTarget, id: string, text:
   if (res.ok) setReview(r, id, { hash: part.hash, state: 'fix' })
   revalidatePath(`/m/coding/${r.f.id}`)
   return res
+}
+
+/** Agent replies whose "applies elsewhere too" was already sent to every document of that kind. */
+function sentEverywhere(taskId: number): number[] {
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { everywhereSent?: number[] }).everywhereSent ?? []
+  } catch {
+    return []
+  }
+}
+
+/**
+ * Feedback given on one part turned out to be a general rule: every document of the same kind of the work (spec of
+ * iOS Lite and iOS Classic…) gets a turn to go through the whole document and fix what does not follow it.
+ */
+export async function applyEverywhereAction(taskId: number, msgId: number): Promise<Result & { sent?: string[] }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const m = t ? listMessages(t.id).find((x) => x.id === msgId) : undefined
+  if (!t || !f || !m) return { ok: false, message: 'Không thấy tin nhắn này.' }
+  const e = parseAgentResult(JSON.parse(m.result || 'null'))?.elsewhere
+  if (!e) return { ok: false, message: 'Tin này không có quy tắc chung nào.' }
+  if (sentEverywhere(t.id).includes(m.id)) return { ok: false, message: 'Đã gửi rồi.' }
+  const msgs = listMessages(t.id)
+  const at = msgs.findIndex((x) => x.id === m.id)
+  const said = [...msgs.slice(0, at)].reverse().find((x) => x.role === 'user')
+  const ask = said ? parseSectionMessage(said.body) : null
+  const docs = listTasks(f.id).filter((x) => x.mode === 'doc' && x.docKind === t.docKind)
+  ensureCodingTicker()
+  const sent: string[] = []
+  const failed: string[] = []
+  for (const d of docs) {
+    const mine = d.id === t.id
+    const spots = mine && e.spots.length ? `\n\nCác chỗ đã thấy trong tài liệu này (rà thêm, có thể còn):\n${e.spots.map((s) => `- «${s.part}»: "${s.quote}"`).join('\n')}` : ''
+    const origin = ask ? `\n\nGóp ý gốc của người dùng${mine ? '' : ` (ở tài liệu «${t.title}»)`}, phần «${ask.title}»: "${ask.text}"` : ''
+    const body = `[Áp dụng góp ý cho cả tài liệu] Quy tắc: ${e.rule}${origin}${spots}\n\nRà TOÀN BỘ tài liệu này và sửa mọi chỗ chưa theo quy tắc, kể cả phần đã duyệt. Chỉ trả \`edits\` (đoạn chép nguyên văn → đoạn mới), \`doc\` để trống. Giữ nguyên nghĩa nghiệp vụ, không đổi gì khác. Phần do người dùng tự viết thì không sửa, chỉ nêu trong \`reply\`. Không có chỗ nào thì không trả \`edits\` và nói rõ trong \`reply\`.`
+    const r = await talkToAgent(d.id, body)
+    if (r.ok) sent.push(d.title)
+    else failed.push(`${d.title}: ${r.message}`)
+  }
+  if (sent.length) {
+    let basis: Record<string, unknown> = {}
+    try {
+      basis = JSON.parse(getTaskRow(t.id)?.basis || '{}')
+    } catch {}
+    patchTask(t.id, { basis: JSON.stringify({ ...basis, everywhereSent: [...sentEverywhere(t.id), m.id] }) })
+  }
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: sent.length > 0, sent, message: [sent.length ? `Đã gửi cho: ${sent.join(', ')}.` : '', failed.length ? `Chưa gửi được: ${failed.join('; ')}` : ''].filter(Boolean).join(' ') }
 }
 
 /* ── change requests ───────────────────────────────────────────────────── */
