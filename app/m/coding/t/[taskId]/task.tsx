@@ -125,7 +125,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
           ) : (
-            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} />
+            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} />
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
@@ -527,7 +527,16 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
       )}
 
       {!doc.external && t.docFindings.length > 0 && <DocFindingsPanel items={t.docFindings} rounds={t.docRounds} closed={t.docClosed} running={t.state === 'running' || t.state === 'reviewing'} />}
-      {doc.external && <ExternalReview task={t} state={doc.external} onChanged={load} />}
+      {doc.external && (
+        <ExternalReview
+          task={t}
+          state={doc.external}
+          onChanged={async () => {
+            await load()
+            await onChanged()
+          }}
+        />
+      )}
 
       <MockupsPanel featureId={t.featureId} onChanged={load} task={t} />
 
@@ -635,6 +644,14 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const live = ['queued', 'preparing', 'running', 'finalizing'].includes(r.state)
+  // A round runs on the Code review side: follow it here until it ends (clean, or its findings go to the agent).
+  const refresh = useRef(onChanged)
+  refresh.current = onChanged
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => void refresh.current(), 8000)
+    return () => clearInterval(id)
+  }, [live])
   return (
     <section aria-labelledby="ext-h" className={CARD + ' flex flex-col gap-2'}>
       <div className="flex flex-wrap items-center gap-2">
@@ -642,7 +659,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
           Review bên Code review
         </h2>
         <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (live ? 'bg-accent-soft text-accent-ink' : r.clean ? 'bg-good-soft text-good' : r.open ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-2')}>
-          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn gì phải sửa` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa` : `Vòng ${r.round}: ${r.state}`}
+          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn điểm mới phải sửa${r.declined ? ` · ${r.declined} điểm agent giữ nguyên, bạn quyết` : ''}` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa` : `Vòng ${r.round}: ${r.state}`}
         </span>
         <div className="ml-auto flex gap-2">
           <a href={`/m/code-review/${r.itemId}`} target="_blank" rel="noreferrer" className={BTN}>
@@ -666,7 +683,7 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
         </div>
       </div>
       <p className="text-[12px] text-ink-3">
-        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm cần sửa thì agent của tài liệu này tự sửa theo{r.minor ? ` (${r.minor} góp ý nhỏ để tuỳ agent)` : ''} → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
+        Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới.
       </p>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>

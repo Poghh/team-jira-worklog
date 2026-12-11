@@ -2257,6 +2257,7 @@ async function finalizeReview(m: MessageRow) {
   if (isDoc && !fix.length && reviewedHash) {
     const prev = parsePublish(task.publish)
     patchTask(task.id, { publish: JSON.stringify({ pageId: '', url: '', title: '', version: 0, hash: '', at: '', ...prev, reviewedHash }) })
+    void import('./doc-stage').then((x) => x.refreshDocStage(task.id)).catch(() => {})
   }
   const body = onePart ? `Góp ý phần «${onePart}»: ${partTally} — ${out.summary}` : `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
   if (!finishMessage(m.id, 'done', { body, result: JSON.stringify(out), costUsd: cost })) return
@@ -2633,6 +2634,7 @@ export async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>
   await fs.mkdir(path.dirname(file), { recursive: true })
   await snapshot(feature, file, doc).catch(() => {})
   await fs.writeFile(file, `${head}${doc}\n`)
+  void import('./doc-stage').then((x) => x.refreshDocStage(task.id)).catch(() => {})
 }
 
 /** docs/analysis.md in the shared folder — the latest analysis, with who wrote it. */

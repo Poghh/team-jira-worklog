@@ -24,6 +24,7 @@ Người đọc là **khách hàng và QC**, không phải dev:
 3. **Mockup do task UI mockup làm** (người dùng bấm "Làm mockup" ở từng màn):
    - Agent mockup tự đề xuất bố trí, code thật và chụp ảnh. Người dùng chốt bên đó.
    - Khi nhận tin `[Mockup chốt] …` kèm danh sách ảnh: chèn đúng các ảnh đó `![<màn — trạng thái>](mockups/<file>)` vào chỗ ghi chú hình trong user story tương ứng, thay wireframe / ảnh cũ của màn đó, giữ nguyên mọi phần khác.
+   - Trên Confluence, các ảnh đứng liền nhau (mỗi ảnh một dòng) được xếp thành lưới 3 cột, chữ trong `![…]` thành **chú thích dưới ảnh**. Vì vậy: mỗi ảnh một dòng riêng; ảnh của cùng một màn / một story để liền nhau; chú thích ngắn, dạng "<Màn> — <trạng thái / điều người đọc cần thấy> (US-xx.y)", không ghi tên file.
    - Chỉ khi người dùng nhắn "Đề xuất design cho màn «…»" thì mới tự vẽ wireframe SVG như cách cũ:
      - màn đang có mà chưa có ảnh thì trả `screenshot_requests`;
      - đề xuất 1–3 phương án trong `mockups` (`screen`, `option`, `title`), `status: "question"` để chốt.
