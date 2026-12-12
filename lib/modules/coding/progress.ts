@@ -4,7 +4,7 @@ import { getBatch } from '@/lib/batch/store'
 
 import { getReviewConfig } from '../code-review/config'
 import { countRefs } from './drive'
-import { type ItemKind, STEPS_OF, type StepId, type StepStatus, featureRepos, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from './model'
+import { type ItemKind, STEPS_OF, type StepId, type StepStatus, currentStep, featureRepos, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from './model'
 import type { TaskView } from './store'
 import { readTeam } from './team'
 import { openTeamTasks } from './team-model'
@@ -51,13 +51,13 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
     repos: featureRepos(f).map((r) => r.repoId),
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
-      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind })),
-      ...theirs.map((t) => ({ mode: t.mode as TaskView['mode'], state: t.state as TaskView['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd' })),
+      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),
+      ...theirs.map((t) => ({ mode: t.mode as TaskView['mode'], state: t.state as TaskView['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup })),
     ],
   })
   const order = STEPS_OF[kind]
-  // The step that needs the user first, else the first not finished — as the work's page opens on.
-  const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  // The first step not finished, in order — as the work's page opens on.
+  const current = currentStep(kind, status)
   const here = (stale as Partial<Record<StepId, { count: number; what: string[] }>>)[current]
   const flag = here?.what.length ? { ...staleLabel(here.what), tip: here.what.join('\n') } : null
   const unplaced = gaps.filter((g) => g.unplaced.length).length

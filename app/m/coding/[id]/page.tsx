@@ -69,8 +69,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     repos: featureRepos(f).map((r) => r.repoId),
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
-      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind })),
-      ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd' })),
+      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),
+      ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup })),
     ],
   })
   return (
