@@ -611,6 +611,21 @@ export async function importDocPageAction(featureId: number, repoId: string, kin
     await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
     // The app's own header lines (title, "Trang Confluence · phiên bản …", link) are not part of the document.
     const body = md.replace(/^# .*\n+(?:> .*\n)+\n?/, '').trim()
+    // An empty page (made ahead as the place to publish): only where the document goes — nothing written, nothing published yet.
+    if (!body.replace(/_\(trang trống\)_/g, '').trim()) {
+      const target = { mode: 'update' as const, url: page.url || info.url, pageTitle: page.title }
+      if (!task) {
+        const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'new' })
+        task = listTasks(f.id).find((t) => t.id === id)!
+      }
+      const prev = parsePublish(getTaskRow(task.id)?.publish ?? '')
+      const base: DocPublish = { pageId: '', url: '', title: '', version: 0, hash: '', reviewedHash: '', at: '', ...prev }
+      patchTask(task.id, { publish: JSON.stringify({ ...base, target }) })
+      insertMessage({ taskId: task.id, role: 'app', body: `Trang Confluence "${page.title}" đang trống — nhớ làm nơi đăng. Bấm «Cho agent viết» để viết tài liệu; đăng sẽ ghi vào trang này.\n${target.url}`, state: 'done' })
+      await refreshStatus(f.id)
+      revalidatePath(`/m/coding/${f.id}`)
+      return { ok: true, message: `Trang "${page.title}" trống — đã đặt làm nơi đăng, chưa có tài liệu.`, taskId: task.id }
+    }
     if (!task) {
       const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'ready' })
       task = listTasks(f.id).find((t) => t.id === id)!
@@ -805,7 +820,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
   const unchecked = manualEditsOf(taskId)
   if (unchecked.length) return { ok: false, message: `Còn ${unchecked.length} phần bạn sửa tay chưa nhờ agent check — bấm “Xong — cho agent xem lại” trước khi đăng.` }
-  const storage = markdownToStorageDoc(view.text)
+  // A TDD's leading `# title` is the page title itself: not repeated in the body.
+  const storage = markdownToStorageDoc(t.docKind === 'spec' ? view.text : view.text.replace(/^# .*\n+/, ''))
   try {
     // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
     const images = await Promise.all(
@@ -2952,6 +2968,17 @@ export async function xcodesAction(): Promise<Result & { xcodes?: Array<{ path: 
   if (!on()) return OFF
   const { listXcodes } = await import('@/lib/modules/coding/xcode')
   return { ok: true, message: '', xcodes: await listXcodes() }
+}
+
+/** An Xcode path typed by hand (installed somewhere the list does not look): checked, given back as the .app. */
+export async function checkXcodeAction(input: string): Promise<Result & { xcode?: { path: string; version: string } }> {
+  if (!on()) return OFF
+  const { xcodeAppOf, xcodeVersion } = await import('@/lib/modules/coding/xcode')
+  const app = xcodeAppOf(input)
+  if (!app.endsWith('.app')) return { ok: false, message: 'Nhập đường dẫn tới Xcode…app, vd /Applications/Xcode-26.1.app' }
+  const version = await xcodeVersion(app)
+  if (!version) return { ok: false, message: `Không thấy Xcode ở ${app}.` }
+  return { ok: true, message: `Xcode ${version}`, xcode: { path: app, version } }
 }
 
 /** The UI-mockup code a code task can take (task page banner). */

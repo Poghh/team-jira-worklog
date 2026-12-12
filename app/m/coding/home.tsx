@@ -14,7 +14,7 @@ import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { checkXcodeAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -1107,6 +1107,66 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
   )
 }
 
+/** The Xcode a repo builds with: one found on this Mac, or a path typed by hand (checked). */
+function XcodePicker({ value, xcodes, onChange }: { value: string; xcodes: Array<{ path: string; version: string }>; onChange: (path: string) => void }) {
+  const known = !value || xcodes.some((x) => x.path === value)
+  const [typing, setTyping] = useState(false)
+  const [text, setText] = useState(value)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (typing)
+    return (
+      <span className="flex flex-col gap-1">
+        <span className="flex gap-1.5">
+          <input value={text} onChange={(e) => setText(e.target.value)} autoFocus placeholder="/Applications/Xcode-26.1.app" className={INPUT + ' min-w-0 flex-1 font-mono text-[12px]'} aria-label="Đường dẫn Xcode" />
+          <button
+            type="button"
+            className={BTN}
+            disabled={busy || !text.trim()}
+            onClick={() =>
+              start(async () => {
+                const r = await checkXcodeAction(text)
+                setMsg(r.message)
+                if (r.ok && r.xcode) {
+                  onChange(r.xcode.path)
+                  setTyping(false)
+                }
+              })
+            }
+          >
+            Dùng
+          </button>
+          <button type="button" className={BTN_GHOST} onClick={() => setTyping(false)}>
+            Huỷ
+          </button>
+        </span>
+        {msg && <span className="text-[11.5px] text-crit">{msg}</span>}
+      </span>
+    )
+  return (
+    <select
+      value={value}
+      onChange={(e) => {
+        if (e.target.value === '__type') {
+          setText(value)
+          setMsg('')
+          setTyping(true)
+        } else onChange(e.target.value)
+      }}
+      className={INPUT + ' text-[12.5px]'}
+    >
+      <option value="">Mặc định của máy</option>
+      {xcodes.map((x) => (
+        <option key={x.path} value={x.path}>
+          Xcode {x.version} — {x.path.replace('/Applications/', '')}
+        </option>
+      ))}
+      {!known && <option value={value}>{value} (nhập tay)</option>}
+      <option value="__type">Nhập đường dẫn…</option>
+    </select>
+  )
+}
+
 /* ── config ─────────────────────────────────────────────────────────────── */
 
 function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfig; repos: Array<{ id: string; name: string }>; templates: Array<{ id: string; name: string }>; onSaved: () => void }) {
@@ -1246,15 +1306,8 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
               <span className="hidden sm:block" />
               {field(
                 'Xcode',
-                'Trống = Xcode mặc định của máy (xcode-select)',
-                <select value={v.xcode ?? ''} onChange={(e) => put({ xcode: e.target.value })} className={INPUT + ' text-[12.5px]'}>
-                  <option value="">Mặc định của máy</option>
-                  {[...xcodes, ...(v.xcode && !xcodes.some((x) => x.path === v.xcode) ? [{ path: v.xcode, version: '(không thấy trên máy)' }] : [])].map((x) => (
-                    <option key={x.path} value={x.path}>
-                      Xcode {x.version} — {x.path.replace('/Applications/', '')}
-                    </option>
-                  ))}
-                </select>,
+                'Trống = Xcode mặc định của máy (xcode-select). Không có trong danh sách thì chọn «Nhập đường dẫn…».',
+                <XcodePicker value={v.xcode ?? ''} xcodes={xcodes} onChange={(x) => put({ xcode: x })} />,
               )}
               <span className="sm:col-span-2">
                 {field(

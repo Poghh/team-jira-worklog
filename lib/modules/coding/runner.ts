@@ -419,6 +419,24 @@ export function specTemplates(): DocTemplate[] {
   return [...(t ? [t] : []), ...pageTemplates(cfg.templatePages.filter((p) => p.kind === 'spec'))]
 }
 
+/**
+ * The work's other documents as readers find them — their Confluence pages.
+ * A published document points to these, never to the shared folder's files
+ * (docs/…md, analysis, refs, mockups): those are this module's working files.
+ */
+function docLinksLine(feature: Parameters<typeof featureRepos>[0] & { id: number }, task: { id: number }): string {
+  const rows = listTasks(feature.id)
+    .filter((t) => t.mode === 'doc' && t.id !== task.id)
+    .map((t) => {
+      const kind = t.docKind === 'spec' ? 'Mô tả chức năng' : 'TDD'
+      const repo = getRepo(t.repoId)?.name ?? t.repoId
+      const url = t.publish?.url || t.publish?.target?.url || ''
+      const title = t.publish?.title || t.publish?.target?.pageTitle || ''
+      return `  - ${kind} ${repo}: ${url ? `[${title || url}](${url})` : '(chưa có trang Confluence — nói tới bằng tên tài liệu, không ghi đường dẫn file)'}`
+    })
+  return rows.length ? ['- Tài liệu khác của việc này trên Confluence — trong tài liệu, dẫn tới chúng bằng link này (không ghi `docs/…`):', ...rows].join('\n') : ''
+}
+
 /** Confluence pages chosen as templates, as templates the prompts list (their saved markdown). */
 function pageTemplates(pages: ReturnType<typeof getCodingConfig>['templatePages']): DocTemplate[] {
   return pages.map((p) => ({ id: `page-${p.pageId}`, name: `${p.title} (Confluence)`, note: '', files: [{ name: path.basename(p.file), role: 'other', path: p.file }], repoIds: p.repoId ? [p.repoId] : [] }) as DocTemplate)
@@ -495,6 +513,7 @@ async function firstPrompt(
     templates.length
       ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
+    mode === 'doc' ? docLinksLine(feature, task) : '',
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
@@ -2198,8 +2217,8 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       `# Review tài liệu ${isSpec(task) ? 'mô tả chức năng (US–AC)' : 'TDD'} — ${task.title} (vòng ${round})`,
       '',
       isSpec(task)
-        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới. Tài liệu sẽ đăng Confluence như bản yêu cầu chính thức: đối chiếu với mẫu (thứ tự mục, kiểu mở đầu, kiểu bảng, cách dùng khối Info / Note / Warning) và bắt lỗi mọi chỗ ghi tình trạng làm việc thay vì nghiệp vụ — "trạng thái hình đã đủ", "đã chèn ảnh…", "chờ BA chốt", "người duyệt / ngày duyệt sẽ ghi…", "đã duyệt", lịch sử thay đổi, ghi chú cho dev / agent, quy ước đặt tên khác chữ app rồi giải thích.`
-        : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì.`,
+        ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới. Tài liệu sẽ đăng Confluence như bản yêu cầu chính thức: đối chiếu với mẫu (thứ tự mục, kiểu mở đầu, kiểu bảng, cách dùng khối Info / Note / Warning) và bắt lỗi mọi chỗ ghi tình trạng làm việc thay vì nghiệp vụ — "trạng thái hình đã đủ", "đã chèn ảnh…", "chờ BA chốt", "người duyệt / ngày duyệt sẽ ghi…", "đã duyệt", lịch sử thay đổi, ghi chú cho dev / agent, quy ước đặt tên khác chữ app rồi giải thích, chỗ trỏ tới file làm việc của module ("docs/analysis.md", "docs/spec-*.md", "docs/tdd-*.md", "docs/refs/", "decisions/", tên file, mã CR) thay vì tên + link Confluence; mục / dòng mẫu không có (tự chế thêm); chỗ dài dòng / lặp ý — tài liệu phải ngắn gọn, đủ ý.`
+        : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì. Tài liệu sẽ đăng Confluence: bắt lỗi mọi chỗ trỏ tới file làm việc của module ("docs/analysis.md", "docs/spec-*.md", "docs/tdd-*.md", "docs/refs/", "decisions/", tên file mockup, mã CR) — tài liệu khác phải dẫn bằng tên + link Confluence. Đối chiếu với mẫu: bắt lỗi mục / bảng / dòng mẫu không có (tự chế thêm), trình bày khác mẫu, và chỗ dài dòng / lặp ý — tài liệu phải ngắn gọn, đủ ý.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       isSpec(task) ? '' : await notesLine([scope.repo?.name ?? '']),
       // Pictures come after the text: the tool's Mockup step makes them and puts them where the notes are.
