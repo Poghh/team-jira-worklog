@@ -819,7 +819,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
   const unchecked = manualEditsOf(taskId)
   if (unchecked.length) return { ok: false, message: `Còn ${unchecked.length} phần bạn sửa tay chưa nhờ agent check — bấm “Xong — cho agent xem lại” trước khi đăng.` }
-  const storage = markdownToStorageDoc(view.text)
+  // A TDD's leading `# title` is the page title itself: not repeated in the body.
+  const storage = markdownToStorageDoc(t.docKind === 'spec' ? view.text : view.text.replace(/^# .*\n+/, ''))
   try {
     // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
     const images = await Promise.all(

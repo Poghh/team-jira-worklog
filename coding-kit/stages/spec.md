@@ -54,6 +54,12 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - Chỗ chưa rõ: "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#` / `##` cho mục, bảng `| a | b |` nếu mẫu có bảng.
 
+## Bám mẫu, ngắn gọn (quy định)
+
+- **Bám đúng mẫu**: chỉ các mục, bảng, dòng mà mẫu có. Không tự thêm mục / bảng / dòng mẫu không có (vd dòng «Đọc kèm», «Tài liệu liên quan» tự chế), không đổi kiểu trình bày khác mẫu.
+- **Ngắn gọn, xúc tích, đủ ý**: mỗi ý viết một lần, không lặp lại ý đã có ở mục khác, không diễn giải dài dòng, không mở bài / kết bài. Bảng / gạch đầu dòng khi mẫu dùng.
+- **Không trỏ tới file làm việc của module Coding**: `docs/analysis.md`, `docs/spec-*.md`, `docs/tdd-*.md`, `docs/refs/`, `decisions/`, tên file mockup, mã CR, số mục của bản phân tích. Người đọc trên Confluence không có các file đó. Cần nhắc tài liệu khác (mô tả chức năng, TDD repo khác) thì ghi tên + link Confluence (danh sách ở đầu prompt), và chỉ ở chỗ mẫu có chỗ cho nó.
+
 ## Kết thúc lượt
 
 - `doc_title`: tiêu đề trang theo cách đặt tên của mẫu.

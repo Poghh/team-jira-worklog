@@ -67,6 +67,8 @@ function splitRanged(md: string): { lines: string[]; parts: Ranged[] } {
     const body = own.join('\n').trim()
     // A heading with nothing under it (the `##` before its `###` parts) is not a part to review.
     if (!body || (own.filter((x) => x.trim()).length <= 1 && H.test(own[0] ?? ''))) continue
+    // Before the first section only the page title (`# …`): the page's own title on Confluence, not a part.
+    if (s.id === 'mo-dau' && own.every((x) => !x.trim() || /^#\s/.test(x))) continue
     const n = seen.get(s.id) ?? 0
     seen.set(s.id, n + 1)
     parts.push({ id: n ? `${s.id}-${n + 1}` : s.id, title: s.title, body, hash: docHash(body), start: s.start, end: s.end })
