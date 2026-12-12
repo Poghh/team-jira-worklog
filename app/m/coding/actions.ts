@@ -2694,6 +2694,17 @@ export async function xcodesAction(): Promise<Result & { xcodes?: Array<{ path: 
   return { ok: true, message: '', xcodes: await listXcodes() }
 }
 
+/** An Xcode path typed by hand (installed somewhere the list does not look): checked, given back as the .app. */
+export async function checkXcodeAction(input: string): Promise<Result & { xcode?: { path: string; version: string } }> {
+  if (!on()) return OFF
+  const { xcodeAppOf, xcodeVersion } = await import('@/lib/modules/coding/xcode')
+  const app = xcodeAppOf(input)
+  if (!app.endsWith('.app')) return { ok: false, message: 'Nhập đường dẫn tới Xcode…app, vd /Applications/Xcode-26.1.app' }
+  const version = await xcodeVersion(app)
+  if (!version) return { ok: false, message: `Không thấy Xcode ở ${app}.` }
+  return { ok: true, message: `Xcode ${version}`, xcode: { path: app, version } }
+}
+
 /** The UI-mockup code a code task can take (task page banner). */
 export async function mockupCodeAction(taskId: number): Promise<Result & { code?: import('@/lib/modules/coding/mockup-code').MockupCode | null }> {
   if (!on()) return OFF
