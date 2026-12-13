@@ -14,7 +14,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
-import { KIND_TONE, StatePill, WAITING } from '../home'
+import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
@@ -1052,7 +1052,7 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 {t.result?.tests ? `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}` : '—'}
                 {t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ''}
               </span>
-              <Link href={`/m/coding/t/${t.id}`} className={WAITING.includes(t.state) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
+              <Link href={`/m/coding/t/${t.id}`} className={waitsOnUser(t) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
                 {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
               </Link>
             </div>

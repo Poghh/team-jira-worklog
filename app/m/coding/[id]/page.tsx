@@ -7,7 +7,7 @@ import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, st
 import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
-import { syncTaskPr } from '@/lib/modules/coding/pr'
+import { syncMockupPrs, syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
@@ -32,6 +32,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const repo = getReviewConfig().repos.find((r) => r.id === f.repoId)
   // PRs into the feature branch: merged ones unlock the next task branch.
   await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPr(t.id)))
+  await syncMockupPrs(listTasks(f.id))
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'

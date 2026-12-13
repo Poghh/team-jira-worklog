@@ -4,6 +4,7 @@ import { checkClaude } from '@/lib/modules/code-review/claude'
 import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { featureRepos, isItemKind } from '@/lib/modules/coding/model'
+import { syncMockupPrs } from '@/lib/modules/coding/pr'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
 import { featureProgress } from '@/lib/modules/coding/progress'
 import { listChanges, threadsOf } from '@/lib/modules/coding/changes'
@@ -20,6 +21,8 @@ export default async function CodingPage({ searchParams }: { searchParams: Promi
   await codingTick()
 
   const features = listFeatures('all')
+  // A UI-mockup PR merged on GitHub: the task is done, not waiting on the user.
+  await syncMockupPrs(listTasksOf(features.filter((f) => f.status !== 'released').map((f) => f.id)))
   const tasks = listTasksOf(features.map((f) => f.id))
   const repos = getReviewConfig().repos.map((r) => ({ id: r.id, name: r.name }))
 

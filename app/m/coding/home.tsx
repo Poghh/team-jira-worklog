@@ -94,6 +94,17 @@ export function StatePill({ s, mode, blocked, docStage, docReview = '' }: { s: T
 /** What waits on the user: an answer, a commit to approve, a push. */
 export const WAITING: TaskState[] = ['question', 'ready', 'committed', 'pushed']
 
+/**
+ * Whether a task really waits on the user. A published document is done on
+ * the user's side unless Code review left points (open, or kept by the agent
+ * for the user to settle) — clean, still reviewing or not reviewed is not theirs.
+ */
+export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: string | null; docReview?: string }): boolean {
+  if (!WAITING.includes(t.state)) return false
+  if (t.mode === 'doc' && t.state === 'ready' && t.docStage === 'published') return /^(open|kept):/.test(t.docReview ?? '')
+  return true
+}
+
 /** Above this the server is worth restarting (a dev server grows over days). */
 const RESTART_AT = 4 * 1024 ** 3
 
@@ -204,7 +215,7 @@ export function CodingHome({
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
   const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
   // Waiting on the user, and turns that stopped on an error / the agent stuck (to send again or unblock).
-  const waiting = tasks.filter((t) => WAITING.includes(t.state) || t.state === 'failed')
+  const waiting = tasks.filter((t) => waitsOnUser(t) || t.state === 'failed')
   const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
 
   return (
@@ -267,6 +278,8 @@ export function CodingHome({
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">
                         <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                        {/* Same-titled tasks (one per app, e.g. the UI mockups): the app tells them apart. */}
+                        {t.mode === 'code' && repos.find((r) => r.id === t.repoId) && <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-[1px] text-[11.5px] font-normal text-ink-2">{repos.find((r) => r.id === t.repoId)?.name}</span>}
                       </div>
                       <div className="truncate text-[12px] text-ink-3">
                         {f ? `${f.jiraKey} · ${f.title}` : ''}
@@ -327,7 +340,7 @@ export function CodingHome({
                   const ts = byFeature(f.id).filter((t) => (t.mode === 'code' && !t.uiMockup) || (f.kind === 'investigate' && t.mode === 'investigate'))
                   const done = ts.filter((t) => t.state === 'merged').length
                   const live = ts.find((t) => t.state === 'running')
-                  const wait = ts.filter((t) => WAITING.includes(t.state)).length
+                  const wait = ts.filter(waitsOnUser).length
                   return (
                     <div key={f.id} className="grid grid-cols-[minmax(300px,1fr)_260px_200px] items-center gap-4 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2/40">
                       <div className="flex min-w-0 flex-col gap-1">
@@ -399,7 +412,7 @@ export function CodingHome({
                                 title={`${t.jiraKey} · ${t.state === 'failed' && t.result?.status === 'blocked' ? 'Agent bị vướng — cần bạn' : TASK_STATE_LABEL[t.state]}`}
                                 className={
                                   'h-1.5 flex-1 rounded-full ' +
-                                  (t.state === 'merged' ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : WAITING.includes(t.state) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
+                                  (t.state === 'merged' || (t.mode === 'doc' && t.docStage === 'published' && !waitsOnUser(t)) ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : waitsOnUser(t) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
                                 }
                               />
                             ))

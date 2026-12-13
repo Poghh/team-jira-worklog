@@ -54,3 +54,18 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   }
   return out
 }
+
+const mockupSyncedAt = new Map<number, number>()
+
+/**
+ * UI-mockup tasks: the user may open and merge their PR from any state (the
+ * app never commits a mockup on its own, so it can sit at "ready" with only
+ * tests left). Their PR is read too, at most once a minute each, so a merged
+ * one is marked done instead of waiting on the user forever.
+ */
+export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolean; branch: string; state: string }>): Promise<void> {
+  const now = Date.now()
+  const due = tasks.filter((t) => t.uiMockup && t.branch && !['merged', 'new', 'running', 'reviewing'].includes(t.state) && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
+  for (const t of due) mockupSyncedAt.set(t.id, now)
+  await Promise.all(due.map((t) => syncTaskPr(t.id).catch(() => null)))
+}
