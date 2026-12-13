@@ -1198,9 +1198,14 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
         '',
         '## Ảnh người dùng đính kèm cho màn này',
         ...refs.map((r) => `- \`${r}\``),
-        'MỞ XEM TỪNG ẢNH (Read) trước khi vẽ / trả lời. Đây là cái người dùng muốn giống: bám sát bố cục, thứ tự, kiểu thanh tiêu đề, nút, khoảng cách, chữ trong ảnh. Chỗ nào bạn cố ý làm khác ảnh thì nói rõ trong `reply` và lý do.',
+        'MỞ XEM TỪNG ẢNH (Read) trước khi vẽ / trả lời. Đọc lời người dùng đi kèm (cả trao đổi trước) để biết ảnh dùng làm gì:',
+        '- Ảnh mẫu ("giống ảnh này", "làm như vầy"): bám sát bố cục, thứ tự, kiểu thanh tiêu đề, nút, khoảng cách, chữ trong ảnh. Chỗ nào cố ý làm khác thì nói rõ trong `reply` và lý do.',
+        '- Ảnh CHỈ CHỖ cần đổi ("xoá X" rồi "ý tôi là ảnh này"): ảnh cho thấy X nằm ở đâu — làm đúng việc được nhờ với X (xoá / sửa), KHÔNG chép cả ảnh vào phác thảo.',
+        'Không rõ ảnh là mẫu hay chỉ chỗ: hỏi lại, không đoán.',
       ].join('\n')
     : ''
+  // The user may be looking at the code mockup's capture (real UI, sample data) while talking in the sketch box.
+  const codeShots = a ? `\n## Ảnh chụp code mockup của app này\nNgoài phác thảo SVG, task «Code UI mockup» chụp màn thật thành \`docs/mockups/<slug màn>…png\` (dữ liệu mẫu trong code: tên hội thoại, avatar…). Người dùng nhắc tới một mục / chữ KHÔNG có trong phác thảo của bạn: tìm trong các ảnh đó (ls \`docs/mockups/\`, Read ảnh gần tên màn). Thấy thì nói rõ: mục đó nằm trong code mockup (ảnh nào), sửa phải nhắn ở task «Code UI mockup» — phác thảo không đổi. Không thấy ở đâu thì hỏi lại; KHÔNG tự đoán một chỗ khác để sửa.` : ''
   const thread = prev?.thread?.length ? `\n## Trao đổi trước (gần nhất cuối)\n${prev.thread.slice(-6).map((t) => `- Người dùng${t.option ? ` (về ${t.option})` : ''}: ${t.q.slice(0, 400)}\n  Bạn: ${t.a.slice(0, 400)}`).join('\n')}` : ''
   const peer = [peerSketchBlock(feature.id, task.repoId, app, prev?.screen ?? a?.screen ?? ''), a ? ownSketchBlock(task, a.slug) : '', mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n')
   const list = prev ? prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\`${o.detail ? '' : ' (chưa có mô tả chi tiết)'}`).join('\n') : ''
@@ -1217,6 +1222,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       base?.detail ?? '',
       have.length ? `\n## Khung trạng thái đã vẽ\n${have.map((x) => `- ${x.state} — \`${x.file}\``).join('\n')}` : '',
       refBlock,
+      codeShots,
       peer,
       thread,
       '',
@@ -1248,6 +1254,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       list,
       prev.chosen ? `Đã chốt: ${prev.chosen}` : '',
       refBlock,
+      codeShots,
       peer,
       thread,
       '',
@@ -1278,6 +1285,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
     '## Yêu cầu',
     ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
     refBlock,
+    codeShots,
     peer,
     thread,
     prev
