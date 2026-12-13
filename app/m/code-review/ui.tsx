@@ -781,14 +781,24 @@ function CellText({ text }: { text: string }) {
   )
 }
 
+/** Which document images are wider than tall, by src (see DocImg). */
+const WIDE = new Map<string, boolean>()
+
 /**
  * A document's image. A phone screenshot (taller than wide) is held by height and stays narrow; a wide one (a flow,
  * a table drawn as SVG — its text drawn small) takes the whole width of the document so it can be read.
  */
 function DocImg({ src, alt }: { src: string; alt: string }) {
-  const [wide, setWide] = useState(false)
+  // Remembered per image: the document is redrawn every few seconds while the agent works, and an image measured
+  // again from narrow each time flickered.
+  const [wide, setWide] = useState(() => WIDE.get(src) ?? false)
   const ref = useRef<HTMLImageElement>(null)
-  const measure = (x: HTMLImageElement | null) => x && x.naturalWidth > 0 && setWide(x.naturalWidth > x.naturalHeight)
+  const measure = (x: HTMLImageElement | null) => {
+    if (!x || x.naturalWidth <= 0) return
+    const w = x.naturalWidth > x.naturalHeight
+    WIDE.set(src, w)
+    setWide(w)
+  }
   // Loaded from cache before React listened: onLoad never comes.
   useEffect(() => {
     if (ref.current?.complete) measure(ref.current)
