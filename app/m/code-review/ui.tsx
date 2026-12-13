@@ -781,15 +781,36 @@ function CellText({ text }: { text: string }) {
   )
 }
 
+/**
+ * A document's image. A phone screenshot (taller than wide) is held by height and stays narrow; a wide one (a flow,
+ * a table drawn as SVG — its text drawn small) takes the whole width of the document so it can be read.
+ */
+function DocImg({ src, alt }: { src: string; alt: string }) {
+  const [wide, setWide] = useState(false)
+  const ref = useRef<HTMLImageElement>(null)
+  const measure = (x: HTMLImageElement | null) => x && x.naturalWidth > 0 && setWide(x.naturalWidth > x.naturalHeight)
+  // Loaded from cache before React listened: onLoad never comes.
+  useEffect(() => {
+    if (ref.current?.complete) measure(ref.current)
+  }, [src])
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      ref={ref}
+      src={src}
+      alt={alt}
+      onLoad={(e) => measure(e.currentTarget)}
+      className={(wide ? 'w-full max-w-[1400px]' : 'max-h-[640px] max-w-full') + ' rounded-md border border-line bg-white'}
+    />
+  )
+}
+
 function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
   const img = imageBase ? /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line) : null
   if (img) {
     return (
       <figure className="my-1.5 flex flex-col items-start gap-1">
-        {/* Held by height, not width: a phone screenshot stays narrow, a wide diagram (a flow, a table drawn as SVG)
-            gets the width it needs to be read. */}
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[640px] max-w-full rounded-md border border-line bg-white" />
+        <DocImg src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} />
         {img[1] && <figcaption className="text-[11.5px] text-ink-3">{img[1]}</figcaption>}
       </figure>
     )
