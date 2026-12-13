@@ -1219,7 +1219,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
           hoặc bổ sung ở bước 1 rồi phân tích lại.
         </div>
       )}
-      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} />} />}
+      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} talkAt={a ? `/m/coding/t/${a.id}` : undefined} />} />}
     </>
   )
 }

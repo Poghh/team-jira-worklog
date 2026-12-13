@@ -24,7 +24,8 @@ export function HandDiff({
   after: string
   imageBase?: string
   disabled?: boolean
-  onRevert: (ids: number[]) => void
+  /** Absent: changes shown to read only (no ↶). */
+  onRevert?: (ids: number[]) => void
   /** Who made the changes, as the marks name them ("bạn sửa tay", "AI đổi theo yêu cầu"). */
   who?: string
   /** Asked before undoing a place: shown inside that place's box (not elsewhere on the page). */
@@ -74,19 +75,21 @@ export function HandDiff({
               <span className="min-w-0 flex-1 font-semibold">
                 Chỗ {who} {at + 1} / {changes.length}
               </span>
-              <button
-                type="button"
-                className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
-                disabled={disabled}
-                title="Hoàn tác chỗ này — các chỗ khác giữ nguyên"
-                onClick={() => {
-                  if (confirm) return setAsking(i)
-                  setOpen(null)
-                  onRevert(s.ids)
-                }}
-              >
-                ↶ Hoàn tác
-              </button>
+              {onRevert && (
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
+                  disabled={disabled}
+                  title="Hoàn tác chỗ này — các chỗ khác giữ nguyên"
+                  onClick={() => {
+                    if (confirm) return setAsking(i)
+                    setOpen(null)
+                    onRevert(s.ids)
+                  }}
+                >
+                  ↶ Hoàn tác
+                </button>
+              )}
               <button type="button" className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-40" disabled={at <= 0} aria-label="Chỗ sửa trước" onClick={() => setOpen(changes[at - 1])}>
                 ↑
               </button>

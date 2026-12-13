@@ -558,6 +558,33 @@ export const REVIEW_SCHEMA = {
   additionalProperties: false,
 } as const
 
+/**
+ * How a document reviewer writes a point's `comment`: the user reads it — and often has to answer it — so the
+ * question comes first and short (long comments restating the context and every place touched went unread).
+ */
+export const DOC_COMMENT_RULE = [
+  'Viết `comment` (người dùng đọc và trả lời) đúng dạng, tổng cộng không quá ~50 chữ:',
+  '- Dòng 1: câu HỎI — một câu ngắn, kết thúc bằng "?".',
+  '- Dòng 2: "Đề xuất: …" một dòng ngắn. Có các hướng thật sự khác nhau thì "Đề xuất: a) … / b) …", mỗi hướng vài chữ, hướng nên chọn đứng trước.',
+  '- Dòng 3 (không bắt buộc): "Vì: …" — nhiều nhất một câu ngắn.',
+  'Không nhắc lại bối cảnh, không liệt kê mọi chỗ bị ảnh hưởng. `title` ngắn.',
+].join('\n')
+
+/** The review schema for a document: its `comment` written for the user (DOC_COMMENT_RULE); code reviews keep REVIEW_SCHEMA. */
+export const DOC_REVIEW_SCHEMA = {
+  ...REVIEW_SCHEMA,
+  properties: {
+    ...REVIEW_SCHEMA.properties,
+    findings: {
+      ...REVIEW_SCHEMA.properties.findings,
+      items: {
+        ...REVIEW_SCHEMA.properties.findings.items,
+        properties: { ...REVIEW_SCHEMA.properties.findings.items.properties, comment: { type: 'string', description: `Tiếng Việt. ${DOC_COMMENT_RULE}` } },
+      },
+    },
+  },
+} as const
+
 const SEVS: ReviewSeverity[] = ['blocker', 'major', 'minor', 'nit']
 
 export function parseReviewResult(raw: unknown): ReviewResult | null {
