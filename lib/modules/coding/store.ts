@@ -47,6 +47,21 @@ export interface TaskView {
   docStage: DocStage | null
   /** Published documents: the Code review side — running | clean | open:N | '' (doc-review.ts). */
   docReview: string
+  /** Code tasks: every Jira issue it does — its own key first, then the subtasks folded into it. */
+  keys: string[]
+  /** Code tasks: Jira keys of the tasks (any repo) that must be merged before its branch is cut. */
+  waitFor: string[]
+}
+
+/** Extra Jira keys and the waited-for keys of a code task, kept in its basis. */
+export function taskLinks(basis: string | null | undefined): { extraKeys: string[]; waitFor: string[] } {
+  try {
+    const b = JSON.parse(basis || '{}') as { extraKeys?: unknown; waitFor?: unknown }
+    const keys = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)) : [])
+    return { extraKeys: keys(b.extraKeys), waitFor: keys(b.waitFor) }
+  } catch {
+    return { extraKeys: [], waitFor: [] }
+  }
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -88,6 +103,8 @@ export function toTask(r: TaskRow): TaskView {
       return s === 'review' || s === 'parts' || s === 'publish' || s === 'published' ? s : null
     })(),
     docReview: /"docReview":"([\w:]*)"/.exec(r.basis ?? '')?.[1] ?? '',
+    keys: [...new Set([r.jiraKey, ...taskLinks(r.basis).extraKeys].filter(Boolean))],
+    waitFor: taskLinks(r.basis).waitFor,
     docCrs: (() => {
       try {
         const d = (JSON.parse(r.basis || '{}') as { docCrs?: Record<string, { id: string; base: string }> }).docCrs

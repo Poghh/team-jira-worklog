@@ -47,6 +47,7 @@ import {
   patchTask,
   queuedMessages,
   runningAgents,
+  taskLinks,
   tasksWithQueue,
   toTask,
   updateMessage,
@@ -431,7 +432,7 @@ async function firstPrompt(
   base: string,
   others: Array<{ name: string; dir: string; base: string }>,
 ): Promise<string> {
-  const keys = [...new Set([task.jiraKey, mode === 'analyze' || mode === 'plan' ? feature.jiraKey : ''].filter(Boolean))]
+  const keys = [...new Set([task.jiraKey, ...(mode === 'code' ? taskLinks(task.basis).extraKeys : []), mode === 'analyze' || mode === 'plan' ? feature.jiraKey : ''].filter(Boolean))]
   const tickets: string[] = []
   for (const k of keys) {
     try {
@@ -488,6 +489,7 @@ async function firstPrompt(
         ].join('\n')
       : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
+    mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
@@ -497,6 +499,37 @@ async function firstPrompt(
     ...tickets.map((t) => `## Ticket Jira\n\n${t}\n`),
     queued.length ? `## Người dùng nhắn thêm\n\n${queued.map((q) => q.body).join('\n\n')}\n` : '',
     `Làm theo \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\`. Kết thúc lượt bằng kết quả theo schema.`,
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
+ * For a code task: the other pieces of the work (code tasks of every repo,
+ * subtasks on Jira not made into tasks yet) and what this one waits for, so
+ * the agent sees a dependency nobody declared and stops on it instead of
+ * coding around missing code.
+ */
+function relatedTaskLines(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>): string {
+  const mine = [task.jiraKey, ...taskLinks(task.basis).extraKeys].filter(Boolean)
+  const waitFor = taskLinks(task.basis).waitFor
+  const repoName = (id: string) => getRepo(id)?.name ?? id
+  const tasks = listTasks(feature.id).filter((t) => t.mode === 'code' && !t.uiMockup && t.id !== task.id)
+  const lines = tasks.map((t) => `  - ${t.keys.join(', ') || '(không mã)'} · ${t.title} — ${repoName(t.repoId)}, ${t.state === 'merged' ? 'ĐÃ MERGE vào nhánh feature' : `${TASK_STATE_LABEL[t.state]}, CHƯA merge`}${t.branch ? ` (nhánh \`${t.branch}\`)` : ''}`)
+  // Subtasks of the breakdown on Jira that are no code task yet, with who waits for whom.
+  const plan = parseSteps(feature.steps).jiraPlan
+  const batch = plan ? getBatch(plan.batchId) : null
+  const keyOf = new Map((batch?.items ?? []).map((i) => [i.id, i.key ?? '']))
+  const taken = new Set([...mine, ...tasks.flatMap((t) => t.keys)])
+  for (const i of (batch?.items ?? []).filter((x) => x.parentId !== null && x.key && !taken.has(x.key))) lines.push(`  - ${i.key} · ${i.title} — ${plan?.repoByItem[i.id] ?? '?'}, chưa có task code (chưa làm)`)
+  const planned = (batch?.items ?? []).filter((i) => i.key && mine.includes(i.key)).flatMap((i) => (plan?.waitByItem?.[i.id] ?? []).map((id) => keyOf.get(id) ?? '')).filter(Boolean)
+  if (!lines.length && !waitFor.length && !planned.length) return ''
+  return [
+    '## Các task khác của việc này',
+    ...(lines.length ? ['- Task / subtask (mọi repo):', ...lines] : []),
+    `- Task này (${mine.join(', ') || 'không mã'}) được khai báo đợi: ${waitFor.length ? waitFor.join(', ') : 'không có'}${planned.length ? `; bản chia task ghi phải đợi: ${[...new Set(planned)].join(', ')}` : ''}. App chỉ tách nhánh khi các task được đợi đã merge.`,
+    '- TRƯỚC KHI CODE, kiểm tra phụ thuộc: task này có cần code / API / model / gói SDK mà một task ở trên làm và CHƯA merge vào nhánh feature (nhánh của bạn chưa có) không? Có thì DỪNG — trả `status: "question"`: cần gì, của task nào (mã), và đề xuất thêm mã đó vào «Đợi task». Không tự viết tạm phần của task khác, không giả lập API chưa có. Chỉ phụ thuộc nhẹ (làm được, sau chỉ nối lại) thì làm tiếp và ghi rõ trong `summary`.',
+    mine.length > 1 ? `- Task này làm chung các subtask ${mine.join(', ')}: đọc đủ các ticket ở cuối prompt; commit ghi \`Ref: ${mine.join(', ')}\` (mã nào commit đó thực sự đụng).` : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -2302,9 +2335,31 @@ async function saveImpactDecisions(feature: NonNullable<ReturnType<typeof getFea
 async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, plan: NonNullable<AgentResult['jiraPlan']>, summary: string) {
   const steps = parseSteps(feature.steps)
   const prev = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
+  const subs = plan.tasks.flatMap((t) => t.subtasks)
+  // Who waits for whom, as item ids: each subtask's `after` refs → those subtasks' items.
+  const waits = (idOf: Map<string, string>) => {
+    const out: Record<string, string[]> = {}
+    for (const sub of subs) {
+      const me = idOf.get(sub.ref)
+      const after = sub.after.map((r) => idOf.get(r)).filter((x): x is string => Boolean(x) && x !== me)
+      if (me && after.length) out[me] = [...new Set(after)]
+    }
+    return out
+  }
+  // Already created on Jira, and the agent only re-ordered the same subtasks (asked for the dependencies): keep the batch, update who waits for whom.
+  const norm = (x: string) => x.trim().toLowerCase().replace(/\s+/g, ' ')
+  if (prev && steps.jiraPlan && prev.items.some((i) => i.key)) {
+    const byTitle = new Map(prev.items.filter((i) => i.parentId !== null).map((i) => [norm(i.title), i.id]))
+    if (subs.length && subs.every((x) => byTitle.has(norm(x.title)))) {
+      const idOf = new Map(subs.filter((x) => x.ref).map((x) => [x.ref, byTitle.get(norm(x.title))!]))
+      patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { ...steps.jiraPlan, waitByItem: waits(idOf) } }) })
+      return
+    }
+  }
   const reuse = prev && !prev.items.some((i) => i.key) ? prev.id : undefined
   const items: ReturnType<typeof blankItem>[] = []
   const repoByItem: Record<string, string> = {}
+  const idOf = new Map<string, string>()
   for (const t of plan.tasks) {
     const parent = blankItem(null, { title: t.existingKey ? '' : t.title, existingKey: t.existingKey || null, description: t.description, dod: t.dod, source: t.title })
     items.push(parent)
@@ -2312,6 +2367,7 @@ async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, pla
       const child = blankItem(parent.id, { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, source: sub.title })
       items.push(child)
       if (sub.repo) repoByItem[child.id] = sub.repo
+      if (sub.ref) idOf.set(sub.ref, child.id)
     }
   }
   const id = saveBatch({
@@ -2322,7 +2378,7 @@ async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, pla
     // Sprint and prefixes are filled with this sprint's defaults on the batch screen.
     settings: { epicKey: plan.epicKey || prev?.settings.epicKey || null, sprintId: null, prefixes: [], assignToMe: true },
   })
-  patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { batchId: id, repoByItem } }) })
+  patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { batchId: id, repoByItem, waitByItem: waits(idOf) } }) })
 }
 
 /**

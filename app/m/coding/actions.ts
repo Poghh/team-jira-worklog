@@ -38,7 +38,7 @@ import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
-import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
+import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, serverHealth } from '@/lib/server-health'
 
@@ -2946,10 +2946,12 @@ export interface JiraRow {
   repo: string
   include: boolean
   description: string
+  /** Item ids of the subtasks this one waits for (merged first), from the breakdown. */
+  after: string[]
 }
 
 /** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
-export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[] }> {
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -2960,7 +2962,8 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
     ok: true,
     message: '',
     batchId: b.id,
-    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description })),
+    hasWaits: plan.waitByItem !== undefined,
+    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
   }
 }
 
@@ -3009,7 +3012,40 @@ export async function folderAction(featureId: number): Promise<Result & { folder
 
 /* ── tasks ──────────────────────────────────────────────────────────────── */
 
-export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean }): Promise<Result & { id?: number }> {
+/** Jira keys as typed (comma / space separated), upper-cased, valid and unique; the task's own key is never extra nor waited for. */
+function cleanLinks(own: string, extraKeys: string[], waitFor: string[]): { extraKeys: string[]; waitFor: string[] } {
+  const keys = (xs: string[]) => [...new Set(xs.flatMap((x) => x.split(/[\s,;]+/)).map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)))]
+  const extra = keys(extraKeys).filter((k) => k !== own)
+  return { extraKeys: extra, waitFor: keys(waitFor).filter((k) => k !== own && !extra.includes(k)) }
+}
+
+/** A code task's other Jira keys (subtasks done in it) and the tasks it waits for — edited on the task page. */
+export async function setTaskLinksAction(taskId: number, extraKeys: string[], waitFor: string[]): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code') return { ok: false, message: 'Không thấy task code.' }
+  const links = cleanLinks(t.jiraKey, extraKeys, waitFor)
+  let b: Record<string, unknown> = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  patchTask(t.id, { basis: JSON.stringify({ src: {}, ...b, ...links }) })
+  revalidatePath(`/m/coding/t/${t.id}`)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: 'Đã lưu.' }
+}
+
+/** The breakdown agent, asked only for who waits for whom (the subtasks already on Jira stay as they are). */
+export async function planWaitsAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const plan = f ? listTasks(f.id).find((t) => t.mode === 'plan') : undefined
+  if (!f || !plan) return { ok: false, message: 'Chưa có bước chia task.' }
+  ensureCodingTicker()
+  return talkToAgent(plan.id, 'Xác định phụ thuộc giữa các subtask đã tạo trên Jira: trả lại đúng các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` và `after` theo mục «Phụ thuộc» của hướng dẫn. Không đổi bản chia.')
+}
+
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[] }): Promise<Result & { id?: number }> {
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3025,6 +3061,10 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   if (!investigating && listTasks(f.id).some((t) => t.branch === branch && t.repoId === fr.repoId)) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này.` }
   const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
   const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
+  if (!investigating) {
+    const links = cleanLinks(key, input.extraKeys ?? [], input.waitFor ?? [])
+    if (links.extraKeys.length || links.waitFor.length) patchTask(id, { basis: JSON.stringify({ src: {}, ...links }) })
+  }
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: warn.length ? `Đã thêm. Lưu ý: ${warn.join(' ')}` : '', id }
 }
@@ -3276,7 +3316,7 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
   // Task branches go in squashed: one commit per PR, worded by the commit rule.
   const subjects = pr?.merged || !repo.localPath ? [] : await branchSubjects(repo.localPath, t.branch, target).catch(() => [])
   const { squashMessage } = await import('@/lib/modules/coding/commit-rules')
-  const msg = squashMessage(subjects, { uiMockup: Boolean(t.uiMockup), jiraKey: t.jiraKey })
+  const msg = squashMessage(subjects, { uiMockup: Boolean(t.uiMockup), jiraKey: [t.jiraKey, ...taskLinks(t.basis).extraKeys].filter(Boolean).join(', ') })
   return {
     ok: !error,
     message: error,

@@ -12,7 +12,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -465,7 +465,7 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
 
 function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {} }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> }) {
   const router = useRouter()
-  const unmerged = tasks.filter((t) => t.mode === 'code' && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
+  const unmerged = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
   switch (step) {
     case 'describe':
       return <DescribeStep feature={f} />
@@ -493,7 +493,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'tasks':
       return (
         <>
-          <AddTask feature={f} unmerged={unmerged} onAdded={(id, start) => (start ? router.push(`/m/coding/t/${id}?start=1`) : router.refresh())} />
+          <AddTask feature={f} unmerged={unmerged} tasks={tasks} onAdded={(id, start) => (start ? router.push(`/m/coding/t/${id}?start=1`) : router.refresh())} />
           {f.kind !== 'investigate' && <ImportBranches featureId={f.id} />}
           <TaskTable feature={f} tasks={tasks.filter((t) => t.mode === 'code')} />
         </>
@@ -1041,11 +1041,25 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 <Link href={`/m/coding/t/${t.id}`} className="block truncate font-medium hover:text-accent-ink">
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
-                  <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                  <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
                 </Link>
                 <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
                   {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
                 </div>
+                {t.state !== 'merged' && t.waitFor.length > 0 && (
+                  <div className="truncate text-[11.5px] text-ink-3">
+                    đợi{' '}
+                    {t.waitFor.map((k) => {
+                      const done = tasks.find((x) => x.keys.includes(k))?.state === 'merged'
+                      return (
+                        <span key={k} className={'mr-1 font-mono ' + (done ? 'text-good' : 'text-warn')}>
+                          {k}
+                          {done ? ' ✓' : ''}
+                        </span>
+                      )
+                    })}
+                  </div>
+                )}
               </div>
               <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
               <span className="text-[12px] text-ink-2">
@@ -1273,10 +1287,17 @@ function InvestigateStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: T
 }
 
 /** Prefill from "Tạo task này" in an analysis: ?add=1&repo=…&key=…&title=…&note=… */
-function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void }) {
+/** Jira keys typed or prefilled, comma / space separated. */
+function splitKeys(v: string): string[] {
+  return [...new Set(v.split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)))]
+}
+
+function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void }) {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     if (q.get('add') !== '1') return
+    if (q.get('keys')) set.keys?.(q.get('keys') ?? '')
+    if (q.get('wait')) set.wait?.(q.get('wait') ?? '')
     if (q.get('key')) set.key(q.get('key') ?? '')
     if (q.get('title')) set.title(q.get('title') ?? '')
     if (q.get('note')) set.note(q.get('note') ?? '')
@@ -1426,13 +1447,15 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
 
 function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
-  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[] } | null>(null)
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean } | null>(null)
+  /** Subtasks ticked to be done together in one code task (one branch, one PR). */
+  const [pick, setPick] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const plan = tasks.find((t) => t.mode === 'plan')
   const load = useCallback(async () => {
     const r = await jiraBatchAction(f.id)
-    setData({ batchId: r.batchId, rows: r.rows ?? [] })
+    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits })
   }, [f.id])
   useEffect(() => {
     void load()
@@ -1446,6 +1469,33 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const repoId = (name: string) => f.repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.repoId ?? f.repos.find((r) => name.toLowerCase().includes(r.name.toLowerCase()))?.repoId ?? ''
   const created = data?.rows.some((r) => r.key) ?? false
   const subtasks = data?.rows.filter((r) => !r.parent) ?? []
+  const keyOfItem = (id: string) => data?.rows.find((x) => x.id === id)?.key ?? ''
+  const taskOf = (key: string | null) => (key ? tasks.find((t) => t.mode === 'code' && t.keys.includes(key)) : undefined)
+  /** The task form, filled from one subtask or several done together: their keys, the tasks they wait for (not among them). */
+  const addHref = (rows: JiraRow[]) => {
+    const keys = rows.map((r) => r.key!).filter(Boolean)
+    const wait = [...new Set(rows.flatMap((r) => r.after.map(keyOfItem)).filter((k) => k && !keys.includes(k)))]
+    const q = new URLSearchParams({
+      step: 'tasks',
+      add: '1',
+      repo: repoId(rows[0].repo),
+      key: keys[0],
+      title: rows.length > 1 ? rows.map((r) => r.title).join(' + ').slice(0, 200) : rows[0].title,
+      note: rows.length > 1 ? rows.map((r) => `${r.key}: ${r.title}${r.description ? `\n${r.description}` : ''}`).join('\n\n') : rows[0].description,
+    })
+    if (keys.length > 1) q.set('keys', keys.slice(1).join(', '))
+    if (wait.length) q.set('wait', wait.join(', '))
+    return `/m/coding/${f.id}?${q}`
+  }
+  const picked = subtasks.filter((r) => pick.has(r.id))
+  const pickOk = picked.length > 1 && picked.every((r) => r.key && !taskOf(r.key) && r.repo === picked[0].repo)
+  const [waitMsg, setWaitMsg] = useState('')
+  const askWaits = () =>
+    start(async () => {
+      const r = await planWaitsAction(f.id)
+      setWaitMsg(r.ok ? 'Đã nhờ agent — xong thì cột «Đợi» tự hiện.' : r.message)
+      router.refresh()
+    })
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
@@ -1503,30 +1553,50 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                   )}
                 </div>
               ) : (
-                <div key={r.id} className={'grid grid-cols-[84px_minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                <div key={r.id} className={'grid grid-cols-[18px_84px_minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                  <input
+                    type="checkbox"
+                    aria-label={`Chọn ${r.key ?? r.title} để làm chung một task`}
+                    disabled={!r.key || Boolean(taskOf(r.key))}
+                    checked={pick.has(r.id)}
+                    onChange={(e) => setPick((p) => { const n = new Set(p); if (e.target.checked) n.add(r.id); else n.delete(r.id); return n })}
+                  />
                   {r.key ? (
-                    <a href={r.url ?? '#'} target="_blank" rel="noreferrer" className="pl-3 font-mono text-[12px] text-accent-ink">
+                    <a href={r.url ?? '#'} target="_blank" rel="noreferrer" className="font-mono text-[12px] text-accent-ink">
                       {r.key} ↗
                     </a>
                   ) : (
-                    <span className="pl-3 text-ink-3">—</span>
+                    <span className="text-ink-3">—</span>
                   )}
-                  <span className="min-w-0 truncate" title={r.description}>
-                    {r.title}
+                  <span className="flex min-w-0 flex-col">
+                    <span className="truncate" title={r.description}>
+                      {r.title}
+                    </span>
+                    {r.after.length > 0 && (
+                      <span className="truncate text-[11.5px] text-ink-3">
+                        đợi{' '}
+                        {r.after.map((id) => {
+                          const k = keyOfItem(id)
+                          const done = taskOf(k)?.state === 'merged'
+                          return (
+                            <span key={id} className={'mr-1 font-mono ' + (done ? 'text-good' : 'text-warn')}>
+                              {k || '?'}{done ? ' ✓' : ''}
+                            </span>
+                          )
+                        })}
+                      </span>
+                    )}
                   </span>
                   <span className="text-ink-3">{r.points != null ? `${r.points} pt` : '—'}</span>
                   <span className="truncate text-ink-3">{r.repo || '—'}</span>
-                  {r.key && tasks.some((t) => t.mode === 'code' && t.jiraKey === r.key) ? (
-                    // Already a code task for this subtask: open it instead of making another.
-                    <Link href={`/m/coding/t/${tasks.find((t) => t.mode === 'code' && t.jiraKey === r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
+                  {taskOf(r.key) ? (
+                    // Already a code task for this subtask (alone or done together with others): open it instead of making another.
+                    <Link href={`/m/coding/t/${taskOf(r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
                       Mở task
                     </Link>
                   ) : r.key ? (
                     // A full load: the page reads ?step= and ?add= when it opens.
-                    <a
-                      href={`/m/coding/${f.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoId(r.repo), key: r.key, title: r.title, note: r.description })}`}
-                      className={BTN + ' text-center'}
-                    >
+                    <a href={addHref([r])} className={BTN + ' text-center'}>
                       Tạo task code
                     </a>
                   ) : (
@@ -1538,7 +1608,22 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
           </div>
         </section>
       )}
-      {created && subtasks.some((r) => r.key) && <p className="text-[12px] text-ink-3">Subtask đã có mã Jira: bấm “Tạo task code” để mở form task (bước Task & code) điền sẵn mã, tên, repo.</p>}
+      {created && subtasks.some((r) => r.key) && (
+        <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
+          <span>Subtask đã có mã Jira: bấm “Tạo task code” để mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo để làm chung một task (một nhánh, một PR).</span>
+          {pick.size > 0 && (
+            <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + (pickOk ? '' : ' pointer-events-none opacity-50')} title={pickOk ? '' : 'Chọn từ 2 subtask cùng repo, chưa có task code'}>
+              Tạo task code chung ({picked.length})
+            </a>
+          )}
+          {!data?.hasWaits && plan && plan.state !== 'running' && (
+            <button type="button" className={BTN} disabled={busy} onClick={askWaits} title="Agent chia task xem subtask nào phải đợi subtask nào merge (kể cả repo khác) — bản chia giữ nguyên">
+              Nhờ agent xác định phụ thuộc
+            </button>
+          )}
+          {waitMsg && <span className="text-ink-2">{waitMsg}</span>}
+        </div>
+      )}
     </>
   )
 }
@@ -2195,13 +2280,16 @@ function SourcesPanel({ feature: f }: { feature: FeatureInfo }) {
   )
 }
 
-function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unmerged: TaskView[]; onAdded: (id: number, start: boolean) => void }) {
+function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded }: { feature: FeatureInfo; unmerged: TaskView[]; tasks: TaskView[]; onAdded: (id: number, start: boolean) => void }) {
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
   /** A QA bug fixed inside this work: bug-fix stage (reproducing test first). */
   const [bug, setBug] = useState(false)
-  useAddPrefill({ key: setKey, title: setTitle, note: setNote })
+  /** Other subtasks done in this task, and the tasks (any repo) merged before its branch is cut — Jira keys, comma separated. */
+  const [extraKeys, setExtraKeys] = useState('')
+  const [waitFor, setWaitFor] = useState('')
+  useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor })
   const [branch, setBranch] = useState('')
   const [branchTouched, setBranchTouched] = useState(false)
   const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
@@ -2210,6 +2298,9 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
     if (q && f.repos.some((r) => r.repoId === q)) setRepoId(q)
   }, [f.repos])
   const base = f.repos.find((r) => r.repoId === repoId)?.baseRef ?? f.baseRef
+  // One chunk at a time per repo: only this repo's unmerged tasks hold the new branch back.
+  const unmerged = unmergedAll.filter((t) => t.repoId === repoId)
+  const waitRows = splitKeys(waitFor).map((k) => ({ key: k, task: tasks.find((t) => t.mode === 'code' && t.keys.includes(k)) }))
   // The repo's own branch prefix (iOS Classic: none → task/…); ctalk/ always allowed.
   const prefix = f.repos.find((r) => r.repoId === repoId)?.prefix ?? 'ctalk/'
   const prefixes = [...new Set(['ctalk/', prefix])]
@@ -2232,7 +2323,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug })
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor) })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -2245,7 +2336,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
       <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra mới' : 'Task mới'}</h2>
       {unmerged.length > 0 && f.kind !== 'improve' && !investigating && (
         <div className="truncate rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]" title={`${unmerged.map((t) => t.jiraKey || t.title).join(', ')} — vẫn thêm task để lên kế hoạch được; chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.`}>
-          ⚠ Còn {unmerged.length} task chưa merge vào <span className="font-mono">{f.baseRef}</span> — task mới chỉ tách nhánh sau khi chúng merge
+          ⚠ Còn {unmerged.length} task {f.repos.find((r) => r.repoId === repoId)?.name ?? ''} chưa merge vào <span className="font-mono">{base}</span> — task mới của repo này chỉ tách nhánh sau khi chúng merge
         </div>
       )}
       {!investigating && (
@@ -2274,6 +2365,27 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
         </label>
       )}
       {!investigating && (
+        <div className="grid gap-2 sm:grid-cols-2">
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-ink-2">Làm chung subtask (mã Jira, cách nhau dấu phẩy — cùng nhánh, cùng PR)</span>
+            <input value={extraKeys} onChange={(e) => setExtraKeys(e.target.value.toUpperCase())} placeholder="VT-7443, VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+          </label>
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
+            <input value={waitFor} onChange={(e) => setWaitFor(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+          </label>
+          {waitRows.length > 0 && (
+            <div className="flex flex-wrap gap-1.5 text-[12px] sm:col-span-2">
+              {waitRows.map((w) => (
+                <span key={w.key} className={'rounded px-1.5 py-[1px] ' + (w.task?.state === 'merged' ? 'bg-good-soft text-good' : 'bg-warn-soft text-warn')}>
+                  {w.key} · {w.task ? `${f.repos.find((r) => r.repoId === w.task!.repoId)?.name ?? ''} — ${w.task.state === 'merged' ? 'đã merge' : 'chưa merge'}` : 'chưa có task code'}
+                </span>
+              ))}
+            </div>
+          )}
+        </div>
+      )}
+      {!investigating && (
       <div className="grid gap-2 sm:grid-cols-2">
         <label className="flex flex-col gap-1">
           <span className="text-[12px] text-ink-2">Nhánh của task (chỉ {prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}, sửa được)</span>
@@ -2289,7 +2401,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-ink-2">Tách từ (cố định) → PR vào</span>
           <span className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 font-mono text-[12px]">
-            {f.baseRef} → {prTarget(f.kind, f.baseRef)}
+            {base} → {prTarget(f.kind, base)}
           </span>
         </div>
       </div>
@@ -2322,6 +2434,8 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
               : [
                   { label: 'Task', value: `${key || '(không có mã)'} · ${title || '—'}` },
                   { label: 'Repo', value: f.repos.find((r) => r.repoId === repoId)?.name ?? repoId },
+                  ...(splitKeys(extraKeys).length ? [{ label: 'Làm chung', value: splitKeys(extraKeys).join(', '), mono: true }] : []),
+                  ...(waitRows.length ? [{ label: 'Đợi task', value: waitRows.map((w) => `${w.key} (${w.task ? (w.task.state === 'merged' ? 'đã merge' : 'chưa merge') : 'chưa có task'})`).join(', ') }] : []),
                   { label: 'Tên nhánh', value: branch, mono: true },
                   { label: 'Theo quy tắc', value: isTaskBranch(branch, prefixes) ? (branch === ruleBranch ? `✓ ${prefix}task/*, đúng quy tắc` : `đúng dạng nhánh task, nhưng quy tắc gợi ý: ${ruleBranch}`) : `✗ chỉ được dùng nhánh ${prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}` },
                   { label: 'Tách từ', value: base, mono: true },
@@ -2334,7 +2448,7 @@ function AddTask({ feature: f, unmerged, onAdded }: { feature: FeatureInfo; unme
               ? []
               : [
                   ask.run ? 'Bước sau: app hỏi xác nhận lần nữa trước khi tạo nhánh trên máy và cho agent chạy.' : 'Nhánh chỉ được tạo khi bạn cho agent chạy (có hỏi xác nhận).',
-                  f.kind === 'improve' ? '' : `PR của task này vào ${f.baseRef}; merge xong mới tách được task tiếp theo.`,
+                  f.kind === 'improve' ? '' : `PR của task này vào ${base}; merge xong mới tách được task tiếp theo của repo này.`,
                 ].filter(Boolean)
           }
           warnings={[!investigating && isTaskBranch(branch, prefixes) && branch !== ruleBranch ? 'Tên nhánh khác gợi ý theo quy tắc — kiểm tra lại trước khi lưu.' : ''].filter(Boolean)}

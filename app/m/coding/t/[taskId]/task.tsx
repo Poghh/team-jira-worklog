@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -106,7 +106,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         </Link>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-[21px] font-semibold tracking-tight">
-            <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+            <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
           </h1>
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
@@ -276,6 +276,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             </div>
           )}
 
+          {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
           {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
@@ -1585,6 +1586,67 @@ function Chat({
         <span className="text-[11.5px] text-ink-3">⌘ + Enter</span>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
+    </section>
+  )
+}
+
+/* ── subtasks done together, tasks waited for ─────────────────────────── */
+
+/** The other Jira subtasks this task does (same branch / PR) and the tasks merged before its branch is cut. */
+function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Promise<void> }) {
+  const [edit, setEdit] = useState(false)
+  const [keys, setKeys] = useState(t.keys.filter((k) => k !== t.jiraKey).join(', '))
+  const [wait, setWait] = useState(t.waitFor.join(', '))
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const extra = t.keys.filter((k) => k !== t.jiraKey)
+  const save = () =>
+    start(async () => {
+      const r = await setTaskLinksAction(t.id, [keys], [wait])
+      setMsg(r.ok ? '' : r.message)
+      if (r.ok) {
+        setEdit(false)
+        await onChanged()
+      }
+    })
+  return (
+    <section aria-label="Subtask làm chung và task phải đợi" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      {!edit ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>
+            <span className="text-ink-3">Làm chung:</span> {extra.length ? <span className="font-mono">{extra.join(', ')}</span> : <span className="text-ink-3">—</span>}
+          </span>
+          <span>
+            <span className="text-ink-3">Đợi task:</span> {t.waitFor.length ? <span className="font-mono">{t.waitFor.join(', ')}</span> : <span className="text-ink-3">—</span>}
+          </span>
+          <button type="button" className="ml-auto text-[12px] text-accent-ink underline" onClick={() => setEdit(true)}>
+            Sửa
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-ink-2">Làm chung subtask (mã Jira — cùng nhánh, cùng PR)</span>
+              <input value={keys} onChange={(e) => setKeys(e.target.value.toUpperCase())} placeholder="VT-7443, VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
+              <input value={wait} onChange={(e) => setWait(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={save}>
+              Lưu
+            </button>
+            <button type="button" className={BTN} disabled={busy} onClick={() => setEdit(false)}>
+              Thôi
+            </button>
+            {msg && <span className="text-crit">{msg}</span>}
+          </div>
+        </>
+      )}
+      {t.waitFor.length > 0 && !t.worktree && <span className="text-[12px] text-ink-3">Nhánh của task chỉ được tách khi các task được đợi đã merge; app kiểm tra lúc bạn cho agent chạy.</span>}
     </section>
   )
 }

@@ -1,11 +1,12 @@
 import 'server-only'
 
+import { getRepo } from '../code-review/config'
 import { pullsForHead } from '../code-review/github'
 import { splitCommittable } from './commit-rules'
 import { changes, refExists, unpushed } from './git'
 import { UNMERGED } from './model'
 import { taskScope } from './scope'
-import { getFeature, getTaskRow, listTasks, patchTask } from './store'
+import { getFeature, getTaskRow, listTasks, patchTask, taskLinks } from './store'
 
 /**
  * Where a task's PR into its feature branch stands, read from GitHub (GET
@@ -37,22 +38,48 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   }
 }
 
-/** The other tasks of the feature whose branch was cut and is not merged yet — each one blocks cutting a new branch. */
+/**
+ * What a task waits on before its branch is cut: the tasks of the SAME repo
+ * whose branch was cut and is not merged (one chunk at a time into the
+ * feature branch — other repos go on in parallel), and the tasks it was told
+ * to wait for (any repo: iOS Lite after the SDK task), until merged.
+ */
 export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string }>> {
   const out: Array<{ id: number; jiraKey: string; title: string; label: string }> = []
-  // Only work that stacks on a parent branch waits on the previous task; improve tasks split from master independently.
-  const kind = getFeature(featureId)?.kind
-  if (kind === 'improve' || kind === 'investigate') return out
-  for (const t of listTasks(featureId)) {
-    // A UI-mockup task is not part of the merge order: it neither waits nor blocks.
-    if (t.id === exceptTaskId || t.mode !== 'code' || t.uiMockup) continue
-    const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
-    if (!cut) continue
+  const self = getTaskRow(exceptTaskId)
+  const tasks = listTasks(featureId)
+  const code = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && t.id !== exceptTaskId)
+  // Merged by now? A PR'd task is read from GitHub first.
+  const open = async (t: (typeof tasks)[number]): Promise<string> => {
+    if (t.state === 'merged') return ''
     if (t.state === 'pushed' || t.state === 'pr' || t.state === 'committed') {
       const { pr } = await syncTaskPr(t.id)
-      if (pr?.merged) continue
-      out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label: pr?.state === 'open' ? `PR #${pr.number} chưa merge` : t.state === 'committed' ? 'chưa push, chưa có PR' : 'chưa có PR' })
-    } else out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label: 'đang làm, chưa PR' })
+      if (pr?.merged) return ''
+      return pr?.state === 'open' ? `PR #${pr.number} chưa merge` : t.state === 'committed' ? 'chưa push, chưa có PR' : 'chưa có PR'
+    }
+    return t.state === 'new' && !t.worktree ? 'chưa làm' : 'đang làm, chưa PR'
+  }
+  const seen = new Set<number>()
+  // Only work that stacks on a parent branch waits on the previous task; improve tasks split from master independently.
+  const kind = getFeature(featureId)?.kind
+  if (self && kind !== 'improve' && kind !== 'investigate') {
+    for (const t of code.filter((x) => x.repoId === self.repoId)) {
+      const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
+      if (!cut) continue
+      const label = await open(t)
+      if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label })
+      seen.add(t.id)
+    }
+  }
+  for (const key of self ? taskLinks(self.basis).waitFor : []) {
+    const t = code.find((x) => x.keys.includes(key))
+    if (!t) {
+      out.push({ id: 0, jiraKey: key, title: '', label: 'được đợi nhưng chưa có task code — tạo task đó, hoặc bỏ khỏi «Đợi task» nếu đã xong ngoài module' })
+      continue
+    }
+    if (seen.has(t.id)) continue
+    const label = await open(t)
+    if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}` })
   }
   return out
 }
