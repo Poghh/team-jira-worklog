@@ -90,6 +90,7 @@ Tự rà theo thứ tự:
 ## Bám mẫu, ngắn gọn (quy định)
 
 - **Bám đúng mẫu**: chỉ các mục, bảng, dòng mà mẫu có. Không tự thêm mục / bảng / dòng mẫu không có (vd dòng «Đọc kèm», «Tài liệu liên quan» tự chế), không đổi kiểu trình bày khác mẫu.
+- **Bảng theo tài liệu mẫu đã viết**: có cả khung mẫu (template trống, cột "Ví dụ" / hướng dẫn) lẫn tài liệu mẫu đã viết thì dòng, cột, tên cột, ký hiệu của từng bảng lấy theo **tài liệu mẫu đã viết**. Cột "Ví dụ" của khung mẫu là hướng dẫn, không chép thành cột của tài liệu. Tên cột viết như mẫu (hoa / thường).
 - Không có phần mở đầu: không viết dòng `# tiêu đề` hay đoạn nào trước mục đầu tiên của mẫu — tiêu đề trang lấy từ `doc_title`.
 - **Ngắn gọn, xúc tích, đủ ý**: mỗi ý viết một lần, không lặp lại ý đã có ở mục khác, không diễn giải dài dòng, không mở bài / kết bài. Bảng / gạch đầu dòng khi mẫu dùng.
 - **Không ghi chép công việc**: tài liệu ghi quy tắc / thiết kế như nó đang là, không ghi quá trình đi tới nó. Không viết «đã chốt», «không còn là câu hỏi», «quyết định khi duyệt…», «người duyệt: …», «theo trao đổi với…», «đã thống nhất với BE», «câu hỏi đã đóng». Một điều đã quyết thì viết thẳng thành quy tắc ở mục mẫu dành cho nó (vd quy ước đặt tên ở mục thay đổi theo tầng), không để ở mục câu hỏi. Mục câu hỏi / rủi ro chỉ còn điều thật sự còn mở; không còn gì thì ghi đúng như mẫu cho trường hợp đó.
