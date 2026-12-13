@@ -307,7 +307,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
       } else if (t.state === 'merged') {
         // Merged code cannot follow by itself: the user decides (a new task) and marks it seen.
         const docs = docKeys.map((k) => inputs.get(k)!.label)
-        if (docs.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: `đã merge, nhưng ${docs.join(', ')} đổi sau đó — xem có cần task bổ sung không` })
+        if (docs.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: t.uiMockup ? `mockup đã merge, nhưng ${docs.join(', ')} đổi sau đó — cần sửa UI thì làm trong task code hoặc mockup lại ở trang Mockup (task mới, nhánh mới từ nhánh feature); đừng commit tiếp nhánh mockup cũ` : `đã merge, nhưng ${docs.join(', ')} đổi sau đó — xem có cần task bổ sung không` })
         if (syncKeys.length) take(syncKeys)
       } else {
         // Code tasks: new master code has to be in the task branch (rebase / merge by the user) before the agent checks it.

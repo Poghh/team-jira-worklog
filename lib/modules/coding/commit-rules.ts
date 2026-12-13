@@ -40,3 +40,23 @@ export function splitCommittable<T extends { path: string }>(files: T[], uiMocku
   const out = (f: T) => isMockupArtifact(f.path) || (uiMockup && isTestFile(f.path))
   return { keep: files.filter((f) => !out(f)), held: files.filter(out) }
 }
+
+/**
+ * The one commit a squash merge of a task's PR should leave, per the team's
+ * commit rule (`type(scope): imperative English`, ≤ 72, `Ref:` line), built
+ * from the branch's commits. A suggestion: the user edits it on GitHub.
+ */
+export function squashMessage(subjects: string[], opts: { uiMockup: boolean; jiraKey: string }): { title: string; body: string } | null {
+  if (!subjects.length) return null
+  const parsed = subjects.map((s) => /^(\w+)(?:\(([^)]*)\))?!?:\s*(.+)$/.exec(s)).map((m, i) => ({ type: m?.[1] ?? '', scope: m?.[2] ?? '', desc: m?.[3] ?? subjects[i] }))
+  const type = parsed.some((p) => p.type === 'feat') ? 'feat' : parsed.find((p) => p.type)?.type || 'feat'
+  const count = new Map<string, number>()
+  for (const p of parsed) if (p.scope) count.set(p.scope, (count.get(p.scope) ?? 0) + 1)
+  const scope = [...count.entries()].sort((a, b) => b[1] - a[1])[0]?.[0] ?? ''
+  const main = parsed.find((p) => p.type === type) ?? parsed[0]
+  const desc = opts.uiMockup ? 'add UI mockup screens' : subjects.length === 1 ? main.desc : main.desc
+  const title = `${type}${scope ? `(${scope})` : ''}: ${desc}`.replace(/\.$/, '').slice(0, 72)
+  const lines = subjects.length > 1 ? subjects.map((s) => `- ${s}`) : []
+  const ref = opts.jiraKey ? `Ref: ${opts.jiraKey}` : ''
+  return { title, body: [lines.join('\n'), ref].filter(Boolean).join('\n\n') }
+}

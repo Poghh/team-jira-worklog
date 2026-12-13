@@ -1,6 +1,8 @@
 import 'server-only'
 
 import { pullsForHead } from '../code-review/github'
+import { splitCommittable } from './commit-rules'
+import { changes, refExists, unpushed } from './git'
 import { UNMERGED } from './model'
 import { taskScope } from './scope'
 import { getFeature, getTaskRow, listTasks, patchTask } from './store'
@@ -63,9 +65,24 @@ const mockupSyncedAt = new Map<number, number>()
  * tests left). Their PR is read too, at most once a minute each, so a merged
  * one is marked done instead of waiting on the user forever.
  */
-export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolean; branch: string; state: string }>): Promise<void> {
+export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolean; branch: string; baseRef: string; worktree: string; state: string }>): Promise<void> {
   const now = Date.now()
   const due = tasks.filter((t) => t.uiMockup && t.branch && !['merged', 'new', 'running', 'reviewing'].includes(t.state) && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
   for (const t of due) mockupSyncedAt.set(t.id, now)
-  await Promise.all(due.map((t) => syncTaskPr(t.id).catch(() => null)))
+  await Promise.all(due.map(async (t) => {
+    if (t.state === 'ready') await settleMockup(t).catch(() => {})
+    await syncTaskPr(t.id).catch(() => null)
+  }))
+}
+
+/**
+ * A mockup turn that left nothing to commit (only its snapshot tests / images,
+ * which never go in) on a branch already pushed: there is no commit to approve,
+ * so the task stands where its branch does — pushed (then PR / merged).
+ */
+async function settleMockup(t: { id: number; branch: string; baseRef: string; worktree: string }) {
+  if (!t.worktree || !(await refExists(t.worktree, `refs/remotes/origin/${t.branch}`))) return
+  const { keep } = splitCommittable(await changes(t.worktree), true)
+  if (keep.length || (await unpushed(t.worktree, t.branch, t.baseRef)).length) return
+  patchTask(t.id, { state: 'pushed' })
 }

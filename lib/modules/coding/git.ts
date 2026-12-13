@@ -37,7 +37,7 @@ export async function fetchOrigin(repoPath: string) {
   await withRepoLock(repoPath, () => git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], { timeout: 180_000 }))
 }
 
-async function refExists(repoPath: string, ref: string): Promise<boolean> {
+export async function refExists(repoPath: string, ref: string): Promise<boolean> {
   try {
     await git(repoPath, ['rev-parse', '--verify', '--quiet', ref])
     return true
@@ -327,4 +327,11 @@ export async function commitsIn(repoPath: string, from: string, to: string, max 
   } catch {
     return null
   }
+}
+
+/** Subjects of the branch's own commits not yet in `base` (origin), oldest first — what a squash merge folds into one. */
+export async function branchSubjects(repoPath: string, branch: string, base: string): Promise<string[]> {
+  const head = (await refExists(repoPath, `refs/heads/${branch}`)) ? `refs/heads/${branch}` : `refs/remotes/origin/${branch}`
+  const out = await git(repoPath, ['log', '--no-merges', '--reverse', '--format=%s', `refs/remotes/origin/${base}..${head}`])
+  return out.split('\n').filter(Boolean)
 }

@@ -21,7 +21,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -3263,7 +3263,7 @@ export async function fixReviewAction(taskId: number): Promise<Result> {
 }
 
 /** The task's PR into the feature branch, read from GitHub now. */
-export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr | null; target?: string; compose?: string; compare?: string }> {
+export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr | null; target?: string; compose?: string; compare?: string; squash?: { title: string; body: string; commits: number } | null }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
@@ -3273,11 +3273,16 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
   const { pr, error } = await syncTaskPr(taskId)
   const target = scope.target
   const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: t.branch, base: target })
+  // Task branches go in squashed: one commit per PR, worded by the commit rule.
+  const subjects = pr?.merged || !repo.localPath ? [] : await branchSubjects(repo.localPath, t.branch, target).catch(() => [])
+  const { squashMessage } = await import('@/lib/modules/coding/commit-rules')
+  const msg = squashMessage(subjects, { uiMockup: Boolean(t.uiMockup), jiraKey: t.jiraKey })
   return {
     ok: !error,
     message: error,
     pr,
     target,
+    squash: msg ? { ...msg, commits: subjects.length } : null,
     compose: `/m/code-review?${q}`,
     compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
   }

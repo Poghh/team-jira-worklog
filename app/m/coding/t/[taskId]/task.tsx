@@ -276,7 +276,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             </div>
           )}
 
-          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
+          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
           {t.uiMockup && (
@@ -1591,7 +1591,7 @@ function Chat({
 
 /* ── the PR into the feature branch ─────────────────────────────────────── */
 
-function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: string; base: string; onChanged: () => Promise<void> }) {
+function PrPanel({ taskId, state, base, uiMockup, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; onChanged: () => Promise<void> }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof prAction>> | null>(null)
   const [busy, start] = useTransition()
   const check = useCallback(
@@ -1622,6 +1622,11 @@ function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: st
       ) : pr?.merged ? (
         <span className="text-[12.5px] text-good">
           ✓ PR <a href={pr.url} target="_blank" rel="noreferrer" className="underline">#{pr.number}</a> đã merge — có thể tách nhánh task tiếp theo.
+          {uiMockup && (
+            <span className="mt-1 block text-ink-2">
+              Nhánh mockup này đã xong — đừng commit tiếp vào nó (đã squash nên lịch sử lệch nhánh feature). Cần sửa UI thì sửa trong task code, hoặc phác thảo / mockup lại ở trang Mockup: app tạo task mockup mới, nhánh mới tách từ nhánh feature.
+            </span>
+          )}
         </span>
       ) : pr && pr.state === 'open' ? (
         <span className="text-[12.5px]">
@@ -1646,8 +1651,41 @@ function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: st
           </div>
         </>
       )}
+      {info?.squash && !pr?.merged && <SquashHint squash={info.squash} />}
       {info?.message && <span className="text-[12px] text-crit">{info.message}</span>}
     </section>
+  )
+}
+
+/** The one commit the squash merge should leave, per the commit rule — to paste into GitHub's «Squash and merge». */
+function SquashHint({ squash }: { squash: { title: string; body: string; commits: number } }) {
+  const [copied, setCopied] = useState('')
+  const copy = (what: string, text: string) =>
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(what)
+      setTimeout(() => setCopied(''), 1500)
+    })
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-2 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <span className="font-semibold">Gợi ý commit khi squash</span>
+        <span className="text-ink-3">{squash.commits} commit → 1 · merge bằng «Squash and merge», dán tiêu đề và nội dung dưới đây (sửa nếu cần)</span>
+      </div>
+      <div className="flex items-start gap-2">
+        <code className="min-w-0 flex-1 break-words font-mono text-[12.5px]">{squash.title}</code>
+        <button type="button" className="shrink-0 text-[12px] text-accent-ink underline" onClick={() => copy('title', squash.title)}>
+          {copied === 'title' ? 'Đã chép' : 'Chép tiêu đề'}
+        </button>
+      </div>
+      {squash.body && (
+        <div className="flex items-start gap-2">
+          <pre className="min-w-0 flex-1 whitespace-pre-wrap font-mono text-[12px] text-ink-2">{squash.body}</pre>
+          <button type="button" className="shrink-0 text-[12px] text-accent-ink underline" onClick={() => copy('body', squash.body)}>
+            {copied === 'body' ? 'Đã chép' : 'Chép nội dung'}
+          </button>
+        </div>
+      )}
+    </div>
   )
 }
 

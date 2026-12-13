@@ -1503,13 +1503,25 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                   )}
                 </div>
               ) : (
-                <div key={r.id} className={'grid grid-cols-[minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
-                  <span className="min-w-0 truncate pl-3" title={r.description}>
+                <div key={r.id} className={'grid grid-cols-[84px_minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                  {r.key ? (
+                    <a href={r.url ?? '#'} target="_blank" rel="noreferrer" className="pl-3 font-mono text-[12px] text-accent-ink">
+                      {r.key} ↗
+                    </a>
+                  ) : (
+                    <span className="pl-3 text-ink-3">—</span>
+                  )}
+                  <span className="min-w-0 truncate" title={r.description}>
                     {r.title}
                   </span>
                   <span className="text-ink-3">{r.points != null ? `${r.points} pt` : '—'}</span>
                   <span className="truncate text-ink-3">{r.repo || '—'}</span>
-                  {r.key ? (
+                  {r.key && tasks.some((t) => t.mode === 'code' && t.jiraKey === r.key) ? (
+                    // Already a code task for this subtask: open it instead of making another.
+                    <Link href={`/m/coding/t/${tasks.find((t) => t.mode === 'code' && t.jiraKey === r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
+                      Mở task
+                    </Link>
+                  ) : r.key ? (
                     // A full load: the page reads ?step= and ?add= when it opens.
                     <a
                       href={`/m/coding/${f.id}?${new URLSearchParams({ step: 'tasks', add: '1', repo: repoId(r.repo), key: r.key, title: r.title, note: r.description })}`}
