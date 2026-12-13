@@ -17,7 +17,7 @@ function eq(a: unknown, b: unknown, m: string) {
     console.log('FAIL', m, '\n  got: ', JSON.stringify(a), '\n  want:', JSON.stringify(b))
   }
 }
-const blocked = (args: string[], approved?: { commit?: string; push?: string; prefixes?: string[] }) => {
+const blocked = (args: string[], approved?: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean }) => {
   try {
     assertCodingGit(args, approved)
     return false
@@ -53,6 +53,10 @@ eq(blocked(['add', '-A'], { commit: 'ctalk/task/VT-1_x' }), true, 'add -A')
 eq(blocked(['commit', '-F', '/tmp/m'], { commit: 'ctalk/task/VT-1_x' }), false, 'commit approved')
 eq(blocked(['commit', '-F', '/tmp/m']), true, 'commit without approval')
 eq(blocked(['commit', '--amend', '-F', '/tmp/m'], { commit: 'ctalk/task/VT-1_x' }), true, 'amend')
+// Folding into the last commit: only when the user chose it (commitFiles checks the commit is on no remote).
+eq(blocked(['commit', '--amend', '-F', '/tmp/m'], { commit: 'ctalk/task/VT-1_x', amend: true }), false, 'amend the user chose')
+eq(blocked(['commit', '--amend', '-F', '/tmp/m'], { commit: 'ctalk/feature/VT-100_x', amend: true }), true, 'amend on a feature branch')
+eq(blocked(['commit', '--amend', '--no-edit'], { commit: 'ctalk/task/VT-1_x', amend: true }), true, 'amend without a message file')
 eq(blocked(['push', '-u', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x'], { push: 'ctalk/task/VT-1_x' }), false, 'push task branch')
 eq(blocked(['push', '-u', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x']), true, 'push without approval')
 eq(blocked(['push', '-f', 'origin', 'ctalk/task/VT-1_x:refs/heads/ctalk/task/VT-1_x'], { push: 'ctalk/task/VT-1_x' }), true, 'force push')

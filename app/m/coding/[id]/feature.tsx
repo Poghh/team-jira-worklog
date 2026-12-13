@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, stepPassed, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -223,15 +223,15 @@ export function FeatureView({
                 <span
                   className={
                     'flex size-6 shrink-0 items-center justify-center rounded-full text-[11.5px] font-semibold ' +
-                    (st === 'done' ? 'bg-good-soft text-good' : st === 'skipped' ? 'bg-surface-2 text-ink-3' : st === 'waiting' ? 'bg-warn-soft text-warn' : st === 'active' ? 'bg-accent-soft text-accent-ink' : 'bg-surface-2 text-ink-3')
+                    (st === 'done' || st === 'approved' ? 'bg-good-soft text-good' : st === 'skipped' ? 'bg-surface-2 text-ink-3' : st === 'waiting' ? 'bg-warn-soft text-warn' : st === 'active' ? 'bg-accent-soft text-accent-ink' : 'bg-surface-2 text-ink-3')
                   }
                 >
-                  {st === 'done' ? '✓' : st === 'skipped' ? '–' : locked ? '🔒' : i + 1}
+                  {st === 'done' || st === 'approved' ? '✓' : st === 'skipped' ? '–' : locked ? '🔒' : i + 1}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{STEP_LABEL[x]}</span>
                   <span className={'block text-[11px] font-normal ' + (flag ? (flag.loud ? 'text-crit' : 'text-warn') : 'text-ink-3')}>
-                    {flag ? flag.label : st === 'done' ? 'xong' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
+                    {flag ? flag.label : st === 'done' ? 'xong' : st === 'approved' ? 'đã duyệt — chưa đăng' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
                   </span>
                 </span>
                 {flag && (
@@ -249,7 +249,7 @@ export function FeatureView({
             <h2 className="text-[17px] font-semibold">
               {idx + 1}. {STEP_LABEL[step]}
             </h2>
-            {SKIPPABLE.includes(step) && status[step] !== 'skipped' && status[step] !== 'done' && blockers.length === 0 && <SkipButton featureId={f.id} step={step} />}
+            {SKIPPABLE.includes(step) && !stepPassed(status[step]) && blockers.length === 0 && <SkipButton featureId={f.id} step={step} />}
           </div>
           <p className="-mt-2 text-[12.5px] text-ink-3">{STEP_HINT[step]}</p>
 
@@ -284,7 +284,7 @@ export function FeatureView({
             </>
           )}
 
-          {next && (status[step] === 'done' || status[step] === 'skipped') && (
+          {next && stepPassed(status[step]) && (
             <div className="flex justify-end">
               <button type="button" className={BTN_PRI} onClick={() => setStep(next)}>
                 Sang bước {idx + 2}: {STEP_LABEL[next]} →
@@ -1219,7 +1219,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
           hoặc bổ sung ở bước 1 rồi phân tích lại.
         </div>
       )}
-      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} />} />}
+      {a?.result && <AnalysisCard result={a.result} feature={{ id: f.id, repos: f.repos }} body={<DocSections target={{ kind: 'analysis', featureId: f.id }} agentBusy={agentBusy} onChange={setLeft} onAgentDone={() => router.refresh()} talkAt={a ? `/m/coding/t/${a.id}` : undefined} />} />}
     </>
   )
 }
@@ -1972,7 +1972,8 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                 <Link href={detail} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} title="Mở trang của màn: mô tả đầy đủ, ảnh, ghi chú + ảnh đính kèm gửi cho agent mockup">
                   Làm mockup
                 </Link>
-                {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
+                {/* Screens listed by the analysis (no description of this app yet) can be ruled out too, before any picture exists. */}
+                {(source === 'analysis' || gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
                   <button
                     type="button"
                     className={BTN + ' !py-1 text-[12px]'}

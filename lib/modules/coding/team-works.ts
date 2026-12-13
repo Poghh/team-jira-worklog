@@ -64,6 +64,7 @@ export async function teamProgress(kind: ItemKind, folder: string, files: TeamFi
       state: t.state as never,
       repoId: t.repo,
       published: t.published,
+      approved: t.approved,
       docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd',
       uiMockup: t.uiMockup,
     })),

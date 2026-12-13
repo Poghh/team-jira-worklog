@@ -29,7 +29,9 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const tasks = listTasks(f.id)
   const spec = tasks.find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
   const low = (s: string) => s.trim().toLowerCase()
-  const screen = (spec?.result?.screens ?? tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []).find((s) => low(s.name) === low(name))
+  // An empty list in the description (not written yet, or none found) reads from the analysis — as the work page lists them.
+  const fromSpec = spec?.result?.screens ?? []
+  const screen = (fromSpec.length ? fromSpec : tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []).find((s) => low(s.name) === low(name))
   if (!screen || !app) notFound()
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])

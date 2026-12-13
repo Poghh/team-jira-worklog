@@ -42,7 +42,9 @@ function mapOf(basis: string): Record<string, string> {
 function specScreens(featureId: number, repoId: string): string[] {
   const tasks = listTasks(featureId)
   const spec = tasks.find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)
-  return (spec?.result?.screens ?? tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []).map((s) => s.name)
+  // An empty list in the description reads from the analysis (as the work page lists them).
+  const fromSpec = spec?.result?.screens ?? []
+  return (fromSpec.length ? fromSpec : tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []).map((s) => s.name)
 }
 
 /**

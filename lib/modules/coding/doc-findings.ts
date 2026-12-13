@@ -21,7 +21,7 @@ export interface DocFinding {
    * resolved: the user said it is dealt with (their way) — closed like fixed, reopened by them only
    */
   status: 'open' | 'partial' | 'fixed' | 'minor' | 'ask' | 'resolved'
-  /** Before the user marked it resolved: where it goes back to when they reopen it. */
+  /** Before the user marked it resolved (or an agent's fix marked it fixed): where it goes back to when reopened / undone. */
   was?: 'open' | 'partial' | 'minor' | 'ask'
   /** The part it is about (the reviewer's `file` for a document), when it said. */
   part?: string
@@ -49,7 +49,7 @@ export const DOC_ROUND_LIMIT = 5
 /** The batch's round count (older batches: the latest round that raised a point). */
 export const roundsOf = (f: DocFindings | null): number => f?.round ?? Math.max(0, ...(f?.items ?? []).map((x) => x.round))
 
-/** The user's word on a point: dealt with (closed), or back to where it was. */
+/** The user's word on a point: dealt with (closed), or back to where it was — a fixed one too (they say it is not). */
 export function resolvePoint(state: DocFindings, id: string, resolved: boolean): DocFindings | null {
   const it = state.items.find((x) => x.id === id)
   if (!it) return null
@@ -57,8 +57,13 @@ export function resolvePoint(state: DocFindings, id: string, resolved: boolean):
     if (it.status === 'fixed' || it.status === 'resolved') return state
     return { ...state, items: state.items.map((x) => (x === it ? { ...x, status: 'resolved' as const, was: it.status as DocFinding['was'] } : x)) }
   }
-  if (it.status !== 'resolved') return state
+  if (it.status !== 'resolved' && it.status !== 'fixed') return state
   return { ...state, items: state.items.map((x) => (x === it ? { ...x, status: it.was ?? 'open', was: undefined } : x)) }
+}
+
+/** Points an agent's fix had closed, open again (the fix was undone): back to where they were. The reviewer's own "fixed" stays. */
+export function reopenFixed(state: DocFindings, ids: string[]): DocFindings {
+  return { ...state, items: state.items.map((x) => (ids.includes(x.id) && x.status === 'fixed' && x.was ? { ...x, status: x.was, was: undefined } : x)) }
 }
 
 export const isBlocking = (f: DocFinding) => (f.status === 'open' || f.status === 'partial') && (f.severity === 'blocker' || f.severity === 'major')

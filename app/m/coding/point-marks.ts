@@ -2,14 +2,50 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react'
 
-/** A reviewer point to mark on the document: the words it is about. `open` must be dealt with, `minor` is a suggestion. */
+import { lineDiff } from '@/lib/modules/coding/line-diff'
+
+/**
+ * A reviewer point to mark on the document: the words it is about. `open` must be dealt with, `minor` is a
+ * suggestion, `done` was fixed or resolved (kept in view, faint, so it can be opened again).
+ */
 export interface PointMark {
   id: string
   /** The words it is about, as the reviewer copied them. */
   quote?: string
   /** Else the story / acceptance criterion it names ("US 3.7 AC10"): that heading is marked. */
   anchor?: { story: string; ac?: string }
-  tone: 'open' | 'minor'
+  /**
+   * The quote is no longer in the text (it was edited): the line that stands where it read — its badge sits there,
+   * marked outdated, like a review comment on code that changed since.
+   */
+  near?: string
+  tone: 'open' | 'minor' | 'done'
+}
+
+const plain = (l: string) => l.replace(/^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s?)/, '').trim()
+
+/**
+ * Where a quote that is gone from `after` used to read: found in `before` (the part's base), followed through the
+ * line diff to the line of `after` at that place (the edited line, else the next one kept or added). Its text as
+ * drawn (no list / heading signs). Undefined when the quote is still in `after`, or was not in `before` either.
+ */
+export function nearLine(before: string, after: string, quote: string): string | undefined {
+  const q = foldQuote(quote)
+  const has = (t: string) => {
+    const f = foldQuote(t)
+    return f.includes(q) || (q.length > 40 && f.includes(q.slice(0, 40)))
+  }
+  if (!q || has(after)) return undefined
+  const rows = lineDiff(before, after)
+  const olds = rows.map((r) => (r.k === '~' ? r.parts.filter((p) => p.k !== '+').map((p) => p.t).join('') : r.k === '+' ? null : r.t))
+  const nows = rows.map((r) => (r.k === '~' ? r.parts.filter((p) => p.k !== '-').map((p) => p.t).join('') : r.k === '-' ? null : r.t))
+  // A quote may span lines (list items): the line where its start reads.
+  const start = q.slice(0, Math.min(q.length, 40))
+  const i = olds.findIndex((t) => t !== null && foldQuote(t).includes(start))
+  if (i < 0) return undefined
+  for (let j = i; j < rows.length; j++) if (nows[j]?.trim()) return plain(nows[j]!)
+  for (let j = i - 1; j >= 0; j--) if (nows[j]?.trim()) return plain(nows[j]!)
+  return undefined
 }
 
 /**
@@ -17,7 +53,8 @@ export interface PointMark {
  * there, and marking the first one would read as if the point were about it alone.
  */
 export function anchorOf(title: string): PointMark['anchor'] {
-  const m = /\bUS\s*(\d+\.\d+)(?:\s*(AC\s*\d+))?/i.exec(title)
+  // "US 3.7 AC10" anywhere, or a bare "3.9:" / "3.8 AC4" opening the title.
+  const m = /\bUS\s*(\d+\.\d+)(?:\s*(AC\s*\d+))?/i.exec(title) ?? /^\s*(\d+\.\d+)\b(?:\s*(AC\s*\d+))?/i.exec(title)
   return m ? { story: m[1]!, ...(m[2] ? { ac: m[2].replace(/\s+/g, '').toUpperCase() } : {}) } : undefined
 }
 
@@ -58,7 +95,8 @@ export function locateAnchor(root: HTMLElement, a: NonNullable<PointMark['anchor
       return r
     }
   }
-  if (storyEl && !a.ac) {
+  // The criterion is gone (renumbered, removed): the story still holds the point.
+  if (storyEl) {
     const r = document.createRange()
     r.selectNodeContents(storyEl)
     return r
@@ -161,9 +199,10 @@ export function usePointMarks(el: HTMLElement | null, marks: PointMark[]) {
   // Every point's place, general ones (on the first line) too.
   const rects = useRef<Array<{ id: string; range: Range }>>([])
   const [found, setFound] = useState<string[]>([])
+  const [outdated, setOutdated] = useState<string[]>([])
   // Where each placed point starts, from the top of `el`: its badge in the margin sits on that line.
   const [tops, setTops] = useState<Array<{ id: string; top: number }>>([])
-  const key = marks.map((m) => `${m.id}\u0001${m.tone}\u0001${m.quote ?? ''}\u0001${m.anchor ? `${m.anchor.story} ${m.anchor.ac ?? ''}` : ''}`).join('\u0002')
+  const key = marks.map((m) => `${m.id}\u0001${m.tone}\u0001${m.quote ?? ''}\u0001${m.anchor ? `${m.anchor.story} ${m.anchor.ac ?? ''}` : ''}\u0001${m.near ?? ''}`).join('\u0002')
   useEffect(() => {
     const reg = registry()
     if (!el || !reg || !key) {
@@ -173,35 +212,41 @@ export function usePointMarks(el: HTMLElement | null, marks: PointMark[]) {
       return
     }
     const list = key.split('\u0002').map((s) => {
-      const [id, tone, quote, anchor] = s.split('\u0001')
+      const [id, tone, quote, anchor, near] = s.split('\u0001')
       const [story, ac] = (anchor ?? '').split(' ')
-      return { id: id!, tone: tone as PointMark['tone'], quote: quote!, anchor: story ? { story, ...(ac ? { ac } : {}) } : undefined }
+      return { id: id!, tone: tone as PointMark['tone'], quote: quote!, near: near || undefined, anchor: story ? { story, ...(ac ? { ac } : {}) } : undefined }
     })
     // `loose`: a general point (no words, no story named — or not found any more): its badge sits on the part's first
     // line, like a comment on a whole file, and nothing is tinted.
-    let mine: Array<{ id: string; tone: PointMark['tone']; range: Range; loose?: boolean }> = []
+    // `old`: the words are gone — the badge sits on the line now there, nothing tinted.
+    let mine: Array<{ id: string; tone: PointMark['tone']; range: Range; loose?: boolean; old?: boolean }> = []
     const clear = () => {
-      for (const x of mine) if (!x.loose) highlight(reg, `rp-${x.tone}`).delete(x.range)
+      for (const x of mine) if (!x.loose && !x.old) highlight(reg, `rp-${x.tone}`).delete(x.range)
       mine = []
     }
     const mark = () => {
       clear()
       const first = linesOf(el)[0]?.el
       for (const m of list) {
-        const range = (m.quote ? locate(el, m.quote) : null) ?? (m.anchor ? locateAnchor(el, m.anchor) : null)
-        if (range) {
-          mine.push({ id: m.id, tone: m.tone, range })
-          highlight(reg, `rp-${m.tone}`).add(range)
+        const exact = m.quote ? locate(el, m.quote) : null
+        // The quote gone (edited since): the line now where it read, else the story / criterion the title names.
+        const moved = exact ? null : (m.near ? locate(el, m.near) : null) ?? (m.anchor ? locateAnchor(el, m.anchor) : null)
+        if (exact || moved) {
+          const old = !exact && Boolean(m.quote)
+          mine.push({ id: m.id, tone: m.tone, range: (exact ?? moved)!, ...(old ? { old } : {}) })
+          if (!old) highlight(reg, `rp-${m.tone}`).add((exact ?? moved)!)
         } else if (first) {
           const r = document.createRange()
           r.selectNodeContents(first)
           mine.push({ id: m.id, tone: m.tone, range: r, loose: true })
         }
       }
-      placed.current = mine.filter((x) => !x.loose).map((x) => ({ id: x.id, range: x.range }))
+      placed.current = mine.filter((x) => !x.loose && !x.old).map((x) => ({ id: x.id, range: x.range }))
       rects.current = mine.map((x) => ({ id: x.id, range: x.range }))
       const ids = mine.map((x) => x.id)
       setFound((cur) => (cur.join() === ids.join() ? cur : ids))
+      const olds = mine.filter((x) => x.old || (x.loose && list.find((m) => m.id === x.id)?.quote)).map((x) => x.id)
+      setOutdated((cur) => (cur.join() === olds.join() ? cur : olds))
       place()
     }
     // Badges follow the text: one per line at most (points on the same line share it, side by side).
@@ -245,5 +290,5 @@ export function usePointMarks(el: HTMLElement | null, marks: PointMark[]) {
   }, [])
   /** Where a placed point's words are on screen now (to scroll to them, or open the point there). */
   const rectOf = useCallback((id: string): DOMRect | null => rects.current.find((p) => p.id === id)?.range.getBoundingClientRect() ?? null, [])
-  return { found, hit, rectOf, tops }
+  return { found, hit, rectOf, tops, outdated }
 }

@@ -7,12 +7,12 @@ import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { lineDiff } from '@/lib/modules/coding/line-diff'
 
 import { AskSelection } from './ask-selection'
-import { DocDiff } from './doc-diff'
 import { HandDiff } from './hand-diff'
 import { RichEdit } from './rich-edit'
-import { type PointMark, anchorOf, usePointMarks } from './point-marks'
-import { pointsLeft, talksByPoint } from '@/lib/modules/coding/point-talks'
-import { type SectionTarget, type SectionView, applyEverywhereAction, dismissEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, undoHunkAction, undoPartEditAction, undoRequestedEditAction } from './actions'
+import { type PointMark, anchorOf, nearLine, usePointMarks } from './point-marks'
+import { talksByPoint } from '@/lib/modules/coding/point-talks'
+import { impactAsk } from '@/lib/modules/coding/sections'
+import { type SectionTarget, type SectionView, applyEverywhereAction, dismissEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, undoHunkAction, undoPartAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
   todo: { label: 'Chưa xem', cls: 'bg-surface-2 text-ink-3' },
@@ -35,9 +35,15 @@ export function DocSections({
   imageBase,
   version,
   activity,
+  talkAt,
 }: {
   target: SectionTarget
   agentBusy: boolean
+  /**
+   * The talk with the agent happens on another page (the analysis page): here the parts are read and approved only —
+   * no box to write in; `talkAt` is where to go to talk.
+   */
+  talkAt?: string
   /**
    * What the document's agent is doing right now, when the page knows: reading it over (self-review) or
    * writing it (a turn, a fix after review). Shown above the parts, so the user reviewing knows the text may
@@ -140,6 +146,13 @@ export function DocSections({
       setTimeout(() => el.classList.remove('bg-warn-soft'), 2000)
     }, 80)
   }
+  // "Xem chỗ sửa" of a point the agent fixed in another part: that part opened on what changed, scrolled to and flashed.
+  const showChange = (title: string) => {
+    const q = parts?.find((x) => x.title === title)
+    if (!q) return
+    setOpened((cur) => new Set([...(cur ?? []), q.id]))
+    setTimeout(() => window.dispatchEvent(new CustomEvent('coding:show-change', { detail: q.id })), 60)
+  }
   const approved = (id: string) => {
     if (!parts) return
     const i = parts.findIndex((x) => x.id === id)
@@ -165,7 +178,20 @@ export function DocSections({
         <div className="h-1.5 w-32 overflow-hidden rounded-full bg-surface-2">
           <div className="h-full bg-good" style={{ width: `${(done / parts.length) * 100}%` }} />
         </div>
-        <span className="text-ink-3">Góp ý ở phần nào thì agent chỉ sửa phần đó; phần đã duyệt giữ nguyên. Muốn tự sửa: “Sửa tay”.</span>
+        <span className="text-ink-3">
+          {target.kind === 'analysis'
+            ? talkAt
+              ? (
+                  <>
+                    Bản chốt phạm vi. Trao đổi và duyệt từng phần ở{' '}
+                    <a href={talkAt} className="text-accent-ink hover:underline">
+                      trang phân tích →
+                    </a>
+                  </>
+                )
+              : 'Trao đổi với agent ngay trong từng phần: hỏi thì agent trả lời, chốt thì agent cập nhật phần đó.'
+            : 'Góp ý ở phần nào thì agent chỉ sửa phần đó; phần đã duyệt giữ nguyên. Muốn tự sửa: “Sửa tay”.'}
+        </span>
       </div>
       {edited > 0 && (
         <div className="flex items-center gap-2 rounded-md border border-warn/50 bg-warn-soft px-3 py-1.5 text-[12.5px]">
@@ -193,7 +219,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} imageBase={imageBase} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={imageBase} talkAt={talkAt} />
       ))}
     </div>
   )
@@ -202,7 +228,10 @@ export function DocSections({
 const IMPACT_KIND = { conflict: 'đang mâu thuẫn', unneeded: 'có thể không còn cần', update: 'nên cập nhật theo' } as const
 
 /** Another part was just edited and this one no longer fits: shown until the user edits / approves it, asks the agent, or closes it. */
+/** `busy`: the agent is at work — an ask sent now waits in its queue (read when the step it is on is done). */
 function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: SectionTarget; part: SectionView; busy: boolean; reload: () => Promise<void>; onStarted?: () => void }) {
+  // Asked already (sent, waiting or being done): the warning stays until the part changes, but is not sent twice.
+  const [sent, setSent] = useState<string[]>([])
   const [pending, setPending] = useState('')
   const [msg, setMsg] = useState('')
   const run = async (key: string, fn: () => Promise<{ ok: boolean; message?: string }>) => {
@@ -213,8 +242,29 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
     await reload()
     if (r.ok) onStarted?.()
   }
+  // Not asked yet: what "sửa tất cả" sends.
+  const waiting = p.impacts!.filter((x) => !sent.includes(x.key))
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]" role="status">
+      {waiting.length > 1 && (
+        <div className="flex items-center justify-end gap-2">
+          <button
+            type="button"
+            disabled={Boolean(pending)}
+            className={BTN_PRI + ' !py-0.5 text-[12px]'}
+            title={`Gộp ${waiting.length} cảnh báo thành một yêu cầu — agent sửa một lượt${busy ? ' (xếp hàng sau việc đang làm)' : ''}`}
+            onClick={() =>
+              run('all', async () => {
+                const r = await sectionTalkAction(target, p.id, impactAsk(waiting))
+                if (r.ok) setSent((cur) => [...cur, ...waiting.map((x) => x.key)])
+                return r
+              })
+            }
+          >
+            {pending === 'all' ? 'Đang gửi…' : `Nhờ AI sửa tất cả (${waiting.length})${busy ? ' · xếp hàng' : ''}`}
+          </button>
+        </div>
+      )}
       {p.impacts!.map((x) => (
         <div key={x.key} className="flex flex-wrap items-start gap-2">
           <span className="min-w-0 flex-1 text-ink">
@@ -223,12 +273,18 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
           <span className="flex shrink-0 gap-1">
             <button
               type="button"
-              disabled={busy || Boolean(pending)}
+              disabled={Boolean(pending) || sent.includes(x.key)}
               className={BTN + ' !py-0.5 text-[12px]'}
-              title="Nhờ agent sửa phần này cho khớp (chỉ phần này)"
-              onClick={() => run(x.key, () => sectionTalkAction(target, p.id, `${x.kind === 'unneeded' ? 'Phần này có thể không còn cần' : 'Phần này cần sửa cho khớp'} sau khi sửa «${x.from.join('», «')}»: ${x.why}\nXem lại và sửa cho khớp (bỏ nếu thật sự không còn cần).`))}
+              title={busy ? 'Agent đang làm việc khác — yêu cầu này xếp hàng, agent làm khi xong' : 'Nhờ agent sửa phần này cho khớp (chỉ phần này)'}
+              onClick={() =>
+                run(x.key, async () => {
+                  const r = await sectionTalkAction(target, p.id, impactAsk([x]))
+                  if (r.ok) setSent((cur) => [...cur, x.key])
+                  return r
+                })
+              }
             >
-              {pending === x.key ? 'Đang gửi…' : x.kind === 'unneeded' ? 'Nhờ AI xem bỏ / gọn lại' : 'Nhờ AI sửa cho khớp'}
+              {pending === x.key ? 'Đang gửi…' : sent.includes(x.key) ? (busy ? 'Đã xếp hàng' : 'Đã gửi') : x.kind === 'unneeded' ? 'Nhờ AI xem bỏ / gọn lại' : busy ? 'Nhờ AI sửa (xếp hàng)' : 'Nhờ AI sửa cho khớp'}
             </button>
             <button type="button" disabled={Boolean(pending)} className={BTN_GHOST + ' !py-0.5 text-[12px]'} title="Bạn đã xem — không cần sửa" onClick={() => run(x.key + ':x', () => dismissImpactAction(target, p.title, x.key))}>
               Bỏ qua
@@ -251,9 +307,12 @@ function Part({
   reload,
   onStarted,
   onShowTalk,
+  onShowChange,
   imageBase,
+  talkAt,
 }: {
   target: SectionTarget
+  talkAt?: string
   part: SectionView
   open: boolean
   onToggle: () => void
@@ -264,13 +323,19 @@ function Part({
   onStarted?: () => void
   /** Scroll to a message of some part's talk (opening that part). */
   onShowTalk?: (partId: string, i: number) => void
+  /** Open another part on what changed there (a point fixed in it). */
+  onShowChange?: (title: string) => void
   imageBase?: string
 }) {
-  // A part changed since it was last reviewed opens on what changed.
-  const [showDiff, setShowDiff] = useState(p.before !== undefined && p.state !== 'ok')
+  // A part changed since its base (staged, approved, first tracked) opens on what changed — the user's own hand
+  // edit too (it counts as approved, but they look at what they changed).
+  // Read as the settled text (the analysis outside its own page): no diff — what changed is looked at where it is talked about.
+  const settledView = Boolean(talkAt)
+  const diffable = !settledView && p.before !== undefined && (p.state !== 'ok' || p.changedBy === 'hand')
+  const [showDiff, setShowDiff] = useState(diffable)
   // A new change came in (the agent fixed the part, a fix landed on a staged one): shown as what changed, to check —
-  // not only when the part first appears. Staged again (no change left): back to the text as it reads.
-  const changeKey = p.before !== undefined && p.state !== 'ok' ? `${p.beforeAt}|${p.hash}` : ''
+  // not only when the part first appears. Staged / approved again (no change left): back to the text as it reads.
+  const changeKey = diffable ? `${p.beforeAt}|${p.hash}` : ''
   const lastChange = useRef(changeKey)
   useEffect(() => {
     if (changeKey === lastChange.current) return
@@ -286,6 +351,15 @@ function Part({
     window.addEventListener('coding:show-talk', on)
     return () => window.removeEventListener('coding:show-talk', on)
   }, [p.id])
+  // Another part's point was fixed here: shown on what changed (see showFix below).
+  const showFixRef = useRef<() => void>(() => undefined)
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent<string>).detail === p.id) showFixRef.current()
+    }
+    window.addEventListener('coding:show-change', on)
+    return () => window.removeEventListener('coding:show-change', on)
+  }, [p.id])
   // The part's text: "Xem chỗ sửa" in the points panel scrolls here, to the first marked change.
   const bodyRef = useRef<HTMLDivElement>(null)
   const showFix = () => {
@@ -296,10 +370,11 @@ function Part({
       if (!root) return
       const el = root.querySelector<HTMLElement>('[data-change]') ?? root
       el.scrollIntoView({ behavior: 'smooth', block: 'center' })
-      el.classList.add('bg-warn-soft')
-      setTimeout(() => el.classList.remove('bg-warn-soft'), 2000)
+      el.classList.add('ring-2', 'ring-warn')
+      setTimeout(() => el.classList.remove('ring-2', 'ring-warn'), 2000)
     }, 120)
   }
+  showFixRef.current = showFix
   // A reviewer point opens in a box on document.body: only once the page runs in the browser.
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
@@ -310,15 +385,16 @@ function Part({
   const readRich = useRef<(() => string) | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
-  // An agent change from a turn the user asked for: undone by place or whole, after they see what talk it touches.
-  const undoable = Boolean(p.undoAgent) && p.before !== undefined
-  const [undoAsk, setUndoAsk] = useState<'all' | null>(null)
-  const touched = p.undoAgent?.talk ?? []
+  // Whatever changed since the base (the user's hand, the agent at their ask, its own loop): put back whole, after
+  // they see what talk it touches.
+  const undoable = p.before !== undefined && Boolean(p.before.trim())
+  const [undoAsk, setUndoAsk] = useState(false)
+  const touched = p.undoTalk ?? []
   // The reviewer's points: talked about, fixed, resolved — from the side panel or from the words marked on the text.
   const talkPoint = (x: Point, text: string) =>
     new Promise<boolean>((done) =>
       start(async () => {
-        const body = `Về góp ý ${x.id} của reviewer: ${x.title}\n${x.comment}${x.quote ? `\nĐoạn: «${x.quote}»` : ''}\nÝ của tôi: ${text}\n(Đây là trao đổi về góp ý này: trả lời trong \`reply\` — đồng ý hay không, vì sao. Chỉ sửa phần này khi tôi nhờ sửa rõ ràng.)`
+        const body = `Về góp ý ${x.id} của reviewer: ${x.title}\n${x.comment}${x.quote ? `\nĐoạn: «${x.quote}»` : ''}\nÝ của tôi: ${text}\n(Đây là trao đổi về góp ý này: trả lời trong \`reply\` đúng điều tôi vừa nói — xem mục "Trả lời trao đổi về góp ý". Chỉ sửa khi tôi nhờ sửa rõ ràng — khi sửa thì sửa mọi phần góp ý cần đổi.)`
         const r = await sectionTalkAction(target, p.id, body)
         setMsg(r.message)
         await reload()
@@ -326,12 +402,15 @@ function Part({
         done(r.ok)
       }),
     )
-  const fixPoints = (items: Point[]) =>
+  /** `agreed`: the agent's last answer on the point — its proposal, which the user takes as it is. */
+  const fixPoints = (items: Point[], agreed?: string) =>
     start(async () => {
       const body =
-        items.length === 1
-          ? `Sửa theo góp ý ${items[0]!.id} của reviewer: ${items[0]!.title}\n${items[0]!.comment}${items[0]!.quote ? `\nĐoạn: «${items[0]!.quote}»` : ''}\n(Chỉ sửa theo góp ý này — và chỗ khác bắt buộc phải đổi theo; giữ nguyên phần còn lại. Góp ý sai với quyết định đã chốt / UI thật thì không sửa, nói lý do trong \`reply\`.)`
-          : `Sửa theo các góp ý của reviewer:\n${items.map((x) => `- ${x.id} · ${x.title}: ${x.comment.replace(/\s+/g, ' ')}`).join('\n')}\n(Chỉ sửa theo các góp ý này — và chỗ khác bắt buộc phải đổi theo; giữ nguyên phần còn lại. Góp ý nào sai với quyết định đã chốt / UI thật thì không sửa, nói lý do trong \`reply\`.)`
+        items.length === 1 && agreed
+          ? `Sửa theo góp ý ${items[0]!.id} của reviewer: ${items[0]!.title}\n${items[0]!.comment}${items[0]!.quote ? `\nĐoạn: «${items[0]!.quote}»` : ''}\nTôi đồng ý đề xuất bạn vừa nêu — sửa đúng theo nó, không hỏi lại:\n«${agreed}»\n(Sửa ở mọi phần đề xuất này cần đổi, kể cả phần đã duyệt; ngoài ra giữ nguyên.)`
+          : items.length === 1
+          ? `Sửa theo góp ý ${items[0]!.id} của reviewer: ${items[0]!.title}\n${items[0]!.comment}${items[0]!.quote ? `\nĐoạn: «${items[0]!.quote}»` : ''}\n(Sửa theo góp ý này ở mọi phần nó cần đổi, kể cả phần đã duyệt; ngoài ra giữ nguyên. Góp ý sai với quyết định đã chốt / UI thật thì không sửa, nói lý do trong \`reply\`. Góp ý có nhiều hướng mà chưa chốt hướng nào thì hỏi lại, chưa sửa.)`
+          : `Sửa theo các góp ý của reviewer:\n${items.map((x) => `- ${x.id} · ${x.title}: ${x.comment.replace(/\s+/g, ' ')}`).join('\n')}\n(Sửa theo các góp ý này ở mọi phần chúng cần đổi, kể cả phần đã duyệt; ngoài ra giữ nguyên. Góp ý nào sai với quyết định đã chốt / UI thật thì không sửa, nói lý do trong \`reply\`. Góp ý có nhiều hướng mà chưa chốt hướng nào thì hỏi lại, chưa sửa.)`
       const r = await sectionTalkAction(target, p.id, body)
       setMsg(r.message)
       await reload()
@@ -339,22 +418,25 @@ function Part({
     })
   const resolvePoint =
     target.kind === 'doc'
-      ? (x: Point, resolved: boolean) =>
+      ? (x: Point, resolved: boolean, skip?: boolean) =>
           start(async () => {
-            const r = await resolvePointAction(target.taskId, x.id, resolved)
+            const r = await resolvePointAction(target.taskId, x.id, resolved, skip)
             setMsg(r.message)
             await reload()
           })
       : undefined
-  // Points still to look at, marked on the text where their words read; a click on the words opens the point there.
-  const pointTalks = talksByPoint(p.thread, p.title)
-  // Approving waits for every reviewer point to be fixed or resolved.
-  const unsettled = p.reviewing ? [] : pointsLeft(p.partReview?.items ?? [], p.thread, p.title)
+  // The reviewer's points marked on the text where their words read; a click on the words opens the point there. Done
+  // ones (fixed, resolved) stay marked, greyed — unless the user hides them.
+  // Only this batch's talks: each batch numbers its points from R1 again (an older R17 is another point).
+  const pointTalks = talksByPoint(p.partReview?.since ? p.thread.filter((x) => x.at >= p.partReview!.since) : p.thread, p.title)
   const points = !p.reviewing ? (p.partReview?.items ?? []) : []
-  const pointDone = (x: Point) => x.status === 'resolved' || x.status === 'fixed' || Boolean(pointTalks.get(x.id)?.fixed)
+  const pointDone = (x: Point) => x.state !== 'open'
+  // Approving waits for every reviewer point to be fixed or resolved (the server checks it too).
+  const unsettled = points.filter((x) => !pointDone(x))
+  const [showDone, setShowDone] = useState(true)
   const marks: PointMark[] =
     editing === null
-      ? points.filter((x) => !pointDone(x)).map((x) => ({ id: x.id, quote: x.quote, anchor: x.quote ? undefined : anchorOf(x.title), tone: x.status === 'minor' ? 'minor' : 'open' }))
+      ? points.filter((x) => showDone || !pointDone(x)).map((x) => ({ id: x.id, quote: x.quote, anchor: anchorOf(x.title), near: x.quote && p.before !== undefined ? nearLine(p.before, p.body, x.quote) : undefined, tone: pointDone(x) ? 'done' : x.status === 'minor' ? 'minor' : 'open' }))
       : []
   // The text's element as state (not only a ref): it comes and goes as the part opens, and marks follow it.
   const [bodyEl, setBodyEl] = useState<HTMLDivElement | null>(null)
@@ -362,64 +444,61 @@ function Part({
     bodyRef.current = el
     setBodyEl(el)
   }, [])
-  const { found: marked, hit, rectOf, tops } = usePointMarks(bodyEl, marks)
+  const { found: marked, hit, rectOf, tops, outdated } = usePointMarks(bodyEl, marks)
   const [pop, setPop] = useState<{ id: string; x: number; y: number } | null>(null)
-  // Asked before undoing: what talk the change touches (shown by the whole-part button, or inside the place undone).
-  const undoBox = (ask: number[] | 'all', close: () => void) => (
-            <div className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5 text-[12.5px]" role="alertdialog" aria-label="Xác nhận hoàn tác">
-              <b className="text-warn">
-                {ask === 'all' ? `Hoàn tác cả phần «${p.title}» về bản ${p.beforeAt}?` : 'Hoàn tác chỗ AI đã đổi này? (các chỗ khác giữ nguyên)'}
-              </b>
-              {touched.length ? (
-                <>
-                  <span className="text-ink">Hoàn tác sẽ làm các trao đổi sau đây không còn khớp với nội dung (agent đã trả lời dựa trên thay đổi này). Trao đổi vẫn giữ lại, app ghi thêm một dòng “đã hoàn tác” để agent biết và không đưa lại thay đổi đó:</span>
-                  <ul className="flex flex-col gap-0.5">
-                    {touched.map((x) => (
-                      <li key={`${x.part}-${x.i}`}>
-                        <button type="button" className="text-left text-accent-ink underline-offset-2 hover:underline" onClick={() => onShowTalk?.(x.part, x.i)}>
-                          {x.part !== p.id && <span className="text-ink-3">[phần «{x.partTitle}»] </span>}
-                          {x.role === 'user' ? 'Bạn' : 'Agent'}: {x.text.replace(/\s+/g, ' ').slice(0, 110)}
-                          {x.text.length > 110 ? '…' : ''} ↓
-                        </button>
-                      </li>
-                    ))}
-                  </ul>
-                </>
-              ) : (
-                <span className="text-ink">App ghi thêm một dòng “đã hoàn tác” vào trao đổi của phần này để agent biết và không đưa lại thay đổi đó.</span>
-              )}
-              <span className="text-ink-2">Phần này thành phần của bạn: vòng tự review không tự sửa lại nó (chỉ hỏi lại). Phần cần bạn duyệt lại.</span>
-              <span className="flex gap-2">
-                <button
-                  type="button"
-                  className={BTN}
-                  disabled={busy || agentBusy}
-                  onClick={() =>
-                    start(async () => {
-                      const r = await undoRequestedEditAction(target, p.id, p.hash, ask)
-                      setMsg(r.message)
-                      close()
-                      await reload()
-                    })
-                  }
-                >
-                  Chấp nhận hoàn tác
+  // Asked before undoing: what talk the change touches.
+  const undoBox = (
+    <div className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2.5 text-[12.5px]" role="alertdialog" aria-label="Xác nhận hoàn tác">
+      <b className="text-warn">Hoàn tác cả phần «{p.title}» về bản {p.beforeAt}?</b>
+      {touched.length ? (
+        <>
+          <span className="text-ink">Hoàn tác sẽ làm các trao đổi sau đây không còn khớp với nội dung (agent đã trả lời dựa trên các thay đổi này). Trao đổi vẫn giữ lại, app ghi thêm một dòng “đã hoàn tác” để agent biết và không đưa lại các thay đổi đó:</span>
+          <ul className="flex flex-col gap-0.5">
+            {touched.map((x) => (
+              <li key={`${x.part}-${x.i}`}>
+                <button type="button" className="text-left text-accent-ink underline-offset-2 hover:underline" onClick={() => onShowTalk?.(x.part, x.i)}>
+                  {x.part !== p.id && <span className="text-ink-3">[phần «{x.partTitle}»] </span>}
+                  {x.role === 'user' ? 'Bạn' : 'Agent'}: {x.text.replace(/\s+/g, ' ').slice(0, 110)}
+                  {x.text.length > 110 ? '…' : ''} ↓
                 </button>
-                <button type="button" className={BTN_GHOST} onClick={() => close()}>
-                  Huỷ
-                </button>
-              </span>
-            </div>
+              </li>
+            ))}
+          </ul>
+        </>
+      ) : (
+        <span className="text-ink">App ghi thêm một dòng “đã hoàn tác” vào trao đổi của phần này để agent biết và không đưa lại các thay đổi đó.</span>
+      )}
+      <span className="text-ink-2">Mọi thay đổi sau bản đó bị bỏ (của bạn và của agent); góp ý của reviewer đã sửa sau bản đó mở lại. Phần này thành phần của bạn: vòng tự review không tự sửa lại nó (chỉ hỏi lại). Phần cần bạn duyệt lại.</span>
+      <span className="flex gap-2">
+        <button
+          type="button"
+          className={BTN}
+          disabled={busy || agentBusy}
+          onClick={() =>
+            start(async () => {
+              const r = await undoPartAction(target, p.id, p.hash)
+              setMsg(r.message)
+              setUndoAsk(false)
+              await reload()
+            })
+          }
+        >
+          Chấp nhận hoàn tác
+        </button>
+        <button type="button" className={BTN_GHOST} onClick={() => setUndoAsk(false)}>
+          Huỷ
+        </button>
+      </span>
+    </div>
   )
   const pill = PILL[p.state]
   const running = p.thread.some((x) => x.running)
-  // After the part changed (by hand, or by asking the agent): the reviewer looks at this part only — feedback, no rewrite.
-  // Not while it reads as it did at the last feedback / review of it ("Đã góp ý" on this very text): nothing new to see.
-  const changed = (p.before !== undefined && p.state !== 'ok') || Boolean(p.manual) || (p.hand?.count ?? 0) > 0
-  // A change the agent's own review-and-fix loop made has been reviewed by that loop: nothing for the user to ask.
-  // Staged and then changed only by fixes of the reviewer's points: those are checked in the diff and approved, not
-  // sent to the reviewer again (p.reviewAgain).
-  const canReview = editing === null && changed && p.changedBy !== 'ai' && p.state !== 'fix' && !p.reviewing && p.reviewAgain !== false
+  // After the part changed by the user's own hand or a new ask of theirs: the reviewer looks at this part only —
+  // feedback, no rewrite. Not after fixes of the reviewer's points, an undo, or the agent's own loop (part-state needsReview).
+  // The analysis settles the scope — its parts are read and approved, not reviewed and fixed: the diff shows what
+  // changed, without the editing tools (undo, the reviewer, the markdown view).
+  const scopeOnly = target.kind === 'analysis'
+  const canReview = !scopeOnly && editing === null && !p.reviewing && Boolean(p.needsReview)
   const reviewBtn = !canReview ? null : (
     <button
       type="button"
@@ -470,60 +549,44 @@ function Part({
               Góp ý gần nhất cho phần này: không còn gì phải sửa.
             </div>
           ) : null}
-          {p.before !== undefined && (
-            <div className="flex items-center gap-2 text-[12px]">
-              <span className={p.state === 'ok' ? 'text-ink-3' : 'text-warn'}>
-                {p.state === 'ok' ? `Có bản trước (${p.beforeAt})` : `Đã đổi kể từ lần bạn duyệt / góp ý (so với bản ${p.beforeAt})`}
+          {p.before !== undefined && !settledView && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className={p.state === 'ok' && p.changedBy !== 'hand' ? 'text-ink-3' : 'text-warn'}>
+                {p.state === 'ok' && p.changedBy !== 'hand'
+                  ? `Có bản trước (${p.beforeAt})`
+                  : p.beforeWhy === 'stage'
+                    ? `Đã đổi kể từ lúc bấm “Góp ý phần này” (so với bản ${p.beforeAt})`
+                    : p.beforeWhy === 'approve'
+                      ? `Đã đổi kể từ lần bạn duyệt (so với bản ${p.beforeAt})`
+                      : `Đã đổi (so với bản ${p.beforeAt})`}
               </span>
-              {p.changedBy && p.state !== 'ok' && (
+              {p.changedBy && (p.state !== 'ok' || p.changedBy === 'hand') && (
                 <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-3" title="Ai đổi phần này lần gần nhất">
-                  {p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
+                  {p.changeNote ? `Đổi ${p.changeNote}` : p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
                 </span>
               )}
               <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setShowDiff(!showDiff)}>
                 {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
               </button>
-              {showDiff && (
+              {showDiff && !scopeOnly && (
                 <button type="button" aria-pressed={rawDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setRawDiff(!rawDiff)}>
                   {rawDiff ? 'Dạng tài liệu' : 'Dạng markdown'}
                 </button>
               )}
-              {undoable && (
-                <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — hoặc mở “Xem chỗ đã đổi” để hoàn tác từng chỗ`} onClick={() => setUndoAsk('all')}>
+              {undoable && !scopeOnly && (
+                <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — bỏ mọi thay đổi sau bản đó`} onClick={() => setUndoAsk(true)}>
                   ↶ Hoàn tác về bản trước
                 </button>
               )}
-              {p.state !== 'ok' && reviewBtn && <span className="ml-auto">{reviewBtn}</span>}
+              {reviewBtn && <span className="ml-auto">{reviewBtn}</span>}
             </div>
           )}
-          {undoAsk === 'all' && undoBox('all', () => setUndoAsk(null))}
-          {editing === null && ((p.hand && p.hand.count > 0) || p.manual) && (
+          {undoAsk && undoable && undoBox}
+          {editing === null && p.manual && (
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              <span className="min-w-0 flex-1 text-ink-2">
-                {p.hand && p.hand.count > 0
-                  ? `Bạn đã sửa tay ${p.hand.count} chỗ — vạch màu bên trái đánh dấu từng chỗ (xanh lá: thêm, xanh dương: sửa, đỏ: xoá); bấm vào để xem trước / sau và hoàn tác riêng chỗ đó.`
-                  : 'Bạn đã sửa tay phần này.'}
-              </span>
-              {/* Shown here when the bar above (changed since approval) does not show it already. */}
-              {!(p.before !== undefined && p.state !== 'ok') && reviewBtn}
-              {p.hand && p.hand.count > 0 && (
-                <button
-                  type="button"
-                  className={BTN_GHOST + ' text-[12px]'}
-                  disabled={busy || agentBusy}
-                  title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : 'Đưa cả phần về bản trước khi bạn sửa tay — các phần khác giữ nguyên'}
-                  onClick={() =>
-                    start(async () => {
-                      if (!window.confirm(`Hoàn tác mọi chỗ bạn sửa tay ở phần «${p.title}»?`)) return
-                      const r = await undoPartEditAction(target, p.id)
-                      setMsg(r.message)
-                      await reload()
-                    })
-                  }
-                >
-                  Hoàn tác cả phần
-                </button>
-              )}
+              <span className="min-w-0 flex-1 text-ink-2">Bạn đã sửa tay phần này.</span>
+              {/* Shown here when the bar above (changed since the base) does not show it already. */}
+              {p.before === undefined && reviewBtn}
             </div>
           )}
           <div>
@@ -607,19 +670,21 @@ function Part({
                 <div key={top} className="absolute right-0 z-10 flex w-11 flex-col items-end gap-0.5" style={{ top: Number(top) }} data-no-mark>
                   {ids.map((id) => {
                     const x = points.find((y) => y.id === id)
+                    const done = x ? pointDone(x) : false
                     return (
                       <button
                         key={id}
                         type="button"
-                        className={'rounded-full border px-1.5 py-[1px] font-mono text-[10.5px] leading-tight shadow-sm hover:brightness-95 ' + (x?.status === 'minor' ? 'border-blue/40 bg-blue-soft text-blue-ink' : 'border-warn/50 bg-warn-soft text-warn')}
-                        title={x?.title}
+                        className={'rounded-full border px-1.5 py-[1px] font-mono text-[10.5px] leading-tight hover:brightness-95 ' + (done ? 'border-line bg-surface-2 text-ink-3' : x?.status === 'minor' ? 'border-blue/40 bg-blue-soft text-blue-ink shadow-sm' : 'border-warn/50 bg-warn-soft text-warn shadow-sm')}
+                        title={(done ? `${x?.title} — ${x?.state === 'resolved' ? 'đã giải quyết' : 'đã sửa'}` : x?.title) + (outdated.includes(id) ? ' (đoạn được góp ý đã đổi — đã cũ)' : '')}
                         onClick={(e) => {
                           e.stopPropagation()
                           const r = rectOf(id) ?? e.currentTarget.getBoundingClientRect()
                           setPop({ id, x: r.left + Math.min(r.width, 300) / 2, y: r.bottom })
                         }}
                       >
-                        💬 {id}
+                        {done ? '✓' : '💬'} {id}
+                        {outdated.includes(id) && <span className="ml-0.5 italic opacity-70">cũ</span>}
                       </button>
                     )
                   })}
@@ -630,8 +695,9 @@ function Part({
               const live = points.filter((x) => !pointDone(x))
               const toFix = live.filter((x) => x.status !== 'minor')
               const minor = live.length - toFix.length
-              return live.length > 0 ? (
-                // Says what the badges in the margin are: the yellow ones go in the one-click fix, the blue ones are left to pick.
+              const done = points.length - live.length
+              return live.length > 0 || done > 0 ? (
+                // Says what the badges in the margin are: the yellow ones go in the one-click fix, the blue ones are left to pick, the grey ones are done.
                 <div className="mb-1 flex flex-wrap items-center justify-end gap-2 text-[12px] text-ink-3" data-no-mark>
                   {toFix.length > 0 && (
                     <span>
@@ -647,6 +713,14 @@ function Part({
                     <button type="button" className={BTN_GHOST + ' !px-2 !py-0.5 text-[12px] text-accent-ink'} disabled={busy || agentBusy || running} title={`Gửi cho agent ${toFix.length} điểm nên sửa (nhãn vàng: ${toFix.map((x) => x.id).join(', ')}) trong một lượt. Góp ý nhỏ (nhãn xanh) không gửi kèm.`} onClick={() => fixPoints(toFix)}>
                       Sửa theo {toFix.length} điểm nên sửa
                     </button>
+                  )}
+                  {done > 0 && (
+                    <span>
+                      · <span className="rounded-full border border-line bg-surface-2 px-1.5 font-mono text-[10.5px] text-ink-3">✓</span> {done} đã xong{' '}
+                      <button type="button" aria-pressed={!showDone} className="rounded px-1 text-[12px] text-accent-ink hover:underline" onClick={() => setShowDone(!showDone)}>
+                        {showDone ? 'ẩn' : 'hiện'}
+                      </button>
+                    </span>
                   )}
                 </div>
               ) : null
@@ -665,27 +739,22 @@ function Part({
                 return r
               }}
             >
-              {showDiff && p.before !== undefined ? (
-                rawDiff ? (
-                  <LineDiff before={p.before} after={p.body} />
-                ) : undoable ? (
-                  // What the agent changed at the user's request: each place can be put back on its own.
-                  <HandDiff before={p.before} after={p.body} imageBase={imageBase} disabled={busy || agentBusy} who={p.alongWith?.length ? "AI đổi kéo theo" : "AI đổi theo yêu cầu"} onRevert={() => undefined} confirm={(ids, close) => undoBox(ids, close)} />
-                ) : (
-                  <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
-                )
-              ) : p.hand && p.hand.count > 0 ? (
-                <HandDiff
-                  before={p.hand.before}
-                  after={p.hand.after}
+              {showDiff && p.before !== undefined && !settledView ? (
+                rawDiff && !scopeOnly ? <LineDiff before={p.before} after={p.body} /> : <HandDiff
+                  before={p.before}
+                  after={p.body}
                   imageBase={imageBase}
                   disabled={busy || agentBusy}
-                  onRevert={(ids) =>
-                    start(async () => {
-                      const r = await undoHunkAction(target, p.id, ids)
-                      setMsg(r.message)
-                      await reload()
-                    })
+                  who={p.changeNote ? `đổi ${p.changeNote}` : p.changedBy === 'hand' ? 'bạn sửa tay' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu' : p.changedBy === 'ai' ? 'AI tự sửa' : 'đổi'}
+                  onRevert={
+                    scopeOnly
+                      ? undefined
+                      : (ids) =>
+                          start(async () => {
+                            const r = await undoHunkAction(target, p.id, p.hash, ids)
+                            setMsg(r.message)
+                            await reload()
+                          })
                   }
                 />
               ) : (
@@ -702,22 +771,24 @@ function Part({
                   <PointPop
                     point={x}
                     talks={pointTalks.get(x.id)}
+                    outdated={outdated.includes(x.id)}
                     at={pop}
                     disabled={busy || agentBusy || running}
                     onClose={() => setPop(null)}
                     onTalk={talkPoint}
-                    onFix={(y) => {
-                      fixPoints([y])
+                    onFix={(y, agreed) => {
+                      fixPoints([y], agreed)
                       setPop(null)
                     }}
-                    onResolve={resolvePoint ? (y, resolved) => {
-                      resolvePoint(y, resolved)
+                    onResolve={resolvePoint ? (y, resolved, skip) => {
+                      resolvePoint(y, resolved, skip)
                       setPop(null)
                     } : undefined}
-                    done={pointDone(x)}
-                    onShowFix={() => {
+                    partTitle={p.title}
+                    onShowChange={(title) => {
                       setPop(null)
-                      showFix()
+                      if (title === p.title) showFix()
+                      else onShowChange?.(title)
                     }}
                   />,
                   document.body,
@@ -725,7 +796,7 @@ function Part({
               : null
           })()}
           </div>
-          {p.thread.length > 0 && (
+          {p.thread.length > 0 && !settledView && (
             <div className="flex flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2">
               <div className="flex items-center gap-2 text-[12px] text-ink-3">
                 <span className="flex-1 font-semibold">Trao đổi về phần này ({p.thread.length} tin)</span>
@@ -750,6 +821,8 @@ function Part({
           )}
           <FeedBox
             title={p.title}
+            talk={scopeOnly}
+            elsewhere={talkAt}
             disabled={busy}
             agentBusy={agentBusy}
             onSend={(body) =>
@@ -764,7 +837,7 @@ function Part({
               )
             }
           >
-            {editing === null && (
+            {editing === null && !scopeOnly && (
               <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này — gõ thẳng vào nội dung'} onClick={() => {
                 setEditMode('rich')
                 setEditing(p.body)
@@ -920,7 +993,7 @@ function LineDiff({ before, after }: { before: string; after: string }) {
       {rows.map((r, x) =>
         r.k === '~' ? (
           // One line edited: the line once, only the words that changed marked.
-          <div key={x} className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
+          <div key={x} data-change className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
             <span className="mr-2 select-none opacity-60">~</span>
             {r.parts.map((w, y) =>
               w.k === '-' ? (
@@ -937,7 +1010,7 @@ function LineDiff({ before, after }: { before: string; after: string }) {
             )}
           </div>
         ) : (
-          <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
+          <div key={x} data-change={r.k === ' ' ? undefined : true} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
             <span className="mr-2 select-none opacity-60">{r.k}</span>
             {r.t || ' '}
           </div>
@@ -957,32 +1030,43 @@ const POINT_TONE: Record<string, { cls: string; text: string }> = {
 /** What the last "Góp ý phần này" left on this part: one point, marked on the part's text where its words are. */
 type Point = NonNullable<SectionView['partReview']>['items'][number]
 
+/** hh:mm dd/mm of a unix time. */
+const when = (at: number) => {
+  const d = new Date(at * 1000)
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  return `${p2(d.getHours())}:${p2(d.getMinutes())} ${p2(d.getDate())}/${p2(d.getMonth() + 1)}`
+}
 
 /** One reviewer point opened from its words marked on the text: what it says, the talk on it, and a word back. */
 function PointPop({
   point: x,
   talks,
+  outdated,
   at,
   disabled,
   onClose,
   onTalk,
   onFix,
   onResolve,
-  done,
-  onShowFix,
+  partTitle,
+  onShowChange,
 }: {
   point: Point
-  talks?: { talks: Array<{ who: 'user' | 'agent'; text: string; running?: boolean }>; fixing: boolean }
+  talks?: { talks: Array<{ who: 'user' | 'agent'; text: string; running?: boolean; fix?: boolean }>; fixing: boolean }
+  /** The words it was about are no longer in the text: shown as they read, marked outdated. */
+  outdated?: boolean
   at: { x: number; y: number }
   disabled?: boolean
   onClose: () => void
   onTalk: (item: Point, text: string) => Promise<boolean>
-  onFix: (item: Point) => void
+  /** `agreed`: "Sửa theo đề xuất" — the agent's last answer, taken as it is. */
+  onFix: (item: Point, agreed?: string) => void
   /** "Đã giải quyết" (true) / "Mở lại" (false) — the user's own word on the point. */
-  onResolve?: (item: Point, resolved: boolean) => void
-  /** Fixed by the agent, or resolved by the user. */
-  done: boolean
-  onShowFix: () => void
+  onResolve?: (item: Point, resolved: boolean, skip?: boolean) => void
+  /** The part the point is on. */
+  partTitle: string
+  /** "Xem chỗ sửa": a part the agent's fix changed, shown on what changed (this part, or another one). */
+  onShowChange: (title: string) => void
 }) {
   const box = useRef<HTMLDivElement>(null)
   const [text, setText] = useState('')
@@ -1012,6 +1096,14 @@ function PointPop({
     setSending(false)
     if (ok) setText('')
   }
+  const done = x.state !== 'open'
+  // The agent answered last (not mid-turn): its answer is a proposal the user can take with one press.
+  const last = talks?.talks.at(-1)
+  // An answer to a fix asked for is not a proposal (it reports the fix) — only an answer to a talk is.
+  const proposal = !done && last?.who === 'agent' && !last.running && !last.fix ? last.text : undefined
+  // Fixed by an agent turn the app recorded: the parts it changed (none: it changed no text). Fixed before that
+  // was recorded (or by the reviewer's word): the change shows on this part.
+  const fixedIn = x.state === 'fixed' ? (x.parts ?? [partTitle]) : []
   return (
     <div
       ref={box}
@@ -1022,20 +1114,54 @@ function PointPop({
     >
       <div className="flex items-center gap-1.5">
         <span className="font-mono text-[11.5px] text-ink-3">{x.id}</span>
-        <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (POINT_TONE[x.status]?.cls ?? 'bg-surface text-ink-2')}>{POINT_TONE[x.status]?.text ?? x.status}</span>
+        {done ? (
+          <span className="rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">
+            {x.state === 'resolved' ? (x.skip ? '✓ Bỏ qua — không sửa' : '✓ Đã giải quyết') : x.parts ? '✓ Agent đã sửa' : '✓ Đã sửa'}
+            {x.at ? ` · ${when(x.at)}` : ''}
+          </span>
+        ) : (
+          <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (POINT_TONE[x.status]?.cls ?? 'bg-surface text-ink-2')}>{POINT_TONE[x.status]?.text ?? x.status}</span>
+        )}
         <span className="flex-1" />
         <button type="button" className="rounded px-1.5 text-[15px] leading-none text-ink-3 hover:bg-surface-2 hover:text-ink" aria-label="Đóng" onClick={onClose}>
           ✕
         </button>
       </div>
-      <div className="font-semibold text-ink">{x.title}</div>
+      <div className={'font-semibold ' + (done ? 'text-ink-2' : 'text-ink')}>{x.title}</div>
       <Clamp text={x.comment} />
+      {outdated && x.quote && (
+        <div className="rounded border border-dashed border-line px-2 py-1 text-[12px] text-ink-3">
+          <span className="mr-1 rounded bg-surface-2 px-1 text-[10.5px] font-semibold uppercase">đã cũ</span>
+          Đoạn được góp ý đã đổi: <span className="line-through">«{x.quote}»</span>
+        </div>
+      )}
       {(talks?.talks ?? []).map((t, i) => (
         <div key={i} className={'whitespace-pre-wrap rounded px-2 py-1 text-[12px] ' + (t.who === 'user' ? 'ml-4 bg-accent-soft text-ink' : 'mr-4 bg-surface-2 text-ink-2') + (t.running ? ' animate-pulse' : '')}>
           <span className="mr-1 text-[11px] font-semibold text-ink-3">{t.who === 'user' ? 'Bạn' : 'Agent'}:</span>
           {t.text}
+          {proposal && i === talks!.talks.length - 1 && (
+            <div className="mt-1.5 flex justify-end">
+              <button type="button" className={BTN_PRI + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled || talks?.fixing} title="Đồng ý với câu trả lời này của agent — sửa đúng theo đề xuất đó" onClick={() => onFix(x, proposal)}>
+                {talks?.fixing ? 'Đang sửa…' : 'Sửa theo đề xuất'}
+              </button>
+            </div>
+          )}
         </div>
       ))}
+      {x.state === 'fixed' && (
+        // Under the agent's answer: where it changed the text — this part or another one (a point is often fixed where it is felt).
+        <div className="flex flex-wrap items-center gap-1.5 rounded-md border border-good/30 bg-good-soft/50 px-2 py-1.5 text-[12px]">
+          {fixedIn.length ? (
+            fixedIn.map((t) => (
+              <button key={t} type="button" className={BTN_GHOST + ' !px-2 !py-0.5 text-[12px] text-accent-ink'} onClick={() => onShowChange(t)}>
+                {t === partTitle ? 'Xem chỗ sửa →' : `Xem chỗ sửa ở «${t}» →`}
+              </button>
+            ))
+          ) : (
+            <span className="text-ink-2">Agent không đổi chữ nào — nó cho rằng tài liệu đã xử lý góp ý này. Không đồng ý thì “Mở lại”.</span>
+          )}
+        </div>
+      )}
       <textarea
         className="min-h-[60px] w-full rounded-md border border-line bg-surface px-2 py-1.5 text-[12.5px] outline-none focus:border-accent"
         placeholder="Trao đổi về góp ý này: không đồng ý, hỏi lại, bổ sung…"
@@ -1053,27 +1179,28 @@ function PointPop({
         <button type="button" className={BTN_PRI + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled || sending || !text.trim()} onClick={() => void send()}>
           {sending ? 'Đang gửi…' : 'Gửi'}
         </button>
-        {x.status === 'resolved' ? (
+        {done ? (
           onResolve && (
-            <button type="button" className={BTN + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled} onClick={() => onResolve(x, false)}>
+            <button type="button" className={BTN + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled} title="Chưa xong — mở lại góp ý này (lại phải xử lý trước khi duyệt)" onClick={() => onResolve(x, false)}>
               Mở lại
             </button>
           )
-        ) : done ? (
-          <>
-            <span className="rounded-md border border-good/40 bg-good-soft px-2.5 py-1 text-[12px] font-semibold text-good">✓ Đã sửa</span>
-            <button type="button" className={BTN_GHOST + ' !px-2.5 !py-1 text-[12px] text-accent-ink'} onClick={onShowFix}>
-              Xem chỗ sửa →
-            </button>
-          </>
         ) : (
           <>
-            <button type="button" className={BTN + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled || talks?.fixing} onClick={() => onFix(x)}>
-              {talks?.fixing ? 'Đang sửa…' : 'Nhờ agent sửa'}
-            </button>
-            {onResolve && (
+            {/* The talk has a proposal to take (in the agent's message): fixing by the reviewer's words or closing it as dealt with would skip it. */}
+            {!proposal && (
+              <button type="button" className={BTN + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled || talks?.fixing} title="Sửa theo góp ý của reviewer" onClick={() => onFix(x)}>
+                {talks?.fixing ? 'Đang sửa…' : 'Nhờ agent sửa'}
+              </button>
+            )}
+            {onResolve && !proposal && (
               <button type="button" className={BTN_GHOST + ' !px-2.5 !py-1 text-[12px]'} disabled={disabled} title="Bạn đã xử lý theo cách của mình — đóng góp ý này" onClick={() => onResolve(x, true)}>
                 Đã giải quyết
+              </button>
+            )}
+            {onResolve && (
+              <button type="button" className={BTN_GHOST + ' !px-2.5 !py-1 text-[12px] text-ink-3'} disabled={disabled} title="Không cần sửa — đóng góp ý này, tài liệu giữ nguyên" onClick={() => onResolve(x, true, true)}>
+                Bỏ qua
               </button>
             )}
           </>
@@ -1175,11 +1302,14 @@ function Elsewhere({ taskId, msgId, e, onSent }: { taskId: number; msgId: number
  * A part's feedback box and its row of buttons. The text being typed lives here, not in the part: a keystroke
  * redraws this box only, not the part's whole text and diff (a long part made typing lag).
  */
-function FeedBox({ title, disabled, agentBusy, onSend, children }: { title: string; disabled: boolean; agentBusy: boolean; onSend: (text: string) => Promise<boolean>; children: React.ReactNode }) {
+/** `talk`: the analysis — a conversation with the agent about the part (ask, answer, settle), not feedback to fix. */
+function FeedBox({ title, talk, elsewhere, disabled, agentBusy, onSend, children }: { title: string; talk?: boolean; elsewhere?: string; disabled: boolean; agentBusy: boolean; onSend: (text: string) => Promise<boolean>; children: React.ReactNode }) {
   const [text, setText] = useState('')
+  // Talked about and approved on another page: nothing to do here.
+  if (elsewhere) return null
   return (
     <>
-      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} className={INPUT + ' text-[13px]'} placeholder={`Góp ý / hỏi về phần «${title}» — agent chỉ sửa phần này`} />
+      <textarea value={text} onChange={(e) => setText(e.target.value)} rows={2} className={INPUT + ' text-[13px]'} placeholder={talk ? `Trao đổi với agent về «${title}» — hỏi lại, trả lời câu hỏi, chốt hướng…` : `Góp ý / hỏi về phần «${title}» — agent chỉ sửa phần này`} />
       <div className="flex flex-wrap items-center gap-2">
         <button
           type="button"
@@ -1189,7 +1319,7 @@ function FeedBox({ title, disabled, agentBusy, onSend, children }: { title: stri
             if (await onSend(text)) setText('')
           }}
         >
-          {agentBusy ? 'Gửi (agent đọc khi xong việc đang làm)' : 'Gửi góp ý'}
+          {agentBusy ? 'Gửi (agent đọc khi xong việc đang làm)' : talk ? 'Gửi' : 'Gửi góp ý'}
         </button>
         {children}
       </div>

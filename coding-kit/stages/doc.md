@@ -38,6 +38,12 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 - Chỉ mô tả hành vi thuộc tầng này. Việc do SDK làm thì trích dẫn ngắn trong câu, dạng `(TDD SDK §7)`.
 - Không dùng từ "API" cho hàm SDK hay hàm app khi không có endpoint thật.
 
+## Bảng theo mẫu
+
+- Có cả **khung mẫu** (template trống, cột "Ví dụ" / hướng dẫn) lẫn **tài liệu mẫu đã viết**: dòng, cột, tên cột, ký hiệu của từng bảng lấy theo **tài liệu mẫu đã viết**. Cột "Ví dụ" của khung mẫu là hướng dẫn, không chép thành cột của tài liệu.
+- **Bảng checklist** (liệt kê đủ các loại, mỗi dòng một ô tick — vd 3.1 "Loại thay đổi" A–G): giữ ĐỦ mọi dòng của mẫu, đúng thứ tự. Dòng áp dụng tick `☑`, dòng không áp dụng `☐`; cột "Áp dụng?" ghi **Có** / Không kèm lý do một vế ngắn; cột "Mục điền" ghi số mục, không áp dụng thì `—`. Đây là ngoại lệ của quy tắc "không thay đổi thì bỏ qua": người đọc cần thấy loại nào đã xét và loại trừ.
+- Tên cột viết như mẫu (hoa / thường), không tự đổi sang chữ in hoa.
+
 ## Văn phong
 
 - **Câu đầu tiên nêu thẳng kết luận hoặc vấn đề.** Áp dụng cho mỗi mục, mỗi dòng mô tả. Không dẫn dắt, không nói lan man.

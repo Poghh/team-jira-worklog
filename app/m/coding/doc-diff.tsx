@@ -98,7 +98,7 @@ function DiffTable({ rows }: { rows: Line[] }) {
     })
   }
   return (
-    <div className="my-1 overflow-x-auto">
+    <div data-change className="my-1 overflow-x-auto">
       <table className="w-full border-collapse text-[13px]">
         <thead>
           <tr className={tone(head.k)}>{cells(head, 'th')}</tr>
@@ -146,13 +146,13 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
     flush()
     if (l.k === '~') {
       out.push(
-        <div key={out.length} className="rounded-sm bg-warn-soft/40 text-[13.5px] leading-relaxed">
+        <div key={out.length} data-change className="rounded-sm bg-warn-soft/40 text-[13.5px] leading-relaxed">
           <EditedLine old={l.old} now={l.now} />
         </div>,
       )
     } else if (l.t.trim()) {
       out.push(
-        <div key={out.length} className={'rounded-sm border-l-2 pl-2 ' + (l.k === '+' ? 'border-good bg-good-soft' : 'border-crit bg-crit-soft text-ink-2 line-through')}>
+        <div key={out.length} data-change className={'rounded-sm border-l-2 pl-2 ' + (l.k === '+' ? 'border-good bg-good-soft' : 'border-crit bg-crit-soft text-ink-2 line-through')}>
           <Markdown text={l.t} doc imageBase={imageBase} />
         </div>,
       )

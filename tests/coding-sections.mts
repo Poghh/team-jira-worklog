@@ -5,7 +5,7 @@
  * Run: npx tsx tests/coding-sections.mts
  */
 import { mergeReviews, openTeamTasks, parseTeamFile } from '@/lib/modules/coding/team-model'
-import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 
 let n = 0
 let bad = 0
@@ -98,6 +98,25 @@ const tf2 = parseTeamFile(JSON.stringify({ member: 'binh', tasks: [{ id: 7, from
 eq(openTeamTasks([tf, tf2], ['an:1']).map((t) => `${t.member}:${t.id}`), ['an:2', 'binh:8'], 'taken over here / by someone else are hidden')
 eq(parseTeamFile('{bad'), null, 'broken file ignored')
 eq(parseTeamFile(JSON.stringify({ tasks: [] })), null, 'file without member ignored')
+
+// An edit whose `find` is misquoted by a word (agent wrote ", app" where the text says "và app"): made on the one
+// passage it clearly meant, changing only what differs between find and replace.
+{
+  const block = (when: string, end: string) => `- When ${when}\n- Then app hiện hộp thoại "Phiên đã bị thu hồi. Ứng dụng sẽ quay về màn đăng nhập." chỉ có một nút **OK**\n- And bấm **OK** thì tài khoản bị xoá khỏi máy cùng dữ liệu của nó${end}`
+  const doc = ['## Functional Requirement', '', '**AC9**', '', block('người dùng mở app', ' và app về màn đăng nhập'), '', '**AC10**', '', block('người dùng quay lại app từ nền', ' và app về màn đăng nhập'), ''].join('\n')
+  const find = block('người dùng quay lại app từ nền', ', app về màn đăng nhập')
+  const r = applyEdits(doc, [{ part: 'Functional Requirement', find, replace: `${find} mới` }])
+  eq(r.failed.length, 0, 'chép sai một chữ: vẫn áp dụng')
+  eq(r.text.includes(block('người dùng quay lại app từ nền', ' và app về màn đăng nhập mới')), true, 'chỉ thêm " mới", giữ "và" của tài liệu')
+  eq((r.text.match(/màn đăng nhập mới/g) ?? []).length, 1, 'khối AC9 giống gần hết không bị đụng')
+  // Sent again after it went in: not twice.
+  const again = applyEdits(r.text, [{ part: 'Functional Requirement', find, replace: `${find} mới` }])
+  eq([again.failed.length, (again.text.match(/màn đăng nhập mới/g) ?? []).length], [1, 1], 'gửi lại chỗ đã sửa: không thêm lần nữa')
+  // Two blocks alike as much: a guess — left to the agent.
+  const twin = ['## Functional Requirement', '', block('người dùng mở app', ' và app về màn đăng nhập'), '', block('người dùng mở app', ' và app về màn đăng nhập'), ''].join('\n')
+  const t = applyEdits(twin, [{ part: 'Functional Requirement', find: block('người dùng mở app', ', app về màn đăng nhập'), replace: 'x' }])
+  eq([t.failed.length, t.applied.length], [1, 0], 'hai khối giống nhau: không đoán')
+}
 
 console.log(bad ? `coding sections: ${bad}/${n} FAIL` : `coding sections: ${n} ok`)
 if (bad) process.exit(1)

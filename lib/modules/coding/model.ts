@@ -558,6 +558,33 @@ export const REVIEW_SCHEMA = {
   additionalProperties: false,
 } as const
 
+/**
+ * How a document reviewer writes a point's `comment`: the user reads it — and often has to answer it — so the
+ * question comes first and short (long comments restating the context and every place touched went unread).
+ */
+export const DOC_COMMENT_RULE = [
+  'Viết `comment` (người dùng đọc và trả lời) đúng dạng, tổng cộng không quá ~50 chữ:',
+  '- Dòng 1: câu HỎI — một câu ngắn, kết thúc bằng "?".',
+  '- Dòng 2: "Đề xuất: …" một dòng ngắn. Có các hướng thật sự khác nhau thì "Đề xuất: a) … / b) …", mỗi hướng vài chữ, hướng nên chọn đứng trước.',
+  '- Dòng 3 (không bắt buộc): "Vì: …" — nhiều nhất một câu ngắn.',
+  'Không nhắc lại bối cảnh, không liệt kê mọi chỗ bị ảnh hưởng. `title` ngắn.',
+].join('\n')
+
+/** The review schema for a document: its `comment` written for the user (DOC_COMMENT_RULE); code reviews keep REVIEW_SCHEMA. */
+export const DOC_REVIEW_SCHEMA = {
+  ...REVIEW_SCHEMA,
+  properties: {
+    ...REVIEW_SCHEMA.properties,
+    findings: {
+      ...REVIEW_SCHEMA.properties.findings,
+      items: {
+        ...REVIEW_SCHEMA.properties.findings.items,
+        properties: { ...REVIEW_SCHEMA.properties.findings.items.properties, comment: { type: 'string', description: `Tiếng Việt. ${DOC_COMMENT_RULE}` } },
+      },
+    },
+  },
+} as const
+
 const SEVS: ReviewSeverity[] = ['blocker', 'major', 'minor', 'nit']
 
 export function parseReviewResult(raw: unknown): ReviewResult | null {
@@ -929,7 +956,7 @@ export const ANALYZE_SCHEMA = {
     analysis: {
       type: 'string',
       description:
-        'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ cho PO / khách · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro · Các mục TDD cần viết theo mẫu.',
+        'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ (CHỈ câu còn phải chốt, mỗi câu: câu hỏi in đậm trước, "Chọn: a) … *(đề xuất)* · b) …", "Ảnh hưởng: …" — ~50 chữ) (cuối mục có `### Đã chốt`: mỗi điều một dòng; chi tiết kỹ thuật để ở mục repo) · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro (bảng: # | Rủi ro | Mức | Giảm thiểu | Cần chốt — rủi ro cần ai quyết một điều thì cột Cần chốt trỏ "Câu hỏi N" và câu đó phải có trong Câu hỏi chưa rõ) · Các mục TDD cần viết theo mẫu.',
     },
     screens: {
       type: 'array',
@@ -1159,7 +1186,11 @@ export function parseSteps(raw: string): FeatureSteps {
   }
 }
 
-export type StepStatus = 'done' | 'skipped' | 'active' | 'waiting' | 'todo'
+/** `approved`: the functional descriptions are approved (self review clean, parts approved) but not all on Confluence yet — the next steps may go on. */
+export type StepStatus = 'done' | 'approved' | 'skipped' | 'active' | 'waiting' | 'todo'
+
+/** A step the next ones need no more: done, skipped, or (descriptions) approved. */
+export const stepPassed = (s: StepStatus | undefined): boolean => s === 'done' || s === 'skipped' || s === 'approved'
 
 /**
  * Where each step stands, from what the work already has. `waiting` = the
@@ -1172,7 +1203,8 @@ export function stepStatuses(input: {
   refs: number
   steps: FeatureSteps
   repos: string[]
-  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean }>
+  /** approved: a document whose current text passed self review and part approval (doc stage «publish»). */
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; approved?: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean }>
   /** Repos that are apps (have a functional description); default: every repo. */
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
@@ -1210,7 +1242,8 @@ export function stepStatuses(input: {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
         const apps = input.appRepos ?? input.repos
         const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
-        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
+        const allApproved = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && (d.published || d.approved)))
+        out[id] = allPublished ? 'done' : allApproved && !busy(docs) ? 'approved' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
       case 'tdd': {
@@ -1236,7 +1269,7 @@ export function stepStatuses(input: {
         break
     }
     // Done once, changed since (a change request, feedback): to review again — and the steps after it wait.
-    if (out[id] === 'done' && input.stale?.[id]) out[id] = 'waiting'
+    if ((out[id] === 'done' || out[id] === 'approved') && input.stale?.[id]) out[id] = 'waiting'
   }
   return out
 }
@@ -1248,7 +1281,7 @@ export function stepStatuses(input: {
  */
 export function currentStep(kind: ItemKind, status: Record<StepId, StepStatus>): StepId {
   const order = STEPS_OF[kind]
-  return order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  return order.find((x) => !stepPassed(status[x])) ?? order[order.length - 1]
 }
 
 /** What still blocks a step: the earlier steps neither done nor skipped. */
@@ -1256,7 +1289,7 @@ export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, 
   const order = STEPS_OF[kind]
   // Environments and release only need the code: the steps before "tasks" do not hold them back again.
   const need = order.slice(0, order.indexOf(step)).filter((s) => !(step === 'release' && s === 'env'))
-  return need.filter((s) => status[s] !== 'done' && status[s] !== 'skipped')
+  return need.filter((s) => !stepPassed(status[s]))
 }
 
 /**

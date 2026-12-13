@@ -122,9 +122,99 @@ export function replaceParts(md: string, repl: Array<{ title: string; markdown: 
  * Cheaper than sending a whole part back for a sentence or an AC. An edit that does not match once, or that
  * would drop a part heading, is not applied and comes back in `failed`.
  */
-export function applyEdits(md: string, edits: Array<{ part: string; find: string; replace: string }>): { text: string; failed: Array<{ part: string; find: string; why: string }>; touched: string[]; applied: Array<{ part: string; find: string; replace: string }> } {
+/** Character bigrams of a text (spaces folded): for a rough "how alike" of two passages. */
+function bigrams(t: string): Map<string, number> {
+  const s = t.toLowerCase().replace(/\s+/g, ' ').trim()
+  const m = new Map<string, number>()
+  for (let i = 0; i < s.length - 1; i++) m.set(s.slice(i, i + 2), (m.get(s.slice(i, i + 2)) ?? 0) + 1)
+  return m
+}
+
+function alike(a: string, b: string): number {
+  const x = bigrams(a)
+  const y = bigrams(b)
+  let both = 0
+  let all = 0
+  for (const [k, n] of x) {
+    both += Math.min(n, y.get(k) ?? 0)
+    all += n
+  }
+  for (const n of y.values()) all += n
+  return all ? (2 * both) / all : 0
+}
+
+/**
+ * The passage of `own` the agent meant when its `find` is not word for word (it wrote a comma for "và", dropped a
+ * word): the run of as many lines that reads most like it — only when clearly alike and clearly the one.
+ */
+export function nearestPassage(own: string, find: string): { at: number; text: string } | null {
+  const lines = own.split('\n')
+  const want = find.replace(/\n+$/, '').split('\n')
+  const n = want.length
+  const offs: number[] = []
+  let o = 0
+  for (const l of lines) {
+    offs.push(o)
+    o += l.length + 1
+  }
+  // Line by line: every line alike (a blank one blank), so a long line cannot carry a short one that differs.
+  const scoreAt = (i: number) => {
+    let low = 1
+    let sum = 0
+    for (let k = 0; k < n; k++) {
+      const a = lines[i + k]!
+      const b = want[k]!
+      const sc = !a.trim() || !b.trim() ? (!a.trim() && !b.trim() ? 1 : 0) : a === b ? 1 : alike(a, b)
+      low = Math.min(low, sc)
+      sum += sc
+    }
+    return { low, avg: sum / n }
+  }
+  const good: Array<{ i: number; avg: number }> = []
+  for (let i = 0; i + n <= lines.length; i++) {
+    const { low, avg } = scoreAt(i)
+    if (low >= 0.8 && avg >= 0.9) good.push({ i, avg })
+  }
+  // Exactly one such place: two alike blocks (the same dialog under three criteria) is a guess — left to the agent.
+  if (good.length !== 1) return null
+  const i = good[0]!.i
+  return { at: offs[i]!, text: lines.slice(i, i + n).join('\n') }
+}
+
+/**
+ * The agent's change (`find` → `replace`) made on `near` — the passage it meant but misquoted: only what differs
+ * between `find` and `replace` is changed, so the words it misquoted stay as the document has them. Null when the
+ * changed words cannot be placed for sure.
+ */
+export function patchNear(near: string, find: string, replace: string): string | null {
+  let p = 0
+  while (p < find.length && p < replace.length && find[p] === replace[p]) p++
+  let s = 0
+  while (s < find.length - p && s < replace.length - p && find[find.length - 1 - s] === replace[replace.length - 1 - s]) s++
+  const old = find.slice(p, find.length - s)
+  const neu = replace.slice(p, replace.length - s)
+  const once = (t: string) => (t && near.indexOf(t) >= 0 && near.indexOf(t) === near.lastIndexOf(t) ? near.indexOf(t) : -1)
+  if (old) {
+    const i = once(old)
+    return i < 0 ? null : near.slice(0, i) + neu + near.slice(i + old.length)
+  }
+  // Only added words: placed after the words before them (or before the words after them).
+  if (!s) return near + neu
+  if (!p) return neu + near
+  for (const k of [40, 24, 12]) {
+    const left = find.slice(Math.max(0, p - k), p)
+    const i = left.length >= 8 ? once(left) : -1
+    if (i >= 0) return near.slice(0, i + left.length) + neu + near.slice(i + left.length)
+    const right = find.slice(find.length - s, find.length - s + k)
+    const j = right.length >= 8 ? once(right) : -1
+    if (j >= 0) return near.slice(0, j) + neu + near.slice(j)
+  }
+  return null
+}
+
+export function applyEdits(md: string, edits: Array<{ part: string; find: string; replace: string }>): { text: string; failed: Array<{ part: string; find: string; replace: string; why: string; near?: string }>; touched: string[]; applied: Array<{ part: string; find: string; replace: string }> } {
   let text = stripFrontMatter(md).replace(/\r/g, '').trim()
-  const failed: Array<{ part: string; find: string; why: string }> = []
+  const failed: Array<{ part: string; find: string; replace: string; why: string; near?: string }> = []
   const touched: string[] = []
   const applied: Array<{ part: string; find: string; replace: string }> = []
   for (const e of edits) {
@@ -140,22 +230,41 @@ export function applyEdits(md: string, edits: Array<{ part: string; find: string
       continue
     }
     const own = lines.slice(p.start, p.end).join('\n')
-    const at = own.indexOf(find)
-    if (at < 0 || own.indexOf(find, at + 1) >= 0) {
-      failed.push({ ...e, why: at < 0 ? 'không thấy nguyên văn đoạn này trong phần' : 'đoạn này có nhiều chỗ trong phần — chép dài hơn cho đủ phân biệt' })
+    let at = own.indexOf(find)
+    let replace = e.replace
+    let len = find.length
+    if (at >= 0 && own.indexOf(find, at + 1) >= 0) {
+      failed.push({ ...e, why: 'đoạn này có nhiều chỗ trong phần — chép dài hơn cho đủ phân biệt' })
       continue
     }
+    if (at < 0) {
+      // Misquoted by a word or a comma: the passage it clearly meant, changed only where find and replace differ.
+      const near = nearestPassage(own, find)
+      // Already reads like the change (sent again after it went in): nothing to do twice.
+      if (near && alike(near.text, e.replace) > alike(near.text, find)) {
+        failed.push({ ...e, why: 'đoạn này có vẻ đã được sửa rồi — kiểm tra lại', near: near.text })
+        continue
+      }
+      const patched = near ? patchNear(near.text, find, e.replace) : null
+      if (!near || patched === null) {
+        failed.push({ ...e, why: 'không thấy nguyên văn đoạn này trong phần', ...(near ? { near: near.text } : {}) })
+        continue
+      }
+      at = near.at
+      replace = patched
+      len = near.text.length
+    }
     const heads = (t: string) => t.split('\n').filter((l) => /^##\s/.test(l))
-    if (heads(find).some((h) => !heads(e.replace).includes(h))) {
+    if (heads(own.slice(at, at + len)).some((h) => !heads(replace).includes(h))) {
       failed.push({ ...e, why: 'sửa làm mất tiêu đề phần — gửi lại cả phần trong `parts`' })
       continue
     }
     // A paragraph taken out leaves the blank lines around it behind: one blank line where the seams meet, not a gap.
     const seam = (x: string, y: string) => (/\n*$/.exec(x)![0].length + /^\n*/.exec(y)![0].length > 2 ? `${x.replace(/\n+$/, '')}\n\n${y.replace(/^\n+/, '')}` : x + y)
-    const next = seam(seam(own.slice(0, at), e.replace), own.slice(at + find.length))
+    const next = seam(seam(own.slice(0, at), replace), own.slice(at + len))
     text = [...lines.slice(0, p.start), ...next.split('\n'), ...lines.slice(p.end)].join('\n').trim()
     if (!touched.includes(p.title)) touched.push(p.title)
-    applied.push({ ...e, part: p.title })
+    applied.push({ part: p.title, find: own.slice(at, at + len), replace })
   }
   return { text, failed, touched, applied }
 }
@@ -178,16 +287,58 @@ export function sectionState(s: DocSection, r: SectionReview | undefined): Secti
   return r.hash === s.hash ? 'ok' : 'changed'
 }
 
+type ImpactAskItem = { kind: 'conflict' | 'unneeded' | 'update'; from: string[]; why: string }
+
+/**
+ * "Nhờ AI sửa" on impact warnings (one, or "sửa tất cả"): the ask quotes each warning word for word, so the fix
+ * clears just those (impactAsked) — the others on the part still stand.
+ */
+export function impactAsk(items: ImpactAskItem[]): string {
+  const end = 'Xem lại và sửa cho khớp (bỏ nếu thật sự không còn cần).'
+  if (items.length === 1) {
+    const [x] = items
+    return `${x.kind === 'unneeded' ? 'Phần này có thể không còn cần' : 'Phần này cần sửa cho khớp'} sau khi sửa «${x.from.join('», «')}»: ${x.why}\n${end}`
+  }
+  const lines = items.map((x, i) => `${i + 1}. ${x.kind === 'unneeded' ? '(có thể không còn cần) ' : ''}do sửa «${x.from.join('», «')}»: ${x.why}`)
+  return [`Phần này cần sửa cho khớp sau khi sửa các phần khác — xử lý cả ${items.length} điểm trong một lần:`, ...lines, end].join('\n')
+}
+
+/** Whether an ask was made by impactAsk (the warnings it names are those whose words it quotes). */
+export function impactAsked(text: string): boolean {
+  return /^Phần này (?:cần sửa cho khớp|có thể không còn cần) sau khi sửa /.test(text)
+}
+
 /** Feedback on one part, as the message the agent reads; the prefix marks which part a thread belongs to. */
 export const SECTION_TAG = (title: string) => `[Phần «${title}»]`
 
-export function sectionMessage(title: string, text: string, approved: string[]): string {
-  return [`${SECTION_TAG(title)} ${text.trim()}`, '', `(Chỉ sửa phần «${title}»; các phần khác giữ nguyên văn${approved.length ? ` — đã duyệt: ${approved.map((t) => `«${t}»`).join(', ')}` : ''}. Trả lời ngắn trong \`reply\`.)`].join('\n')
+/**
+ * `wide`: the message is about the reviewer's points — fixing one may change every part it touches (approved ones
+ * too), so the note does not hold the agent to this part (it refused the other parts R6 needed changed).
+ */
+export function sectionMessage(title: string, text: string, approved: string[], wide = false): string {
+  const note = wide
+    ? `(Góp ý của reviewer: sửa mọi phần mà góp ý cần đổi, kể cả phần đã duyệt — nói rõ đã sửa phần nào. Trả lời ngắn trong \`reply\`.)`
+    : `(Chỉ sửa phần «${title}»; các phần khác giữ nguyên văn${approved.length ? ` — đã duyệt: ${approved.map((t) => `«${t}»`).join(', ')}` : ''}. Trả lời ngắn trong \`reply\`.)`
+  return [`${SECTION_TAG(title)} ${text.trim()}`, '', note].join('\n')
 }
 
 /** Which part a user message is feedback on, and the text without the app's note. */
 export function parseSectionMessage(body: string): { title: string; text: string } | null {
   const m = /^\[Phần «(.+?)»\]\s*([\s\S]*)$/.exec(body)
   if (!m) return null
-  return { title: m[1], text: m[2].replace(/\n*\(Chỉ sửa phần «[\s\S]*$/, '').trim() }
+  return { title: m[1], text: m[2].replace(/\n*\((Chỉ sửa phần «|Góp ý của reviewer: sửa mọi phần)[\s\S]*$/, '').trim() }
+}
+
+/**
+ * What the app did not put into the document of an agent's answer, said under that answer — the agent's `reply`
+ * reads as if every edit went in ("Chưa áp dụng vào «X»: lý do"), one line per part.
+ */
+export function notApplied(items: Array<{ part: string; why: string }>): string {
+  const per = new Map<string, string[]>()
+  for (const x of items) {
+    const list = per.get(x.part) ?? []
+    if (!list.includes(x.why)) list.push(x.why)
+    per.set(x.part, list)
+  }
+  return per.size ? `\n\n${[...per].map(([part, why]) => `Chưa áp dụng vào «${part}»: ${why.join('; ')}.`).join('\n')}` : ''
 }

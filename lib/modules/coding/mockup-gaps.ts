@@ -44,7 +44,9 @@ export async function mockupGaps(f: FeatureRow, tasks: TaskView[], noMockup: Rec
     const app = getRepo(fr.repoId)?.name ?? ''
     if (!app || isLibraryRepo(app)) continue
     const spec = tasks.find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === fr.repoId)
-    const screens = spec?.result?.screens ?? []
+    // An empty list in the description reads from the analysis, this app's screens only (as the mockup page lists them).
+    const fromSpec = spec?.result?.screens ?? []
+    const screens = fromSpec.length ? fromSpec : (tasks.find((t) => t.mode === 'analyze')?.result?.screens ?? []).filter((x) => !x.app || low(x.app) === low(app))
     if (!spec || !screens.length) continue
     const text = stripFrontMatter(await fs.readFile(docPath(f, spec as never), 'utf8').catch(() => ''))
     const images = [...text.matchAll(/!\[([^\]]*)\]\((mockups\/[^)]+)\)/g)].map((m) => ({ alt: low(m[1]), file: m[2].slice('mockups/'.length) }))

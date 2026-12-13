@@ -28,6 +28,8 @@ export interface TeamTask {
   /** Doc tasks: the document's path in the shared folder; published = this version is on Confluence. */
   doc: string
   published: boolean
+  /** Doc tasks: this version passed self review and part approval, not on Confluence yet (older files: absent). */
+  approved?: boolean
   costUsd: number
   updatedAt: number
   /** "<member>:<id>" when this task was taken over from someone. */

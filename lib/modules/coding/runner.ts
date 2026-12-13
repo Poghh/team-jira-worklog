@@ -25,9 +25,11 @@ import { unmergedTasks } from './pr'
 import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
-import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
+import { applyEdits, notApplied, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
+import { type PartStates, apply as applyPart, applyTurn, freshBatch, lastAskKind, migrate, next as nextPart, askKind, pointStatus } from './part-state'
+import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talksByPoint } from './point-talks'
 import { hunks } from './line-diff'
-import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
 import { notesFile } from './repo-notes'
@@ -143,7 +145,8 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
       const on = partTalkOf(taskId, body)
       if (on) {
         routed = on.title
-        body = sectionMessage(on.title, `${on.reply ? `(Nối tiếp trao đổi về phần này — agent vừa trả lời: «${on.reply}»)\n` : ''}${body}`, [])
+        // The talk it carries on goes to the agent word for word (sectionPrompt); about points, it may fix them where they are felt.
+        body = sectionMessage(on.title, `${continueMark(on.ids)}\n${body}`, [], on.ids.length > 0)
       }
     }
   }
@@ -165,10 +168,10 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
 
 /**
  * The part a message typed in the task's chat follows up on: the user's last word was about one part of the
- * document (a question or a change on it), and the agent's answer to it — if it is in — is the last thing said.
- * Not when the message names another part, or after the document's own session spoke since.
+ * document (a question or a change on it, or on its reviewer points — `ids`), and the agent's answer to it — if it
+ * is in — is the last thing said. Not when the message names another part, or after the document's own session spoke since.
  */
-function partTalkOf(taskId: number, text: string): { title: string; reply: string } | null {
+function partTalkOf(taskId: number, text: string): { title: string; ids: string[] } | null {
   if (text.startsWith('[')) return null
   const msgs = listMessages(taskId).filter((m) => m.state !== 'cancelled' && m.role !== 'app' && !(m.role === 'user' && (m.body === REVIEW_MARK || !m.body.trim())))
   const u = msgs.map((m) => m.role === 'user').lastIndexOf(true)
@@ -183,9 +186,7 @@ function partTalkOf(taskId: number, text: string): { title: string; reply: strin
   // Another part named: not a follow-up on this one.
   const named = [...text.matchAll(/«([^»]+)»/g)].map((x) => x[1]!.trim())
   if (named.some((n) => n !== sec.title)) return null
-  const answer = after.filter((m) => m.role === 'agent' && m.state === 'done').at(-1)
-  const reply = (answer?.body ?? '').replace(/\s+/g, ' ').trim()
-  return { title: sec.title, reply: reply.length > 700 ? `${reply.slice(0, 700)}…` : reply }
+  return { title: sec.title, ids: pointIdsOf(sec.text) }
 }
 
 async function startTurn(taskId: number, extra = ''): Promise<Started> {
@@ -405,7 +406,8 @@ export function modeOf(task: { mode: string }, feature: { kind: string }): TaskM
 /** Code review's document templates for the repos of this work (TDD iOS Lite, TDD SDK…); all of them when none is tied to these repos. */
 export function templatesFor(feature: Parameters<typeof featureRepos>[0], onlyRepo = ''): DocTemplate[] {
   const ids = new Set(onlyRepo ? [onlyRepo] : featureRepos(feature).map((r) => r.repoId))
-  const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && ids.has(p.repoId)))
+  // A page saved for no repo in particular ("dùng cho mọi việc") is every repo's sample too.
+  const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && (!p.repoId || ids.has(p.repoId))))
   if (pages.length) return [...pages, ...getTemplates().filter((t) => t.repoIds.some((id) => ids.has(id)))]
   const all = getTemplates()
   const mine = all.filter((t) => t.repoIds.some((id) => ids.has(id)))
@@ -643,6 +645,9 @@ async function finalize(m: MessageRow) {
   }
   if (sectionTurn) return finalizeSections(m, task, out, cost)
   const owner = getFeature(task.featureId)
+  // The document before this turn: each part's review state follows what the turn changed (part-state).
+  const tracked = owner ? modeOf(task, owner) : 'code'
+  const beforeDoc = owner && (tracked === 'doc' || tracked === 'analyze') ? (await docFile(owner, task, tracked).catch(() => ({ raw: '' }))).raw : ''
   // A document turn that sent only the parts it changed: merged into the current document here.
   let merged: { raw: string; text: string; note: string; applied: AgentResult['edits'] } | null = null
   let editNote = ''
@@ -677,6 +682,10 @@ async function finalize(m: MessageRow) {
   } else if (mode === 'doc' && merged) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
+  }
+  if (feature && beforeDoc && (mode === 'doc' || mode === 'analyze')) {
+    const afterDoc = (await docFile(feature, task, mode).catch(() => ({ raw: '' }))).raw
+    if (afterDoc && afterDoc !== beforeDoc) recordTurn(task.id, m, beforeDoc, afterDoc, out.settled)
   }
   const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
@@ -1006,24 +1015,43 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
   const approved = parts.filter((p) => sectionState(p, reviews[p.id]) === 'ok').map((p) => p.title)
   const asks = queued.map((q) => parseSectionMessage(q.body)).filter((x): x is { title: string; text: string } => Boolean(x))
   const targets = [...new Set(asks.map((a) => a.title))]
-  // Earlier feedback on the same parts, so the agent does not undo what was agreed.
-  const history = listMessages(task.id)
-    .filter((x) => x.role === 'user' && x.state === 'done' && !queued.some((q) => q.id === x.id))
+  // The talk before this turn (the asks themselves left out: they are what to answer now).
+  const prior = listMessages(task.id).filter((x) => !queued.some((q) => q.id === x.id))
+  const threads = partThreads(talkRows(prior), parseSectionMessage)
+  const findings = docFindingsOf(task.id)?.items ?? []
+  // About the reviewer's points: everything said on them before, word for word — what was agreed there is decided.
+  const pointTalk = targets
+    .map((t) => {
+      const ids = [...new Set(asks.filter((a) => a.title === t).flatMap((a) => pointIdsOf(a.text)))]
+      return ids.length ? pointTalkText(threads.get(t) ?? [], t, ids.map((id) => findings.find((x) => x.id === id) ?? { id })) : ''
+    })
+    .filter(Boolean)
+  // A follow-up typed in the chat: the latest talk on that part, word for word (not just the agent's last answer).
+  const going = targets.filter((t) => asks.some((a) => a.title === t && isContinuation(a.text)))
+  const partTalk = going.map((t) => partTalkText(threads.get(t) ?? [], t)).filter(Boolean)
+  // Fixing the reviewer's points: every part the point touches may change, approved ones too.
+  const onPoints = asks.some((a) => isPointAsk(a.text))
+  // Earlier feedback on the same parts, so the agent does not undo what was agreed (a part whose talk is carried on gets it whole above).
+  const history = prior
+    .filter((x) => x.role === 'user' && x.state === 'done')
     .map((x) => parseSectionMessage(x.body))
-    .filter((x): x is { title: string; text: string } => Boolean(x && targets.includes(x.title)))
+    .filter((x): x is { title: string; text: string } => Boolean(x && targets.includes(x.title) && !going.includes(x.title)))
     // The last few only, one line each: a long run of old asks worded like the new one buried it — the agent
     // answered the old ones instead.
     .slice(-8)
     .map((h) => ({ title: h.title, text: oneLine(h.text.replace(/\n*\(Chỉ sửa đúng đoạn này[\s\S]*?\)/, '')) }))
   const ask = asks.map((a, i) => `${asks.length > 1 ? `${i + 1}. ` : '- '}Phần «${a.title}»: ${a.text}`)
   // The reviewer's points still open on these parts: the fix may settle some it was not asked about (said in `settled`).
-  const openPoints = (docFindingsOf(task.id)?.items ?? []).filter((x) => x.part && targets.includes(x.part) && x.status !== 'fixed' && x.status !== 'resolved')
+  const states = mode === 'doc' ? partStatesOf(task.id, raw) : {}
+  const openPoints = findings.filter((x) => x.part && targets.includes(x.part) && pointStatus(x, states[x.part]) === 'open')
   const what = mode === 'analyze' ? `bản phân tích yêu cầu của ${feature.jiraKey}` : `tài liệu "${task.title}" của ${feature.jiraKey}`
   const fence = '"""'
   return [
     `# Sửa theo góp ý — ${what}`,
     '',
-    `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
+    onPoints
+      ? `Người dùng đang duyệt ${what} theo từng phần và vừa nhờ xử lý góp ý của reviewer. Sửa ở MỌI phần góp ý cần đổi (xem "Khi xử lý góp ý của reviewer"); trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`
+      : `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
     '',
     '## Góp ý cần xử lý BÂY GIỜ',
@@ -1032,7 +1060,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     'Chỉ xử lý và trả lời đúng góp ý trên. `reply` nói về góp ý này, không nhắc lại góp ý cũ.',
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? ' — ĐÃ DUYỆT, không đổi' : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? (onPoints ? ' — ĐÃ DUYỆT (chỉ đổi khi góp ý cần)' : ' — ĐÃ DUYỆT, không đổi') : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}`),
     '',
     workScope(feature),
     '',
@@ -1047,6 +1075,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
       : []),
+    ...(onPoints ? ['', POINT_RULES] : []),
     mode === 'doc' ? `\n## Cách viết của team (phần viết lại phải theo)\n${await writingRules(task)}` : '',
     ...(openPoints.length
       ? [
@@ -1056,6 +1085,8 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
           ...openPoints.map((x) => `- ${x.id} · ${x.title}: ${oneLine(x.comment, 300)}`),
         ]
       : []),
+    ...pointTalk.flatMap((x) => ['', x]),
+    ...partTalk.flatMap((x) => ['', x]),
     ...(history.length ? ['', '## Góp ý CŨ cho các phần này — đã xử lý xong', 'Chỉ để không làm ngược lại điều đã chốt. KHÔNG xử lý lại, KHÔNG trả lời các góp ý này.', ...history.map((h) => `- «${h.title}»: ${h.text}`)] : []),
     '',
     '## Tài liệu hiện tại',
@@ -1287,9 +1318,14 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
         '',
         '## Ảnh người dùng đính kèm cho màn này',
         ...refs.map((r) => `- \`${r}\``),
-        'MỞ XEM TỪNG ẢNH (Read) trước khi vẽ / trả lời. Đây là cái người dùng muốn giống: bám sát bố cục, thứ tự, kiểu thanh tiêu đề, nút, khoảng cách, chữ trong ảnh. Chỗ nào bạn cố ý làm khác ảnh thì nói rõ trong `reply` và lý do.',
+        'MỞ XEM TỪNG ẢNH (Read) trước khi vẽ / trả lời. Đọc lời người dùng đi kèm (cả trao đổi trước) để biết ảnh dùng làm gì:',
+        '- Ảnh mẫu ("giống ảnh này", "làm như vầy"): bám sát bố cục, thứ tự, kiểu thanh tiêu đề, nút, khoảng cách, chữ trong ảnh. Chỗ nào cố ý làm khác thì nói rõ trong `reply` và lý do.',
+        '- Ảnh CHỈ CHỖ cần đổi ("xoá X" rồi "ý tôi là ảnh này"): ảnh cho thấy X nằm ở đâu — làm đúng việc được nhờ với X (xoá / sửa), KHÔNG chép cả ảnh vào phác thảo.',
+        'Không rõ ảnh là mẫu hay chỉ chỗ: hỏi lại, không đoán.',
       ].join('\n')
     : ''
+  // The user may be looking at the code mockup's capture (real UI, sample data) while talking in the sketch box.
+  const codeShots = a ? `\n## Ảnh chụp code mockup của app này\nNgoài phác thảo SVG, task «Code UI mockup» chụp màn thật thành \`docs/mockups/<slug màn>…png\` (dữ liệu mẫu trong code: tên hội thoại, avatar…). Người dùng nhắc tới một mục / chữ KHÔNG có trong phác thảo của bạn: tìm trong các ảnh đó (ls \`docs/mockups/\`, Read ảnh gần tên màn). Thấy thì nói rõ: mục đó nằm trong code mockup (ảnh nào), sửa phải nhắn ở task «Code UI mockup» — phác thảo không đổi. Không thấy ở đâu thì hỏi lại; KHÔNG tự đoán một chỗ khác để sửa.` : ''
   const thread = prev?.thread?.length ? `\n## Trao đổi trước (gần nhất cuối)\n${prev.thread.slice(-6).map((t) => `- Người dùng${t.option ? ` (về ${t.option})` : ''}: ${t.q.slice(0, 400)}\n  Bạn: ${t.a.slice(0, 400)}`).join('\n')}` : ''
   const peer = [peerSketchBlock(feature.id, task.repoId, app, prev?.screen ?? a?.screen ?? ''), a ? ownSketchBlock(task, a.slug) : '', mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n')
   const list = prev ? prev.options.map((o) => `- ${o.option}: ${o.title} — \`${o.file}\`${o.detail ? '' : ' (chưa có mô tả chi tiết)'}`).join('\n') : ''
@@ -1306,6 +1342,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       base?.detail ?? '',
       have.length ? `\n## Khung trạng thái đã vẽ\n${have.map((x) => `- ${x.state} — \`${x.file}\``).join('\n')}` : '',
       refBlock,
+      codeShots,
       peer,
       thread,
       '',
@@ -1337,6 +1374,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
       list,
       prev.chosen ? `Đã chốt: ${prev.chosen}` : '',
       refBlock,
+      codeShots,
       peer,
       thread,
       '',
@@ -1367,6 +1405,7 @@ async function sketchPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, fe
     '## Yêu cầu',
     ask.replace(/^\[Phác thảo\] slug=\S+ \| /m, 'Màn: '),
     refBlock,
+    codeShots,
     peer,
     thread,
     prev
@@ -1699,7 +1738,6 @@ const EDIT_TAG = '[Gửi lại chỗ sửa]'
 /** Parts an agent rewrote, merged into the current document. A part sent back missing sub-sections keeps
  *  its old text (merging it would drop them) and the agent is asked once to send the whole part again. */
 async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>, edits: AgentResult['edits'] = []) {
-  let note = ''
   const { raw } = await docFile(feature, task, mode)
   // A document with no parts yet (its first write never came through): the parts sent ARE the document — there is
   // nothing to place them into, and dropping them leaves it empty while the agent believes it wrote it.
@@ -1707,25 +1745,52 @@ async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof 
   // Small edits on top: verbatim text → new text, inside the part they name.
   const e = edits.length ? applyEdits(r.text, edits) : { text: r.text, failed: [], touched: [], applied: [] }
   const text = e.text
-  const missed = r.missed
+  // What did not go in, said under the agent's answer (its `reply` reads as if everything did).
+  const skipped: Array<{ part: string; why: string }> = []
   if (e.failed.length) {
-    note += `\n\n⚠ App chưa áp dụng được ${e.failed.length} chỗ sửa: ${e.failed.map((f) => `«${f.part}» (${f.why})`).join('; ')}.`
     const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
-    if (!asked?.body.includes(EDIT_TAG))
+    const again = !asked?.body.includes(EDIT_TAG)
+    if (again)
       insertMessage({
         taskId: task.id,
         role: 'user',
         state: 'queued',
-        body: sectionMessage(e.failed[0].part, `${EDIT_TAG} App chưa áp dụng được các chỗ sửa sau, vì đoạn \`find\` không khớp đúng một chỗ trong tài liệu hiện tại:\n${e.failed.map((f) => `- «${f.part}» — ${f.why}: "${f.find.slice(0, 160).replace(/\n/g, ' ')}${f.find.length > 160 ? '…' : ''}"`).join('\n')}\n\nĐọc lại đúng các đoạn đó trong tài liệu và gửi lại các chỗ sửa này (chép nguyên văn, đủ dài để chỉ khớp một chỗ). Không làm lại các chỗ sửa khác.`, []),
+        // Everything the agent needs to do it again in a new run: what was asked, what it meant to change (find AND
+        // replace, whole), and the passage of the document nearest to what it quoted.
+        body: sectionMessage(
+          e.failed[0].part,
+          [
+            `${EDIT_TAG} App chưa áp dụng được ${e.failed.length} chỗ sửa của lượt vừa rồi, vì đoạn \`find\` không khớp đúng một chỗ trong tài liệu hiện tại. Các chỗ sửa khác đã vào — không làm lại.`,
+            ...(asked && !asked.body.includes(EDIT_TAG) ? ['', 'Yêu cầu của lượt đó:', '```', (parseSectionMessage(asked.body)?.text ?? asked.body).slice(0, 2000), '```'] : []),
+            ...e.failed.flatMap((f, i) => [
+              '',
+              `### Chỗ ${i + 1} — «${f.part}» (${f.why})`,
+              'find bạn gửi:',
+              '```',
+              f.find,
+              '```',
+              'replace bạn gửi:',
+              '```',
+              f.replace,
+              '```',
+              ...(f.near ? ['Đoạn gần nhất trong tài liệu (có thể chính là đoạn bạn định sửa — chép lại đúng như vầy):', '```', f.near, '```'] : []),
+            ]),
+            '',
+            'Đọc lại đúng các đoạn đó trong tài liệu, rồi gửi lại các chỗ sửa này với `find` chép NGUYÊN VĂN từ tài liệu (đủ dài để chỉ khớp một chỗ) và `replace` giữ đúng ý thay đổi ở trên. Đoạn đó đã đổi khác hẳn, hoặc không cần sửa nữa: nói rõ trong `reply`.',
+          ].join('\n'),
+          [],
+          // A fix of the reviewer's points may touch every part it needs: the retry is held to no less.
+          Boolean(asked && isPointAsk(parseSectionMessage(asked.body)?.text ?? '')),
+        ),
       })
-    else note += ' Nhắn agent gửi lại các chỗ sửa đó.'
+    for (const f of e.failed) skipped.push({ part: f.part, why: `${f.why} — ${again ? 'app đã nhờ agent gửi lại chỗ sửa này' : 'nhắn agent gửi lại chỗ sửa này'}` })
   }
-  if (missed.length) note = ` (không ghép được phần: ${missed.map((t) => `«${t}»`).join(', ')})`
+  for (const t of r.missed) skipped.push({ part: t, why: 'không thấy phần này trong tài liệu' })
   if (r.cut.length) {
-    note += `\n\n⚠ App giữ nguyên bản cũ của ${r.cut.map((c) => `«${c.title}»`).join(', ')}: bản agent gửi thiếu mục ${r.cut.flatMap((c) => c.lost).map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó.`
     // Asked once to send the whole part back; a second short one is left to the user.
     const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
-    if (!asked?.body.includes(CUT_TAG))
+    const again = !asked?.body.includes(CUT_TAG)
+    if (again)
       for (const c of r.cut)
         insertMessage({
           taskId: task.id,
@@ -1733,10 +1798,10 @@ async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof 
           state: 'queued',
           body: sectionMessage(c.title, `${CUT_TAG} Bản bạn vừa gửi cho phần này thiếu các mục: ${c.lost.map((h) => `«${h}»`).join(', ')}, nên app chưa ghép. Gửi lại TOÀN BỘ phần «${c.title}» — giữ nguyên văn mọi mục không cần sửa, chỉ áp dụng thay đổi vừa làm. Nếu bạn CỐ Ý bỏ các mục đó (vd mục mẫu không có), gửi lại phần kèm \`removed\` ghi tiêu đề các mục đó.`, []),
         })
-    else note += ' Nhắn agent gửi lại đủ cả phần.'
+    for (const c of r.cut) skipped.push({ part: c.title, why: `bản agent gửi thiếu mục ${c.lost.map((h) => `«${h}»`).join(', ')} — ghép vào sẽ mất các mục đó, nên giữ bản cũ; ${again ? 'app đã nhờ agent gửi lại đủ phần' : 'nhắn agent gửi lại đủ cả phần'}` })
   }
   // The edits that went in, under the document's own part titles (what the screens track per part).
-  return { raw, text, note, applied: e.applied }
+  return { raw, text, note: notApplied(skipped), applied: e.applied }
 }
 
 function docTitleOf(raw: string): string {
@@ -1766,7 +1831,8 @@ const KEEP_MARK = /^\s*\[Giữ nguyên\]/
  * A talk about a review point ("Về góp ý R5 …") that ended in agreement to keep the document as it is: the
  * point is settled — marked resolved, as if the user pressed "Đã giải quyết" (re-openable).
  */
-function settleTalkedPoints(taskId: number, replyId: number) {
+async function settleTalkedPoints(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, replyId: number) {
+  const taskId = task.id
   const msgs = listMessages(taskId)
   const at = msgs.findIndex((x) => x.id === replyId)
   const asked: string[] = []
@@ -1783,38 +1849,60 @@ function settleTalkedPoints(taskId: number, replyId: number) {
     rv = (JSON.parse(t?.basis || '{}') as { rv?: typeof rv }).rv
   } catch {}
   for (const id of asked) if (rv) rv = resolvePoint(rv, id, true) ?? rv
-  if (rv) patchBasis(taskId, { rv })
+  if (!rv) return
+  patchBasis(taskId, { rv })
+  // The part's own record of the point too (it overrides `rv` once the point was opened / closed there).
+  const md = (await docFile(feature, task, 'doc').catch(() => ({ raw: '' }))).raw
+  const bodies = splitSections(md)
+  const items = rv.items
+  const now = Math.floor(Date.now() / 1000)
+  updatePartStates(taskId, md, (s) =>
+    asked.reduce<PartStates>((x, id) => {
+      const part = items.find((i) => i.id === id)?.part
+      return part ? applyPart(x, part, { type: 'resolvePoint', id, at: now }, bodies.find((b) => b.title === part)?.body) : x
+    }, s),
+  )
 }
 
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
   let note = ''
-  // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part.
+  // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part —
+  // or a fix of the reviewer's points, which may change every part the point touches (R9 was fixed in another part).
   const mine = mode === 'doc' ? userPartsOf(task.id) : []
   // The parts this turn is the user's own word on (feedback on a part, "Nhờ sửa", a review point they picked).
   const askedFor: string[] = []
+  // The reviewer's points it was asked about (to fix, or talked over).
+  const askedPoints: string[] = []
   if (mode === 'doc') {
     const before = listMessages(task.id).filter((x) => x.id < m.id)
     const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
     for (const x of before.slice(from + 1)) {
-      const t = x.role === 'user' && x.state !== 'cancelled' ? parseSectionMessage(x.body)?.title : undefined
-      if (t) askedFor.push(t)
+      const sec = x.role === 'user' && x.state !== 'cancelled' ? parseSectionMessage(x.body) : null
+      if (!sec) continue
+      askedFor.push(sec.title)
+      if (isPointAsk(sec.text)) askedPoints.push(...pointIdsOf(sec.text))
     }
   }
-  const theirs = (t: string) => mine.includes(t) && !askedFor.includes(t)
-  if (mode === 'doc' && !out.doc && !out.parts.length && !out.edits.length && KEEP_MARK.test(out.reply || out.summary || '')) settleTalkedPoints(task.id, m.id)
+  const theirs = (t: string) => !askedPoints.length && mine.includes(t) && !askedFor.includes(t)
+  if (mode === 'doc' && !out.doc && !out.parts.length && !out.edits.length && KEEP_MARK.test(out.reply || out.summary || '') && feature) await settleTalkedPoints(feature, task, m.id)
   const kept = [...new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter(theirs))]
   if (kept.length) {
     out = { ...out, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
-    note += `\n\nGiữ nguyên phần của bạn: ${kept.map((t) => `«${t}»`).join(', ')} — agent đề xuất đổi, xem lại nếu cần.`
+    note += notApplied(kept.map((t) => ({ part: t, why: 'phần của bạn (bạn tự sửa / nhờ sửa theo ý bạn) mà lượt này không hỏi tới — app giữ nguyên bản của bạn; agent đề xuất đổi, xem lại nếu cần' })))
   }
   // The reviewer's points this fix dealt with (asked for, or settled along the way): marked fixed — once the change is in.
-  const settle = mode === 'doc' && out.settled.length && (out.parts.length || out.edits.length) ? out.settled : []
+  const sent = Boolean(out.parts.length || out.edits.length)
+  const settle = mode === 'doc' && out.settled.length && sent ? out.settled : []
+  // The document before and after the turn: each part's review state follows it (part-state).
+  let before = ''
+  let after = ''
   if (feature && (out.parts.length || out.edits.length)) {
     const { raw, text, note: n, applied } = await mergeDocParts(m, task, feature, mode, out.parts, out.edits)
     out = { ...out, edits: applied }
     note = n + note
+    before = raw
     if (mode === 'analyze') {
       await saveAnalysis(feature, text).catch((err) => console.error('[coding] analysis', err))
       // The task's result follows the document, so a later reload shows the new text.
@@ -1825,6 +1913,16 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       // Rewritten on the user's own word (feedback on that part, "Nhờ sửa"): theirs from now on, like a hand edit.
       addUserParts(task.id, [...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter((t) => askedFor.includes(t)))
     }
+    after = (await docFile(feature, task, mode).catch(() => ({ raw: text }))).raw
+  }
+  // Some of what it sent went in (front matter aside: every save rewrites it).
+  const moved = Boolean(before) && stripFrontMatter(before).trim() !== stripFrontMatter(after).trim()
+  // Points asked about or said dealt with are recorded even when no text changed (an answer, "already there") — but
+  // the agent's word that they are dealt with stands only when its change went in, or it sent none on purpose: what
+  // it sent and the app could not apply leaves them open (the retry the app asked for settles them).
+  if (feature && (mode === 'doc' || mode === 'analyze') && (before || askedPoints.length || out.settled.length)) {
+    const now = before ? '' : (await docFile(feature, task, mode).catch(() => ({ raw: '' }))).raw
+    recordTurn(task.id, m, before || now, after || now, mode === 'doc' && (!sent || moved) ? out.settled : [])
   }
   // The user's own edits looked at: what it learnt about writing goes to the lessons every document agent reads.
   const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
@@ -1850,12 +1948,13 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   }
   if (settle.length) {
     const rv = docFindingsOf(task.id)
-    // Only the points of the parts this turn changed, not dealt with already.
+    // Only the points of the parts this turn changed — or the points it was asked about, fixed where they are felt —, not dealt with already.
     const changed = new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)])
-    const done = (rv?.items ?? []).filter((x) => settle.includes(x.id) && x.status !== 'fixed' && x.status !== 'resolved' && (!x.part || changed.has(x.part)))
+    const done = (rv?.items ?? []).filter((x) => settle.includes(x.id) && x.status !== 'fixed' && x.status !== 'resolved' && (!x.part || changed.has(x.part) || (moved && askedPoints.includes(x.id))))
     if (rv && done.length) {
       const ids = new Set(done.map((x) => x.id))
-      patchBasis(task.id, { rv: { ...rv, items: rv.items.map((x) => (ids.has(x.id) ? { ...x, status: 'fixed' as const, note: 'Agent đã xử lý ở lần sửa phần này (chưa qua reviewer xác nhận).' } : x)) } })
+      // `was`: where an undo of this fix (or the user's "Mở lại") puts it back.
+      patchBasis(task.id, { rv: { ...rv, items: rv.items.map((x) => (ids.has(x.id) ? { ...x, status: 'fixed' as const, was: x.status as DocFinding['was'], note: 'Agent đã xử lý ở lần sửa phần này (chưa qua reviewer xác nhận).' } : x)) } })
       note += `\n\nĐã xử lý xong góp ý của reviewer: ${done.map((x) => x.id).join(', ')}.`
     }
   }
@@ -1990,6 +2089,156 @@ function addUserParts(taskId: number, titles: string[]) {
   if (more.length) patchBasis(taskId, { userParts: [...mine, ...more] })
 }
 
+/* ── each part's review state (part-state, basis.parts) ─────────────── */
+
+function basisOf(taskId: number): Record<string, unknown> {
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as Record<string, unknown>) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** The parts an agent turn changed (its `parts` and `edits`, as stored when it finished). */
+function turnParts(m: MessageRow): string[] {
+  if (m.role !== 'agent' || m.state !== 'done' || !m.result) return []
+  try {
+    const out = parseAgentResult(JSON.parse(m.result))
+    return [...new Set([...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)])]
+  } catch {
+    return []
+  }
+}
+
+/** A task's messages as part talk (point-talks): who said what, when, and the parts each agent turn changed. */
+function talkRows(msgs: MessageRow[]) {
+  return msgs.map((m) => ({ role: m.role, state: m.state, body: m.role === 'agent' ? m.body || m.message : m.body, at: m.createdAt, parts: turnParts(m) }))
+}
+
+/**
+ * The user messages agent turn `msgs[i]` answered (those since the agent / the reviewer last spoke), and — for an
+ * app retry among them — the kind of the real ask before them it carries on from.
+ */
+function asksOf(msgs: MessageRow[], i: number): { asks: Array<{ title?: string; text: string }>; inherit: 'request' | 'points' | 'none' } {
+  const asks: Array<{ title?: string; text: string }> = []
+  let from = i
+  for (let j = i - 1; j >= 0; j--) {
+    const u = msgs[j]!
+    if (u.role === 'agent' || u.role === 'review') break
+    from = j
+    if (u.role !== 'user' || u.state === 'cancelled' || !u.body.trim()) continue
+    const sec = parseSectionMessage(u.body)
+    asks.unshift(sec ? { title: sec.title, text: sec.text } : { text: u.body })
+  }
+  const earlier = msgs.slice(0, from).filter((x) => x.role === 'user' && x.state !== 'cancelled' && x.body.trim())
+  return { asks, inherit: lastAskKind(earlier.map((x) => parseSectionMessage(x.body)?.text ?? x.body)) }
+}
+
+/** What an agent turn's asks make its change of `title`: the user's own (a new ask, or beyond the parts asked about), a fix of the reviewer's points, or the agent's own. */
+function turnKind(msgs: MessageRow[], i: number, title: string): 'request' | 'points' | 'none' {
+  const { asks, inherit } = asksOf(msgs, i)
+  const kinds = asks.map((a) => ({ a, k: askKind(a.text) === 'retry' ? inherit : askKind(a.text) }))
+  if (kinds.some((x) => x.k === 'request' && (!x.a.title || x.a.title === title))) return 'request'
+  if (kinds.some((x) => x.k === 'points' && x.a.title === title)) return 'points'
+  return kinds.some((x) => x.k !== 'none') ? 'request' : 'none'
+}
+
+/**
+ * The task's per-part review states (part-state). A task reviewed before they existed gets them once, from what
+ * the old marks said — the text staged by "Góp ý phần này", the changes since (whose), the fixes asked for points
+ * and answered by a turn that rewrote the part —, then they are written at each event only. `doc`: the document now.
+ */
+export function partStatesOf(taskId: number, doc: string): PartStates {
+  const b = basisOf(taskId)
+  if (b.parts && typeof b.parts === 'object') return b.parts as PartStates
+  const parts = splitSections(stripFrontMatter(doc).trim())
+  if (!taskId || !parts.length) return {}
+  const msgs = listMessages(taskId)
+  const threads = partThreads(talkRows(msgs), parseSectionMessage)
+  const staged = (b.staged && typeof b.staged === 'object' ? b.staged : {}) as Record<string, { body: string; hash: string; at: number }>
+  const hands = (Array.isArray(b.manualEdits) ? b.manualEdits : []) as Array<{ title: string; at: string }>
+  const rv = docFindingsOf(taskId)
+  const fixed: Record<string, Record<string, { at: number; parts: string[] }>> = {}
+  for (const p of parts) {
+    const talks = talksByPoint(threads.get(p.title) ?? [], p.title)
+    for (const x of rv?.items ?? [])
+      if (x.part === p.title && x.status !== 'fixed' && x.status !== 'resolved') {
+        const t = talks.get(x.id)
+        if (t?.fixed) (fixed[p.title] ??= {})[x.id] = { at: t.fixedAt ?? 0, parts: t.fixedParts ?? [p.title] }
+      }
+  }
+  const since = (title: string, at: number) => {
+    let own = false
+    let by: 'hand' | 'request' | 'ai' | undefined
+    let last = 0
+    msgs.forEach((m, i) => {
+      if (m.createdAt < at || !turnParts(m).includes(title)) return
+      const k = turnKind(msgs, i, title)
+      own ||= k === 'request'
+      by = k === 'none' ? 'ai' : 'request'
+      last = m.createdAt
+    })
+    const hand = hands.find((e) => e.title === title)
+    const handAt = hand ? Date.parse(hand.at) / 1000 : 0
+    if (hand && handAt >= at) {
+      own = true
+      if (handAt >= last) by = 'hand'
+    }
+    return { own, by }
+  }
+  const states = migrate(parts, { at: Math.floor(Date.now() / 1000), staged, since, fixed })
+  patchBasis(taskId, { parts: states })
+  return states
+}
+
+/** The part states changed and written back (read again first: nothing written since is lost). */
+export function updatePartStates(taskId: number, doc: string, fn: (s: PartStates) => PartStates): PartStates {
+  if (!taskId) return {}
+  const cur = partStatesOf(taskId, doc)
+  const next = fn(cur)
+  // Nothing tracked and nothing to track (no document yet): not written, so the first document still migrates.
+  if (!Object.keys(next).length && !Object.keys(cur).length) return next
+  patchBasis(taskId, { parts: next })
+  return next
+}
+
+/** A finished agent turn (`before` → `after`: the document around it): each part's state follows it (part-state applyTurn). */
+function recordTurn(taskId: number, m: MessageRow, before: string, after: string, settled: string[]) {
+  const msgs = listMessages(taskId)
+  const i = msgs.findIndex((x) => x.id === m.id)
+  if (i < 0) return
+  const { asks, inherit } = asksOf(msgs, i)
+  const bodies = (t: string) => Object.fromEntries(splitSections(stripFrontMatter(t).trim()).map((p) => [p.title, p.body]))
+  const items = docFindingsOf(taskId)?.items ?? []
+  updatePartStates(taskId, before, (s) =>
+    applyTurn(s, { from: m.createdAt, at: Math.floor(Date.now() / 1000), asks, inherit, before: bodies(before), after: bodies(after), settled }, (id) => items.find((x) => x.id === id)?.part),
+  )
+}
+
+/** A review round folded in: each part's record of its points follows the reviewer's word; a new batch starts them afresh. */
+function recordReview(taskId: number, round: number, previous: Array<{ id: string; status: string }>, rv: DocFindings, at: number) {
+  // A new batch numbers its points from R1 again: talks about an R17 of an older batch are not about this one.
+  if (round <= 1) patchBasis(taskId, { rvSince: at })
+  const b = basisOf(taskId)
+  if (!b.parts || typeof b.parts !== 'object') return
+  let s = b.parts as PartStates
+  if (round <= 1) s = freshBatch(s)
+  else
+    for (const p of previous) {
+      const title = rv.items.find((x) => x.id === p.id)?.part
+      if (title && s[title]) s = { ...s, [title]: nextPart(s[title]!, { type: 'reviewed', id: p.id, verdict: p.status, at: Math.floor(Date.now() / 1000) }) }
+    }
+  patchBasis(taskId, { parts: s })
+}
+
+/** A clean "Review & xác nhận" of the whole document: every part's changes so far count as reviewed (part-state `confirmed`). */
+function confirmParts(taskId: number) {
+  const b = basisOf(taskId)
+  if (!b.parts || typeof b.parts !== 'object') return
+  const at = Math.floor(Date.now() / 1000)
+  patchBasis(taskId, { parts: Object.fromEntries(Object.entries(b.parts as PartStates).map(([t, s]) => [t, nextPart(s, { type: 'confirmed', at })])) })
+}
+
 /** The parts the user's feedback names in the messages the agent turn `beforeId` answers. */
 function askedParts(taskId: number, beforeId: number): string[] {
   const msgs = listMessages(taskId).filter((x) => x.id < beforeId)
@@ -2045,7 +2294,7 @@ async function partsLine(feature: NonNullable<ReturnType<typeof getFeature>>, ta
     '## Phần của tài liệu',
     'Mỗi điểm trong `findings`: `file` = tên phần nó nói tới, đúng như dưới đây (nhiều phần thì phần chính).',
     ...titles.map((t) => `- «${t}»${mine.includes(t) ? ' — của NGƯỜI DÙNG (họ sửa / nhờ sửa theo ý họ)' : ''}`),
-    mine.length ? 'Phần đánh dấu là của người dùng (họ tự sửa, hoặc nhờ sửa theo ý họ) vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành câu HỎI LẠI người dùng, agent không tự sửa. Viết `comment` như hỏi họ: chỗ nào có vấn đề, vì sao, đề xuất sửa thế nào để họ chọn.' : '',
+    mine.length ? 'Phần đánh dấu là của người dùng (họ tự sửa, hoặc nhờ sửa theo ý họ) vẫn review như mọi phần: có vấn đề thì cứ nêu — điểm đó thành câu HỎI LẠI người dùng, agent không tự sửa. `comment` hỏi thẳng họ, đúng dạng ở mục "Cách viết `comment`".' : '',
   ]
     .filter(Boolean)
     .join('\n')
@@ -2144,9 +2393,10 @@ function partReview(taskId: number, round: number, part: string): string {
   for (const m of msgs.slice(last + 1)) {
     if (m.role === 'user') {
       const t = parseSectionMessage(m.body)
-      const id = t && t.title === part ? /^(?:Về|Sửa theo) góp ý (R\d+)/.exec(t.text)?.[1] : undefined
+      const id = t && t.title === part ? pointIdsOf(t.text).join(', ') : ''
       on = Boolean(id)
-      if (id && t) talk.push(`- ${id} — người dùng: ${(/\nÝ của tôi: ([\s\S]*?)\n\(/.exec(t.text)?.[1] ?? 'nhờ sửa theo đề xuất').replace(/\s+/g, ' ').trim()}`)
+      const said = t && isContinuation(t.text) ? t.text.replace(/^\([^\n]*\)\n?/, '') : (/\nÝ của tôi: ([\s\S]*?)\n\(/.exec(t?.text ?? '')?.[1] ?? 'nhờ sửa theo đề xuất')
+      if (id && t) talk.push(`- ${id} — người dùng: ${said.replace(/\s+/g, ' ').trim()}`)
     } else if (m.role === 'agent' && on && m.state === 'done') {
       talk.push(`  người viết trả lời: ${(m.body || '').replace(/\s+/g, ' ').slice(0, 600)}`)
       on = false
@@ -2270,13 +2520,15 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
             '- Sai với yêu cầu / quyết định đã chốt (vẫn nêu).',
             'KHÔNG nêu lại chuyện văn phong, trình bày, câu dài, thêm chi tiết, "có thể rõ hơn" — người dùng đã duyệt cách viết; bỏ qua hẳn, kể cả dạng minor.',
             'Chỉ blocker / major khi là mâu thuẫn hoặc sai thật. Ít điểm mà đúng hơn nhiều điểm. Không có gì → `findings` rỗng, `verdict` = "ok".',
-            'Mọi điểm sẽ được đưa người dùng xác nhận (không ai tự sửa): `comment` nói rõ hai chỗ lệch nhau và đề xuất sửa thế nào.',
+            'Mọi điểm sẽ được đưa người dùng xác nhận (không ai tự sửa): `comment` đúng dạng ở mục "Cách viết `comment`" — câu hỏi nêu hai chỗ lệch nhau, dòng "Đề xuất" nói sửa thế nào.',
           ].join('\n')
         : '',
       // Upstream's hash scope narrows every review; here the first round of each press is a full overview and
       // later rounds are scoped by previousReviews — reviewScope only keeps its part hashes up to date.
       isDoc && !o.part ? await reviewScope(feature, task).then(() => '') : '',
       isDoc ? await partsLine(feature, task, userPartsOf(taskId)) : '',
+      // The user reads every point (and answers many): question first, short.
+      isDoc ? `\n## Cách viết \`comment\`\n${DOC_COMMENT_RULE}` : '',
       isDoc ? await reviewStyleRules(task) : '',
       // The user's own way of writing (learnt from their edits): a document that goes against it needs fixing.
       await docLessonsText(isSpec(task) ? 'spec' : 'tdd').catch(() => ''),
@@ -2326,7 +2578,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       '--verbose',
       '--json-schema',
       // A document after round 1: each open point gets its verdict too.
-      JSON.stringify(isDoc && round >= 2 && openFindings(taskId).length ? { ...REVIEW_SCHEMA, properties: { ...REVIEW_SCHEMA.properties, previous: DOC_REVIEW_PREVIOUS }, required: [...REVIEW_SCHEMA.required, 'previous'] } : REVIEW_SCHEMA),
+      JSON.stringify(isDoc && round >= 2 && openFindings(taskId).length ? { ...DOC_REVIEW_SCHEMA, properties: { ...DOC_REVIEW_SCHEMA.properties, previous: DOC_REVIEW_PREVIOUS }, required: [...DOC_REVIEW_SCHEMA.required, 'previous'] } : isDoc ? DOC_REVIEW_SCHEMA : REVIEW_SCHEMA),
       '--allowedTools',
       INVESTIGATE_ALLOWED_TOOLS.join(','),
       '--disallowedTools',
@@ -2386,8 +2638,10 @@ async function finalizeReview(m: MessageRow) {
     try {
       askAll = (JSON.parse(task.basis || '{}') as { askReview?: number }).askReview === m.id
     } catch {}
-    const f = foldRound(docFindingsOf(task.id), round, out, Array.isArray(raw.previous) ? raw.previous : [], askAll ? 1 : reviewsSinceUser(task.id, m.id) + 1, userPartsOf(task.id), DOC_ROUND_LIMIT, askAll)
+    const previous = Array.isArray(raw.previous) ? raw.previous : []
+    const f = foldRound(docFindingsOf(task.id), round, out, previous, askAll ? 1 : reviewsSinceUser(task.id, m.id) + 1, userPartsOf(task.id), DOC_ROUND_LIMIT, askAll)
     patchBasis(task.id, { rv: f.state })
+    recordReview(task.id, round, previous, f.state, m.createdAt)
     if (onePart) {
       const mine = f.state.items.filter((x) => x.round === round && x.part === onePart)
       const must = mine.filter((x) => x.status === 'open' || x.status === 'partial' || x.status === 'ask').length
@@ -2411,6 +2665,8 @@ async function finalizeReview(m: MessageRow) {
   if (isDoc && !fix.length && reviewedHash) {
     const prev = parsePublish(task.publish)
     patchTask(task.id, { publish: JSON.stringify({ pageId: '', url: '', title: '', version: 0, hash: '', at: '', ...prev, reviewedHash }) })
+    // Reviewed and confirmed as a whole: no part still asks for "Góp ý phần này".
+    confirmParts(task.id)
     void import('./doc-stage').then((x) => x.refreshDocStage(task.id)).catch(() => {})
   }
   const body = onePart ? `Góp ý phần «${onePart}»: ${partTally} — ${out.summary}` : `${fix.length ? `${fix.length} điểm cần sửa${out.findings.length > fix.length ? `, ${out.findings.length - fix.length} góp ý nhỏ` : ''}` : `Không có gì phải sửa${out.findings.length ? ` (${out.findings.length} góp ý nhỏ)` : ''}`}${tally} — ${out.summary}`
