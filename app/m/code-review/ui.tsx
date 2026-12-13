@@ -782,8 +782,10 @@ function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
   if (img) {
     return (
       <figure className="my-1.5 flex flex-col items-start gap-1">
+        {/* Held by height, not width: a phone screenshot stays narrow, a wide diagram (a flow, a table drawn as SVG)
+            gets the width it needs to be read. */}
         {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[520px] max-w-[320px] rounded-md border border-line bg-white" />
+        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[640px] max-w-full rounded-md border border-line bg-white" />
         {img[1] && <figcaption className="text-[11.5px] text-ink-3">{img[1]}</figcaption>}
       </figure>
     )
