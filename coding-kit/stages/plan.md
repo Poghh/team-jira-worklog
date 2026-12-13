@@ -14,6 +14,14 @@ Chia việc này thành **task cha / subtask** để tạo trên Jira. Bản chi
 - Không thêm prefix vào title — app thêm theo cấu hình (sprint, team).
 - Có thể thêm subtask viết test / sửa bug QA nếu bản phân tích nêu.
 
+## Phụ thuộc
+
+- Mỗi subtask một `ref` ngắn, duy nhất (S1, S2…).
+- `after`: các `ref` phải **merge xong** trước khi subtask này bắt đầu code, vì nó cần code / API / gói của chúng. Tính cả repo khác: subtask app đợi subtask SDK (thường là subtask phát hành gói), subtask cần model / API của subtask trước thì đợi subtask đó.
+- Chỉ ghi phụ thuộc thật. Làm song song được (khác repo, không đụng code của nhau) thì để trống — app cho các repo chạy song song, chỉ chặn đúng chỗ có `after`.
+- Trong cùng repo, app đã bắt merge lần lượt; vẫn ghi `after` khi subtask cần code của subtask trước để người làm biết thứ tự.
+- Người dùng nhờ "xác định phụ thuộc" cho bản chia đã tạo trên Jira: trả lại ĐÚNG các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` / `after` — app giữ lô cũ, chỉ cập nhật phụ thuộc.
+
 ## Câu chữ
 
 Người đọc là cả team (dev, QC, PO):

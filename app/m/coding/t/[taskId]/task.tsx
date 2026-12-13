@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -120,7 +120,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         </Link>
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-[21px] font-semibold tracking-tight">
-            <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+            <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
           </h1>
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
@@ -294,7 +294,8 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
             </div>
           )}
 
-          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} onChanged={load} />}
+          {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
+          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
           {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
           {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
           {t.uiMockup && (
@@ -1586,9 +1587,70 @@ function Chat({
   )
 }
 
+/* ── subtasks done together, tasks waited for ─────────────────────────── */
+
+/** The other Jira subtasks this task does (same branch / PR) and the tasks merged before its branch is cut. */
+function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Promise<void> }) {
+  const [edit, setEdit] = useState(false)
+  const [keys, setKeys] = useState(t.keys.filter((k) => k !== t.jiraKey).join(', '))
+  const [wait, setWait] = useState(t.waitFor.join(', '))
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const extra = t.keys.filter((k) => k !== t.jiraKey)
+  const save = () =>
+    start(async () => {
+      const r = await setTaskLinksAction(t.id, [keys], [wait])
+      setMsg(r.ok ? '' : r.message)
+      if (r.ok) {
+        setEdit(false)
+        await onChanged()
+      }
+    })
+  return (
+    <section aria-label="Subtask làm chung và task phải đợi" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      {!edit ? (
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+          <span>
+            <span className="text-ink-3">Làm chung:</span> {extra.length ? <span className="font-mono">{extra.join(', ')}</span> : <span className="text-ink-3">—</span>}
+          </span>
+          <span>
+            <span className="text-ink-3">Đợi task:</span> {t.waitFor.length ? <span className="font-mono">{t.waitFor.join(', ')}</span> : <span className="text-ink-3">—</span>}
+          </span>
+          <button type="button" className="ml-auto text-[12px] text-accent-ink underline" onClick={() => setEdit(true)}>
+            Sửa
+          </button>
+        </div>
+      ) : (
+        <>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-ink-2">Làm chung subtask (mã Jira — cùng nhánh, cùng PR)</span>
+              <input value={keys} onChange={(e) => setKeys(e.target.value.toUpperCase())} placeholder="VT-7443, VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+            </label>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
+              <input value={wait} onChange={(e) => setWait(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+            </label>
+          </div>
+          <div className="flex items-center gap-2">
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={save}>
+              Lưu
+            </button>
+            <button type="button" className={BTN} disabled={busy} onClick={() => setEdit(false)}>
+              Thôi
+            </button>
+            {msg && <span className="text-crit">{msg}</span>}
+          </div>
+        </>
+      )}
+      {t.waitFor.length > 0 && !t.worktree && <span className="text-[12px] text-ink-3">Nhánh của task chỉ được tách khi các task được đợi đã merge; app kiểm tra lúc bạn cho agent chạy.</span>}
+    </section>
+  )
+}
+
 /* ── the PR into the feature branch ─────────────────────────────────────── */
 
-function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: string; base: string; onChanged: () => Promise<void> }) {
+function PrPanel({ taskId, state, base, uiMockup, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; onChanged: () => Promise<void> }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof prAction>> | null>(null)
   const [busy, start] = useTransition()
   const check = useCallback(
@@ -1619,6 +1681,11 @@ function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: st
       ) : pr?.merged ? (
         <span className="text-[12.5px] text-good">
           ✓ PR <a href={pr.url} target="_blank" rel="noreferrer" className="underline">#{pr.number}</a> đã merge — có thể tách nhánh task tiếp theo.
+          {uiMockup && (
+            <span className="mt-1 block text-ink-2">
+              Nhánh mockup này đã xong — đừng commit tiếp vào nó (đã squash nên lịch sử lệch nhánh feature). Cần sửa UI thì sửa trong task code, hoặc phác thảo / mockup lại ở trang Mockup: app tạo task mockup mới, nhánh mới tách từ nhánh feature.
+            </span>
+          )}
         </span>
       ) : pr && pr.state === 'open' ? (
         <span className="text-[12.5px]">
@@ -1643,8 +1710,41 @@ function PrPanel({ taskId, state, base, onChanged }: { taskId: number; state: st
           </div>
         </>
       )}
+      {info?.squash && !pr?.merged && <SquashHint squash={info.squash} />}
       {info?.message && <span className="text-[12px] text-crit">{info.message}</span>}
     </section>
+  )
+}
+
+/** The one commit the squash merge should leave, per the commit rule — to paste into GitHub's «Squash and merge». */
+function SquashHint({ squash }: { squash: { title: string; body: string; commits: number } }) {
+  const [copied, setCopied] = useState('')
+  const copy = (what: string, text: string) =>
+    void navigator.clipboard.writeText(text).then(() => {
+      setCopied(what)
+      setTimeout(() => setCopied(''), 1500)
+    })
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-line bg-surface-2 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+        <span className="font-semibold">Gợi ý commit khi squash</span>
+        <span className="text-ink-3">{squash.commits} commit → 1 · merge bằng «Squash and merge», dán tiêu đề và nội dung dưới đây (sửa nếu cần)</span>
+      </div>
+      <div className="flex items-start gap-2">
+        <code className="min-w-0 flex-1 break-words font-mono text-[12.5px]">{squash.title}</code>
+        <button type="button" className="shrink-0 text-[12px] text-accent-ink underline" onClick={() => copy('title', squash.title)}>
+          {copied === 'title' ? 'Đã chép' : 'Chép tiêu đề'}
+        </button>
+      </div>
+      {squash.body && (
+        <div className="flex items-start gap-2">
+          <pre className="min-w-0 flex-1 whitespace-pre-wrap font-mono text-[12px] text-ink-2">{squash.body}</pre>
+          <button type="button" className="shrink-0 text-[12px] text-accent-ink underline" onClick={() => copy('body', squash.body)}>
+            {copied === 'body' ? 'Đã chép' : 'Chép nội dung'}
+          </button>
+        </div>
+      )}
+    </div>
   )
 }
 

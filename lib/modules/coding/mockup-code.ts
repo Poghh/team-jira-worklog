@@ -41,7 +41,8 @@ export async function mockupCodeFor(t: TaskView): Promise<MockupCode | null> {
   if (t.mode !== 'code' || t.uiMockup || t.state === 'merged') return null
   const repo = getRepo(t.repoId)
   const mock = listTasks(t.featureId).find((x) => x.uiMockup && x.repoId === t.repoId && x.branch)
-  if (!repo?.localPath || !mock) return null
+  // Merged into the feature branch (often squashed into one commit): task branches cut from it have the UI, nothing to take.
+  if (!repo?.localPath || !mock || mock.state === 'merged') return null
   const ours = t.worktree && t.branch ? t.branch : `origin/${t.baseRef}`
   const commits = await commitsToPick(repo.localPath, ours, mock.branch)
   if (commits === null) return null

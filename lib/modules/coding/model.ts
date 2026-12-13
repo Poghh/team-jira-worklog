@@ -482,6 +482,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
                       dod: String(x?.dod ?? '').trim(),
                       points: [1, 2, 3].includes(Number(x?.points)) ? Number(x.points) : null,
                       repo: String(x?.repo ?? '').trim(),
+                      ref: String(x?.ref ?? '').trim(),
+                      after: Array.isArray(x?.after) ? (x.after as unknown[]).map((y) => String(y).trim()).filter(Boolean) : [],
                     }))
                     .filter((x) => x.title)
                 : [],
@@ -701,7 +703,7 @@ export interface JiraPlanTask {
   existingKey: string
   description: string
   dod: string
-  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string }>
+  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string; ref: string; after: string[] }>
 }
 
 /** The Jira breakdown of a work item, written for the batch screen of Task board (reviewed and created there). */
@@ -733,6 +735,8 @@ export const PLAN_SCHEMA = {
                 dod: { type: 'string', description: '1-3 gạch đầu dòng kiểm tra được.' },
                 points: { type: 'integer', description: '1, 2 hoặc 3 theo quy tắc point của team (không quá 3).' },
                 repo: { type: 'string', description: 'Repo làm subtask này, đúng tên trong danh sách repo.' },
+                ref: { type: 'string', description: 'Mã ngắn của subtask trong bản chia này, duy nhất (vd S1, S2…) — để subtask khác ghi `after`.' },
+                after: { type: 'array', items: { type: 'string' }, description: 'Mã `ref` các subtask PHẢI merge xong trước khi subtask này bắt đầu code (cần code / API / gói của chúng), kể cả subtask repo khác (vd app đợi subtask SDK phát hành gói). Chỉ ghi phụ thuộc thật; làm song song được thì để trống.' },
               },
               required: ['title', 'points'],
             },
@@ -1171,7 +1175,8 @@ export interface FeatureSteps {
   /** Per-part reviews of a document ('analysis' …): part id → approved / feedback sent, at which version. */
   sectionReviews?: Record<string, Record<string, import('./sections').SectionReview>>
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
-  jiraPlan?: { batchId: number; repoByItem: Record<string, string> }
+  /** waitByItem: subtask item id → the item ids it waits for (merged first), from the agent's breakdown. */
+  jiraPlan?: { batchId: number; repoByItem: Record<string, string>; waitByItem?: Record<string, string[]> }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>
