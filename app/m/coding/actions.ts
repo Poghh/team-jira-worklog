@@ -3382,7 +3382,8 @@ export async function changesAction(taskId: number): Promise<Result & { changes?
  * with messages stripped of co-author / AI lines. Nothing runs if any file is
  * not part of the current changes, or the agent is still working.
  */
-export async function commitAction(taskId: number, commits: Array<{ message: string; files: string[] }>, push: boolean, secretsChecked = false): Promise<Result> {
+/** `amend`: the first group is folded into the branch's last commit (this task's, not pushed yet) instead of a new one. */
+export async function commitAction(taskId: number, commits: Array<{ message: string; files: string[] }>, push: boolean, secretsChecked = false, amend = false): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
@@ -3410,10 +3411,17 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
     const viTests = nonAsciiTests(await diffAll(t.worktree, now.filter((c) => seen.has(c.path))))
     if (viTests.length) return { ok: false, message: `Tên test phải bằng tiếng Anh: ${viTests.join(' · ')}` }
     if (secretsIn(diff).length && !secretsChecked) return { ok: false, message: 'Có dòng trông như token / key trong thay đổi — kiểm tra rồi tick xác nhận trước khi commit.' }
+    // Folding in only onto a commit of this task's that is not pushed (commitFiles also checks no remote has it).
+    if (amend) {
+      const f = getFeature(t.featureId)
+      const mine = await unpushed(t.worktree, t.branch, f ? taskScope(t, f).base : t.baseRef).catch(() => [])
+      if (!mine.length) return { ok: false, message: 'Không có commit chưa push của task này để gộp vào — tạo commit mới.' }
+    }
     const made: string[] = []
-    for (const c of groups) {
-      const sha = await commitFiles(t.worktree, c.files, c.message, taskPrefixesOf(getCodingConfig(), t.repoId))
-      made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}`)
+    for (const [i, c] of groups.entries()) {
+      const fold = amend && i === 0
+      const sha = await commitFiles(t.worktree, c.files, c.message, taskPrefixesOf(getCodingConfig(), t.repoId), fold)
+      made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}${fold ? ' (gộp vào commit trước)' : ''}`)
     }
     insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
     if (push) {

@@ -54,6 +54,7 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - Chỗ chưa rõ: "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#` / `##` cho mục, bảng `| a | b |` nếu mẫu có bảng.
 - Bảng: mỗi dòng bảng nằm trên MỘT dòng markdown. Xuống dòng trong ô dùng `<br>` (vd `ý 1<br>- ý 2`), không bấm xuống dòng thật giữa ô.
+- Mục **Translation** (nếu mẫu có): chỉ bảng `EN | VN` gồm các chuỗi user nhìn thấy mà tính năng này **thêm mới hoặc đổi chữ**. Chuỗi app đã có sẵn và dùng lại nguyên văn (OK, Retry / Thử lại, Sign in, Đóng, Huỷ…) thì KHÔNG liệt kê — tra Localizable của repo trước khi ghi. Không placeholder, không ô trống, không ghi chú trong mục này.
 
 ## Bám mẫu, ngắn gọn (quy định)
 
