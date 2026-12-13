@@ -47,7 +47,7 @@ const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff'
  * the commit / push actions the user clicked; everything else is reads,
  * fetches into remote-tracking refs, and worktrees.
  */
-export function assertCodingGit(args: string[], approved: { commit?: string; push?: string; prefixes?: string[] } = {}) {
+export function assertCodingGit(args: string[], approved: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean } = {}) {
   const [cmd, sub] = args
   if (READS.has(cmd)) return
   if (cmd === 'config') {
@@ -86,8 +86,10 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     if (!approved.commit) throw new ForbiddenAction('Chặn "git commit" — chỉ chạy khi bạn duyệt.')
     if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
     const rest = args.slice(1)
-    if (!(rest.length === 2 && rest[0] === '-F')) throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>".')
-    return
+    if (rest.length === 2 && rest[0] === '-F') return
+    // Folding into the last commit: only when the user chose it and that commit is on no remote (checked by commitFiles).
+    if (approved.amend && rest.length === 3 && rest[0] === '--amend' && rest[1] === '-F') return
+    throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>" (hoặc "--amend -F" khi bạn chọn gộp).')
   }
   if (cmd === 'cherry-pick') {
     // The user's click "Lấy code mockup": the approved UI-mockup commits onto the task's own branch (-x keeps where they came from).

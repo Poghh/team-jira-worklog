@@ -1880,6 +1880,8 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
   const [confirmErr, setConfirmErr] = useState('')
   const [msg, setMsg] = useState('')
   const [showDiff, setShowDiff] = useState(false)
+  // Fold commit 1 into the branch's last commit (not pushed yet) instead of a new one — off unless the user ticks it.
+  const [amend, setAmend] = useState(false)
   const [busy, start] = useTransition()
 
   const load = useCallback(async () => {
@@ -1917,7 +1919,7 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
 
   const run = (kind: 'commit' | 'push' | 'pushOnly') =>
     start(async () => {
-      const r = kind === 'pushOnly' ? await pushAction(t.id) : await commitAction(t.id, groups.filter((g) => g.files.length), kind === 'push', secretsOk)
+      const r = kind === 'pushOnly' ? await pushAction(t.id) : await commitAction(t.id, groups.filter((g) => g.files.length), kind === 'push', secretsOk, amend && c!.unpushed.length > 0)
       if (!r.ok) return setConfirmErr(r.message)
       setConfirm('')
       setMsg(r.message)
@@ -1996,8 +1998,17 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
       {hasChanges &&
         groups.map((g, gi) => (
           <div key={gi} className={CARD + ' flex flex-col gap-2'}>
+            {gi === 0 && c.unpushed.length > 0 && (
+              <label className="flex items-start gap-2 text-[12.5px]">
+                <input type="checkbox" className="mt-0.5" checked={amend} onChange={(e) => setAmend(e.target.checked)} />
+                <span>
+                  Gộp vào commit trước <span className="font-mono text-ink-2">{c.unpushed[0]}</span> (chưa push) — không tạo commit mới
+                  {amend && <span className="block text-[12px] text-ink-3">Message bên dưới thay cho message của commit đó.</span>}
+                </span>
+              </label>
+            )}
             <label className="flex flex-col gap-1">
-              <span className="text-[12px] text-ink-2">Commit {gi + 1} · message (sửa được)</span>
+              <span className="text-[12px] text-ink-2">{gi === 0 && amend && c.unpushed.length > 0 ? 'Gộp vào commit trước' : `Commit ${gi + 1}`} · message (sửa được)</span>
               <textarea
                 value={g.message}
                 rows={Math.min(5, Math.max(1, g.message.split('\n').length))}

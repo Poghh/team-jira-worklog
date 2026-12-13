@@ -15,7 +15,7 @@ const run = promisify(execFile)
  * Git for the Coding module. Every command passes `assertCodingGit`; commit
  * and push pass only with the approval the user's click carries.
  */
-async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string; prefixes?: string[] }; okCodes?: number[] } = {}): Promise<string> {
+async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean }; okCodes?: number[] } = {}): Promise<string> {
   assertCodingGit(args, opts.approved)
   try {
     const { stdout } = await run('git', ['-C', cwd, ...args], {
@@ -170,14 +170,20 @@ export async function authorOf(dir: string): Promise<{ name: string; email: stri
 }
 
 /** Approved by the user: stage exactly these files and commit with this message. */
-export async function commitFiles(dir: string, files: string[], message: string, prefixes?: string[]): Promise<string> {
+/**
+ * `amend`: fold into the branch's last commit (its message becomes `message`) instead of a new one — refused when that
+ * commit is on any remote branch already (rewriting it would need a forced push).
+ */
+export async function commitFiles(dir: string, files: string[], message: string, prefixes?: string[], amend = false): Promise<string> {
+  if (amend && (await git(dir, ['for-each-ref', '--contains', 'HEAD', '--format=%(refname)', 'refs/remotes'])).trim())
+    throw new Error('Commit trước đã có trên remote — không gộp được, tạo commit mới.')
   const msgFile = path.join(os.tmpdir(), `jira-logwork-commit-${process.pid}-${Date.now()}.txt`)
   await fs.writeFile(msgFile, `${message}\n`)
   try {
     // The branch the worktree really is on — the guard refuses anything but ctalk/task/*.
     const branch = await currentBranch(dir)
     await git(dir, ['add', '--', ...files], { approved: { commit: branch, prefixes } })
-    await git(dir, ['commit', '-F', msgFile], { approved: { commit: branch, prefixes }, timeout: 120_000 })
+    await git(dir, amend ? ['commit', '--amend', '-F', msgFile] : ['commit', '-F', msgFile], { approved: { commit: branch, prefixes, amend }, timeout: 120_000 })
   } finally {
     await fs.rm(msgFile, { force: true })
   }
