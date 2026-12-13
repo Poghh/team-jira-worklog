@@ -1972,7 +1972,8 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                 <Link href={detail} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} title="Mở trang của màn: mô tả đầy đủ, ảnh, ghi chú + ảnh đính kèm gửi cho agent mockup">
                   Làm mockup
                 </Link>
-                {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
+                {/* Screens listed by the analysis (no description of this app yet) can be ruled out too, before any picture exists. */}
+                {(source === 'analysis' || gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
                   <button
                     type="button"
                     className={BTN + ' !py-1 text-[12px]'}
