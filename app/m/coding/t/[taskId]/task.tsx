@@ -229,6 +229,8 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
 
+      {/* The document and the chat side by side use the whole window (see `main:has(.wide-page)` in globals.css). */}
+      <span className="wide-page" hidden />
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {documenting && running && lastAgent && <Activity turn={lastAgent} />}
