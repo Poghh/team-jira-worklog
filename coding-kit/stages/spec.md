@@ -96,7 +96,7 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - **Tiêu chí hoàn thành:** mỗi dòng một phép thử ngắn QC chạy được và thấy được kết quả; kịch bản chi tiết (các bước, lý do, biến thể) thuộc AC. Ý đã có ở AC thì rút gọn, không chép lại.
 - **User Story + AC:** mỗi AC một hành vi quan sát được, kiểm được.
 - **Business Rules:** quy tắc code phải tuân, không phải cách code tuân. Số BR ổn định vì TDD trace ngược về số BR: bỏ một BR thì không đánh số lại các BR còn lại.
-- **Translation:** đủ mọi chuỗi user nhìn thấy, cả hai ngôn ngữ. Không placeholder, không ô trống.
+- **Translation:** chỉ bảng `EN | VN` gồm các chuỗi user nhìn thấy mà tính năng này **thêm mới hoặc đổi chữ**, cả hai ngôn ngữ. Chuỗi app đã có sẵn và dùng lại nguyên văn (OK, Retry / Thử lại, Sign in, Đóng, Huỷ…) thì KHÔNG liệt kê — tra Localizable của repo trước khi ghi. Không placeholder, không ô trống, không ghi chú hay giải thích trong phần này.
 
 ## Trước khi giao
 

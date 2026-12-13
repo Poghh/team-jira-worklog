@@ -929,7 +929,7 @@ export const ANALYZE_SCHEMA = {
     analysis: {
       type: 'string',
       description:
-        'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ cho PO / khách · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro · Các mục TDD cần viết theo mẫu.',
+        'Bản phân tích (markdown tiếng Việt), lưu thành docs/analysis.md: Yêu cầu (tóm tắt + nguồn) · Câu hỏi chưa rõ (CHỈ câu còn phải chốt, mỗi câu: câu hỏi in đậm trước, "Chọn: a) … *(đề xuất)* · b) …", "Ảnh hưởng: …" — ~50 chữ) (cuối mục có `### Đã chốt`: mỗi điều một dòng; chi tiết kỹ thuật để ở mục repo) · Nền tảng khác đã làm thế nào (nếu có tài liệu / code tham khảo) · Từng nền tảng / repo cần làm gì (file, module, API, dữ liệu, UI) · Thứ tự và phụ thuộc (SDK trước, app sau) · Rủi ro (bảng: # | Rủi ro | Mức | Giảm thiểu | Cần chốt — rủi ro cần ai quyết một điều thì cột Cần chốt trỏ "Câu hỏi N" và câu đó phải có trong Câu hỏi chưa rõ) · Các mục TDD cần viết theo mẫu.',
     },
     screens: {
       type: 'array',

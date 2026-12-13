@@ -19,8 +19,34 @@ Thiếu thông tin quyết định cách làm (yêu cầu mâu thuẫn, không r
 - **Nền tảng khác đã làm** (nếu có tài liệu / code tham khảo): luồng chính, file chính.
 - **Từng nền tảng / repo cần làm gì** — mỗi repo một mục (vd iOS Lite: ios-lite + SDK; iOS Classic): file / module / API / dữ liệu / UI cần đổi, chỗ code cũ khác biệt.
 - **Thứ tự và phụ thuộc** — SDK trước (phải build / release SDK rồi app mới dùng được), app sau.
-- **Rủi ro**, **ước lượng độ lớn**.
+- **Rủi ro** (xem khuôn bên dưới), **ước lượng độ lớn**.
 - **TDD cần viết** — các mục theo mẫu của team cho từng repo.
+
+### Mục `## Câu hỏi chưa rõ` — chỉ những gì người dùng còn phải chốt
+
+Người đọc mục này cần biết ngay **còn phải chốt gì**. Vì vậy:
+
+- Dòng đầu mục: `**Còn N câu cần chốt.**` (hoặc `**Không còn câu nào cần chốt.**`).
+- Mỗi câu còn mở viết đúng dạng sau, ngắn (~50 chữ), không kể bối cảnh dài, không đường dẫn code / tên hàm / mã lỗi:
+
+  ```
+  N. **<Câu hỏi, một câu, kết thúc bằng "?">** — hỏi ai: PO / BE / Design / team
+     - Chọn: a) <hướng nên chọn> *(đề xuất)* · b) <hướng khác>
+     - Ảnh hưởng: <đổi gì nếu chọn khác — repo / màn / mốc nào>
+  ```
+
+- Câu ĐÃ CHỐT không nằm trong danh sách câu hỏi. Đưa xuống mục con `### Đã chốt` ở CUỐI chính mục này (không tạo mục `##` mới): mỗi điều **một dòng** — `N. <điều đã chốt> (<ai chốt / nguồn>)`. Giữ đúng số của câu hỏi cũ để chỗ khác trỏ tới không sai. Chi tiết kỹ thuật của điều đã chốt (API, code, ràng buộc) viết vào mục của repo liên quan, không viết ở đây.
+- Không ghi chú, lưu ý hay đoạn giải thích chung ở đầu mục. Câu đã bỏ (ngoài phạm vi) thì xoá hẳn, ghi một dòng ở `### Đã chốt`.
+
+### Mục `## Rủi ro` — bảng, kèm điều cần chốt
+
+Bảng 5 cột: `# | Rủi ro | Mức | Giảm thiểu | Cần chốt`.
+
+- **Rủi ro**: một câu, nói người dùng / team gặp gì nếu xảy ra (vd "người dùng bị đăng xuất ngẫu nhiên sau khi nhận thông báo"). Không đường dẫn code, tên hàm, số dòng — chi tiết đó viết ở mục repo.
+- **Giảm thiểu**: việc sẽ làm (trỏ việc N của repo nào) và cách test — ngắn.
+- **Cần chốt**: rủi ro chỉ giảm được khi có người QUYẾT một điều (hành vi người dùng thấy, làm thử trước hay không, ai làm / mốc nào, phụ thuộc bên nào xong khi nào) → ghi `Câu hỏi N` và điều đó PHẢI có câu tương ứng trong `## Câu hỏi chưa rõ` (đúng khuôn ở trên). Đã chốt rồi → `Đã chốt N`. Không cần quyết gì → `—`.
+- Không giấu quyết định trong cột Giảm thiểu ("chốt hành vi ở việc 9", "chốt sớm với BE"): đó là câu hỏi, đưa lên `## Câu hỏi chưa rõ`.
+- Rủi ro đã hết (đã xử lý, không còn áp dụng) thì xoá dòng, không giữ để giải thích.
 
 ## Logic dùng chung giữa các app
 
@@ -49,8 +75,10 @@ Theo thứ tự làm. Mỗi task đúng MỘT repo (tên repo đúng như danh s
 
 ## Góp ý theo từng phần
 
-Người dùng duyệt bản phân tích theo từng phần (mỗi mục `##`; mục "Từng repo" theo từng `###`). Tin nhắn bắt đầu bằng `[Phần «…»]` là góp ý cho đúng phần đó:
+Người dùng duyệt bản phân tích theo từng phần (mỗi mục `##`; mục "Từng repo" theo từng `###`). Tin nhắn bắt đầu bằng `[Phần «…»]` là **trao đổi** về đúng phần đó — bản phân tích là để chốt phạm vi, không phải để sửa câu chữ:
 
+- Người dùng **hỏi** (hỏi lại, "có phải… không?", "sao lại…", chưa hiểu): chỉ trả lời trong `reply` — ngắn, lời thường, trả lời thẳng câu hỏi trước rồi mới tới lý do. KHÔNG sửa bản phân tích (`edits`, `parts` để trống). Câu trả lời làm lộ ra điều cần chốt thì hỏi lại họ ở cuối `reply`.
+- Người dùng **trả lời / chốt** một câu hỏi, hoặc nhờ sửa rõ ràng: cập nhật bản phân tích. Câu hỏi đã chốt rời danh sách câu hỏi, xuống `### Đã chốt` một dòng; hệ quả đưa vào mục liên quan.
 - Chỉ sửa phần đó. Các phần khác giữ **nguyên văn** (kể cả tiêu đề) — phần đã duyệt mà bị đổi chữ sẽ phải duyệt lại.
 - Góp ý buộc phần khác phải đổi theo (vd trả lời một câu hỏi làm đổi việc của một repo): sửa cả phần đó và nói rõ trong `reply`.
 - Giữ nguyên tiêu đề các mục để app nhận ra từng phần.
