@@ -561,7 +561,7 @@ function stageFile(mode: TaskMode, kind: string, bug = false): string {
 
 /** A document turn returns only the parts it changed once a draft exists: the whole document in one answer
  *  is slow, costly and can run past the CLI's output limit. */
-const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống. Sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới), KHÔNG chép lại cả phần; chỉ phần viết lại phần lớn mới trả trong `parts` (đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa).'
+const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống. Sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới), KHÔNG chép lại cả phần; chỉ phần viết lại phần lớn mới trả trong `parts` (đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa). Trả kết quả (StructuredOutput) MỘT lần, ở cuối lượt — app chỉ lấy lần trả cuối: không chạy agent con ở chế độ nền (`run_in_background`), chờ mọi agent con xong rồi mới trả; đã soạn `doc` mà còn sửa tiếp thì trả lại TOÀN BỘ `doc` đã sửa, không trả `parts` / `edits` thay cho nó.'
 
 function followUpPrompt(queued: MessageRow[], extra = ''): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
@@ -679,7 +679,7 @@ async function finalize(m: MessageRow) {
     await saveDoc(feature!, task, out.doc, out.docTitle).catch((err) => console.error('[coding] doc', err))
     // Written again as a whole: no part is the user's own hand any more.
     patchBasis(task.id, { userParts: [] })
-  } else if (mode === 'doc' && merged) {
+  } else if (mode === 'doc' && merged && merged.text !== merged.raw) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
@@ -1734,11 +1734,28 @@ const pickArgs = (cfg: { stageModels?: Record<string, { model: string; effort: s
 const CUT_TAG = '[Gửi lại đủ phần]'
 /** Marks the app's ask to send small edits again that did not match (sent once). */
 const EDIT_TAG = '[Gửi lại chỗ sửa]'
+/** Marks the app's ask to send the whole document: it is not written yet and the turn sent only changes to it (sent once). */
+const WHOLE_TAG = '[Gửi lại cả tài liệu]'
 
 /** Parts an agent rewrote, merged into the current document. A part sent back missing sub-sections keeps
  *  its old text (merging it would drop them) and the agent is asked once to send the whole part again. */
 async function mergeDocParts(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, mode: TaskMode, parts: Array<{ title: string; markdown: string }>, edits: AgentResult['edits'] = []) {
   const { raw } = await docFile(feature, task, mode)
+  // No document yet, and the turn sent edits on top of it: those changes are to a document that never reached the
+  // app (the agent answered more than once in the turn — a whole `doc`, then changes to it — and only the last
+  // answer is read). Taking the parts as the document would keep a stub of it: ask for the whole document instead.
+  if (!splitSections(raw).length && edits.length) {
+    const asked = [...listMessages(task.id)].reverse().find((x) => x.role === 'user' && x.createdAt <= m.createdAt + 5)
+    const again = !asked?.body.includes(WHOLE_TAG)
+    if (again)
+      insertMessage({
+        taskId: task.id,
+        role: 'user',
+        state: 'queued',
+        body: `${WHOLE_TAG} Tài liệu chưa được lưu: lượt vừa rồi chỉ gửi ${parts.length ? `${parts.length} phần và ` : ''}${edits.length} chỗ sửa trên một bản app chưa nhận được (chỉ lần trả cuối của lượt được đọc). Gửi lại TOÀN BỘ tài liệu — đã gồm các chỗ sửa đó — trong \`doc\`; \`parts\` / \`edits\` để trống.`,
+      })
+    return { raw, text: raw, note: notApplied([{ part: 'cả tài liệu', why: `chưa có tài liệu để ghép ${edits.length} chỗ sửa vào — ${again ? 'app đã nhờ agent gửi lại cả tài liệu' : 'nhắn agent gửi lại cả tài liệu trong `doc`'}` }]), applied: [] as AgentResult['edits'] }
+  }
   // A document with no parts yet (its first write never came through): the parts sent ARE the document — there is
   // nothing to place them into, and dropping them leaves it empty while the agent believes it wrote it.
   const r = !splitSections(raw).length && parts.length ? { text: `${parts.map((p) => p.markdown.trim()).join('\n\n')}\n`, missed: [] as string[], cut: [] as Array<{ title: string; lost: string[] }> } : replaceParts(raw, parts)
