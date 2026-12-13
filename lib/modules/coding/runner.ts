@@ -361,7 +361,7 @@ export function modeOf(task: { mode: string }, feature: { kind: string }): TaskM
 /** Code review's document templates for the repos of this work (TDD iOS Lite, TDD SDK…); all of them when none is tied to these repos. */
 export function templatesFor(feature: Parameters<typeof featureRepos>[0], onlyRepo = ''): DocTemplate[] {
   const ids = new Set(onlyRepo ? [onlyRepo] : featureRepos(feature).map((r) => r.repoId))
-  const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && ids.has(p.repoId)))
+  const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && (!p.repoId || ids.has(p.repoId))))
   if (pages.length) return [...pages, ...getTemplates().filter((t) => t.repoIds.some((id) => ids.has(id)))]
   const all = getTemplates()
   const mine = all.filter((t) => t.repoIds.some((id) => ids.has(id)))

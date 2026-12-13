@@ -4,7 +4,7 @@
  *
  * Run: npx tsx tests/coding-line-diff.mts
  */
-import { lineDiff, wordDiff } from '@/lib/modules/coding/line-diff'
+import { lineDiff, segments, wordDiff } from '@/lib/modules/coding/line-diff'
 
 let n = 0
 let bad = 0
@@ -56,6 +56,14 @@ eq(wordDiff('một hai ba', 'bốn năm sáu'), null, 'khác hẳn: không ghép
 eq(lineDiff('a\nb', 'a\nb').every((r) => r.k === ' '), true, 'không đổi gì')
 eq(lineDiff('', 'mới').map((r) => r.k), ['-', '+'], 'dòng rỗng thành có chữ: không ghép')
 eq(lineDiff('| A | B |\n| --- | --- |\n| x | cũ |', '| A | B |\n| --- | --- |\n| x | mới |').map((r) => r.k), [' ', ' ', '~'], 'ô bảng đổi: một dòng ~')
+
+// A table whose notes / second header were removed reads as one table (its rows are not cut off from the header).
+{
+  const before = '| EN | VN |\n|---|---|\n| A | a |\n\nGhi chú giữa hai bảng.\n\n| EN | VN |\n|---|---|\n| B | b |'
+  const after = '| EN | VN |\n|---|---|\n| A | a |\n| B | b |'
+  const rows = segments(before, after).filter((x) => x.k === 'hunk').map((x) => (x.k === 'hunk' ? x.now : []))
+  eq(rows, [['| EN | VN |', '|---|---|', '| A | a |', '| B | b |']], 'bảng giữ liền khi bỏ ghi chú giữa các dòng')
+}
 
 console.log(`${n - bad}/${n} ok`)
 if (bad) process.exit(1)
