@@ -89,6 +89,16 @@ export function DocSections({
     const t = setInterval(() => void load(), 4000)
     return () => clearInterval(t)
   }, [agentBusy, editing, load])
+  // An image redrawn under the same name keeps its URL, and the browser kept showing the old one: each time the
+  // agent is done, image URLs change (`v=`) so they are fetched again.
+  const busyNow = agentBusy || editing
+  const [bust, setBust] = useState(0)
+  const wasBusy = useRef(busyNow)
+  useEffect(() => {
+    if (wasBusy.current && !busyNow) setBust((b) => b + 1)
+    wasBusy.current = busyNow
+  }, [busyNow])
+  const images = imageBase && bust ? imageBase.replace(/([?&])rel=/, `$1v=${bust}&rel=`) : imageBase
   const was = useRef(false)
   useEffect(() => {
     if (was.current && !editing) onAgentDone?.()
@@ -219,7 +229,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={imageBase} talkAt={talkAt} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
       ))}
     </div>
   )
