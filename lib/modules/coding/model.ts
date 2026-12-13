@@ -820,6 +820,19 @@ export const SECTION_SCHEMA = {
       },
       required: ['rule', 'spots'],
     },
+    mockups: {
+      type: 'array',
+      description: 'Hình (SVG) vẽ mới / vẽ lại cho các phần này. Vẽ lại hình đã có: đúng `name` cũ (app ghi đè file, dòng ![…](mockups/<name>.svg) trong tài liệu giữ nguyên). Không đổi hình thì mảng rỗng.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tên file không dấu, a-z 0-9 -, không đuôi (app thêm .svg).' },
+          title: { type: 'string', description: 'Hình minh hoạ gì.' },
+          svg: { type: 'string', description: 'Toàn bộ mã SVG (chỉ hình, chữ, khung — không script, không ảnh ngoài).' },
+        },
+        required: ['name', 'svg'],
+      },
+    },
   },
   required: ['status', 'reply'],
   additionalProperties: false,
