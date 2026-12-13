@@ -74,6 +74,8 @@ function publishedStage(review: string): { text: string; cls: string } {
   if (review === 'clean') return { text: 'Đã đăng · review sạch', cls: 'bg-good-soft text-good' }
   const n = /^open:(\d+)$/.exec(review)?.[1]
   if (n) return { text: `Đã đăng · còn ${n} điểm review`, cls: 'bg-warn-soft text-warn' }
+  const k = /^kept:(\d+)$/.exec(review)?.[1]
+  if (k) return { text: `Đã đăng · ${k} điểm agent giữ nguyên, bạn quyết`, cls: 'bg-blue-soft text-blue-ink' }
   return DOC_STAGE.published
 }
 

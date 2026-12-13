@@ -4,10 +4,10 @@ import { createHash } from 'node:crypto'
 
 import { getTemplates } from '../code-review/config'
 import { ensureTicker, tick } from '../code-review/runner'
-import { createItem, getItem, hasLiveRound, listFindings, listRounds, queueRound } from '../code-review/store'
+import { createItem, getItem, hasLiveRound, listFindings, listRounds, patchFinding, queueRound } from '../code-review/store'
 import { getCodingConfig } from './config'
 import { type DocPublish, featureRepos, parsePublish } from './model'
-import { getFeature, getTaskRow, insertMessage, patchTask, reviewedDocTasks } from './store'
+import { getFeature, getTaskRow, insertMessage, listMessages, patchTask, reviewedDocTasks } from './store'
 
 /**
  * After a document's first publish, its reviews move to the Code review
@@ -111,7 +111,7 @@ export function reviewLabel(pub: DocPublish | null): string {
   if (!s) return ''
   if (['queued', 'preparing', 'running', 'finalizing'].includes(s.state)) return 'running'
   if (s.clean) return 'clean'
-  return s.open ? `open:${s.open}` : ''
+  return s.open ? `open:${s.open}` : s.declined ? `kept:${s.declined}` : ''
 }
 
 /** Kept in the task's basis (as docStage is), written only when it changed. */
@@ -134,6 +134,48 @@ export interface DocReviewState {
   declined: number
   minor: number
   clean: boolean
+  /** A finished round not handed to the agent yet (the next coding tick does): the page keeps following. */
+  pending: boolean
+  /** The points kept as they are (agent declined), for the user to settle here; with the agent's answer. */
+  points?: Array<{ id: number; severity: string; title: string; body: string; location: string; quote: string }>
+  reason?: string
+}
+
+/** The last finished round's points the agent kept, and what it said about them. */
+export function keptPoints(taskId: number, pub: DocPublish | null): Pick<DocReviewState, 'points' | 'reason'> {
+  const r = pub?.review
+  if (!r?.itemId || !getItem(r.itemId)) return {}
+  const done = [...listRounds(r.itemId)].reverse().find((x) => x.state === 'done')
+  if (!done || done.id > r.handledRound) return {}
+  const kept = r.kept === done.id
+  const points = listFindings(done.id)
+    .filter((x) => OPEN.includes(x.status) && MUST.includes(x.severity) && (kept || !TODO.includes(x.status)))
+    .map((x) => ({ id: x.id, severity: x.severity, title: x.title, body: x.body, location: x.location, quote: x.quote }))
+  if (!points.length) return {}
+  const msgs = listMessages(taskId)
+  const i = msgs.findLastIndex((m) => m.role === 'user' && m.body.startsWith(`[Code review — vòng ${done.round}]`))
+  const reply = i >= 0 ? msgs.slice(i + 1).find((m) => m.role === 'agent' && m.state === 'done') : undefined
+  return { points, reason: reply?.body ?? '' }
+}
+
+/**
+ * The user settles a point the agent kept: agreed (the point is dropped on the Code review side; with none
+ * left the round counts clean) — or not: the round's mark of "kept" goes, the caller sends the point back.
+ */
+export function settleKeptPoint(taskId: number, findingId: number, agree: boolean): { ok: boolean; message: string; left: number } {
+  const t = getTaskRow(taskId)
+  const pub = t ? parsePublish(t.publish) : null
+  const r = pub?.review
+  if (!t || !pub || !r?.itemId) return { ok: false, message: 'Tài liệu này chưa review bên Code review.', left: 0 }
+  const done = [...listRounds(r.itemId)].reverse().find((x) => x.state === 'done')
+  const f = done ? listFindings(done.id).find((x) => x.id === findingId) : undefined
+  if (!done || !f) return { ok: false, message: 'Không thấy điểm review này ở vòng mới nhất.', left: 0 }
+  if (agree) patchFinding(f.id, { status: 'dismissed' })
+  const left = listFindings(done.id).filter((x) => OPEN.includes(x.status) && MUST.includes(x.severity)).length
+  const review = { ...r, kept: agree ? r.kept : -done.id, cleanRound: agree && !left ? done.id : r.cleanRound }
+  patchTask(t.id, { publish: JSON.stringify({ ...pub, review }) })
+  syncReviewLabel(getTaskRow(t.id)!)
+  return { ok: true, message: agree ? (left ? `Đã bỏ qua điểm này bên Code review — còn ${left} điểm.` : 'Đã bỏ qua điểm này bên Code review — vòng này tính là sạch.') : '', left }
 }
 
 export function docReviewState(pub: DocPublish | null): DocReviewState | null {
@@ -143,14 +185,32 @@ export function docReviewState(pub: DocPublish | null): DocReviewState | null {
   const last = rounds[rounds.length - 1]
   const done = [...rounds].reverse().find((x) => x.state === 'done')
   const findings = done ? listFindings(done.id).filter((x) => OPEN.includes(x.status)) : []
+  const kept = Boolean(done && r.kept === done.id)
   return {
     itemId: r.itemId,
     round: last?.round ?? 0,
     state: last?.state ?? '',
-    open: findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status)).length,
-    declined: findings.filter((x) => MUST.includes(x.severity) && !TODO.includes(x.status)).length,
+    // The agent answered this round's points and changed nothing: kept as they are, for the user to decide.
+    open: kept ? 0 : findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status)).length,
+    declined: findings.filter((x) => MUST.includes(x.severity) && (kept || !TODO.includes(x.status))).length,
     minor: findings.filter((x) => !MUST.includes(x.severity) && TODO.includes(x.status)).length,
     clean: Boolean(done && r.cleanRound === done.id),
+    pending: Boolean(done && done.id > r.handledRound),
+  }
+}
+
+/** The agent's answer to round N's points changed nothing in the document (no doc / parts / edits): it keeps them. */
+function keptByAgent(taskId: number, round: number): boolean {
+  const msgs = listMessages(taskId)
+  const i = msgs.findLastIndex((m) => m.role === 'user' && m.body.startsWith(`[Code review — vòng ${round}]`))
+  if (i < 0) return false
+  const reply = msgs.slice(i + 1).find((m) => m.role === 'agent')
+  if (!reply || reply.state !== 'done') return false
+  try {
+    const out = JSON.parse(reply.result || '{}') as { doc?: string; parts?: unknown[]; edits?: unknown[] }
+    return !out.doc && !out.parts?.length && !out.edits?.length
+  } catch {
+    return false
   }
 }
 
@@ -168,7 +228,12 @@ export async function pollDocReviews(start: (taskId: number, text: string) => Pr
     if (!pub || !r?.itemId) continue
     const rounds = listRounds(r.itemId)
     const done = [...rounds].reverse().find((x) => x.state === 'done')
-    if (!done || done.id <= r.handledRound) continue
+    if (done && done.id <= r.handledRound) {
+      // -id: the user sent the kept points back to the agent — not marked kept again from the same answer.
+      if (r.kept !== done.id && r.kept !== -done.id && keptByAgent(t.id, done.round)) patchTask(t.id, { publish: JSON.stringify({ ...pub, review: { ...r, kept: done.id } }) })
+      continue
+    }
+    if (!done) continue
     if (t.state === 'running' || t.state === 'reviewing') continue
     // A point carried from an earlier round goes back to the agent only when the passage it is about changed
     // since it was last sent: the same passage judged again gets the same answer — that only loops.

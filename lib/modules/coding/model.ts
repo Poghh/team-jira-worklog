@@ -75,7 +75,7 @@ export interface DocPublish {
    * (a doc item reading the page): `itemId` there, the last round whose
    * findings went to the agent, and the last round that found nothing to fix.
    */
-  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number; sent?: Record<string, string> }
+  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number; sent?: Record<string, string>; /** A round whose points the agent answered without changing the document: it keeps them, the user decides. */ kept?: number }
   /** Brought in from a page that already existed (not written here): the agent has not checked it yet. */
   imported?: boolean
 }

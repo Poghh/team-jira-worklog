@@ -35,7 +35,7 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
-import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
+import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
@@ -675,7 +675,8 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   const text = stripFrontMatter(raw).trim()
   const hash = text ? await docFingerprint(f.folder, text) : ''
   const publish = parsePublish(t.publish)
-  const external = docReviewState(publish)
+  const ext = docReviewState(publish)
+  const external = ext && !ext.open && ext.declined ? { ...ext, ...keptPoints(t.id, publish) } : ext
   // The analysis changed after this document's agent last wrote: it may need to follow.
   const analysisAt = (await fs.stat(path.join(f.folder, 'docs', 'analysis.md')).catch(() => null))?.mtimeMs ?? 0
   const wroteAt = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => (m.endedAt ?? m.createdAt) * 1000))
@@ -692,6 +693,28 @@ export async function docAction(taskId: number): Promise<Result & { doc?: DocVie
   if (!on()) return OFF
   const r = await readDoc(taskId)
   return typeof r === 'string' ? { ok: false, message: r } : { ok: true, message: '', doc: r.view }
+}
+
+/**
+ * A Code review point the agent kept as it is, settled from the task page: agree (dropped on the Code review
+ * side) — or send it back to the agent with what the user says, to fix.
+ */
+export async function settleKeptPointAction(taskId: number, findingId: number, agree: boolean, note = ''): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const point = keptPoints(taskId, parsePublish(t.publish)).points?.find((x) => x.id === findingId)
+  if (!point) return { ok: false, message: 'Điểm này không còn chờ bạn quyết.' }
+  if (!agree && !note.trim()) return { ok: false, message: 'Ghi ý của bạn để agent sửa theo.' }
+  const r = settleKeptPoint(taskId, findingId, agree)
+  if (!r.ok || agree) {
+    revalidatePath(`/m/coding/t/${taskId}`)
+    return r
+  }
+  const body = `[Code review — điểm bạn giữ nguyên] Người dùng không đồng ý giữ nguyên điểm này, sửa theo ý người dùng:\n\n[${point.severity}] ${point.location ? `(${point.location}) ` : ''}${point.title}\n${point.body}${point.quote ? `\nĐoạn: "${point.quote.slice(0, 200)}"` : ''}\n\nÝ người dùng: ${note.trim()}\n\nChỉ trả chỗ sửa trong \`edits\` (hoặc \`parts\`), \`doc\` để trống.`
+  const res = await talkToAgent(taskId, body)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: res.ok, message: res.ok ? 'Đã gửi cho agent sửa — xong thì duyệt phần đã đổi rồi đăng lại.' : res.message }
 }
 
 /** Queue a Code review round of the published page now (e.g. after editing the page on Confluence by hand). */

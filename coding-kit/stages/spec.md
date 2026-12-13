@@ -56,6 +56,7 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - Bám mẫu: đúng số mục, số bảng, thứ tự của mẫu; không tự thêm mục, mục con hay khối (vd mục "Màn hình", khối "Ngoài phạm vi", bảng thuật ngữ) mà mẫu không có. Thuật ngữ cần giải thích thì giải thích ngay câu đầu tiên dùng nó. Mẫu có icon thì dùng icon đó.
 - FR mô tả *cái gì* và *vì sao*; *làm thế nào* thuộc TDD. Không nêu giải pháp.
 - Phần nào không thay đổi thì bỏ qua hoàn toàn, kể cả để ghi "giữ nguyên".
+- Bảng: mỗi dòng bảng nằm trên MỘT dòng markdown. Xuống dòng trong ô dùng `<br>` (vd `ý 1<br>- ý 2`), không bấm xuống dòng thật giữa ô.
 
 **Feature cải tiến từ một bug:** viết theo mạch hiện trạng → vì sao sai → mong muốn. Hiện trạng nêu như một known issue user quan sát được, không như một lỗi code.
 
