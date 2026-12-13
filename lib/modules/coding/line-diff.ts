@@ -148,7 +148,6 @@ export function hunks(before: string, after: string): Hunk[] {
   // Blank-line-only changes are spacing, not an edit to show.
   return out.filter((h) => [...h.old, ...h.now].some((l) => l.trim()))
 }
-
 /** `after` with the places numbered in `ids` (as `hunks` lists them) put back as they were in `before`. */
 export function revertHunks(before: string, after: string, ids: number[]): string {
   const want = new Set(ids)
@@ -219,7 +218,14 @@ export function segments(before: string, after: string): Segment[] {
   for (let i = 0; i < flat.length; ) {
     let j = i + 1
     if (isRow(flat[i].t)) {
-      while (j < flat.length && isRow(flat[j].t)) j++
+      // A table reads as one block now even where removed text (notes, an old header) sat between its rows.
+      for (;;) {
+        while (j < flat.length && isRow(flat[j].t)) j++
+        let k = j
+        while (k < flat.length && flat[k].k === '-' && !isRow(flat[k].t)) k++
+        if (k === j || k >= flat.length || !isRow(flat[k].t)) break
+        j = k
+      }
     } else if (flat[i].k === ' ') {
       while (j < flat.length && flat[j].k === ' ' && !isRow(flat[j].t)) j++
     } else {
