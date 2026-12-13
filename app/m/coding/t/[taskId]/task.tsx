@@ -243,12 +243,16 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
 
+      {/* The document and the chat side by side use the whole screen (see `main:has([data-wide])` in globals.css). */}
+      <div data-wide hidden />
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
-          {documenting && running && lastAgent && <Activity turn={lastAgent} />}
+          {/* A document / an analysis already written stays in view while the agent works on it (a part fixed, a talk
+              answered): what it is doing shows above, not instead of it. */}
+          {(documenting || (analyzing && result)) && running && lastAgent && <Activity turn={lastAgent} />}
           {documenting ? (
             <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
-          ) : running && lastAgent ? (
+          ) : running && lastAgent && !(analyzing && result) ? (
             <Activity turn={lastAgent} />
           ) : result && changing ? (
             <>
