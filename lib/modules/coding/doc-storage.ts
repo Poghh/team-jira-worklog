@@ -13,6 +13,8 @@ export function inline(s: string): string {
     .map((p) => {
       if (/^`[^`]+`$/.test(p)) return `<code>${esc(p.slice(1, -1))}</code>`
       return esc(p)
+        // A line break inside a table cell.
+        .replace(/&lt;br\s*\/?&gt;/gi, '<br />')
         // Images from the document's own folder become page attachments (uploaded on publish).
         .replace(/!\[([^\]]*)\]\((?:mockups|refs)\/([^)\s/]+\.(?:png|jpe?g|svg))\)/gi, '<ac:image ac:alt="$1" ac:width="420"><ri:attachment ri:filename="$2" /></ac:image>')
         .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
@@ -23,6 +25,8 @@ export function inline(s: string): string {
     .join('')
 }
 
+/** A line that only goes on the table cell above it. */
+const BR_LINE = /^\s*<br\s*\/?>/i
 const LIST = /^(\s*)([-*+]|\d+[.)])\s+(.*)$/
 const TABLE_SEP = /^\s*\|?\s*:?-{2,}:?\s*(\|\s*:?-{2,}:?\s*)*\|?\s*$/
 
@@ -119,7 +123,13 @@ export function markdownToStorageDoc(md: string): string {
       const head = cells(l)
       i += 2
       const rows: string[][] = []
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cells(lines[i++]))
+      const raw: string[] = []
+      while (i < lines.length && lines[i].trim() && (lines[i].includes('|') || BR_LINE.test(lines[i]))) {
+        // A cell broken onto the next line (`<br>- …`): still the row above.
+        if (BR_LINE.test(lines[i]) && raw.length) raw[raw.length - 1] += lines[i++].trim()
+        else raw.push(lines[i++])
+      }
+      rows.push(...raw.map(cells))
       out.push(
         `<table><tbody><tr>${head.map((c) => `<th>${inline(c)}</th>`).join('')}</tr>${rows.map((r) => `<tr>${head.map((_, k) => `<td>${inline(r[k] ?? '')}</td>`).join('')}</tr>`).join('')}</tbody></table>`,
       )

@@ -33,7 +33,7 @@ import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
 import { addDocLessons, docLessonsText } from './doc-lessons'
-import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, DOC_ROUND_LIMIT, asReview, foldRound, isBlocking, roundsOf } from './doc-findings'
+import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, DOC_ROUND_LIMIT, asReview, foldRound, isBlocking, resolvePoint, roundsOf } from './doc-findings'
 import {
   type MessageRow,
   featureCost,
@@ -1759,6 +1759,33 @@ async function copiedWhole(feature: NonNullable<ReturnType<typeof getFeature>>, 
   return slow.length ? `\n\n_Agent chép lại cả phần dài chỉ để đổi vài dòng: ${slow.join(', ')} — vì vậy lượt này lâu._` : ''
 }
 
+/** The agent's answer to a talk about a review point concludes "keep as it is" (asked to open its reply so). */
+const KEEP_MARK = /^\s*\[Giữ nguyên\]/
+
+/**
+ * A talk about a review point ("Về góp ý R5 …") that ended in agreement to keep the document as it is: the
+ * point is settled — marked resolved, as if the user pressed "Đã giải quyết" (re-openable).
+ */
+function settleTalkedPoints(taskId: number, replyId: number) {
+  const msgs = listMessages(taskId)
+  const at = msgs.findIndex((x) => x.id === replyId)
+  const asked: string[] = []
+  for (let j = at - 1; j >= 0; j--) {
+    const x = msgs[j]!
+    if (x.role === 'agent' || x.role === 'review') break
+    const id = x.role === 'user' ? /Về góp ý (R\d+) của reviewer/.exec(x.body)?.[1] : undefined
+    if (id) asked.push(id)
+  }
+  if (!asked.length) return
+  const t = getTaskRow(taskId)
+  let rv: import('./doc-findings').DocFindings | undefined
+  try {
+    rv = (JSON.parse(t?.basis || '{}') as { rv?: typeof rv }).rv
+  } catch {}
+  for (const id of asked) if (rv) rv = resolvePoint(rv, id, true) ?? rv
+  if (rv) patchBasis(taskId, { rv })
+}
+
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
@@ -1776,6 +1803,7 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
     }
   }
   const theirs = (t: string) => mine.includes(t) && !askedFor.includes(t)
+  if (mode === 'doc' && !out.doc && !out.parts.length && !out.edits.length && KEEP_MARK.test(out.reply || out.summary || '')) settleTalkedPoints(task.id, m.id)
   const kept = [...new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter(theirs))]
   if (kept.length) {
     out = { ...out, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
@@ -2218,7 +2246,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       '',
       isSpec(task)
         ? `Bạn là reviewer tài liệu khó tính của team (góc nhìn PO + QC). Tài liệu cần review: \`${docPath(feature, task)}\` — mô tả chức năng dạng User Story – Acceptance Criteria cho app **${scope.repo?.name ?? ''}** (bám UI của app này; app khác có tài liệu riêng). Code ở thư mục hiện tại là của app này, chỉ để đối chiếu hành vi / UI hiện có. Bạn chỉ đọc, không sửa gì. Soát thêm: mỗi story đúng dạng "Là … tôi muốn … để …"; AC cụ thể, kiểm tra được (tình huống rõ + kết quả user thấy được, đối chiếu đúng / sai được), có case lỗi / biên / quyền / offline. KHÔNG đòi cách tái hiện / điều kiện test / các bước dựng tình huống — dựng tình huống thế nào là việc của QC, không phải của tài liệu; tài liệu có phần đó (cột "Cách tái hiện", dòng "Điều kiện test"…) thì nêu nên bỏ (minor), và điểm cũ kiểu "QC không dựng được tình huống" → \`dropped\`; khác biệt giữa nền tảng nêu rõ; đủ yêu cầu trong docs/refs. Người đọc là KHÁCH HÀNG và QC: bắt lỗi mọi chỗ dùng từ ngữ code (tên class, hàm, biến, API, enum, flag, "nil", "callback", "state"…) hoặc mô tả logic code — phải diễn đạt bằng hành vi người dùng thấy; thuật ngữ tiếng Anh quen thuộc với người dùng / ngành (vd folder, filter, chat, push notification) thì giữ. Tài liệu phải viết bằng ${getCodingConfig().specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}. Ảnh chèn (![…](mockups/…)) phải có trong docs/mockups/ và đúng màn được nói tới. Tài liệu sẽ đăng Confluence như bản yêu cầu chính thức: đối chiếu với mẫu (thứ tự mục, kiểu mở đầu, kiểu bảng, cách dùng khối Info / Note / Warning) và bắt lỗi mọi chỗ ghi tình trạng làm việc thay vì nghiệp vụ — "trạng thái hình đã đủ", "đã chèn ảnh…", "chờ BA chốt", "người duyệt / ngày duyệt sẽ ghi…", "đã duyệt", lịch sử thay đổi, ghi chú cho dev / agent, quy ước đặt tên khác chữ app rồi giải thích, chỗ trỏ tới file làm việc của module ("docs/analysis.md", "docs/spec-*.md", "docs/tdd-*.md", "docs/refs/", "decisions/", tên file, mã CR) thay vì tên + link Confluence; mục / dòng mẫu không có (tự chế thêm); chỗ dài dòng / lặp ý — tài liệu phải ngắn gọn, đủ ý.`
-        : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì. Tài liệu sẽ đăng Confluence: bắt lỗi mọi chỗ trỏ tới file làm việc của module ("docs/analysis.md", "docs/spec-*.md", "docs/tdd-*.md", "docs/refs/", "decisions/", tên file mockup, mã CR) — tài liệu khác phải dẫn bằng tên + link Confluence. Đối chiếu với mẫu: bắt lỗi mục / bảng / dòng mẫu không có (tự chế thêm), trình bày khác mẫu, và chỗ dài dòng / lặp ý — tài liệu phải ngắn gọn, đủ ý.`,
+        : `Bạn là reviewer tài liệu khó tính của team. Tài liệu cần review: \`${docPath(feature, task)}\` (TDD cho repo **${scope.repo?.name ?? ''}**). Code repo ở thư mục hiện tại (chỉ đọc, bản mới nhất của \`${scope.base}\`). Bạn chỉ đọc, không sửa gì. Tài liệu sẽ đăng Confluence: bắt lỗi mọi chỗ trỏ tới file làm việc của module ("docs/analysis.md", "docs/spec-*.md", "docs/tdd-*.md", "docs/refs/", "decisions/", tên file mockup, mã CR) — tài liệu khác phải dẫn bằng tên + link Confluence. Đối chiếu với mẫu: bắt lỗi mục / bảng / dòng mẫu không có (tự chế thêm), trình bày khác mẫu, chỗ dài dòng / lặp ý — tài liệu phải ngắn gọn, đủ ý — và mọi chỗ ghi chép công việc thay vì nội dung: «đã chốt», «không còn là câu hỏi», «quyết định khi duyệt», «người duyệt», «theo trao đổi», «đã thống nhất với BE», câu hỏi đã đóng còn để lại.`,
       `Đối chiếu với: mẫu tài liệu của team (${templates.map((t) => `${t.name}: ${t.files.map((f) => f.path).join(', ')}`).join('; ') || 'không có mẫu'}), bản phân tích \`docs/analysis.md\`, tài liệu / ghi chú trong \`docs/refs/\`, quyết định trong \`decisions/\` (thư mục ${feature.folder}), và code thật.`,
       isSpec(task) ? '' : await notesLine([scope.repo?.name ?? '']),
       // Pictures come after the text: the tool's Mockup step makes them and puts them where the notes are.

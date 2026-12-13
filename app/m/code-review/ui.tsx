@@ -717,9 +717,14 @@ function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
   const blocks: Array<{ table: string[][] } | { line: string }> = []
   for (let i = 0; i < lines.length; i++) {
     if (lines[i].includes('|') && TABLE_RULE.test(lines[i + 1] ?? '')) {
-      const rows = [cellsOf(lines[i])]
+      const raw = [lines[i]]
       i += 2
-      while (i < lines.length && lines[i].includes('|') && lines[i].trim()) rows.push(cellsOf(lines[i++]))
+      while (i < lines.length && lines[i].trim() && (lines[i].includes('|') || /^\s*<br\s*\/?>/i.test(lines[i]))) {
+        // A cell broken onto the next line (`<br>- …`): still the row above.
+        if (/^\s*<br\s*\/?>/i.test(lines[i]) && raw.length > 1) raw[raw.length - 1] += lines[i++].trim()
+        else raw.push(lines[i++])
+      }
+      const rows = raw.map(cellsOf)
       i--
       blocks.push({ table: rows })
     } else blocks.push({ line: lines[i] })
@@ -735,7 +740,7 @@ function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
                 <tr>
                   {b.table[0].map((c, k) => (
                     <th key={k} className="border border-line bg-surface-2 px-2 py-1 text-left font-semibold">
-                      <Inline text={c} />
+                      <CellText text={c} />
                     </th>
                   ))}
                 </tr>
@@ -745,7 +750,7 @@ function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
                   <tr key={j}>
                     {b.table[0].map((_, k) => (
                       <td key={k} className="border border-line px-2 py-1 align-top">
-                        <Inline text={r[k] ?? ''} />
+                        <CellText text={r[k] ?? ''} />
                       </td>
                     ))}
                   </tr>
@@ -758,6 +763,21 @@ function DocProse({ text, imageBase }: { text: string; imageBase?: string }) {
         ),
       )}
     </div>
+  )
+}
+
+/** A table cell: `<br>` breaks the line, as on Confluence. */
+function CellText({ text }: { text: string }) {
+  const parts = text.split(/<br\s*\/?>/i)
+  return (
+    <>
+      {parts.map((p, i) => (
+        <span key={i}>
+          {i > 0 && <br />}
+          <Inline text={p} />
+        </span>
+      ))}
+    </>
   )
 }
 
