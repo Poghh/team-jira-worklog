@@ -6,7 +6,7 @@ import path from 'node:path'
 import { listChanges, threadsOf } from './changes'
 import { getCodingConfig } from './config'
 import { countRefs, folderExists } from './drive'
-import { type ItemKind, KIND_DIR, STEPS_OF, type StepId, type StepStatus, isLibraryRepo, stepStatuses } from './model'
+import { type ItemKind, KIND_DIR, STEPS_OF, type StepId, type StepStatus, isLibraryRepo, stepPassed, stepStatuses } from './model'
 import { listFeatures } from './store'
 import { readTeam } from './team'
 import type { TeamFile } from './team-model'
@@ -64,11 +64,12 @@ export async function teamProgress(kind: ItemKind, folder: string, files: TeamFi
       state: t.state as never,
       repoId: t.repo,
       published: t.published,
+      approved: t.approved,
       docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd',
     })),
   })
   const order = STEPS_OF[kind]
-  const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  const current = order.find((x) => status[x] === 'waiting') ?? order.find((x) => !stepPassed(status[x])) ?? order[order.length - 1]
   return { current, index: order.indexOf(current) + 1, total: order.length, state: status[current] }
 }
 

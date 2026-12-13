@@ -72,6 +72,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           summary: t.result?.summary ?? '',
           doc: t.mode === 'doc' ? sharedDocKey(f, docPathOf(f, t)) : '',
           published: Boolean(t.publish?.pageId && t.publish.hash),
+          approved: t.docStage === 'publish',
           costUsd: t.costUsd,
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,

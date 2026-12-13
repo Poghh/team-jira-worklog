@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, prTarget, stepPassed, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -95,7 +95,7 @@ export function FeatureView({
   }, [])
   const order = STEPS_OF[f.kind]
   // The step that needs the user first; ?step= keeps the one they chose.
-  const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
+  const firstOpen = order.find((x) => status[x] === 'waiting') ?? order.find((x) => !stepPassed(status[x])) ?? order[order.length - 1]
   const [step, setStepState] = useState<StepId>(firstOpen)
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('step') as StepId | null
@@ -223,15 +223,15 @@ export function FeatureView({
                 <span
                   className={
                     'flex size-6 shrink-0 items-center justify-center rounded-full text-[11.5px] font-semibold ' +
-                    (st === 'done' ? 'bg-good-soft text-good' : st === 'skipped' ? 'bg-surface-2 text-ink-3' : st === 'waiting' ? 'bg-warn-soft text-warn' : st === 'active' ? 'bg-accent-soft text-accent-ink' : 'bg-surface-2 text-ink-3')
+                    (st === 'done' || st === 'approved' ? 'bg-good-soft text-good' : st === 'skipped' ? 'bg-surface-2 text-ink-3' : st === 'waiting' ? 'bg-warn-soft text-warn' : st === 'active' ? 'bg-accent-soft text-accent-ink' : 'bg-surface-2 text-ink-3')
                   }
                 >
-                  {st === 'done' ? '✓' : st === 'skipped' ? '–' : locked ? '🔒' : i + 1}
+                  {st === 'done' || st === 'approved' ? '✓' : st === 'skipped' ? '–' : locked ? '🔒' : i + 1}
                 </span>
                 <span className="min-w-0 flex-1">
                   <span className="block truncate">{STEP_LABEL[x]}</span>
                   <span className={'block text-[11px] font-normal ' + (flag ? (flag.loud ? 'text-crit' : 'text-warn') : 'text-ink-3')}>
-                    {flag ? flag.label : st === 'done' ? 'xong' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
+                    {flag ? flag.label : st === 'done' ? 'xong' : st === 'approved' ? 'đã duyệt — chưa đăng' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
                   </span>
                 </span>
                 {flag && (
@@ -249,7 +249,7 @@ export function FeatureView({
             <h2 className="text-[17px] font-semibold">
               {idx + 1}. {STEP_LABEL[step]}
             </h2>
-            {SKIPPABLE.includes(step) && status[step] !== 'skipped' && status[step] !== 'done' && blockers.length === 0 && <SkipButton featureId={f.id} step={step} />}
+            {SKIPPABLE.includes(step) && !stepPassed(status[step]) && blockers.length === 0 && <SkipButton featureId={f.id} step={step} />}
           </div>
           <p className="-mt-2 text-[12.5px] text-ink-3">{STEP_HINT[step]}</p>
 
@@ -284,7 +284,7 @@ export function FeatureView({
             </>
           )}
 
-          {next && (status[step] === 'done' || status[step] === 'skipped') && (
+          {next && stepPassed(status[step]) && (
             <div className="flex justify-end">
               <button type="button" className={BTN_PRI} onClick={() => setStep(next)}>
                 Sang bước {idx + 2}: {STEP_LABEL[next]} →

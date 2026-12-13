@@ -1159,7 +1159,11 @@ export function parseSteps(raw: string): FeatureSteps {
   }
 }
 
-export type StepStatus = 'done' | 'skipped' | 'active' | 'waiting' | 'todo'
+/** `approved`: the functional descriptions are approved (self review clean, parts approved) but not all on Confluence yet — the next steps may go on. */
+export type StepStatus = 'done' | 'approved' | 'skipped' | 'active' | 'waiting' | 'todo'
+
+/** A step the next ones need no more: done, skipped, or (descriptions) approved. */
+export const stepPassed = (s: StepStatus | undefined): boolean => s === 'done' || s === 'skipped' || s === 'approved'
 
 /**
  * Where each step stands, from what the work already has. `waiting` = the
@@ -1172,7 +1176,8 @@ export function stepStatuses(input: {
   refs: number
   steps: FeatureSteps
   repos: string[]
-  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec' }>
+  /** approved: a document whose current text passed self review and part approval (doc stage «publish»). */
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; approved?: boolean; docKind?: 'tdd' | 'spec' }>
   /** Repos that are apps (have a functional description); default: every repo. */
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
@@ -1209,7 +1214,8 @@ export function stepStatuses(input: {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
         const apps = input.appRepos ?? input.repos
         const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
-        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        const allApproved = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && (d.published || d.approved)))
+        out[id] = allPublished ? 'done' : allApproved && !busy(docs) ? 'approved' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
         break
       }
       case 'tdd': {
@@ -1235,7 +1241,7 @@ export function stepStatuses(input: {
         break
     }
     // Done once, changed since (a change request, feedback): to review again — and the steps after it wait.
-    if (out[id] === 'done' && input.stale?.[id]) out[id] = 'waiting'
+    if ((out[id] === 'done' || out[id] === 'approved') && input.stale?.[id]) out[id] = 'waiting'
   }
   return out
 }
@@ -1245,7 +1251,7 @@ export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, 
   const order = STEPS_OF[kind]
   // Environments and release only need the code: the steps before "tasks" do not hold them back again.
   const need = order.slice(0, order.indexOf(step)).filter((s) => !(step === 'release' && s === 'env'))
-  return need.filter((s) => status[s] !== 'done' && status[s] !== 'skipped')
+  return need.filter((s) => !stepPassed(status[s]))
 }
 
 /**
