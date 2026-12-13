@@ -33,7 +33,7 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
-import { type DocReviewState, docReviewState, queueDocReview } from '@/lib/modules/coding/doc-review'
+import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, partStatesOf, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent, updatePartStates } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
@@ -612,6 +612,21 @@ export async function importDocPageAction(featureId: number, repoId: string, kin
     await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
     // The app's own header lines (title, "Trang Confluence · phiên bản …", link) are not part of the document.
     const body = md.replace(/^# .*\n+(?:> .*\n)+\n?/, '').trim()
+    // An empty page (made ahead as the place to publish): only where the document goes — nothing written, nothing published yet.
+    if (!body.replace(/_\(trang trống\)_/g, '').trim()) {
+      const target = { mode: 'update' as const, url: page.url || info.url, pageTitle: page.title }
+      if (!task) {
+        const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'new' })
+        task = listTasks(f.id).find((t) => t.id === id)!
+      }
+      const prev = parsePublish(getTaskRow(task.id)?.publish ?? '')
+      const base: DocPublish = { pageId: '', url: '', title: '', version: 0, hash: '', reviewedHash: '', at: '', ...prev }
+      patchTask(task.id, { publish: JSON.stringify({ ...base, target }) })
+      insertMessage({ taskId: task.id, role: 'app', body: `Trang Confluence "${page.title}" đang trống — nhớ làm nơi đăng. Bấm «Cho agent viết» để viết tài liệu; đăng sẽ ghi vào trang này.\n${target.url}`, state: 'done' })
+      await refreshStatus(f.id)
+      revalidatePath(`/m/coding/${f.id}`)
+      return { ok: true, message: `Trang "${page.title}" trống — đã đặt làm nơi đăng, chưa có tài liệu.`, taskId: task.id }
+    }
     if (!task) {
       const id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repo.name}`, mode: 'doc', docKind: kind, repoId: fr.repoId, baseRef: fr.baseRef, state: 'ready' })
       task = listTasks(f.id).find((t) => t.id === id)!
@@ -661,7 +676,8 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   const text = stripFrontMatter(raw).trim()
   const hash = text ? await docFingerprint(f.folder, text) : ''
   const publish = parsePublish(t.publish)
-  const external = docReviewState(publish)
+  const ext = docReviewState(publish)
+  const external = ext && !ext.open && ext.declined ? { ...ext, ...keptPoints(t.id, publish) } : ext
   // The analysis changed after this document's agent last wrote: it may need to follow.
   const analysisAt = (await fs.stat(path.join(f.folder, 'docs', 'analysis.md')).catch(() => null))?.mtimeMs ?? 0
   const wroteAt = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => (m.endedAt ?? m.createdAt) * 1000))
@@ -678,6 +694,28 @@ export async function docAction(taskId: number): Promise<Result & { doc?: DocVie
   if (!on()) return OFF
   const r = await readDoc(taskId)
   return typeof r === 'string' ? { ok: false, message: r } : { ok: true, message: '', doc: r.view }
+}
+
+/**
+ * A Code review point the agent kept as it is, settled from the task page: agree (dropped on the Code review
+ * side) — or send it back to the agent with what the user says, to fix.
+ */
+export async function settleKeptPointAction(taskId: number, findingId: number, agree: boolean, note = ''): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const point = keptPoints(taskId, parsePublish(t.publish)).points?.find((x) => x.id === findingId)
+  if (!point) return { ok: false, message: 'Điểm này không còn chờ bạn quyết.' }
+  if (!agree && !note.trim()) return { ok: false, message: 'Ghi ý của bạn để agent sửa theo.' }
+  const r = settleKeptPoint(taskId, findingId, agree)
+  if (!r.ok || agree) {
+    revalidatePath(`/m/coding/t/${taskId}`)
+    return r
+  }
+  const body = `[Code review — điểm bạn giữ nguyên] Người dùng không đồng ý giữ nguyên điểm này, sửa theo ý người dùng:\n\n[${point.severity}] ${point.location ? `(${point.location}) ` : ''}${point.title}\n${point.body}${point.quote ? `\nĐoạn: "${point.quote.slice(0, 200)}"` : ''}\n\nÝ người dùng: ${note.trim()}\n\nChỉ trả chỗ sửa trong \`edits\` (hoặc \`parts\`), \`doc\` để trống.`
+  const res = await talkToAgent(taskId, body)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: res.ok, message: res.ok ? 'Đã gửi cho agent sửa — xong thì duyệt phần đã đổi rồi đăng lại.' : res.message }
 }
 
 /** Queue a Code review round of the published page now (e.g. after editing the page on Confluence by hand). */
@@ -806,7 +844,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
   const unchecked = manualEditsOf(taskId)
   if (unchecked.length) return { ok: false, message: `Còn ${unchecked.length} phần bạn sửa tay chưa nhờ agent check — bấm “Xong — cho agent xem lại” trước khi đăng.` }
-  const storage = markdownToStorageDoc(view.text)
+  // A TDD's leading `# title` is the page title itself: not repeated in the body.
+  const storage = markdownToStorageDoc(t.docKind === 'spec' ? view.text : view.text.replace(/^# .*\n+/, ''))
   try {
     // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
     const images = await Promise.all(
@@ -2813,6 +2852,17 @@ export async function xcodesAction(): Promise<Result & { xcodes?: Array<{ path: 
   if (!on()) return OFF
   const { listXcodes } = await import('@/lib/modules/coding/xcode')
   return { ok: true, message: '', xcodes: await listXcodes() }
+}
+
+/** An Xcode path typed by hand (installed somewhere the list does not look): checked, given back as the .app. */
+export async function checkXcodeAction(input: string): Promise<Result & { xcode?: { path: string; version: string } }> {
+  if (!on()) return OFF
+  const { xcodeAppOf, xcodeVersion } = await import('@/lib/modules/coding/xcode')
+  const app = xcodeAppOf(input)
+  if (!app.endsWith('.app')) return { ok: false, message: 'Nhập đường dẫn tới Xcode…app, vd /Applications/Xcode-26.1.app' }
+  const version = await xcodeVersion(app)
+  if (!version) return { ok: false, message: `Không thấy Xcode ở ${app}.` }
+  return { ok: true, message: `Xcode ${version}`, xcode: { path: app, version } }
 }
 
 /** The UI-mockup code a code task can take (task page banner). */

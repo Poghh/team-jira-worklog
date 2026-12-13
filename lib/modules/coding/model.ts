@@ -75,7 +75,7 @@ export interface DocPublish {
    * (a doc item reading the page): `itemId` there, the last round whose
    * findings went to the agent, and the last round that found nothing to fix.
    */
-  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number; sent?: Record<string, string> }
+  review?: { itemId: number; handledRound: number; cleanRound: number; blockedRound?: number; sent?: Record<string, string>; /** A round whose points the agent answered without changing the document: it keeps them, the user decides. */ kept?: number }
   /** Brought in from a page that already existed (not written here): the agent has not checked it yet. */
   imported?: boolean
 }
@@ -1204,7 +1204,7 @@ export function stepStatuses(input: {
   steps: FeatureSteps
   repos: string[]
   /** approved: a document whose current text passed self review and part approval (doc stage «publish»). */
-  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; approved?: boolean; docKind?: 'tdd' | 'spec' }>
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; approved?: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean }>
   /** Repos that are apps (have a functional description); default: every repo. */
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
@@ -1214,7 +1214,8 @@ export function stepStatuses(input: {
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
-  const code = input.tasks.filter((t) => t.mode === 'code')
+  // UI mockup code belongs to the description step, not to "Task & code".
+  const code = input.tasks.filter((t) => t.mode === 'code' && !t.uiMockup)
   const busy = (ts: typeof input.tasks) => ts.some((t) => t.state === 'running' || t.state === 'reviewing')
   const waits = (ts: typeof input.tasks) => ts.some((t) => t.state === 'question' || t.state === 'ready' || t.state === 'committed' || t.state === 'pushed')
   for (const id of STEPS_OF[input.kind]) {
@@ -1242,13 +1243,13 @@ export function stepStatuses(input: {
         const apps = input.appRepos ?? input.repos
         const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
         const allApproved = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && (d.published || d.approved)))
-        out[id] = allPublished ? 'done' : allApproved && !busy(docs) ? 'approved' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        out[id] = allPublished ? 'done' : allApproved && !busy(docs) ? 'approved' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
       case 'tdd': {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
         const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
-        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.length ? 'active' : 'todo'
+        out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
       case 'jira': {
@@ -1271,6 +1272,16 @@ export function stepStatuses(input: {
     if ((out[id] === 'done' || out[id] === 'approved') && input.stale?.[id]) out[id] = 'waiting'
   }
   return out
+}
+
+/**
+ * The step the work stands at: the first one neither done nor skipped, in
+ * order. A later step with something waiting (a mockup to approve) does not
+ * jump ahead — only a skip moves past an unfinished step.
+ */
+export function currentStep(kind: ItemKind, status: Record<StepId, StepStatus>): StepId {
+  const order = STEPS_OF[kind]
+  return order.find((x) => !stepPassed(status[x])) ?? order[order.length - 1]
 }
 
 /** What still blocks a step: the earlier steps neither done nor skipped. */

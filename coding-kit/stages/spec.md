@@ -56,6 +56,7 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - Bám mẫu: đúng số mục, số bảng, thứ tự của mẫu; không tự thêm mục, mục con hay khối (vd mục "Màn hình", khối "Ngoài phạm vi", bảng thuật ngữ) mà mẫu không có. Thuật ngữ cần giải thích thì giải thích ngay câu đầu tiên dùng nó. Mẫu có icon thì dùng icon đó.
 - FR mô tả *cái gì* và *vì sao*; *làm thế nào* thuộc TDD. Không nêu giải pháp.
 - Phần nào không thay đổi thì bỏ qua hoàn toàn, kể cả để ghi "giữ nguyên".
+- Bảng: mỗi dòng bảng nằm trên MỘT dòng markdown. Xuống dòng trong ô dùng `<br>` (vd `ý 1<br>- ý 2`), không bấm xuống dòng thật giữa ô.
 
 **Feature cải tiến từ một bug:** viết theo mạch hiện trạng → vì sao sai → mong muốn. Hiện trạng nêu như một known issue user quan sát được, không như một lỗi code.
 
@@ -108,6 +109,12 @@ Tự rà theo thứ tự:
 5. Rà trùng lặp giữa Feature Scope, Tiêu chí hoàn thành và AC.
 6. Đủ case lỗi / biên / quyền / offline / migration (nếu liên quan), mỗi case là một hành vi thấy được.
 7. Đọc lại một lượt bắt lỗi gõ.
+
+## Bám mẫu, ngắn gọn (quy định)
+
+- **Bám đúng mẫu**: chỉ các mục, bảng, dòng mà mẫu có. Không tự thêm mục / bảng / dòng mẫu không có (vd dòng «Đọc kèm», «Tài liệu liên quan» tự chế), không đổi kiểu trình bày khác mẫu.
+- **Ngắn gọn, xúc tích, đủ ý**: mỗi ý viết một lần, không lặp lại ý đã có ở mục khác, không diễn giải dài dòng, không mở bài / kết bài. Bảng / gạch đầu dòng khi mẫu dùng.
+- **Không trỏ tới file làm việc của module Coding**: `docs/analysis.md`, `docs/spec-*.md`, `docs/tdd-*.md`, `docs/refs/`, `decisions/`, tên file mockup, mã CR, số mục của bản phân tích. Người đọc trên Confluence không có các file đó. Cần nhắc tài liệu khác (mô tả chức năng, TDD repo khác) thì ghi tên + link Confluence (danh sách ở đầu prompt), và chỉ ở chỗ mẫu có chỗ cho nó.
 
 ## Kết thúc lượt
 

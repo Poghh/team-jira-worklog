@@ -17,6 +17,7 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 - Repo SDK: mô tả hàm / kiểu công khai thay đổi (để app dùng) và tương thích ngược. Không nói cách build, phát hành hay bump version SDK.
 - Không bịa: chỗ chưa có thông tin thì ghi rõ "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#`/`##` cho mục, bảng dạng `| a | b |`. **Không code block** — trỏ tới tên hàm, người đọc tự mở code.
+- Bảng: mỗi dòng bảng nằm trên MỘT dòng markdown. Xuống dòng trong ô dùng `<br>` (vd `ý 1<br>- ý 2`), không bấm xuống dòng thật giữa ô.
 
 ## Hai chế độ viết
 
@@ -85,6 +86,14 @@ Tự rà theo thứ tự:
 3. Đã có code: đối chiếu từng tên hàm, từng bước trong sơ đồ với code thật. Chưa có code: đối chiếu tên hàm, tên kiểu với khuôn mẫu sẵn có.
 4. Mọi dòng khai là "không đổi" đối chiếu lại với bản hiện tại.
 5. Tài liệu viết trước code: sau khi merge rà lại tên hàm, thứ tự bước, sơ đồ luồng.
+
+## Bám mẫu, ngắn gọn (quy định)
+
+- **Bám đúng mẫu**: chỉ các mục, bảng, dòng mà mẫu có. Không tự thêm mục / bảng / dòng mẫu không có (vd dòng «Đọc kèm», «Tài liệu liên quan» tự chế), không đổi kiểu trình bày khác mẫu.
+- Không có phần mở đầu: không viết dòng `# tiêu đề` hay đoạn nào trước mục đầu tiên của mẫu — tiêu đề trang lấy từ `doc_title`.
+- **Ngắn gọn, xúc tích, đủ ý**: mỗi ý viết một lần, không lặp lại ý đã có ở mục khác, không diễn giải dài dòng, không mở bài / kết bài. Bảng / gạch đầu dòng khi mẫu dùng.
+- **Không ghi chép công việc**: tài liệu ghi quy tắc / thiết kế như nó đang là, không ghi quá trình đi tới nó. Không viết «đã chốt», «không còn là câu hỏi», «quyết định khi duyệt…», «người duyệt: …», «theo trao đổi với…», «đã thống nhất với BE», «câu hỏi đã đóng». Một điều đã quyết thì viết thẳng thành quy tắc ở mục mẫu dành cho nó (vd quy ước đặt tên ở mục thay đổi theo tầng), không để ở mục câu hỏi. Mục câu hỏi / rủi ro chỉ còn điều thật sự còn mở; không còn gì thì ghi đúng như mẫu cho trường hợp đó.
+- **Không trỏ tới file làm việc của module Coding**: `docs/analysis.md`, `docs/spec-*.md`, `docs/tdd-*.md`, `docs/refs/`, `decisions/`, tên file mockup, mã CR, số mục của bản phân tích. Người đọc trên Confluence không có các file đó. Cần nhắc tài liệu khác (mô tả chức năng, TDD repo khác) thì ghi tên + link Confluence (danh sách ở đầu prompt), và chỉ ở chỗ mẫu có chỗ cho nó.
 
 ## Kết thúc lượt
 

@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -648,22 +648,33 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const live = ['queued', 'preparing', 'running', 'finalizing'].includes(r.state)
-  // A round runs on the Code review side: follow it here until it ends (clean, or its findings go to the agent).
+  // A round runs on the Code review side: follow it here until it ends and is handed on (clean, or its findings
+  // to the agent — whose turn the page then follows) — and a little after, so labels synced on the next tick show.
+  const follow = live || r.pending
+  const [tail, setTail] = useState(0)
+  const was = useRef(follow)
+  useEffect(() => {
+    if (was.current && !follow) setTail(4)
+    was.current = follow
+  }, [follow])
   const refresh = useRef(onChanged)
   refresh.current = onChanged
   useEffect(() => {
-    if (!live) return
-    const id = setInterval(() => void refresh.current(), 8000)
+    if (!follow && tail <= 0) return
+    const id = setInterval(() => {
+      void refresh.current()
+      if (!follow) setTail((n) => n - 1)
+    }, follow ? 8000 : 4000)
     return () => clearInterval(id)
-  }, [live])
+  }, [follow, tail])
   return (
     <section aria-labelledby="ext-h" className={CARD + ' flex flex-col gap-2'}>
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="ext-h" className="text-[14px] font-semibold">
           Review bên Code review
         </h2>
-        <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (live ? 'bg-accent-soft text-accent-ink' : r.clean ? 'bg-good-soft text-good' : r.open ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-2')}>
-          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn điểm mới phải sửa${r.declined ? ` · ${r.declined} điểm agent giữ nguyên, bạn quyết` : ''}` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa` : `Vòng ${r.round}: ${r.state}`}
+        <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (live ? 'bg-accent-soft text-accent-ink' : r.clean ? 'bg-good-soft text-good' : r.open ? 'bg-warn-soft text-warn' : r.declined ? 'bg-blue-soft text-blue-ink' : 'bg-surface-2 text-ink-2')}>
+          {live ? `Vòng ${r.round} đang review…` : r.clean ? `Vòng ${r.round}: không còn điểm mới phải sửa${r.declined ? ` · ${r.declined} điểm agent giữ nguyên, bạn quyết` : ''}` : r.open ? `Vòng ${r.round}: ${r.open} điểm cần sửa${r.pending ? '' : t.state === 'running' ? ' — agent đang sửa' : ' — đã giao agent sửa, duyệt phần đổi rồi đăng lại'}` : r.declined ? `Vòng ${r.round}: ${r.declined} điểm agent giữ nguyên — bạn quyết` : `Vòng ${r.round}: ${r.state}`}
         </span>
         <div className="ml-auto flex gap-2">
           <a href={`/m/code-review/${r.itemId}`} target="_blank" rel="noreferrer" className={BTN}>
@@ -689,8 +700,67 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
       <p className="text-[12px] text-ink-3">
         Từ lần đăng đầu tiên, trang Confluence được review bởi module Code review (chỉ review, không sửa). Vòng xong mà còn điểm blocker/major thì agent của tài liệu này tự sửa theo; góp ý minor gửi kèm để agent tự cân nhắc{r.minor ? ` (vòng này ${r.minor} góp ý nhỏ)` : ''}, không chặn trạng thái sạch → bạn duyệt các phần đã đổi → đăng lại → Code review xếp vòng mới. Khi một vòng đã sạch, các lần đăng sau không tự review nữa; cần thì bấm «Review lại trang».
       </p>
+      {!live && r.points?.length ? <KeptPoints task={t} points={r.points} reason={r.reason ?? ''} onChanged={onChanged} /> : null}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
+  )
+}
+
+/** Code review points the agent kept as they are: the reviewer's point beside the agent's answer, settled here. */
+function KeptPoints({ task: t, points, reason, onChanged }: { task: TaskView; points: NonNullable<DocView['external']>['points'] & object; reason: string; onChanged: () => Promise<void> }) {
+  const [note, setNote] = useState<Record<number, string>>({})
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const settle = (id: number, agree: boolean) =>
+    start(async () => {
+      const r = await settleKeptPointAction(t.id, id, agree, note[id] ?? '')
+      setMsg(r.message)
+      if (r.ok) await onChanged()
+    })
+  return (
+    <div className="flex flex-col gap-2.5 rounded-[9px] border border-blue/30 bg-blue-soft/40 px-3.5 py-3">
+      <span className="text-[13px] font-semibold">Chờ bạn quyết — reviewer nêu, agent giữ nguyên</span>
+      {points.map((p) => (
+        <div key={p.id} className="flex flex-col gap-1.5 border-t border-line pt-2 first-of-type:border-t-0 first-of-type:pt-0">
+          <div className="text-[13px]">
+            <span className="mr-1.5 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">{p.severity}</span>
+            {p.location && <span className="text-ink-3">{p.location} · </span>}
+            <b className="font-semibold">{p.title}</b>
+          </div>
+          <details className="text-[12.5px]">
+            <summary className="cursor-pointer text-ink-2">Reviewer nói gì</summary>
+            <div className="mt-1 border-l-2 border-line-strong pl-3">
+              <Markdown text={p.body} />
+            </div>
+          </details>
+          <textarea
+            value={note[p.id] ?? ''}
+            onChange={(e) => setNote((x) => ({ ...x, [p.id]: e.target.value }))}
+            rows={2}
+            placeholder="Không đồng ý với agent? Ghi ý bạn muốn sửa thế nào (vd theo hướng (b) của reviewer)…"
+            className={INPUT + ' text-[12.5px]'}
+            aria-label="Ý của bạn cho điểm này"
+          />
+          <div className="flex flex-wrap gap-2">
+            <button type="button" className={BTN} disabled={busy} onClick={() => settle(p.id, true)} title="Đồng ý với agent: bỏ qua điểm này bên Code review">
+              Đồng ý giữ nguyên
+            </button>
+            <button type="button" className={BTN_PRI} disabled={busy || !(note[p.id] ?? '').trim()} onClick={() => settle(p.id, false)} title="Gửi điểm này và ý của bạn cho agent sửa">
+              Nhờ agent sửa theo ý tôi
+            </button>
+          </div>
+        </div>
+      ))}
+      {reason && (
+        <details className="text-[12.5px]" open>
+          <summary className="cursor-pointer text-ink-2">Agent trả lời</summary>
+          <div className="mt-1 border-l-2 border-line-strong pl-3">
+            <Markdown text={reason} />
+          </div>
+        </details>
+      )}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </div>
   )
 }
 
