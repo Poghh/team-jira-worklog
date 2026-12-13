@@ -787,12 +787,14 @@ const WIDE = new Map<string, boolean>()
 function DocImg({ src, alt }: { src: string; alt: string }) {
   // Remembered per image: the document is redrawn every few seconds while the agent works, and an image measured
   // again from narrow each time flickered.
-  const [wide, setWide] = useState(() => WIDE.get(src) ?? false)
+  // The same image fetched again after a redraw (`v=`) keeps the size it had.
+  const key = src.replace(/([?&])v=\d+&/, '$1')
+  const [wide, setWide] = useState(() => WIDE.get(key) ?? false)
   const ref = useRef<HTMLImageElement>(null)
   const measure = (x: HTMLImageElement | null) => {
     if (!x || x.naturalWidth <= 0) return
     const w = x.naturalWidth > x.naturalHeight
-    WIDE.set(src, w)
+    WIDE.set(key, w)
     setWide(w)
   }
   // Loaded from cache before React listened: onLoad never comes.
