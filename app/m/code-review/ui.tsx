@@ -785,8 +785,8 @@ function CellText({ text }: { text: string }) {
 const WIDE = new Map<string, boolean>()
 
 /**
- * A document's image. A phone screenshot (taller than wide) is held by height and stays narrow; a wide one (a flow,
- * a table drawn as SVG — its text drawn small) takes the whole width of the document so it can be read.
+ * A document's image. A phone screenshot (much taller than wide) is held by height and stays narrow; anything else
+ * (a flow, a sequence diagram, a table drawn as SVG — its text drawn small) takes the whole width of the document.
  */
 function DocImg({ src, alt }: { src: string; alt: string }) {
   // Remembered per image: the document is redrawn every few seconds while the agent works, and an image measured
@@ -797,7 +797,9 @@ function DocImg({ src, alt }: { src: string; alt: string }) {
   const ref = useRef<HTMLImageElement>(null)
   const measure = (x: HTMLImageElement | null) => {
     if (!x || x.naturalWidth <= 0) return
-    const w = x.naturalWidth > x.naturalHeight
+    // A phone screen is about twice as tall as wide (390×844); a diagram — a flow, a sequence diagram — may be a
+    // little taller than wide and still needs the width to be read.
+    const w = x.naturalHeight < x.naturalWidth * 1.6
     WIDE.set(key, w)
     setWide(w)
   }
