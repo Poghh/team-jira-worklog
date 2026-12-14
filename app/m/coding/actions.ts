@@ -1187,7 +1187,10 @@ function withImpacts(taskId: number, parts: SectionView[]): SectionView[] {
       titles = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
       raised = out?.impacts ?? []
     } catch {}
-    for (const t of titles) {
+    // A part asked about its warnings is answered by this turn even when the agent kept it as is (and said why in its
+    // reply): the warnings asked about are dealt with, else they stay and get sent again and again.
+    const kept = [...answered].filter(([t, said]) => !titles.includes(t) && said.length && said.every(impactAsked)).map(([t]) => t)
+    for (const t of [...titles, ...kept]) {
       // Asked to fix one warning ("Nhờ AI sửa"): that one is done, the others still stand — any other change reads anew.
       const said = answered.get(t) ?? []
       const left = said.length && said.every(impactAsked) ? (impacts.get(t) ?? []).filter((y) => !said.some((a) => a.includes(y.why))) : []
