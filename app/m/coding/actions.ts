@@ -982,8 +982,8 @@ export interface SectionView extends DocSection {
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
   impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
-  /** Images of this part the agent redrew since it was approved: the drawing before (SVG) and when it was redrawn. */
-  redrawn?: Array<{ name: string; at: number; atText: string; before: string }>
+  /** Images of this part the agent redrew since it was approved: the drawing before and now (SVG), and when it was redrawn. */
+  redrawn?: Array<{ name: string; at: number; atText: string; before: string; after: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
   partReview?: {
     /** part = "Góp ý phần này" was asked · final = the user's final review · auto = left over by the review-and-fix loop (settled after its rounds). */
@@ -1165,7 +1165,7 @@ function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: 
     // Read against the drawing the user approved (the last one before the approval), else the one before the last.
     const prev = (approved ? list.filter((x) => x.at <= approved).at(-1) : undefined) ?? list.at(-2)
     if (!last || !prev || prev === last || prev.svg === last.svg || approved >= last.at) return []
-    return [{ name, at: last.at, atText: stampOf(last.at), before: prev.svg }]
+    return [{ name, at: last.at, atText: stampOf(last.at), before: prev.svg, after: last.svg }]
   })
 }
 

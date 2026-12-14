@@ -315,32 +315,81 @@ function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn
   const [open, setOpen] = useState<string | null>(null)
   return (
     <div className="flex flex-col gap-2">
-      {items.map((x) => (
-        <div key={x.name} className="flex flex-col gap-2">
-          <div className="flex flex-wrap items-center gap-2 text-[12px]">
-            <span className="text-warn">Hình «{x.name}» được agent vẽ lại lúc {x.atText} — chữ của phần không đổi.</span>
-            <button type="button" aria-pressed={open === x.name} className={BTN_GHOST + ' text-[12px]'} onClick={() => setOpen(open === x.name ? null : x.name)}>
-              {open === x.name ? 'Ẩn so sánh' : 'Xem hình trước / sau'}
-            </button>
-          </div>
-          {open === x.name && (
-            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-              <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-crit-soft/30 p-2">
-                <figcaption className="text-[11.5px] font-semibold text-crit">Trước</figcaption>
-                {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
-                <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(x.before)}`} alt={`${x.name} — bản trước`} className="w-full bg-white" />
-              </figure>
-              <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-good-soft/30 p-2">
-                <figcaption className="text-[11.5px] font-semibold text-good">Sau</figcaption>
-                {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
-                {imageBase ? <img src={`${imageBase}mockups/${x.name}.svg`} alt={`${x.name} — bản hiện tại`} className="w-full bg-white" /> : <span className="text-[12px] text-ink-3">(xem trong tài liệu bên dưới)</span>}
-              </figure>
+      {items.map((x) => {
+        // What the drawing says, line by line: a redrawn diagram is mostly its labels changed — those are the diff.
+        const rows = lineDiff(svgLabels(x.before), svgLabels(x.after)).filter((r) => r.k !== ' ')
+        return (
+          <div key={x.name} className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="min-w-0 flex-1 text-ink">
+                <b className="text-warn">Hình «{x.name}» được agent vẽ lại</b> lúc {x.atText} (chữ của phần không đổi). {rows.length ? 'Chữ trong hình đã đổi:' : 'Chữ trong hình giữ nguyên — chỉ đổi cách vẽ.'}
+              </span>
+              <button type="button" aria-pressed={open === x.name} className={BTN + ' !py-0.5 text-[12px]'} onClick={() => setOpen(open === x.name ? null : x.name)}>
+                {open === x.name ? 'Ẩn hình trước / sau' : 'Xem hình trước / sau'}
+              </button>
             </div>
-          )}
-        </div>
-      ))}
+            {rows.length > 0 && (
+              <div className="flex flex-col gap-0.5 font-mono text-[12px]">
+                {rows.map((r, i) =>
+                  r.k === '~' ? (
+                    <div key={i} className="rounded bg-surface px-2 py-0.5">
+                      <span className="mr-1.5 text-ink-3">~</span>
+                      {r.parts.map((w, j) => (
+                        <span key={j} className={w.k === '-' ? 'bg-crit-soft text-crit line-through' : w.k === '+' ? 'bg-good-soft text-good' : ''}>
+                          {w.t}
+                        </span>
+                      ))}
+                    </div>
+                  ) : (
+                    <div key={i} className={'rounded px-2 py-0.5 ' + (r.k === '-' ? 'bg-crit-soft text-crit line-through' : 'bg-good-soft text-good')}>
+                      <span className="mr-1.5">{r.k}</span>
+                      {r.t}
+                    </div>
+                  ),
+                )}
+              </div>
+            )}
+            {open === x.name && (
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-surface p-2">
+                  <figcaption className="text-[11.5px] font-semibold text-crit">Trước</figcaption>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
+                  <img src={svgUrl(x.before)} alt={`${x.name} — bản trước`} className="w-full bg-white" />
+                </figure>
+                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-surface p-2">
+                  <figcaption className="text-[11.5px] font-semibold text-good">Sau</figcaption>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
+                  <img src={imageBase ? `${imageBase}mockups/${x.name}.svg` : svgUrl(x.after)} alt={`${x.name} — bản hiện tại`} className="w-full bg-white" />
+                </figure>
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
+}
+
+const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+
+/** The words an SVG shows, one `<text>` per line (its `<tspan>`s joined), entities read back. */
+function svgLabels(svg: string): string {
+  const out: string[] = []
+  for (const m of svg.matchAll(/<text\b[^>]*>([\s\S]*?)<\/text>/g)) {
+    const t = m[1]
+      .replace(/<[^>]+>/g, ' ')
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&quot;/g, '"')
+      .replace(/&#39;|&apos;/g, "'")
+      .replace(/&#x([0-9a-f]+);/gi, (_, h: string) => String.fromCodePoint(parseInt(h, 16)))
+      .replace(/&#(\d+);/g, (_, d: string) => String.fromCodePoint(Number(d)))
+      .replace(/&amp;/g, '&')
+      .replace(/\s+/g, ' ')
+      .trim()
+    if (t) out.push(t)
+  }
+  return out.join('\n')
 }
 
 function Part({
