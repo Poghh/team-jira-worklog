@@ -229,7 +229,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
       ))}
     </div>
   )
@@ -581,6 +581,15 @@ function Part({
             ⚠ sửa tay · chưa check
           </span>
         )}
+        {(() => {
+          // Points still to settle (the final review's "chờ bạn xác nhận" too): shown on a part even once approved.
+          const left = p.reviewing ? 0 : (p.partReview?.items ?? []).filter((x) => x.state === 'open' && x.status !== 'minor').length
+          return left ? (
+            <span className="rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink" title="Điểm reviewer nêu ở phần này chưa xử lý — mở phần để sửa theo đề xuất, trao đổi, hoặc đánh dấu đã giải quyết">
+              {left} điểm chờ xác nhận
+            </span>
+          ) : null
+        })()}
         {p.redrawn?.length ? (
           <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={`Agent vẽ lại: ${p.redrawn.map((x) => x.name).join(', ')}`}>
             Hình vẽ lại
