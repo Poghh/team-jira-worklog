@@ -3720,3 +3720,46 @@ function changedParts(result: string): string[] {
 export async function serverHealthAction(): Promise<ServerHealth> {
   return serverHealth()
 }
+
+/* ── Rust SDK in a task's worktree: test, local iOS build, clean (run by the app, no agent) ── */
+
+export async function sdkLocalAction(taskId: number, withSizes = false): Promise<Result & { view?: import('@/lib/modules/coding/sdk-local').SdkLocalView }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  const { sdkLocalView } = await import('@/lib/modules/coding/sdk-local')
+  return { ok: true, message: '', view: await sdkLocalView(taskId, t.worktree, t.baseRef, withSizes) }
+}
+
+export async function sdkJobAction(taskId: number, kind: 'test' | 'testAll' | 'build', stop = false): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  const { startSdkJob, stopSdkJob } = await import('@/lib/modules/coding/sdk-local')
+  if (stop) return stopSdkJob(taskId, kind)
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang làm trong worktree này — đợi agent xong rồi chạy.' }
+  return startSdkJob(taskId, kind, t.worktree, t.baseRef)
+}
+
+export async function sdkCleanAction(taskId: number, level: 'light' | 'all'): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang làm trong worktree này — đợi agent xong rồi dọn.' }
+  const { cleanSdkBuild } = await import('@/lib/modules/coding/sdk-local')
+  return cleanSdkBuild(taskId, t.worktree, level)
+}
+
+/** The whole branch against its base (commits + uncommitted), file by file — for reading the agent's code. */
+export async function branchDiffAction(taskId: number): Promise<Result & { diff?: import('@/lib/modules/coding/branch-diff').BranchDiff }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  const f = getFeature(t.featureId)
+  try {
+    const { branchDiff } = await import('@/lib/modules/coding/branch-diff')
+    return { ok: true, message: '', diff: await branchDiff(t.worktree, f ? taskScope(t, f).base : t.baseRef) }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}

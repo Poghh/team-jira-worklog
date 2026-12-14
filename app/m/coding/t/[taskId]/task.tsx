@@ -22,6 +22,9 @@ import { PendingChangesBanner } from '../../pending-changes'
 import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
+import { SdkLocalPanel } from './sdk-local'
+import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
 import { DOC_ROUND_LIMIT } from '@/lib/modules/coding/doc-findings'
 
@@ -40,6 +43,9 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  /** A code task: its work in tabs (agent result · code · SDK test & build · approve). */
+  const [tab, setTab] = useState<WorkTab>('result')
+  const [sdk, setSdk] = useState<SdkLocalView | null>(null)
   const chatBox = useRef<HTMLTextAreaElement>(null)
   // The chat column narrows the document: documents (analysis, spec, TDD) start with it folded — they have
   // feedback per part. Each kind of task remembers the reader's choice.
@@ -111,6 +117,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   const reviewIdx = data.turns.findLastIndex((x) => x.role === 'review' && x.state === 'done')
   const reviewOutdated = reviewIdx >= 0 && data.turns.slice(reviewIdx + 1).some((x) => x.role === 'agent' && x.state === 'done')
   const result = t.result
+  const working = !investigating && t.mode === 'code'
 
   return (
     <div className="flex flex-col gap-4">
@@ -247,72 +254,167 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
       <div data-wide hidden />
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
-          {/* A document / an analysis already written stays in view while the agent works on it (a part fixed, a talk
-              answered): what it is doing shows above, not instead of it. */}
-          {(documenting || (analyzing && result)) && running && lastAgent && <Activity turn={lastAgent} />}
-          {documenting ? (
-            <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
-          ) : running && lastAgent && !(analyzing && result) ? (
-            <Activity turn={lastAgent} />
-          ) : result && changing ? (
+          {working ? (
             <>
-            <Link href={`/m/coding/${feature.id}/changes`} className="self-start text-[12.5px] text-accent-ink hover:underline">
-              ← Danh sách thay đổi yêu cầu của việc này
-            </Link>
-            <ChangeRequestItems featureId={feature.id} taskId={t.id} />
-            <section className={CARD + ' flex flex-col gap-2.5'}>
-              <div className="flex flex-wrap items-center gap-2">
-                <h2 className="text-[14px] font-semibold">Ảnh hưởng của thay đổi yêu cầu</h2>
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} onGo={setTab} />
+              <WorkTabs
+                tab={tab}
+                onTab={setTab}
+                tabs={[
+                  { id: 'result', label: running ? 'Agent đang làm' : 'Kết quả agent' },
+                  { id: 'diff', label: 'Thay đổi code' },
+                  ...(sdk?.supported ? [{ id: 'test' as const, label: 'Test & build SDK' }] : []),
+                  { id: 'approve', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined },
+                ]}
+              />
+              <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
+              {documenting && running && lastAgent && <Activity turn={lastAgent} />}
+              {documenting ? (
+                <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
+              ) : running && lastAgent ? (
+                <Activity turn={lastAgent} />
+              ) : result && changing ? (
+                <>
+                <Link href={`/m/coding/${feature.id}/changes`} className="self-start text-[12.5px] text-accent-ink hover:underline">
+                  ← Danh sách thay đổi yêu cầu của việc này
+                </Link>
+                <ChangeRequestItems featureId={feature.id} taskId={t.id} />
+                <section className={CARD + ' flex flex-col gap-2.5'}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[14px] font-semibold">Ảnh hưởng của thay đổi yêu cầu</h2>
+
+                  </div>
+                  <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{result.summary}</div>
+                  <details>
+                    <summary className="cursor-pointer text-[12.5px] text-ink-2">Báo cáo ảnh hưởng đầy đủ</summary>
+                    <div className="mt-2">{result.report && <Markdown text={result.report} doc />}</div>
+                  </details>
+                </section>
+                </>
+              ) : result && impacting ? (
+                <ImpactCard result={result} feature={feature} task={t} />
+              ) : result && lessoning ? (
+                <LessonsCard result={result} feature={feature} />
+              ) : result && analyzing ? (
+                <AnalysisCard result={result} feature={feature} body={<DocSections target={{ kind: 'analysis', featureId: feature.id }} agentBusy={t.state === 'running'} activity={activity} version={t.updatedAt} onAgentDone={() => void load()} />} />
+              ) : result && investigating ? (
+                <ReportCard result={result} feature={feature} task={t} />
+              ) : result ? (
+                <ResultCard result={result} />
+              ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
+                <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
+              ) : (
+                <div className={CARD + ' text-[13px] text-ink-2'}>
+                  {analyzing
+                    ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
+                    : investigating
+                    ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
+                    : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
+                </div>
+              )}
+
+              {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
+              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
+              {t.uiMockup && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
+                  <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
+                  <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
+                    Lấy ảnh lại
+                  </button>
+                </div>
+              )}
+              {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
+              {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
+              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
               </div>
-              <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{result.summary}</div>
-              <details>
-                <summary className="cursor-pointer text-[12.5px] text-ink-2">Báo cáo ảnh hưởng đầy đủ</summary>
-                <div className="mt-2">{result.report && <Markdown text={result.report} doc />}</div>
-              </details>
-            </section>
+              <div className={tab === 'diff' ? 'flex flex-col gap-4' : 'hidden'}>
+                {t.worktree ? <CodeChanges taskId={t.id} version={t.updatedAt} /> : <div className={CARD + ' text-[12.5px] text-ink-3'}>Chưa có nhánh — cho agent làm trước.</div>}
+              </div>
+              {t.worktree && !t.uiMockup && t.state !== 'merged' && (
+                <div className={tab === 'test' ? 'flex flex-col gap-4' : 'hidden'}>
+                  <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />
+                </div>
+              )}
+              <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
+                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
+              {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
+                <Approve task={t} review={lastReview} onDone={load} onAskFix={() => toggleChat(true)} />
+              )}
+              </div>
             </>
-          ) : result && impacting ? (
-            <ImpactCard result={result} feature={feature} task={t} />
-          ) : result && lessoning ? (
-            <LessonsCard result={result} feature={feature} />
-          ) : result && analyzing ? (
-            <AnalysisCard result={result} feature={feature} body={<DocSections target={{ kind: 'analysis', featureId: feature.id }} agentBusy={t.state === 'running'} activity={activity} version={t.updatedAt} onAgentDone={() => void load()} />} />
-          ) : result && investigating ? (
-            <ReportCard result={result} feature={feature} task={t} />
-          ) : result ? (
-            <ResultCard result={result} />
-          ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
-            <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
           ) : (
-            <div className={CARD + ' text-[13px] text-ink-2'}>
-              {analyzing
-                ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
-                : investigating
-                ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
-                : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
-            </div>
-          )}
+            <>
+              {/* A document / an analysis already written stays in view while the agent works on it (a part fixed, a talk
+                  answered): what it is doing shows above, not instead of it. */}
+              {(documenting || (analyzing && result)) && running && lastAgent && <Activity turn={lastAgent} />}
+              {documenting ? (
+                <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
+              ) : running && lastAgent && !(analyzing && result) ? (
+                <Activity turn={lastAgent} />
+              ) : result && changing ? (
+                <>
+                <Link href={`/m/coding/${feature.id}/changes`} className="self-start text-[12.5px] text-accent-ink hover:underline">
+                  ← Danh sách thay đổi yêu cầu của việc này
+                </Link>
+                <ChangeRequestItems featureId={feature.id} taskId={t.id} />
+                <section className={CARD + ' flex flex-col gap-2.5'}>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-[14px] font-semibold">Ảnh hưởng của thay đổi yêu cầu</h2>
 
-          {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
-          {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
-          {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
-          {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
-          {t.uiMockup && (
-            <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
-              <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
-              <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
-                Lấy ảnh lại
-              </button>
-            </div>
-          )}
-          {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
-          {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-          {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
-          {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+                  </div>
+                  <div className="rounded-md bg-surface-2 px-3 py-2 text-[13.5px] leading-relaxed">{result.summary}</div>
+                  <details>
+                    <summary className="cursor-pointer text-[12.5px] text-ink-2">Báo cáo ảnh hưởng đầy đủ</summary>
+                    <div className="mt-2">{result.report && <Markdown text={result.report} doc />}</div>
+                  </details>
+                </section>
+                </>
+              ) : result && impacting ? (
+                <ImpactCard result={result} feature={feature} task={t} />
+              ) : result && lessoning ? (
+                <LessonsCard result={result} feature={feature} />
+              ) : result && analyzing ? (
+                <AnalysisCard result={result} feature={feature} body={<DocSections target={{ kind: 'analysis', featureId: feature.id }} agentBusy={t.state === 'running'} activity={activity} version={t.updatedAt} onAgentDone={() => void load()} />} />
+              ) : result && investigating ? (
+                <ReportCard result={result} feature={feature} task={t} />
+              ) : result ? (
+                <ResultCard result={result} />
+              ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
+                <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
+              ) : (
+                <div className={CARD + ' text-[13px] text-ink-2'}>
+                  {analyzing
+                    ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
+                    : investigating
+                    ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
+                    : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
+                </div>
+              )}
 
-          {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-            <Approve task={t} review={lastReview} onDone={load} onAskFix={() => toggleChat(true)} />
+              {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
+              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
+              {t.uiMockup && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
+                  <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
+                  <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => act(() => collectMockupsAction(t.id))}>
+                    Lấy ảnh lại
+                  </button>
+                </div>
+              )}
+              {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
+              {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
+              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+
+              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
+              {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
+                <Approve task={t} review={lastReview} onDone={load} onAskFix={() => toggleChat(true)} />
+              )}
+            </>
           )}
         </div>
 
