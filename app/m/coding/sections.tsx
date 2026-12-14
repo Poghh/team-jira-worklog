@@ -9,6 +9,7 @@ import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { AskSelection } from './ask-selection'
 import { DocDiff } from './doc-diff'
 import { HandDiff } from './hand-diff'
+import { Help } from './help'
 import { type SectionTarget, type SectionView, applyEverywhereAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionTalkAction, sectionsAction, undoHunkAction, undoPartEditAction, undoRequestedEditAction } from './actions'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
@@ -185,6 +186,7 @@ export function DocSections({
           >
             Xong — check tất cả
           </button>
+          <Help text="Gửi mọi chỗ bạn sửa tay (dạng diff) cho agent viết tài liệu: một lượt agent (tốn phí) xem phần khác có phải đổi theo, chỗ nào mâu thuẫn, và ghi bài học cách viết. Phản hồi hiện trong khung trao đổi." />
         </div>
       )}
       {msg && parts.length > 0 && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -303,6 +305,7 @@ function Part({
                 >
                   Chấp nhận hoàn tác
                 </button>
+                <Help align="left" text="Ghi bản trước vào file tài liệu (cả phần hoặc chỉ chỗ đã chọn) và thêm dòng «đã hoàn tác» vào trao đổi để agent không đưa lại. Không chạy agent; phần thành của bạn và cần duyệt lại." />
                 <button type="button" className={BTN_GHOST} onClick={() => close()}>
                   Huỷ
                 </button>
@@ -317,6 +320,7 @@ function Part({
   // A change the agent's own review-and-fix loop made has been reviewed by that loop: nothing for the user to ask.
   const canReview = editing === null && changed && p.changedBy !== 'ai' && p.state !== 'fix' && !p.reviewing
   const reviewBtn = !canReview ? null : (
+    <span className="inline-flex items-center gap-1.5">
     <button
       type="button"
       className={BTN_PRI + ' !py-1 text-[12px]'}
@@ -333,6 +337,8 @@ function Part({
     >
       ✦ Góp ý phần này
     </button>
+    <Help text="Chạy reviewer (một lượt agent, tốn phí) chỉ đọc phần này và chỗ nó lệch phần khác; điểm góp ý hiện ở khung bên phải, không tự sửa tài liệu." />
+    </span>
   )
   return (
     <section id={`part-${p.id}`} className={'scroll-mt-4 rounded-[9px] border bg-surface ' + (p.manual ? 'border-warn/50' : p.state === 'ok' ? 'border-line' : p.state === 'changed' ? 'border-crit/40' : 'border-line-strong')}>
@@ -379,9 +385,12 @@ function Part({
                 </button>
               )}
               {undoable && (
+                <>
                 <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — hoặc mở “Xem chỗ đã đổi” để hoàn tác từng chỗ`} onClick={() => setUndoAsk('all')}>
                   ↶ Hoàn tác về bản trước
                 </button>
+                <Help text="Hỏi xác nhận rồi đưa cả phần về bản trước lượt AI sửa theo yêu cầu của bạn (ghi vào file tài liệu). Muốn hoàn tác từng chỗ: mở «Xem chỗ đã đổi»." />
+                </>
               )}
               {p.state !== 'ok' && reviewBtn && <span className="ml-auto">{reviewBtn}</span>}
             </div>
@@ -397,6 +406,7 @@ function Part({
               {/* Shown here when the bar above (changed since approval) does not show it already. */}
               {!(p.before !== undefined && p.state !== 'ok') && reviewBtn}
               {p.hand && p.hand.count > 0 && (
+                <>
                 <button
                   type="button"
                   className={BTN_GHOST + ' text-[12px]'}
@@ -413,6 +423,8 @@ function Part({
                 >
                   Hoàn tác cả phần
                 </button>
+                <Help text="Hỏi xác nhận rồi ghi lại vào file tài liệu bản trước khi bạn sửa tay, bỏ mọi chỗ sửa tay ở phần này. Không làm nếu phần đã bị agent / người khác đổi sau đó." />
+                </>
               )}
             </div>
           )}
@@ -454,6 +466,7 @@ function Part({
                 >
                   Lưu chỉnh sửa
                 </button>
+                <Help text="Ghi markdown này thẳng vào file tài liệu; phần tính là bạn đã duyệt và vòng tự review không tự sửa nó. Agent chưa xem — sau đó nhờ agent check." />
               </div>
             </div>
           ) : (
@@ -592,12 +605,17 @@ function Part({
             >
               {agentBusy ? 'Gửi (agent đọc khi xong việc đang làm)' : 'Gửi góp ý'}
             </button>
+            <Help align="left" text="Gửi góp ý cho agent viết tài liệu: một lượt agent (tốn phí) chỉ sửa phần này, giữ nguyên phần đã duyệt. Agent đang bận thì góp ý xếp hàng." />
             {editing === null && (
+              <>
               <button type="button" className={BTN} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi sửa tay' : 'Tự sửa phần này (markdown)'} onClick={() => setEditing(p.body)}>
                 Sửa tay
               </button>
+              <Help align="left" text="Mở ô sửa markdown của phần này. Chưa ghi gì cho tới khi bấm «Lưu chỉnh sửa»." />
+              </>
             )}
             {editing === null && p.manual && (
+              <>
               <button
                 type="button"
                 className={BTN_PRI}
@@ -613,8 +631,11 @@ function Part({
               >
                 Nhờ agent check phần này
               </button>
+              <Help align="left" text="Gửi chỗ bạn sửa tay ở phần này cho agent (một lượt, tốn phí): xem phần khác có phải đổi theo, chỗ mâu thuẫn, ghi bài học cách viết. Chưa check thì chưa đăng Confluence được." />
+              </>
             )}
             {p.state === 'ok' ? (
+              <>
               <button
                 type="button"
                 className={BTN_GHOST + ' ml-auto'}
@@ -629,7 +650,10 @@ function Part({
               >
                 Bỏ duyệt
               </button>
+              <Help text="Bỏ dấu đã duyệt của phần này (lưu trong app, team thấy qua trạng thái). Không đổi nội dung tài liệu." />
+              </>
             ) : (
+              <>
               <button
                 type="button"
                 className={BTN_PRI + ' ml-auto'}
@@ -646,6 +670,8 @@ function Part({
               >
                 Duyệt phần này
               </button>
+              <Help text="Đánh dấu đã duyệt phần này với nội dung hiện tại (lưu trong app, không đổi tài liệu). Phần bị sửa sau đó sẽ mở lại để duyệt lại." />
+              </>
             )}
           </div>
           {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -950,6 +976,7 @@ function PartPoints({
                 Đang sửa…
               </button>
             ) : (
+              <>
               <button
                 type="button"
                 className={BTN + ' !px-2.5 !py-1 text-[12px]'}
@@ -959,6 +986,8 @@ function PartPoints({
               >
                 Sửa theo đề xuất
               </button>
+              <Help align="left" text="Gửi đúng góp ý này cho agent viết tài liệu: một lượt agent (tốn phí) sửa phần này. Góp ý sai với điều đã chốt thì agent nói lý do, không sửa." />
+              </>
             )}
             <button
               type="button"
@@ -975,10 +1004,14 @@ function PartPoints({
             </button>
             {onResolve &&
               (x.status === 'resolved' ? (
+                <>
                 <button type="button" className={BTN_GHOST + ' ml-auto !px-2.5 !py-1 text-[12px]'} disabled={disabled} onClick={() => onResolve(x, false)}>
                   Mở lại
                 </button>
+                <Help text="Mở lại điểm này: reviewer chấm lại nó ở lần góp ý sau. Chỉ đổi trạng thái điểm, không sửa tài liệu." />
+                </>
               ) : (
+                <>
                 <button
                   type="button"
                   className={BTN_GHOST + ' ml-auto !px-2.5 !py-1 text-[12px] text-good'}
@@ -988,6 +1021,8 @@ function PartPoints({
                 >
                   ✓ Đã giải quyết
                 </button>
+                <Help text="Đóng điểm này vì bạn đã tự xử lý hoặc quyết giữ nguyên: reviewer không chấm lại, không nêu lại. Không sửa tài liệu; mở lại được." />
+                </>
               ))}
           </div>
           {writing === x.id ? (
@@ -1012,6 +1047,7 @@ function PartPoints({
                 <button type="button" className={BTN_PRI + ' !py-0.5 text-[11.5px]'} disabled={disabled || !text.trim()} onClick={() => void send(x)}>
                   Gửi
                 </button>
+                <Help text="Gửi ý của bạn về điểm này cho agent (một lượt, tốn phí): agent trả lời ngay dưới điểm, chỉ sửa khi bạn nhờ rõ. Kết luận giữ nguyên thì điểm tự đóng." />
               </div>
             </div>
           ) : null}
@@ -1037,6 +1073,7 @@ function PartPoints({
         </span>
       </div>
       {toFix.length > 1 && (
+        <span className="inline-flex items-center gap-1.5">
         <button
           type="button"
           className={BTN_PRI + ' !py-1 text-[12px]'}
@@ -1046,6 +1083,8 @@ function PartPoints({
         >
           Sửa theo {toFix.length} điểm nên sửa
         </button>
+        <Help align="left" text="Gửi mọi điểm nên sửa của phần này cho agent trong một lượt (tốn phí); góp ý nhỏ thì chọn riêng. Điểm sai với điều đã chốt thì agent nói lý do, không sửa." />
+        </span>
       )}
       {open.map((x) => card(x))}
       {closed.map((x) =>
@@ -1066,6 +1105,7 @@ function PartPoints({
                 Mở lại
               </button>
             )}
+            {x.status === 'resolved' && onResolve && <Help text="Mở lại điểm này: reviewer chấm lại nó ở lần góp ý sau. Chỉ đổi trạng thái điểm, không sửa tài liệu." />}
             {x.status !== 'resolved' && onShowFix && (
               <button type="button" className="shrink-0 text-[11.5px] text-accent-ink hover:underline" title="Mở phần này ở dạng “chỗ đã đổi” và cuộn tới chỗ agent vừa sửa" onClick={onShowFix}>
                 Xem chỗ sửa →
@@ -1130,6 +1170,7 @@ function Elsewhere({ taskId, msgId, e, onSent }: { taskId: number; msgId: number
           >
             Cho agent rà và sửa cả tài liệu (mọi app)
           </button>
+          <Help align="left" text="Gửi quy tắc này cho agent của mọi tài liệu cùng loại: mỗi tài liệu một lượt agent (tốn phí) rà toàn bộ và sửa file tài liệu, kể cả phần đã duyệt. Phần bạn tự viết thì chỉ nêu, không sửa." />
           <span className="text-[11.5px] text-ink-3">Agent của từng tài liệu cùng loại (vd mô tả chức năng iOS Lite và iOS Classic) rà toàn bộ và sửa theo quy tắc này. Quy tắc cũng đã thành bài học cách viết.</span>
         </div>
       )}

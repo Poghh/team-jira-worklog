@@ -16,6 +16,7 @@ import type { ServerHealth } from '@/lib/server-health'
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
 import { checkXcodeAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
+import { Help } from './help'
 
 export interface FeatureSummary {
   id: number
@@ -654,6 +655,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
           <button type="button" className={BTN} disabled={busy || !key} onClick={readTicket}>
             Đọc từ Jira
           </button>
+          <Help text="Đọc ticket trên Jira (chỉ đọc, không ghi gì lên Jira) để kiểm tra mã có đúng không; ô Tên đang trống thì điền tên ticket vào." />
         </div>
         {ticketMsg && <div className="text-[12px] text-crit">{ticketMsg}</div>}
       </Step>
@@ -736,6 +738,14 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder) || (mode === 'new' && featureNeedsShare)} onClick={() => (setMsg(''), setAsk(true))}>
           {mode === 'join' ? 'Tham gia' : `Tạo ${KIND_LABEL[kind].toLowerCase()}`}
         </button>
+        <Help
+          align="left"
+          text={
+            mode === 'join'
+              ? 'Mở hộp xác nhận rồi thêm việc của member khác vào máy bạn: dùng thư mục có sẵn trên Drive (chỉ thêm thư mục con còn thiếu, không sửa file của người khác) và lưu việc vào DB của app. Chưa tạo nhánh git, chưa chạy agent.'
+              : 'Mở hộp xác nhận rồi tạo việc: kiểm tra nhánh cha có trên origin, tạo thư mục của việc (thư mục chung trên Drive hoặc thư mục riêng) với các thư mục con và _feature.md, lưu việc vào DB của app. Chưa tạo nhánh git, chưa chạy agent, không ghi gì lên Jira.'
+          }
+        />
         {folderName && (
           <span className="text-[12px] text-ink-3">
             Thư mục:{' '}
@@ -870,6 +880,7 @@ function RepoRow({
             >
               {loaded ? '↻ Fetch' : 'Đang fetch…'}
             </button>
+            <Help text="Chạy git fetch origin trong clone của repo rồi đọc lại danh sách nhánh — dùng khi vừa tạo / push nhánh cha mà chưa thấy trong danh sách. Không đổi nhánh hay file nào." />
           </span>
         )}
         {onRemove ? (
@@ -901,6 +912,7 @@ function RepoRow({
                 <button type="button" className={BTN} onClick={() => setReload((n) => n + 1)}>
                   Kiểm tra lại
                 </button>
+                <Help align="left" text="Fetch origin trong clone của repo rồi xem nhánh cha đã có chưa. Bấm sau khi đã chạy lệnh tạo và push nhánh ở trên." />
               </div>
             </>
           ) : (
@@ -1009,6 +1021,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
           >
             {n?.current ? 'Agent cập nhật' : 'Agent viết bản nháp'}
           </button>
+          <Help text={`Chạy một agent chỉ đọc (tốn token, vài phút) trên bản sao nhánh ctalk/develop / develop / master mới nhất của repo để ${n?.current ? 'cập nhật' : 'viết'} ghi chú kiến trúc. Kết quả là bản nháp chờ bạn xem, sửa và lưu — chưa thay ghi chú agent khác đang đọc.`} />
         </div>
       </div>
       {n?.error && !n.running && <span className="text-[12px] text-crit">Lần viết trước lỗi: {n.error.slice(0, 200)}</span>}
@@ -1032,6 +1045,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
             >
               Lưu ghi chú
             </button>
+            <Help align="left" text={`Ghi nội dung trong ô vào ${n?.file ?? 'file ghi chú của repo'} (mọi agent đọc trước khi làm trong repo này) và bỏ bản nháp. File nằm trong repo của app — nhớ commit để team cùng dùng.`} />
             <button type="button" className={BTN} onClick={() => setEditing(false)}>
               Đóng
             </button>
@@ -1050,6 +1064,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
                 Bỏ bản nháp
               </button>
             )}
+            {n?.draft && <Help align="left" text="Xoá bản nháp agent vừa viết; ghi chú hiện tại (nếu có) giữ nguyên." />}
           </div>
         </>
       )}
@@ -1087,6 +1102,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
           <button type="button" className={BTN} disabled={busy} onClick={() => add(p.kind, p.repoId, p.url)}>
             Cập nhật
           </button>
+          <Help text="Đọc lại trang Confluence này (chỉ đọc) và ghi đè bản markdown mẫu đã lưu trên máy — dùng khi trang gốc đã sửa." />
           <button
             type="button"
             className={BTN}
@@ -1101,6 +1117,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
           >
             Bỏ
           </button>
+          <Help text="Bỏ trang này khỏi danh sách mẫu trong cấu hình (lưu ngay) và xoá bản markdown đã lưu trên máy nếu không mẫu nào khác dùng nó. Trang Confluence không bị đụng tới." />
         </div>
       ))}
       <div className="flex flex-wrap gap-2">
@@ -1116,6 +1133,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
         <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => (target === 'spec' ? add('spec', '', url) : add('tdd', target.slice(4), url))}>
           {busy ? 'Đang đọc…' : 'Thêm mẫu'}
         </button>
+        <Help text="Đọc trang Confluence ở link (chỉ đọc), lưu thành markdown trên máy và thêm vào cấu hình (lưu ngay) làm mẫu cho loại tài liệu đã chọn — agent viết bắt chước, reviewer soát theo." />
       </div>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </div>
@@ -1151,6 +1169,7 @@ function XcodePicker({ value, xcodes, onChange }: { value: string; xcodes: Array
           >
             Dùng
           </button>
+          <Help text="Kiểm tra đường dẫn có phải Xcode…app cài thật không (đọc phiên bản), đúng thì chọn nó cho repo này. Chỉ lưu khi bấm «Lưu cấu hình»." />
           <button type="button" className={BTN_GHOST} onClick={() => setTyping(false)}>
             Huỷ
           </button>
@@ -1381,6 +1400,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <button type="button" className={BTN_LG_PRI} disabled={busy} onClick={save}>
           Lưu cấu hình
         </button>
+        <Help align="left" text="Kiểm tra các thư mục rồi lưu toàn bộ cấu hình Coding vào DB của app (thư mục, member, repo tham khảo, Xcode, model / effort, giới hạn chi phí…). Áp dụng cho các lượt agent sau; mẫu Confluence và bài học được lưu riêng, không qua nút này." />
         {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
       </div>
     </div>
@@ -1450,6 +1470,7 @@ function DocLessonsSection() {
             >
               Xoá
             </button>
+            <Help text="Xoá bài học này khỏi danh sách trên máy (lưu ngay) — từ lượt sau, agent viết / review tài liệu không đọc nó nữa." />
           </div>
         ))
       )}

@@ -6,6 +6,7 @@ import { useState, useTransition } from 'react'
 
 import { BTN, BTN_PRI } from '../code-review/ui'
 import { applyImpactAction } from './actions'
+import { Help } from './help'
 
 /**
  * An impact scan's way into the work: "Áp dụng vào việc" makes a change
@@ -40,6 +41,7 @@ export function ImpactApply({ featureId, taskId, cr, loud = true, small = false 
       >
         {busy ? 'Đang tạo…' : 'Áp dụng vào việc'}
       </button>
+      <Help text="Tạo một yêu cầu thay đổi (ghi vào thư mục chung) từ kết quả quét, quyết định đã chốt và trao đổi sau báo cáo, rồi chạy agent thay đổi tìm chỗ phải sửa trong tài liệu. Dùng khi đã chốt xong các điểm cần xử lý từ code mới master." />
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </span>
   )

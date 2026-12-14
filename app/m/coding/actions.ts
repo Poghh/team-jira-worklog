@@ -3591,14 +3591,14 @@ export async function sdkLocalAction(taskId: number, withSizes = false): Promise
   return { ok: true, message: '', view: await sdkLocalView(taskId, t.worktree, t.baseRef, withSizes) }
 }
 
-export async function sdkJobAction(taskId: number, kind: 'test' | 'testAll' | 'build', stop = false): Promise<Result> {
+export async function sdkJobAction(taskId: number, kind: 'test' | 'testAll' | 'build', stop = false, withTrybuild = false, target: 'sim' | 'device' | 'both' = 'sim'): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   const { startSdkJob, stopSdkJob } = await import('@/lib/modules/coding/sdk-local')
   if (stop) return stopSdkJob(taskId, kind)
   if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang làm trong worktree này — đợi agent xong rồi chạy.' }
-  return startSdkJob(taskId, kind, t.worktree, t.baseRef)
+  return startSdkJob(taskId, kind, t.worktree, t.baseRef, withTrybuild, target)
 }
 
 export async function sdkCleanAction(taskId: number, level: 'light' | 'all'): Promise<Result> {
