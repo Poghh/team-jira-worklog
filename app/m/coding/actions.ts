@@ -21,10 +21,10 @@ import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isS
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { cleanSvg, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
-import { type DocSection, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { type DocSection, type SectionReview, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
 import { attachFile, attachmentHashes, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
@@ -982,6 +982,8 @@ export interface SectionView extends DocSection {
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
   impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
+  /** Images of this part the agent redrew since it was approved: the drawing before (SVG) and when it was redrawn. */
+  redrawn?: Array<{ name: string; at: number; atText: string; before: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
   partReview?: {
     /** part = "Góp ý phần này" was asked · final = the user's final review · auto = left over by the review-and-fix loop (settled after its rounds). */
@@ -1084,9 +1086,13 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     // Sent: how each document's sweep is going, so the box does not just sit there while agents work.
     for (const x of items) if (x.elsewhere!.sent && !x.elsewhere!.covered) x.elsewhere = { ...x.elsewhere!, sweep: sweepsOf(r.taskId, x.elsewhere!.rule) }
   }
+  const drawings = r.taskId ? drawingsOf(r.taskId) : new Map<string, Array<{ at: number; svg: string }>>()
   const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
-    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] } as SectionView
+    const redrawn = redrawnIn(p.body, drawings, rv)
+    const state = sectionState(p, rv)
+    // The text reads the same but an image of it was redrawn since it was approved: it is to be looked at again.
+    return { ...p, state: state === 'ok' && redrawn.length ? 'changed' : state, reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [], ...(redrawn.length ? { redrawn } : {}) } as SectionView
   })
   // What each part is read against and whose change it shows: its review state (part-state), one record per part,
   // written when things happen — not guessed from the history of versions and messages.
@@ -1123,6 +1129,44 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     if (cr) p.changeNote = crNote(r.f.id, cr)
   }
   return parts
+}
+
+/** Every drawing the agent sent (`mockups`), per image name, oldest first — the versions of docs/mockups/<name>.svg. */
+function drawingsOf(taskId: number): Map<string, Array<{ at: number; svg: string }>> {
+  const out = new Map<string, Array<{ at: number; svg: string }>>()
+  for (const m of listMessages(taskId)) {
+    if (m.role !== 'agent' || m.state !== 'done' || !m.result) continue
+    let list: unknown
+    try {
+      list = (JSON.parse(m.result) as { mockups?: unknown }).mockups
+    } catch {
+      continue
+    }
+    if (!Array.isArray(list)) continue
+    for (const x of list as Array<{ name?: unknown; svg?: unknown }>) {
+      if (typeof x?.name !== 'string' || typeof x.svg !== 'string' || !x.svg.trim()) continue
+      const name = path.basename(x.name).replace(/\.svg$/i, '')
+      out.set(name, [...(out.get(name) ?? []), { at: m.createdAt, svg: cleanSvg(x.svg) }])
+    }
+  }
+  return out
+}
+
+/**
+ * Images of a part the agent redrew (the text that shows them stays the same, so the text diff shows nothing):
+ * the drawing it is read against, while the part has not been approved since.
+ */
+function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: string }>>, rv: SectionReview | undefined): NonNullable<SectionView['redrawn']> {
+  const approved = rv?.state === 'ok' ? Math.floor(Date.parse(rv.at) / 1000) : 0
+  const names = [...new Set([...body.matchAll(/mockups\/([^)\s"'/]+?)\.svg/g)].map((x) => x[1]))]
+  return names.flatMap((name) => {
+    const list = drawings.get(name) ?? []
+    const last = list.at(-1)
+    // Read against the drawing the user approved (the last one before the approval), else the one before the last.
+    const prev = (approved ? list.filter((x) => x.at <= approved).at(-1) : undefined) ?? list.at(-2)
+    if (!last || !prev || prev === last || prev.svg === last.svg || approved >= last.at) return []
+    return [{ name, at: last.at, atText: stampOf(last.at), before: prev.svg }]
+  })
 }
 
 /** A change request said as what it was: new code merged from master (and when), else a changed requirement. */

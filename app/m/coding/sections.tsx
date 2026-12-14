@@ -307,6 +307,42 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
   )
 }
 
+/**
+ * Images of the part the agent redrew: the text showing them did not change, so the text diff has nothing — the
+ * drawing before shows next to the one now.
+ */
+function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn']>; imageBase?: string }) {
+  const [open, setOpen] = useState<string | null>(null)
+  return (
+    <div className="flex flex-col gap-2">
+      {items.map((x) => (
+        <div key={x.name} className="flex flex-col gap-2">
+          <div className="flex flex-wrap items-center gap-2 text-[12px]">
+            <span className="text-warn">Hình «{x.name}» được agent vẽ lại lúc {x.atText} — chữ của phần không đổi.</span>
+            <button type="button" aria-pressed={open === x.name} className={BTN_GHOST + ' text-[12px]'} onClick={() => setOpen(open === x.name ? null : x.name)}>
+              {open === x.name ? 'Ẩn so sánh' : 'Xem hình trước / sau'}
+            </button>
+          </div>
+          {open === x.name && (
+            <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+              <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-crit-soft/30 p-2">
+                <figcaption className="text-[11.5px] font-semibold text-crit">Trước</figcaption>
+                {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
+                <img src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(x.before)}`} alt={`${x.name} — bản trước`} className="w-full bg-white" />
+              </figure>
+              <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-good-soft/30 p-2">
+                <figcaption className="text-[11.5px] font-semibold text-good">Sau</figcaption>
+                {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
+                {imageBase ? <img src={`${imageBase}mockups/${x.name}.svg`} alt={`${x.name} — bản hiện tại`} className="w-full bg-white" /> : <span className="text-[12px] text-ink-3">(xem trong tài liệu bên dưới)</span>}
+              </figure>
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  )
+}
+
 function Part({
   target,
   part: p,
@@ -538,6 +574,11 @@ function Part({
             ⚠ sửa tay · chưa check
           </span>
         )}
+        {p.redrawn?.length ? (
+          <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={`Agent vẽ lại: ${p.redrawn.map((x) => x.name).join(', ')}`}>
+            Hình vẽ lại
+          </span>
+        ) : null}
         {p.impacts?.length ? (
           <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={p.impacts.map((x) => `Do sửa «${x.from.join('», «')}»: ${x.why}`).join('\n')}>
             ⚠ {IMPACT_KIND[p.impacts[0].kind]}
@@ -554,6 +595,7 @@ function Part({
             </div>
           ) : null}
           {p.impacts?.length ? <ImpactWarnings target={target} part={p} busy={agentBusy} reload={reload} onStarted={onStarted} /> : null}
+          {p.redrawn?.length ? <Redrawn items={p.redrawn} imageBase={imageBase} /> : null}
           {p.reviewing ? null : p.partReview && !p.partReview.items.length ? (
             <div className="rounded-md bg-good-soft px-3 py-1.5 text-[12.5px] text-good" role="status">
               Góp ý gần nhất cho phần này: không còn gì phải sửa.
