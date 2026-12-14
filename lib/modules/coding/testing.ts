@@ -1,0 +1,391 @@
+import 'server-only'
+
+import { createHash } from 'node:crypto'
+import { existsSync } from 'node:fs'
+
+import { getBatch } from '@/lib/batch/store'
+import { getRepo } from '@/lib/modules/code-review/config'
+
+import { getCodingConfig } from './config'
+import { type AgentCase, type TaskState, featureRepos, parseSteps } from './model'
+import { taskScope } from './scope'
+import { type DebugLine, findDebugTemp } from './debug-temp'
+import { sdkCompat } from './sdk-compat'
+import { isIosApp } from './ios-run'
+import { type CaseLog, caseLogs } from './test-logs'
+import { codeChangedAt, isRustSdk, sdkLocalView } from './sdk-local'
+import { type TaskView, getFeature, getTaskRow, listMessages, listTasks, patchTask, toTask } from './store'
+
+/*
+ * Step «Testing»: the test cases of every code task — what the agent ran
+ * itself (auto), what the app checks (SDK unit tests, the apps still building
+ * against the SDK), what the user checks by hand (manual) — and whether the
+ * task may be pushed / get its PR. A case can need another task's code (the
+ * SDK change and the iOS code that uses it are tested together): it shows on
+ * both tasks and holds both PRs until it passes.
+ */
+
+export type CaseState = 'pass' | 'fail' | 'skip' | 'todo' | 'stale' | 'blocked' | 'running'
+
+export interface CaseResult {
+  status: 'pass' | 'fail' | 'skip'
+  note: string
+  at: number
+  by: string
+  /** Newest change of the code it was tested on (owner + needed tasks): newer code makes it stale. */
+  codeAt: number
+}
+
+export interface CaseNeed {
+  key: string
+  taskId: number | null
+  title: string
+  repoName: string
+  /** The task has its code (agent done): the case can be tested. */
+  ready: boolean
+  state: TaskState | null
+  /** No task yet: the form to create it, prefilled. */
+  createHref: string
+}
+
+export interface CaseView {
+  id: string
+  /** The task the case belongs to (its result is kept there). */
+  taskId: number
+  ownerLabel: string
+  kind: 'auto' | 'manual'
+  /** agent: from the agent's turn; app: checked by the app. */
+  source: 'agent' | 'app'
+  title: string
+  setup: string
+  steps: string
+  expect: string
+  verify: string
+  /** manual: what the agent looks for in the log; set = log recorded + read by the agent before it can pass. */
+  logCheck: string
+  /** The agent's reading of the recorded log (the read that started after the last log ended). */
+  logRead: { at: number; taskId: number; state: 'running' | 'done' | 'failed'; verdict: 'pass' | 'fail' | null; text: string } | null
+  command: string
+  needs: CaseNeed[]
+  state: CaseState
+  /** What the state rests on, in a line or a few. */
+  detail: string[]
+  result: CaseResult | null
+  /** Where to run / look at it. */
+  link: { label: string; href: string } | null
+  /** Logs recorded while the user tested it (manual cases). */
+  log: CaseLog | null
+}
+
+export interface TaskTesting {
+  taskId: number
+  label: string
+  title: string
+  repoName: string
+  branch: string
+  state: TaskState
+  /** The agent has finished the code: there is something to test. */
+  coded: boolean
+  cases: CaseView[]
+  /** Cases of other tasks that need this task's code — they hold this PR too. */
+  foreign: CaseView[]
+  /** Why push / PR are held; null = may go. */
+  prBlocked: string | null
+  /** Debug lines the agent added for testing (marked DEBUG-TEMP): to remove before commit. */
+  debugTemp: DebugLine[]
+  hasWorktree: boolean
+  /** The worktree is an iOS app: it can be built and run on a simulator / device from step Testing. */
+  iosApp: boolean
+  repoId: string
+  /** The worktree folder name (to tell its own builds from others'). */
+  worktreeName: string
+}
+
+const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
+const OK: CaseState[] = ['pass', 'skip']
+
+const labelOf = (t: Pick<TaskView, 'keys' | 'id'>) => t.keys.join(', ') || `#${t.id}`
+const hash = (s: string) => createHash('sha1').update(s.trim().toLowerCase()).digest('hex').slice(0, 10)
+
+function results(basis: string | null | undefined): Record<string, CaseResult> {
+  try {
+    const t = (JSON.parse(basis || '{}') as { testing?: Record<string, CaseResult> }).testing
+    return t && typeof t === 'object' ? t : {}
+  } catch {
+    return {}
+  }
+}
+
+/** Records (or clears, status null) the user's result for a case of a task. */
+export async function setCaseResult(taskId: number, caseId: string, status: CaseResult['status'] | null, note: string): Promise<{ ok: boolean; message: string }> {
+  const row = getTaskRow(taskId)
+  if (!row) return { ok: false, message: 'Không thấy task.' }
+  const all = await featureTesting(row.featureId)
+  const c = all.flatMap((t) => t.cases).find((x) => x.id === caseId && x.taskId === taskId)
+  if (!c) return { ok: false, message: 'Không thấy case — tải lại.' }
+  const why = note.trim()
+  if (status === 'skip' && why.length < 5) return { ok: false, message: 'Ghi lý do bỏ qua case này (vài chữ).' }
+  if (status === 'fail' && !why) return { ok: false, message: 'Ghi ngắn lỗi thấy được.' }
+  if (status === 'pass' && c.logCheck && !c.log?.file) return { ok: false, message: 'Case này cần log: bấm «Bắt đầu ghi log», test, «Xong, lấy log», rồi gửi agent đọc — sau đó mới Pass được.' }
+  if (status === 'pass' && c.logCheck && c.logRead?.state !== 'done') return { ok: false, message: c.logRead ? 'Agent đang đọc log — đợi trả lời rồi Pass.' : 'Gửi log cho agent đọc trước («Nhờ agent … đọc log»), xong mới Pass được.' }
+  if (status === 'pass' && c.needs.some((n) => !n.ready)) return { ok: false, message: `Case này cần code của ${c.needs.filter((n) => !n.ready).map((n) => n.key).join(', ')} — chưa test được.` }
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(getTaskRow(taskId)?.basis || '{}')
+  } catch {}
+  const testing = { ...((basis.testing as Record<string, CaseResult>) ?? {}) }
+  if (status) testing[caseId] = { status, note: why, at: Math.floor(Date.now() / 1000), by: getCodingConfig().member, codeAt: await codeAtOf(row.featureId, c) }
+  else delete testing[caseId]
+  patchTask(taskId, { basis: JSON.stringify({ src: {}, ...basis, testing }) })
+  return { ok: true, message: status === 'pass' ? 'Đã ghi: pass.' : status === 'fail' ? 'Đã ghi: fail.' : status === 'skip' ? 'Đã bỏ qua case.' : 'Đã xoá kết quả.' }
+}
+
+/** When the agent was asked to read a case's log: basis.logReads[caseId]. */
+type LogReadAsk = { at: number; taskId: number; logEnd: number }
+
+function logReadsOf(basis: string | null | undefined): Record<string, LogReadAsk> {
+  try {
+    return ((JSON.parse(basis || '{}') as { logReads?: Record<string, LogReadAsk> }).logReads ?? {})
+  } catch {
+    return {}
+  }
+}
+
+export function noteLogRead(ownerTaskId: number, caseId: string, readerTaskId: number, logEnd: number) {
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(getTaskRow(ownerTaskId)?.basis || '{}')
+  } catch {}
+  const logReads = { ...((basis.logReads as Record<string, LogReadAsk>) ?? {}), [caseId]: { at: Math.floor(Date.now() / 1000), taskId: readerTaskId, logEnd } }
+  patchTask(ownerTaskId, { basis: JSON.stringify({ src: {}, ...basis, logReads }) })
+}
+
+/** The agent turn that answered the read (first agent turn started after the ask), with its «KẾT LUẬN: PASS|FAIL». Only for the log recorded last. */
+function readOf(ask: LogReadAsk | undefined, log: CaseLog | undefined): CaseView['logRead'] {
+  if (!ask || !log?.file || ask.logEnd !== (log.end ?? 0)) return null
+  const turn = listMessages(ask.taskId).find((m) => m.role === 'agent' && m.createdAt >= ask.at - 5)
+  if (!turn) return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
+  if (turn.state === 'running' || turn.state === 'queued') return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
+  let summary = turn.body
+  try {
+    summary = String((JSON.parse(turn.result || '{}') as { summary?: string }).summary ?? '') || turn.body
+  } catch {}
+  const m = /KẾT LUẬN\s*:\s*(PASS|FAIL)/i.exec(summary)
+  return { at: ask.at, taskId: ask.taskId, state: turn.state === 'done' ? 'done' : 'failed', verdict: m ? (m[1].toLowerCase() as 'pass' | 'fail') : null, text: summary.slice(0, 1200) }
+}
+
+/** Newest code change the case rests on: its task and the tasks it needs. */
+async function codeAtOf(featureId: number, c: Pick<CaseView, 'taskId' | 'needs'>): Promise<number> {
+  const f = getFeature(featureId)
+  if (!f) return 0
+  const ids = [c.taskId, ...c.needs.map((n) => n.taskId).filter((x): x is number => x !== null)]
+  let newest = 0
+  for (const id of ids) newest = Math.max(newest, await taskCodeAt(id))
+  return newest
+}
+
+const codeAtCache = new Map<number, { at: number; v: number }>()
+async function taskCodeAt(taskId: number): Promise<number> {
+  const hit = codeAtCache.get(taskId)
+  if (hit && Date.now() - hit.at < 5_000) return hit.v
+  const row = getTaskRow(taskId)
+  const f = row ? getFeature(row.featureId) : undefined
+  const v = row && f && row.worktree && existsSync(row.worktree) ? await codeChangedAt(row.worktree, taskScope(row, f).base) : 0
+  codeAtCache.set(taskId, { at: Date.now(), v })
+  return v
+}
+
+/** Every code task of a work with its cases (UI mockup tasks have none: they are only looked at). */
+export async function featureTesting(featureId: number): Promise<TaskTesting[]> {
+  const f = getFeature(featureId)
+  if (!f) return []
+  const tasks = listTasks(featureId).filter((t) => t.mode === 'code' && !t.uiMockup)
+  const repoName = (id: string) => getRepo(id)?.name ?? id
+  // The Jira breakdown: subtasks not made into tasks yet, to point a need at.
+  const plan = parseSteps(f.steps).jiraPlan
+  const items = (plan ? getBatch(plan.batchId)?.items ?? [] : []).filter((i) => i.parentId !== null && i.key)
+  const repoIdOf = (name: string) => featureRepos(f).find((r) => repoName(r.repoId) === name)?.repoId ?? ''
+  const known = new Set([...tasks.flatMap((t) => t.keys), ...items.map((i) => i.key!)])
+
+  // A task made from a case's need goes with the case's task (built and tested together before merging).
+  const needOf = (key: string, from?: TaskView): CaseNeed => {
+    const t = tasks.find((x) => x.keys.includes(key))
+    if (t) return { key, taskId: t.id, title: t.title, repoName: repoName(t.repoId), ready: CODED.includes(t.state), state: t.state, createHref: '' }
+    const i = items.find((x) => x.key === key)
+    const repo = i && plan ? plan.repoByItem[i.id] ?? '' : ''
+    const q = new URLSearchParams({ step: 'tasks', add: '1', key, title: i?.title ?? '', note: i?.description ?? '' })
+    if (from?.keys[0]) q.set('pair', from.keys[0])
+    if (repo && repoIdOf(repo)) q.set('repo', repoIdOf(repo))
+    return { key, taskId: null, title: i?.title ?? '', repoName: repo, ready: false, state: null, createHref: `/m/coding/${f.id}?${q}` }
+  }
+
+  const out: TaskTesting[] = []
+  for (const t of tasks) {
+    const row = getTaskRow(t.id)
+    const stored = results(row?.basis)
+    const own = new Set(t.keys)
+    const keysIn = (s: string) => [...new Set(s.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])].filter((k) => known.has(k) && !own.has(k))
+    const coded = CODED.includes(t.state)
+    const agentCases: AgentCase[] = t.result?.cases?.length
+      ? t.result.cases
+      : (t.result?.selftest ?? []).map((s) => ({ title: s, kind: 'manual' as const, setup: '', steps: '', expect: '', verify: '', logCheck: '', needs: keysIn(s), command: '', result: null }))
+    // When the agent's last turn ended: its own runs are as old as that.
+    const turnEnd = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => m.endedAt ?? m.createdAt))
+    const codeAt = coded && t.state !== 'merged' ? await taskCodeAt(t.id) : 0
+    const cases: CaseView[] = []
+    const logs = caseLogs(row?.basis)
+    const base = { taskId: t.id, ownerLabel: labelOf(t), result: null, link: null, log: null, setup: '', steps: '', expect: '', verify: '', logCheck: '', logRead: null, command: '', detail: [] as string[] }
+    const reads = logReadsOf(row?.basis)
+    for (const c of agentCases) {
+      cases.push({
+        ...base,
+        id: `a:${hash(c.title)}`,
+        kind: c.kind,
+        source: 'agent',
+        title: c.title,
+        setup: c.setup,
+        steps: c.steps,
+        expect: c.expect,
+        verify: c.verify,
+        logCheck: c.kind === 'manual' ? c.logCheck || (/\blog\b/i.test(c.verify) ? c.verify : '') : '',
+        logRead: readOf(reads[`a:${hash(c.title)}`], logs[`a:${hash(c.title)}`]),
+        command: c.command,
+        needs: [...new Set([...c.needs, ...keysIn(`${c.title} ${c.steps}`)])].filter((k) => !own.has(k)).map((k) => needOf(k, t)),
+        state: c.kind === 'auto' ? (c.result === 'fail' ? 'fail' : c.result === 'pass' ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo') : 'todo',
+        detail: c.kind === 'auto' ? [c.result ? `Agent chạy ${c.result === 'pass' ? 'pass' : 'fail'}${turnEnd ? ` lúc ${clock(turnEnd)}` : ''}${c.result === 'pass' && codeAt > turnEnd + 60 ? ' — code đã sửa sau đó, cần chạy lại' : ''}.` : 'Agent chưa báo kết quả.'] : [],
+      })
+    }
+    if (!t.result?.cases?.length && t.result?.tests) {
+      const r = t.result.tests
+      cases.push({
+        ...base,
+        id: 'app:agent-tests',
+        kind: 'auto',
+        source: 'agent',
+        title: 'Unit test (agent chạy)',
+        command: r.command,
+        needs: [],
+        state: r.failed > 0 ? 'fail' : r.passed > 0 ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo',
+        detail: [`${r.passed} pass · ${r.failed} fail${r.note ? ` — ${r.note}` : ''}`],
+      })
+    }
+    // SDK work: the app's own test run in the worktree, and the apps that consume the SDK.
+    if (coded && t.state !== 'merged' && t.worktree && isRustSdk(t.worktree)) {
+      const v = await sdkLocalView(t.id, t.worktree, taskScope(t, f).base)
+      const jobs = [v.jobs.test, v.jobs.testAll].filter((j) => !!j).sort((a, b) => b!.startedAt - a!.startedAt)
+      const j = jobs[0]
+      const ports = j?.skipped.filter((x) => x.reason === 'port') ?? []
+      const state: CaseState = !j ? 'todo' : j.state === 'running' ? 'running' : j.state !== 'ok' || (j.tests?.failed ?? 0) > 0 ? 'fail' : v.codeChangedAt > j.startedAt ? 'stale' : ports.length ? 'todo' : 'pass'
+      cases.push({
+        ...base,
+        id: 'app:sdk-tests',
+        kind: 'auto',
+        source: 'app',
+        title: 'Unit test SDK (app chạy trong worktree)',
+        needs: [],
+        state,
+        detail: !j
+          ? ['Chưa chạy — bấm «Test crate đã đổi» ở tab Test & build SDK.']
+          : [
+              `${j.kind === 'testAll' ? 'Test toàn bộ' : 'Test crate đã đổi'} lúc ${clock(j.startedAt)}: ${j.tests ? `${j.tests.passed} pass · ${j.tests.failed} lỗi` : j.state}.`,
+              ...(state === 'stale' ? ['Code đã sửa sau lần chạy — chạy lại.'] : []),
+              ...(ports.length ? [`${ports.length} test chưa chạy vì bận cổng — chạy lại khi cổng trống.`] : []),
+            ],
+        link: { label: 'Mở tab Test & build SDK', href: `/m/coding/t/${t.id}?tab=test` },
+      })
+      const compat = await sdkCompat(t.id).catch(() => null)
+      for (const r of compat?.repos.filter((x) => x.uses) ?? []) {
+        const places = r.places
+        const taskPlaces = places.filter((p) => p.kind === 'task')
+        const basePlace = places.find((p) => p.kind === 'base')
+        const breaks = (p: (typeof places)[number]) => p.issues.filter((i) => i.level === 'break')
+        const fixed = taskPlaces.find((p) => breaks(p).length === 0)
+        const consumer = tasks.filter((x) => x.repoId === r.repoId && x.state !== 'merged')
+        // Who fixes it: the consumer task(s) already made, else the subtasks of that app planned on Jira.
+        const fixerKeys = consumer.length
+          ? consumer.map((x) => x.keys[0]).filter(Boolean)
+          : (() => {
+              const mine = items.filter((i) => plan?.repoByItem[i.id] === r.repoName)
+              const sdk = mine.filter((i) => /sdk/i.test(i.title))
+              return (sdk.length ? sdk : mine).slice(0, 2).map((i) => i.key!)
+            })()
+        const baseBreaks = basePlace ? breaks(basePlace) : []
+        const anyBreak = places.some((p) => breaks(p).length > 0)
+        const state: CaseState = !anyBreak || fixed ? 'pass' : consumer.length ? 'fail' : 'blocked'
+        const lines = (p: (typeof places)[number]) => breaks(p).slice(0, 6).map((i) => `${p.label} · ${i.file}:${i.line} — ${i.message}`)
+        cases.push({
+          ...base,
+          id: `app:compat:${r.repoId}`,
+          kind: 'auto',
+          source: 'app',
+          title: `${r.repoName} build được với SDK này (không gãy chỗ gọi API)`,
+          needs: anyBreak && !fixed ? fixerKeys.map((k) => needOf(k, t)) : [],
+          state,
+          detail: [
+            compat!.changes.length ? `SDK đổi: ${compat!.changes.map((c) => c.detail).join('; ')}.` : '',
+            ...(fixed ? [`Đã sửa trong ${fixed.label}.`] : !anyBreak ? ['Không thấy chỗ nào gãy.'] : [...lines(basePlace ?? places[0]), ...taskPlaces.flatMap(lines)]),
+            anyBreak && !fixed ? (fixerKeys.length ? `Phần sửa thuộc task ${r.repoName}: ${fixerKeys.join(', ')}${consumer.length ? '' : ' (chưa có task code — tạo task)'}.` : `Cần một task ${r.repoName} để sửa.`) : '',
+            ...(baseBreaks.length && !fixed ? ['Nhúng SDK local vào app sẽ không build được cho tới khi sửa các chỗ trên.'] : []),
+          ].filter(Boolean),
+        })
+      }
+    }
+    // A hand test that runs the app on this SDK cannot start while the app does not build against it:
+    // it waits on the app task that fixes the call sites too.
+    for (const c of cases.filter((x) => x.id.startsWith('app:compat:') && x.needs.length)) {
+      const app = c.title.split(' build được')[0].toLowerCase()
+      for (const m of cases.filter((x) => x.source === 'agent' && x.kind === 'manual' && `${x.title} ${x.steps}`.toLowerCase().includes(app)))
+        for (const n of c.needs) if (!m.needs.some((x) => x.key === n.key)) m.needs.push(n)
+    }
+    for (const c of cases) {
+      const r = stored[c.id] ?? null
+      c.result = r
+      c.log = logs[c.id] ?? null
+      if (c.source === 'app' && !(r?.status === 'skip')) continue
+      if (r) {
+        const now = await codeAtOf(featureId, c)
+        c.state = r.status === 'skip' ? 'skip' : r.codeAt && now > r.codeAt + 1 ? 'stale' : r.status
+        if (c.state === 'stale') c.detail = [...c.detail, `Kết quả ${r.status} lúc ${clock(r.at)} — code đã sửa sau đó, test lại.`]
+      }
+      if (c.state !== 'skip' && c.state !== 'pass' && c.needs.some((n) => !n.ready)) c.state = 'blocked'
+    }
+    const hasWorktree = !!t.worktree && existsSync(t.worktree)
+    const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '' })
+  }
+  for (const t of out) {
+    const keys = new Set(tasks.find((x) => x.id === t.taskId)?.keys ?? [])
+    t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.needs.some((n) => keys.has(n.key))))
+    t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
+    if (t.state !== 'merged' && t.debugTemp.length) t.prBlocked = [t.prBlocked, `Còn ${t.debugTemp.length} dòng log debug tạm (DEBUG-TEMP) — bấm «Gỡ log debug».`].filter(Boolean).join(' ')
+  }
+  return out
+}
+
+/** Why push / PR are held by the cases, or null. */
+function gate(cases: CaseView[]): string | null {
+  const left = cases.filter((c) => !OK.includes(c.state))
+  if (!left.length) return null
+  const n = (s: CaseState) => left.filter((c) => c.state === s).length
+  const parts = [
+    n('fail') ? `${n('fail')} fail` : '',
+    n('todo') + n('running') ? `${n('todo') + n('running')} chưa test` : '',
+    n('stale') ? `${n('stale')} cần test lại` : '',
+    n('blocked') ? `${n('blocked')} chờ ${[...new Set(left.filter((c) => c.state === 'blocked').flatMap((c) => c.needs.filter((x) => !x.ready).map((x) => x.key)))].join(', ')}` : '',
+  ].filter(Boolean)
+  return `Còn ${left.length} case chưa pass (${parts.join(', ')}) — xem bước Testing. Case không cần thì bấm «Bỏ qua» và ghi lý do.`
+}
+
+export async function taskTesting(taskId: number): Promise<TaskTesting | null> {
+  const row = getTaskRow(taskId)
+  if (!row) return null
+  const t = toTask(row)
+  if (t.mode !== 'code' || t.uiMockup) return null
+  return (await featureTesting(row.featureId)).find((x) => x.taskId === taskId) ?? null
+}
+
+function clock(sec: number): string {
+  const d = new Date(sec * 1000)
+  const p = (n: number) => String(n).padStart(2, '0')
+  return `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}`
+}

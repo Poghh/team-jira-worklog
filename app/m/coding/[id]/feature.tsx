@@ -12,7 +12,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -24,6 +24,9 @@ import type { TeamTask } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
+import { TaskCases, caseCounts } from '../testing-view'
+import { DepsPanel } from '../deps-view'
+import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 export interface FeatureInfo {
   id: number
@@ -308,7 +311,8 @@ const STEP_HINT: Record<StepId, string> = {
   jira: 'Agent chia việc thành task cha / subtask (ít mà đủ — làm với AI code nhanh), point và prefix theo quy tắc trong jira-logwork. Bạn xem lại và tạo ở màn Tạo hàng loạt của Task board — chưa bấm tạo thì Jira chưa có gì.',
   spec: 'Mô tả chức năng cho TỪNG app (iOS Lite, iOS Classic…), dạng User Story – Acceptance Criteria, bám UI của từng app, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
-  tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit & push → PR vào nhánh cha. Task trước merge xong mới tách task sau.',
+  tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit. Task trước merge xong mới tách task sau. Test, push, PR ở bước Testing.',
+  testing: 'Case test của từng task / nhánh: Auto (agent, app chạy) và Manual (bạn test trên máy). Task chỉ push và tạo PR vào nhánh cha khi mọi case của nó — kể cả case test chung với task khác — đã Pass hoặc bỏ qua có lý do.',
   env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
   release: 'Rút bài học cho các lần review sau, đánh dấu đã release, dọn worktree.',
   report: 'Mô tả hiện tượng ở bước 1, agent đọc code và viết báo cáo + khung markdown để bạn copy lên Jira.',
@@ -321,7 +325,8 @@ const STEP_TODO: Record<StepId, string> = {
   spec: 'đăng mô tả chức năng của mọi app lên Confluence',
   jira: 'tạo các task / subtask trên Jira',
   tdd: 'đăng TDD của mọi repo lên Confluence',
-  tasks: 'mọi task merge vào nhánh cha',
+  tasks: 'agent code xong mọi task',
+  testing: 'mọi task test xong, PR đã merge vào nhánh cha',
   env: 'đưa code lên các môi trường',
   release: 'đánh dấu đã release',
   report: 'có báo cáo điều tra',
@@ -500,8 +505,13 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
       return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
     case 'tasks':
       return (
-        <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
+        <>
+          <DepsPanel featureId={f.id} />
+          <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
+        </>
       )
+    case 'testing':
+      return <TestingStep featureId={f.id} />
     case 'env':
       return <EnvPanel feature={f} />
     case 'release':
@@ -1389,12 +1399,13 @@ function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; task
   )
 }
 
-function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void }) {
+function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void; pair?: (v: string) => void }) {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     if (q.get('add') !== '1') return
     if (q.get('keys')) set.keys?.(q.get('keys') ?? '')
     if (q.get('wait')) set.wait?.(q.get('wait') ?? '')
+    if (q.get('pair')) set.pair?.(q.get('pair') ?? '')
     if (q.get('key')) set.key(q.get('key') ?? '')
     if (q.get('title')) set.title(q.get('title') ?? '')
     if (q.get('note')) set.note(q.get('note') ?? '')
@@ -2470,7 +2481,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   /** Other subtasks done in this task, and the tasks (any repo) merged before its branch is cut — Jira keys, comma separated. */
   const [extraKeys, setExtraKeys] = useState('')
   const [waitFor, setWaitFor] = useState('')
-  useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor })
+  const [pairWith, setPairWith] = useState('')
+  useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor, pair: setPairWith })
   const [branch, setBranch] = useState('')
   const [branchTouched, setBranchTouched] = useState(false)
   const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
@@ -2504,7 +2516,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor) })
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith) })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -2564,6 +2576,10 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
             <input value={waitFor} onChange={(e) => setWaitFor(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+          </label>
+          <label className="flex flex-col gap-1 sm:col-span-2">
+            <span className="text-[12px] text-ink-2">Đi cùng task (repo khác, code và test chung trước khi merge — vd task iOS dùng API mới của task SDK)</span>
+            <input value={pairWith} onChange={(e) => setPairWith(e.target.value.toUpperCase())} placeholder="VT-7442" className={INPUT + ' font-mono text-[12px]'} />
           </label>
           {waitRows.length > 0 && (
             <div className="flex flex-wrap gap-1.5 text-[12px] sm:col-span-2">
@@ -2992,5 +3008,92 @@ export function MockupAsk({
       </div>
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </div>
+  )
+}
+
+/**
+ * Step «Testing»: every code task with its cases — what the agent / the app
+ * ran, what the user checks by hand — and whether it may go to PR.
+ */
+function TestingStep({ featureId }: { featureId: number }) {
+  const [data, setData] = useState<TaskTesting[] | null>(null)
+  const [err, setErr] = useState('')
+  const load = useCallback(async () => {
+    const r = await featureTestingAction(featureId)
+    if (!r.ok) return setErr(r.message)
+    setData(r.data ?? [])
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (err) return <div className="text-[12.5px] text-crit">{err}</div>
+  if (!data) return <div className="text-[12.5px] text-ink-3">Đang đọc case test của các task…</div>
+  if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
+  const open = data.filter((t) => t.state !== 'merged')
+  const held = open.filter((t) => t.coded && t.prBlocked).length
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+        <span>
+          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} được tạo PR · {held} còn case chưa pass · {data.filter((t) => t.state === 'merged').length} đã merge
+        </span>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      <DepsPanel featureId={featureId} />
+      <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
+        {data.map((t) => (
+          <TestingRow key={t.taskId} t={t} featureId={featureId} onChanged={() => void load()} />
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** One task / PR in the step Testing: a line with where it stands; its cases open below on a click. */
+function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: number; onChanged: () => void }) {
+  const [open, setOpen] = useState(false)
+  const all = [...t.cases, ...t.foreign]
+  const left = all.filter((c) => c.state !== 'pass' && c.state !== 'skip')
+  const manualLeft = left.filter((c) => c.kind === 'manual').length
+  const logLeft = left.filter((c) => c.kind === 'manual' && c.logCheck && c.logRead?.state !== 'done' && !c.needs.some((n) => !n.ready)).length
+  const status =
+    t.state === 'merged'
+      ? { text: 'đã merge', cls: 'bg-good-soft text-good' }
+      : !t.coded
+        ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
+        : t.prBlocked
+          ? { text: '🔒 chưa được tạo PR', cls: 'bg-warn-soft text-warn' }
+          : { text: '✓ được tạo PR', cls: 'bg-good-soft text-good' }
+  return (
+    <li className="flex flex-col">
+      <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2.5 text-left hover:bg-surface-2">
+        <span className="text-ink-3">{open ? '▾' : '▸'}</span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 font-mono text-[12.5px] text-ink-3">{t.label}</span>
+            <span className="truncate text-[13.5px] font-medium">{t.title}</span>
+          </span>
+          <span className="truncate text-[12px] text-ink-3">
+            {t.repoName}
+            {t.branch ? ` · ${t.branch}` : ''}
+            {all.length ? ` · ${caseCounts(all)}` : t.coded ? ' · agent chưa ghi case' : ''}
+            {manualLeft ? ` · ${manualLeft} case manual chờ bạn` : ''}
+            {logLeft ? ` · ${logLeft} case cần ghi log cho agent đọc` : ''}
+            {t.debugTemp.length ? ` · ${t.debugTemp.length} dòng log debug tạm` : ''}
+          </span>
+        </span>
+        <span className={'shrink-0 rounded-full px-2 py-[1px] text-[12px] whitespace-nowrap ' + status.cls}>{status.text}</span>
+      </button>
+      {open && (
+        <div className="border-t border-line px-3 py-3">
+          <TaskCases t={t} featureId={featureId} showHeader={false} onChanged={onChanged} />
+          <Link href={`/m/coding/t/${t.taskId}?tab=testing`} className="mt-2 inline-block text-[12px] text-accent-ink hover:underline">
+            Mở trang task →
+          </Link>
+        </div>
+      )}
+    </li>
   )
 }

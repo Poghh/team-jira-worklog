@@ -7,6 +7,7 @@ import type { SdkJobKind, SdkJobView, SdkLocalView } from '@/lib/modules/coding/
 import { BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton } from '../../../code-review/ui'
 import { sdkCleanAction, sdkJobAction, sdkLocalAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
+import { BusyNote } from '../../busy-view'
 import { Help } from '../../help'
 
 const gb = (n: number) => (n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`)
@@ -24,6 +25,8 @@ const took = (j: SdkJobView) => {
 export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number; agentRunning: boolean; onView?: (v: SdkLocalView) => void }) {
   const [v, setV] = useState<SdkLocalView | null>(null)
   const [msg, setMsg] = useState('')
+  /** A run held because another build is going: the user may still start it. */
+  const [busyAsk, setBusyAsk] = useState<SdkJobKind | null>(null)
   const [open, setOpen] = useState<SdkJobKind | null>(null)
   const [clean, setClean] = useState<'' | 'light' | 'all'>('')
   /** Run the trybuild tests too (off: they fail on a rustc / OS other than CI's, not on the code). */
@@ -86,11 +89,12 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
       setMsg(r.ok ? r.message : r.message)
       await load(sizes)
     })
-  const run = (kind: SdkJobKind) => {
+  const run = (kind: SdkJobKind, force = false) => {
     setOpen(kind)
     setNotice({ kind, tone: 'run', text: `Đã bấm ${JOB_TITLE[kind]} lúc ${clock(Math.floor(Date.now() / 1000))} — đang chạy…` })
     act(async () => {
-      const r = await sdkJobAction(taskId, kind, false, kind !== 'build' && withTb, target)
+      const r = await sdkJobAction(taskId, kind, false, kind !== 'build' && withTb, target, force)
+      if (r.busy) setBusyAsk(kind)
       if (!r.ok) setNotice({ kind, tone: 'crit', text: r.message })
       return { ok: r.ok, message: r.ok ? '' : r.message }
     })
@@ -127,6 +131,18 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
         <span className="min-w-0 truncate font-mono text-[12px]">{v.worktree}</span>
         <CopyButton text={v.worktree} />
       </div>
+      <BusyNote own={v.worktree.split('/').pop()} />
+      {busyAsk && (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+          <span className="text-ink-2">Chưa chạy {JOB_TITLE[busyAsk]} vì đang có build khác.</span>
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={() => { const k = busyAsk; setBusyAsk(null); run(k, true) }}>
+            Vẫn chạy
+          </button>
+          <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={() => setBusyAsk(null)}>
+            Thôi, chờ
+          </button>
+        </div>
+      )}
 
       {/* 1 · tests */}
       <div className="flex flex-col gap-2 rounded-md border border-line p-3">

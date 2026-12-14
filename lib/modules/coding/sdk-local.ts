@@ -71,8 +71,8 @@ export interface SdkLocalView {
   sizes: Array<{ rel: string; bytes: number }>
 }
 
-const JOB_DIR = path.join(process.cwd(), 'data', 'coding-jobs')
-const SUPERVISE = path.join(process.cwd(), 'lib/modules/sdk-release/supervise.mjs')
+export const JOB_DIR = path.join(process.cwd(), 'data', 'coding-jobs')
+export const SUPERVISE = path.join(process.cwd(), 'lib/modules/sdk-release/supervise.mjs')
 /** Same as the SDK README's Apple bindings step; iOS Lite's deployment target. */
 export type IosTarget = 'sim' | 'device' | 'both'
 const IOS_TARGETS: Record<IosTarget, string[]> = { sim: ['aarch64-apple-ios-sim'], device: ['aarch64-apple-ios'], both: ['aarch64-apple-ios', 'aarch64-apple-ios-sim'] }
@@ -93,7 +93,7 @@ const files = (taskId: number, kind: SdkJobKind) => {
   return { log: `${base}.log`, status: `${base}.log.status`, meta: `${base}.json` }
 }
 
-function pidAlive(pid: number): boolean {
+export function pidAlive(pid: number): boolean {
   if (!pid) return false
   try {
     process.kill(pid, 0)
@@ -103,12 +103,12 @@ function pidAlive(pid: number): boolean {
   }
 }
 
-async function bootTime(): Promise<number> {
+export async function bootTime(): Promise<number> {
   const out = await run('/usr/sbin/sysctl', ['-n', 'kern.boottime'], { timeout: 5000 }).then((r) => r.stdout).catch(() => '')
   return Number(/sec\s*=\s*(\d+)/.exec(out)?.[1] ?? 0)
 }
 
-async function tail(file: string, bytes = 96 * 1024): Promise<string> {
+export async function tail(file: string, bytes = 96 * 1024): Promise<string> {
   try {
     const st = await fs.stat(file)
     const start = Math.max(0, st.size - bytes)
@@ -126,7 +126,7 @@ async function tail(file: string, bytes = 96 * 1024): Promise<string> {
 }
 
 // eslint-disable-next-line no-control-regex
-const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r(?!\n)/g, '\n')
+export const stripAnsi = (s: string) => s.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r(?!\n)/g, '\n')
 
 /**
  * A cargo test log, summed and split by crate: `Running unittests … deps/<crate>-<hash>` and
@@ -224,7 +224,7 @@ export async function changedCrates(worktree: string, baseRef: string): Promise<
 }
 
 /** Newest mtime among the files the branch changes (committed or not), epoch s. */
-async function codeChangedAt(worktree: string, baseRef: string): Promise<number> {
+export async function codeChangedAt(worktree: string, baseRef: string): Promise<number> {
   const git = (args: string[]) =>
     run('git', ['-C', worktree, ...args], { maxBuffer: 16 * 1024 * 1024 })
       .then((r) => r.stdout)
@@ -387,10 +387,15 @@ async function scriptOf(kind: SdkJobKind, worktree: string, baseRef: string, wit
   return { script: lines.join('\n'), command: `cargo test — ${what}${withTrybuild ? ' (cả trybuild)' : ' (bỏ trybuild)'}`, skipped }
 }
 
-export async function startSdkJob(taskId: number, kind: SdkJobKind, worktree: string, baseRef: string, withTrybuild = false, target: IosTarget = 'sim'): Promise<{ ok: boolean; message: string }> {
+export async function startSdkJob(taskId: number, kind: SdkJobKind, worktree: string, baseRef: string, withTrybuild = false, target: IosTarget = 'sim', force = false): Promise<{ ok: boolean; message: string; busy?: boolean }> {
   if (!isRustSdk(worktree)) return { ok: false, message: 'Worktree này không phải repo Rust SDK.' }
   for (const k of ['test', 'testAll', 'build'] as const) {
     if ((await jobView(taskId, k))?.state === 'running') return { ok: false, message: 'Đang có một lần test / build chạy trong worktree này — đợi xong hoặc dừng nó trước.' }
+  }
+  if (!force) {
+    const { busyBuilds, busyText } = await import('./busy')
+    const b = busyText(await busyBuilds())
+    if (b) return { ok: false, message: b, busy: true }
   }
   const s = await scriptOf(kind, worktree, baseRef, withTrybuild, target)
   if ('error' in s) return { ok: false, message: s.error }

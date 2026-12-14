@@ -14,7 +14,7 @@ import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { checkXcodeAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { runDestinationsAction, checkXcodeAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
 
@@ -1141,6 +1141,53 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
 }
 
 /** The Xcode a repo builds with: one found on this Mac, or a path typed by hand (checked). */
+/** Fills a repo's test destination from the simulators / devices of this Mac (the list is read on demand: xcrun is slow). Save the settings after. */
+function DestPicker({ repoId, onPick }: { repoId: string; onPick: (destination: string) => void }) {
+  const [list, setList] = useState<Array<{ value: string; label: string; group: string; usable: boolean }> | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (!list)
+    return (
+      <button
+        type="button"
+        className="self-start text-[12px] text-accent-ink hover:underline"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          void runDestinationsAction(repoId).then((r) => {
+            setBusy(false)
+            setList(
+              (r.dests ?? []).map((d) => ({
+                value: d.kind === 'sim' ? `platform=iOS Simulator,name=${d.name},OS=${d.os}` : `platform=iOS,id=${d.id}`,
+                label: `${d.name}${d.kind === 'device' && d.os ? ` · iOS ${d.os}` : ''}${d.note ? ` — ${d.note}` : ''}`,
+                group: d.kind === 'device' ? 'Máy thật (test chạy trên máy: cần ký app được)' : `Simulator · iOS ${d.os}`,
+                usable: d.usable,
+              })),
+            )
+          })
+        }}
+      >
+        {busy ? 'Đang tìm simulator / máy…' : 'Chọn từ simulator / máy trên Mac này…'}
+      </button>
+    )
+  const groups = [...new Set(list.map((x) => x.group))]
+  return (
+    <select value="" onChange={(e) => e.target.value && onPick(e.target.value)} className={INPUT + ' text-[12.5px]'} aria-label="Chọn simulator / máy">
+      <option value="">— chọn simulator / máy ({list.length}) —</option>
+      {groups.map((g) => (
+        <optgroup key={g} label={g}>
+          {list
+            .filter((x) => x.group === g)
+            .map((x) => (
+              <option key={x.value} value={x.value} disabled={!x.usable}>
+                {x.label}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </select>
+  )
+}
+
 function XcodePicker({ value, xcodes, onChange }: { value: string; xcodes: Array<{ path: string; version: string }>; onChange: (path: string) => void }) {
   const known = !value || xcodes.some((x) => x.path === value)
   const [typing, setTyping] = useState(false)
@@ -1347,7 +1394,10 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
                 {field(
                   'Simulator riêng (destination)',
                   `Trống = ${c.destination || 'destination chung ở trên'} — simulator phải đúng iOS của Xcode chọn, vd OS=27.2 cho Xcode 27.2`,
-                  <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=27.2" className={INPUT + ' font-mono text-[12px]'} />,
+                  <span className="flex flex-col gap-1">
+                    <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=27.2" className={INPUT + ' font-mono text-[12px]'} />
+                    <DestPicker repoId={r.id} onPick={(d) => put({ destination: d })} />
+                  </span>,
                 )}
               </span>
               <span className="hidden sm:block" />

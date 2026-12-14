@@ -4,13 +4,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { BranchDiff } from '@/lib/modules/coding/branch-diff'
 import { type ReviewResult, mustFix } from '@/lib/modules/coding/model'
+import type { TaskTesting } from '@/lib/modules/coding/testing'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { CARD } from '../../../code-review/ui'
 import { branchDiffAction } from '../../actions'
 
-export type WorkTab = 'result' | 'diff' | 'test' | 'approve'
+export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
 
 type Tone = 'good' | 'warn' | 'crit' | 'run' | 'idle'
 const TONE: Record<Tone, string> = {
@@ -34,7 +35,7 @@ interface Step {
  * agent, by the app), the review, the local build, the user's own checks, and
  * how far toward the feature branch it has gone. Each step opens its tab.
  */
-export function TaskProgress({ task: t, running, review, sdk, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; onGo: (tab: WorkTab) => void }) {
   const r = t.result
   const steps: Step[] = []
   steps.push(
@@ -92,8 +93,21 @@ export function TaskProgress({ task: t, running, review, sdk, onGo }: { task: Ta
             : { title: 'Build SDK local', status: 'chưa build', tone: 'idle', tab: 'test' },
     )
   }
-  const self = r?.selftest?.length ?? 0
-  if (self) steps.push({ title: 'Tự test trên máy', status: `${self} mục agent gợi ý`, tone: 'idle', tab: 'approve' })
+  if (!t.uiMockup && testing) {
+    const all = [...testing.cases, ...testing.foreign]
+    const n = (...s: string[]) => all.filter((c) => s.includes(c.state)).length
+    steps.push(
+      t.state === 'merged'
+        ? { title: 'Testing', status: 'đã xong', tone: 'good', tab: 'testing' }
+        : !all.length
+          ? { title: 'Testing', status: testing.coded ? 'agent chưa ghi case' : 'chờ code xong', tone: 'idle', tab: 'testing' }
+          : n('fail')
+            ? { title: 'Testing', status: `${n('fail')} case fail`, tone: 'crit', tab: 'testing' }
+            : testing.prBlocked
+              ? { title: 'Testing', status: [n('todo', 'running', 'stale') ? `${n('todo', 'running', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
+              : { title: 'Testing', status: `đủ test · ${n('pass')} pass${n('skip') ? ` · ${n('skip')} bỏ qua` : ''}`, tone: 'good', tab: 'testing' },
+    )
+  }
   const git: Record<string, [string, Tone]> = {
     ready: ['chưa commit', 'idle'],
     committed: ['đã commit · chưa push', 'warn'],

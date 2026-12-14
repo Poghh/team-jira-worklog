@@ -1,0 +1,204 @@
+'use client'
+
+import type { DepNode, FeatureDeps } from '@/lib/modules/coding/deps'
+import type { TaskView } from '@/lib/modules/coding/store'
+import Link from 'next/link'
+import { useCallback, useEffect, useState, useTransition } from 'react'
+
+import { BTN, BTN_PRI, CARD } from '../code-review/ui'
+import { type EmbedView, depsAction, embedSdkAction, forwardRequestAction, sentRequestsAction } from './actions'
+import { StatePill } from './home'
+import { Help } from './help'
+
+function Node({ n }: { n: DepNode | undefined }) {
+  if (!n) return null
+  return (
+    <span className="inline-flex min-w-0 flex-wrap items-center gap-1.5">
+      <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11.5px] text-ink-2">{n.repoName || '?'}</span>
+      {n.taskId ? (
+        <Link href={`/m/coding/t/${n.taskId}`} className="font-mono text-[12.5px] text-accent-ink hover:underline">
+          {n.key}
+        </Link>
+      ) : (
+        <span className="font-mono text-[12.5px]">{n.key}</span>
+      )}
+      <span className="max-w-[340px] truncate text-[12.5px]" title={n.title}>
+        {n.title}
+      </span>
+      {n.state ? <StatePill s={n.state} /> : <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">chưa có task</span>}
+      {!n.taskId && n.createHref && (
+        <Link href={n.createHref} className={BTN_PRI + ' !py-0.5 text-[12px]'}>
+          Tạo task code
+        </Link>
+      )}
+    </span>
+  )
+}
+
+/**
+ * How the code tasks depend on each other: pairs (code in two repos built and
+ * tested together before merging — SDK ⇄ app) and waits (merged first), with
+ * the local SDK in the app worktree for each SDK ⇄ app pair. `focus`: only
+ * what touches that task (task page).
+ */
+export function DepsPanel({ featureId, focus }: { featureId: number; focus?: number }) {
+  const [data, setData] = useState<{ deps: FeatureDeps; embeds: EmbedView[] } | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => {
+    const r = await depsAction(featureId)
+    if (r.ok && r.deps) setData({ deps: r.deps, embeds: r.embeds ?? [] })
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (!data) return null
+  const byKey = new Map(data.deps.nodes.map((n) => [n.key, n]))
+  const me = focus ? data.deps.nodes.find((n) => n.taskId === focus)?.key : undefined
+  const edges = data.deps.edges.filter((e) => !focus || e.a === me || e.b === me)
+  if (!edges.length) return null
+  const pairs = edges.filter((e) => e.kind === 'pair')
+  const waits = edges.filter((e) => e.kind === 'wait')
+  const embedOf = (a: string, b: string) => data.embeds.find((x) => (x.appLabel === a && x.sdkLabel === b) || (x.appLabel === b && x.sdkLabel === a))
+  const embed = (e: EmbedView, op: 'embed' | 'unembed') =>
+    start(async () => {
+      setMsg(op === 'embed' ? 'Đang nhúng SDK local và chạy xcodegen…' : 'Đang trả gói SDK và chạy xcodegen…')
+      const r = await embedSdkAction(e.appTaskId, e.sdkTaskId, op)
+      setMsg(r.message)
+      await load()
+    })
+  return (
+    <section aria-label="Phụ thuộc giữa các task" className={CARD + ' flex flex-col gap-2.5 text-[12.5px]'}>
+      <div className="flex items-center gap-2">
+        <h3 className="text-[13.5px] font-semibold">Phụ thuộc giữa các task</h3>
+        <Help
+          align="left"
+          text="«Đi cùng» ⇄: hai task ở hai repo phải code và test chung trước khi merge (vd SDK thêm API, iOS dùng API đó). Không chặn tách nhánh; agent mỗi bên đọc được worktree bên kia và ghi yêu cầu cho bên kia; app nhúng bản build SDK local vào worktree app để build / test; case test chung chặn PR cả hai. Đi cùng được khai ở task (ô «Đi cùng») hoặc suy ra từ case test cần task kia. «Đợi» →: task kia phải merge xong mới tách nhánh task này."
+        />
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      {pairs.map((e) => {
+        const em = embedOf(e.a, e.b)
+        return (
+          <div key={`${e.a}|${e.b}`} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <Node n={byKey.get(e.a)} />
+              <span className="font-semibold text-accent-ink" title="Đi cùng: code và test chung trước khi merge">
+                ⇄ đi cùng
+              </span>
+              <Node n={byKey.get(e.b)} />
+            </div>
+            <div className="text-[12px] text-ink-3">Vì sao: {e.why}.</div>
+            {em ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-ink-2">
+                  SDK local trong worktree {em.appLabel}:{' '}
+                  {!em.supported ? (
+                    'app không dùng xcodegen / không thấy gói SDK — nhúng tay.'
+                  ) : em.embedded ? (
+                    <b className="text-good">đang nhúng bản build của {em.sdkLabel}</b>
+                  ) : (
+                    <b className="text-warn">chưa nhúng</b>
+                  )}
+                  {em.embedded && em.sdkStale ? <span className="text-warn"> · SDK đã sửa sau bản build — build lại ở task {em.sdkLabel}</span> : ''}
+                  {!em.sdkBuilt ? <span className="text-warn"> · task {em.sdkLabel} chưa có bản build local</span> : ''}
+                </span>
+                {em.supported && !em.embedded && (
+                  <>
+                    <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || !em.sdkBuilt} onClick={() => embed(em, 'embed')}>
+                      Nhúng SDK local vào {em.appLabel}
+                    </button>
+                    <Help text={`Sửa project.yml trong worktree ${em.appLabel}: gói SDK trỏ \`path:\` tới ${em.packageDir} (dòng cũ giữ lại dạng comment SDK-LOCAL), rồi chạy xcodegen. Mở / build lại trong Xcode là chạy app với code SDK của ${em.sdkLabel}. Khi đang nhúng, app không cho commit task app — bấm «Bỏ SDK local» trước.`} />
+                  </>
+                )}
+                {!em.sdkBuilt && (
+                  <Link href={`/m/coding/t/${em.sdkTaskId}?tab=test`} className={BTN + ' !py-0.5 text-[12px]'}>
+                    Build SDK ở {em.sdkLabel}
+                  </Link>
+                )}
+                {em.embedded && (
+                  <>
+                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => embed(em, 'unembed')}>
+                      Bỏ SDK local
+                    </button>
+                    <Help text="Trả project.yml về gói SDK đã phát hành, chạy xcodegen, đưa các Package.resolved (sạch trước khi nhúng) về bản đã commit. Làm trước khi commit task app." />
+                  </>
+                )}
+              </div>
+            ) : (
+              byKey.get(e.a)?.taskId &&
+              byKey.get(e.b)?.taskId && <div className="text-[12px] text-ink-3">SDK local: nhúng được khi cả hai task đã có worktree (cho agent chạy lần đầu).</div>
+            )}
+          </div>
+        )
+      })}
+      {waits.map((e) => (
+        <div key={`w${e.a}|${e.b}`} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
+          <Node n={byKey.get(e.a)} />
+          <span className="font-semibold text-ink-2" title="Đợi: task kia merge xong mới tách nhánh task này">
+            → đợi merge
+          </span>
+          <Node n={byKey.get(e.b)} />
+        </div>
+      ))}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
+  )
+}
+
+/** What this task's agent asked the task it goes with to change — forwarded on a click. */
+export function RequestsPanel({ task: t, onSent }: { task: TaskView; onSent: () => void }) {
+  const reqs = t.result?.requests ?? []
+  const [sent, setSent] = useState<Record<string, number>>({})
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void sentRequestsAction(t.id).then((r) => setSent(r.sent ?? {}))
+  }, [t.id, t.updatedAt])
+  if (!reqs.length) return null
+  const idOf = async (key: string, text: string) => {
+    const buf = await crypto.subtle.digest('SHA-1', new TextEncoder().encode(`${key}|${text}`))
+    return [...new Uint8Array(buf)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 12)
+  }
+  return (
+    <section aria-label="Yêu cầu cho task đi cùng" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      <div className="flex items-center gap-2">
+        <h3 className="text-[13.5px] font-semibold">Yêu cầu cho task đi cùng</h3>
+        <Help align="left" text="Agent của task này ghi những gì task bên kia (repo khác) phải đổi để hai bên khớp. Bấm gửi: một lượt agent của task kia (tốn token), kèm đường dẫn worktree task này để nó đọc. Agent không tự sửa repo của task khác." />
+      </div>
+      {reqs.map((r, i) => (
+        <RequestRow key={i} r={r} sentAt={sent} idOf={idOf} busy={busy} onSend={() => start(async () => {
+          const x = await forwardRequestAction(t.id, i)
+          setMsg(x.message || (x.ok ? 'Đã gửi.' : ''))
+          const s = await sentRequestsAction(t.id)
+          setSent(s.sent ?? {})
+          onSent()
+        })} />
+      ))}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
+  )
+}
+
+function RequestRow({ r, sentAt, idOf, busy, onSend }: { r: { key: string; text: string }; sentAt: Record<string, number>; idOf: (k: string, t: string) => Promise<string>; busy: boolean; onSend: () => void }) {
+  const [id, setId] = useState('')
+  useEffect(() => {
+    void idOf(r.key, r.text).then(setId)
+  }, [r.key, r.text, idOf])
+  const at = id ? sentAt[id] : undefined
+  return (
+    <div className="flex flex-wrap items-start gap-2 rounded-md border border-line px-3 py-2">
+      <span className="font-mono text-accent-ink">→ {r.key}</span>
+      <span className="min-w-0 flex-1 whitespace-pre-wrap">{r.text}</span>
+      {at ? (
+        <span className="text-[12px] text-good">đã gửi {new Date(at * 1000).toLocaleString('vi-VN')}</span>
+      ) : (
+        <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={onSend}>
+          Gửi sang agent {r.key}
+        </button>
+      )}
+    </div>
+  )
+}

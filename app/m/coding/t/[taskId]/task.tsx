@@ -10,7 +10,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { mockupCodeAction, pickMockupAction } from '../../actions'
+import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
@@ -27,6 +27,9 @@ import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
 import { Help } from '../../help'
+import { TaskCases, caseCounts } from '../../testing-view'
+import { DepsPanel, RequestsPanel } from '../../deps-view'
+import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
@@ -46,6 +49,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   /** A code task: its work in tabs (agent result · code · SDK test & build · approve). */
   const [tab, setTab] = useState<WorkTab>('result')
   const [sdk, setSdk] = useState<SdkLocalView | null>(null)
+  const [testing, setTesting] = useState<TaskTesting | null>(null)
   const chatBox = useRef<HTMLTextAreaElement>(null)
   // The chat floats over the page (bottom right) and starts folded; documents (analysis, spec, TDD) have
   // feedback per part. Each kind of task remembers the reader's choice.
@@ -71,6 +75,20 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   const activity: AgentActivity | null = live ? { kind: live.role === 'review' ? 'review' : 'write', since: live.createdAt } : t?.state === 'reviewing' ? { kind: 'review', since: t.updatedAt } : null
 
   const load = useCallback(async () => setData(await turnsAction(initial.task?.id ?? 0)), [initial.task?.id])
+  const codeTask = initial.task?.mode === 'code' && !initial.task?.uiMockup
+  const loadTesting = useCallback(async () => {
+    if (!codeTask) return
+    const r = await taskTestingAction(initial.task?.id ?? 0)
+    if (r.ok) setTesting(r.data ?? null)
+  }, [codeTask, initial.task?.id])
+  // A link can open a tab (?tab=testing, ?tab=test from the step Testing).
+  useEffect(() => {
+    const q = new URLSearchParams(window.location.search).get('tab')
+    if (q === 'testing' || q === 'test' || q === 'diff' || q === 'approve') setTab(q)
+  }, [])
+  useEffect(() => {
+    void loadTesting()
+  }, [loadTesting, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
   // An investigation creates no branch: "Thêm & cho agent điều tra" starts it straight away.
   const started = useRef(false)
   useEffect(() => {
@@ -269,7 +287,8 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
-              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} onGo={setTab} />
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} onGo={setTab} />
+              {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} />}
               <WorkTabs
                 tab={tab}
                 onTab={setTab}
@@ -277,6 +296,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                   { id: 'result', label: running ? 'Agent đang làm' : 'Kết quả agent' },
                   { id: 'diff', label: 'Thay đổi code' },
                   ...(sdk?.supported ? [{ id: 'test' as const, label: 'Test & build SDK' }] : []),
+                  ...(!t.uiMockup ? [{ id: 'testing' as const, label: 'Testing', badge: testing?.prBlocked && testing.coded ? `${[...testing.cases, ...testing.foreign].filter((c) => c.state !== 'pass' && c.state !== 'skip').length} chưa pass` : undefined }] : []),
                   { id: 'approve', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined },
                 ]}
               />
@@ -326,6 +346,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                 </div>
               )}
 
+              {!investigating && t.mode === 'code' && !t.uiMockup && <RequestsPanel task={t} onSent={() => void load()} />}
               {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
@@ -352,10 +373,24 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                   <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />
                 </div>
               )}
+              {!t.uiMockup && (
+                <div className={tab === 'testing' ? 'flex flex-col gap-4' : 'hidden'}>
+                  <section className={CARD + ' flex flex-col gap-2'}>
+                    <div className="flex items-center gap-2">
+                      <h2 className="text-[14px] font-semibold">Testing</h2>
+                      <Help text="Case test của task: Auto (agent / app chạy) và Manual (bạn test trên máy). Case test chung với task khác (vd SDK + iOS) hiện ở cả hai task. Push và PR chỉ mở khi mọi case đã Pass hoặc bỏ qua có lý do. Toàn bộ task của việc: bước Testing ở trang việc." align="left" />
+                      <Link href={`/m/coding/${feature.id}?step=testing`} className="ml-auto text-[12px] text-accent-ink hover:underline">
+                        Testing cả việc →
+                      </Link>
+                    </div>
+                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} /> : <div className="text-[12.5px] text-ink-3">Đang đọc case test…</div>}
+                  </section>
+                </div>
+              )}
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
-                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
+                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} onDone={load} onAskFix={() => toggleChat(true)} />
+                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
               </div>
             </>
@@ -406,6 +441,7 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
                 </div>
               )}
 
+              {!investigating && t.mode === 'code' && !t.uiMockup && <RequestsPanel task={t} onSent={() => void load()} />}
               {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
@@ -423,9 +459,9 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
-              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} onChanged={load} />}
+              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} onDone={load} onAskFix={() => toggleChat(true)} />
+                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
             </>
           )}
@@ -1766,12 +1802,13 @@ function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Pr
   const [edit, setEdit] = useState(false)
   const [keys, setKeys] = useState(t.keys.filter((k) => k !== t.jiraKey).join(', '))
   const [wait, setWait] = useState(t.waitFor.join(', '))
+  const [pair, setPair] = useState(t.pairWith.join(', '))
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const extra = t.keys.filter((k) => k !== t.jiraKey)
   const save = () =>
     start(async () => {
-      const r = await setTaskLinksAction(t.id, [keys], [wait])
+      const r = await setTaskLinksAction(t.id, [keys], [wait], [pair])
       setMsg(r.ok ? '' : r.message)
       if (r.ok) {
         setEdit(false)
@@ -1788,6 +1825,9 @@ function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Pr
           <span>
             <span className="text-ink-3">Đợi task:</span> {t.waitFor.length ? <span className="font-mono">{t.waitFor.join(', ')}</span> : <span className="text-ink-3">—</span>}
           </span>
+          <span>
+            <span className="text-ink-3">Đi cùng:</span> {t.pairWith.length ? <span className="font-mono">{t.pairWith.join(', ')}</span> : <span className="text-ink-3">—</span>}
+          </span>
           <button type="button" className="ml-auto text-[12px] text-accent-ink underline" onClick={() => setEdit(true)}>
             Sửa
           </button>
@@ -1803,12 +1843,16 @@ function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Pr
               <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
               <input value={wait} onChange={(e) => setWait(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
             </label>
+            <label className="flex flex-col gap-1 sm:col-span-2">
+              <span className="text-[12px] text-ink-2">Đi cùng task (repo khác, code và test chung trước khi merge — vd task SDK ⇄ task iOS dùng API mới)</span>
+              <input value={pair} onChange={(e) => setPair(e.target.value.toUpperCase())} placeholder="VT-7442" className={INPUT + ' font-mono text-[12px]'} />
+            </label>
           </div>
           <div className="flex items-center gap-2">
             <button type="button" className={BTN_PRI} disabled={busy} onClick={save}>
               Lưu
             </button>
-            <Help align="left" text="Lưu mã subtask làm chung (cùng nhánh, cùng PR) và các task phải đợi vào task này — chỉ trong app, không ghi lên Jira. Task được đợi chưa merge thì app không cho tách nhánh khi bạn cho agent chạy." />
+            <Help align="left" text="Lưu vào task này (chỉ trong app, không ghi lên Jira): subtask làm chung (cùng nhánh, cùng PR); task phải đợi (chưa merge thì app không cho tách nhánh); task đi cùng (không chặn tách nhánh — hai agent đọc được code của nhau, app nhúng SDK local vào app để test chung, case test chung chặn PR của cả hai)." />
             <button type="button" className={BTN} disabled={busy} onClick={() => setEdit(false)}>
               Thôi
             </button>
@@ -1823,7 +1867,7 @@ function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Pr
 
 /* ── the PR into the feature branch ─────────────────────────────────────── */
 
-function PrPanel({ taskId, state, base, uiMockup, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; onChanged: () => Promise<void> }) {
+function PrPanel({ taskId, state, base, uiMockup, held = null, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; held?: string | null; onChanged: () => Promise<void> }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof prAction>> | null>(null)
   const [busy, start] = useTransition()
   const check = useCallback(
@@ -1870,6 +1914,11 @@ function PrPanel({ taskId, state, base, uiMockup, onChanged }: { taskId: number;
           <span className="text-[12.5px]">
             Chưa có PR{pr ? ` (PR #${pr.number} đã đóng mà không merge)` : ''}. Soạn tiêu đề và mô tả theo quy tắc rồi bấm tạo trên GitHub — app không tự tạo PR.
           </span>
+          {held ? (
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-warn">
+              <span>🔒 Chưa tạo PR được: {held}</span>
+            </div>
+          ) : (
           <div className="flex flex-wrap gap-2">
             {info.compose && (
               <span className="inline-flex items-center gap-1.5">
@@ -1888,6 +1937,7 @@ function PrPanel({ taskId, state, base, uiMockup, onChanged }: { taskId: number;
               </span>
             )}
           </div>
+          )}
         </>
       )}
       {info?.squash && !pr?.merged && <SquashHint squash={info.squash} />}
@@ -2151,11 +2201,10 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
 
 /* ── approve commit & push ──────────────────────────────────────────────── */
 
-function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review: ReviewResult | null; onDone: () => Promise<void>; onAskFix: () => void }) {
+function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
   const [c, setC] = useState<ChangesView | null>(null)
   const [err, setErr] = useState('')
   const [groups, setGroups] = useState<Array<{ message: string; files: string[] }>>([])
-  const [ticks, setTicks] = useState<Set<number>>(new Set())
   const [secretsOk, setSecretsOk] = useState(false)
   const [confirm, setConfirm] = useState<'' | 'commit' | 'push' | 'pushOnly'>('')
   const [confirmErr, setConfirmErr] = useState('')
@@ -2187,7 +2236,8 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
   const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
   // A UI mockup is only looked at and chosen: no test on the device, no self-review before commit.
   const mock = Boolean(t.uiMockup)
-  const selftest = mock ? [] : (t.result?.selftest ?? [])
+  // Step «Testing»: push and PR wait until every case of the task passed (or was skipped with a reason).
+  const held = !mock && testing ? testing.prBlocked : null
   const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
 
   const moveFile = (file: string, to: number) =>
@@ -2229,7 +2279,7 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
         <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
-        {!mock && <Check ok={selftest.length ? ticks.size === selftest.length : null} warnOnly title="Tự test trên máy" note={selftest.length ? `${ticks.size}/${selftest.length} mục đã tick` : 'agent chưa gợi ý'} />}
+        {!mock && <Check ok={testing ? !held : null} title="Testing" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
         {!mock && (
           <Check
             ok={review ? mustFix(review).length === 0 : null}
@@ -2348,27 +2398,14 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
         </div>
       )}
 
-      {selftest.length > 0 && (
-        <div className={CARD + ' flex flex-col gap-2'}>
-          <h3 className="text-[13.5px] font-semibold">Tự test trên máy</h3>
-          {selftest.map((s, i) => (
-            <label key={i} className="flex items-start gap-2 text-[12.5px]">
-              <input
-                type="checkbox"
-                className="mt-0.5"
-                checked={ticks.has(i)}
-                onChange={() =>
-                  setTicks((x) => {
-                    const n = new Set(x)
-                    if (n.has(i)) n.delete(i)
-                    else n.add(i)
-                    return n
-                  })
-                }
-              />
-              <span>{s}</span>
-            </label>
-          ))}
+      {!mock && testing && (testing.cases.length > 0 || testing.foreign.length > 0) && (
+        <div className={CARD + ' flex flex-wrap items-center gap-2 text-[12.5px]'}>
+          <h3 className="text-[13.5px] font-semibold">Testing</h3>
+          <span className="text-ink-2">{caseCounts([...testing.cases, ...testing.foreign])}</span>
+          {testing.prBlocked ? <span className="w-full text-warn">🔒 Chưa push / tạo PR được: {testing.prBlocked}</span> : <span className="text-good">✓ đủ test — được push &amp; tạo PR</span>}
+          <button type="button" className={BTN + ' ml-auto !py-0.5 text-[12px]'} onClick={onGoTesting}>
+            Mở tab Testing
+          </button>
         </div>
       )}
 
@@ -2377,7 +2414,7 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
           Tác giả: <span className="text-ink">{c.author.name || '(chưa đặt user.name)'}</span> {c.author.email ? `<${c.author.email}>` : ''} · không co-author
           {c.unpushed.length > 0 ? ` · ${c.unpushed.length} commit chưa push` : ''}
         </span>
-        {selftest.length > 0 && ticks.size < selftest.length && hasChanges && <span className="text-[12px] text-warn">Còn {selftest.length - ticks.size} mục tự test chưa tick.</span>}
+        {held && <span className="text-[12px] text-warn">🔒 Push chờ Testing xong.</span>}
         <div className="ml-auto flex flex-wrap gap-2">
           <button type="button" className={BTN} onClick={onAskFix}>
             Yêu cầu agent sửa…
@@ -2388,18 +2425,18 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
                 Duyệt commit…
               </button>
               <Help side="top" text="Hỏi xác nhận rồi git commit từng nhóm file với message ở trên, trong worktree của task — chưa push. Tác giả là bạn, không co-author; tick «Gộp vào commit trước» thì sửa commit chưa push đó thay vì tạo mới." />
-              <button type="button" className={BTN_PRI} disabled={busy || !ready} onClick={() => (setConfirmErr(''), setConfirm('push'))}>
+              <button type="button" className={BTN_PRI} disabled={busy || !ready || !!held} title={held ?? undefined} onClick={() => (setConfirmErr(''), setConfirm('push'))}>
                 Duyệt commit &amp; push…
               </button>
-              <Help side="top" text="Như «Duyệt commit…», rồi push nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha." />
+              <Help side="top" text={held ? `Chưa push được: ${held}` : 'Như «Duyệt commit…», rồi push nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha. Chỉ mở khi Testing của task đã xong.'} />
             </>
           ) : (
             c.unpushed.length > 0 && (
               <span className="inline-flex items-center gap-1.5">
-              <button type="button" className={BTN_PRI} disabled={busy || !c.branchOk} onClick={() => (setConfirmErr(''), setConfirm('pushOnly'))}>
+              <button type="button" className={BTN_PRI} disabled={busy || !c.branchOk || !!held} title={held ?? undefined} onClick={() => (setConfirmErr(''), setConfirm('pushOnly'))}>
                 Push {c.unpushed.length} commit…
               </button>
-              <Help side="top" text="Hỏi xác nhận rồi push các commit chưa push của nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha." />
+              <Help side="top" text={held ? `Chưa push được: ${held}` : 'Hỏi xác nhận rồi push các commit chưa push của nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha. Chỉ mở khi Testing của task đã xong.'} />
               </span>
             )
           )}
@@ -2432,7 +2469,6 @@ function Approve({ task: t, review, onDone, onAskFix }: { task: TaskView; review
             confirm !== 'pushOnly' && c.files.length > groups.flatMap((g) => g.files).length ? `${c.files.length - groups.flatMap((g) => g.files).length} file để lại, không commit.` : '',
           ].filter(Boolean)}
           warnings={[
-            confirm !== 'pushOnly' && selftest.length > ticks.size ? `Còn ${selftest.length - ticks.size} mục tự test chưa tick.` : '',
             confirm !== 'pushOnly' && testsOk === false ? 'Agent báo còn test lỗi.' : '',
             confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
             confirm !== 'pushOnly' && !review ? 'Thay đổi này chưa qua tự review.' : '',
