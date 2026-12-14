@@ -29,6 +29,7 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 - Đọc nhánh / PR, không đọc mô tả PR.
 - Chỉ ghi hành vi code thật sự làm. Không suy ra hành vi UI từ thiết kế.
 - Sơ đồ luồng vẽ theo code, không theo ý định ban đầu.
+- Sơ đồ đọc lướt được: mỗi khung chỉ tên thành phần / trạng thái (một dòng, cùng lắm thêm một dòng phụ ngắn); nhãn mũi tên ≤ 5 từ. Chi tiết (ai ghi, khi nào xoá, ca nào giữ màn…) để ở bảng / mục khác của tài liệu, không nhồi vào khung. Mỗi mũi tên một ý; hai mũi tên ngược chiều từ cùng một cột không vẽ chung một dòng (nhìn thành mũi tên hai chiều).
 
 ## Nội dung
 
