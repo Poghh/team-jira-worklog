@@ -492,11 +492,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
       return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
     case 'tasks':
       return (
-        <>
-          <AddTask feature={f} unmerged={unmerged} tasks={tasks} onAdded={(id, start) => (start ? router.push(`/m/coding/t/${id}?start=1`) : router.refresh())} />
-          {f.kind !== 'investigate' && <ImportBranches featureId={f.id} />}
-          <TaskTable feature={f} tasks={tasks.filter((t) => t.mode === 'code')} />
-        </>
+        <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
       )
     case 'env':
       return <EnvPanel feature={f} />
@@ -866,7 +862,7 @@ function ImportBranches({ featureId }: { featureId: number }) {
       </button>
     )
   return (
-    <section aria-labelledby="imp-br-h" className={CARD + ' flex flex-col gap-2'}>
+    <section aria-labelledby="imp-br-h" className={CARD + ' order-last flex w-full flex-col gap-2'}>
       <div className="flex items-center gap-2">
         <h3 id="imp-br-h" className="text-[13.5px] font-semibold">
           Nhánh task đã có trên origin
@@ -1038,10 +1034,10 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
           {tasks.map((t) => (
             <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
-                <Link href={`/m/coding/t/${t.id}`} className="block truncate font-medium hover:text-accent-ink">
+                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink">
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
-                  <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
+                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
                 </Link>
                 <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
                   {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
@@ -1061,10 +1057,11 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                   </div>
                 )}
               </div>
-              <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+              <span className="justify-self-start">
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+              </span>
               <span className="text-[12px] text-ink-2">
-                {t.result?.tests ? `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}` : '—'}
-                {t.costUsd ? ` · $${t.costUsd.toFixed(2)}` : ''}
+                {[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}
               </span>
               <Link href={`/m/coding/t/${t.id}`} className={waitsOnUser(t) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
                 {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
@@ -1290,6 +1287,52 @@ function InvestigateStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: T
 /** Jira keys typed or prefilled, comma / space separated. */
 function splitKeys(v: string): string[] {
   return [...new Set(v.split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)))]
+}
+
+/**
+ * The task list first — it is what the step is used for day to day. Adding a
+ * task (or bringing in existing branches) is occasional, so its form stays
+ * folded behind a button; it opens on its own when there is no task yet or
+ * when a link (Chia task Jira → «Tạo task code») brings prefilled values.
+ */
+function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; tasks: TaskView[]; unmerged: TaskView[] }) {
+  const router = useRouter()
+  const code = tasks.filter((t) => t.mode === 'code')
+  const investigating = f.kind === 'investigate'
+  const [adding, setAdding] = useState(code.length === 0)
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('add') === '1') setAdding(true)
+  }, [])
+  return (
+    <>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra' : 'Task'} · {code.length}</h2>
+        <span className="ml-auto" />
+        {!investigating && <ImportBranches featureId={f.id} />}
+        {!adding && (
+          <button type="button" className={BTN_PRI} onClick={() => setAdding(true)}>
+            + {investigating ? 'Lượt điều tra mới' : 'Task mới'}
+          </button>
+        )}
+      </div>
+      {adding && (
+        <AddTask
+          feature={f}
+          unmerged={unmerged}
+          tasks={tasks}
+          onClose={code.length ? () => setAdding(false) : undefined}
+          onAdded={(id, start) => {
+            if (start) router.push(`/m/coding/t/${id}?start=1`)
+            else {
+              setAdding(false)
+              router.refresh()
+            }
+          }}
+        />
+      )}
+      <TaskTable feature={f} tasks={code} />
+    </>
+  )
 }
 
 function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void }) {
@@ -1533,6 +1576,27 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
         </div>
       )}
       {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
+      {pick.size > 0 && (
+        // Ticked subtasks: one code task for all of them — said where the ticks are, not under the table.
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">
+          <span>
+            Đã chọn <b>{picked.length}</b> subtask: <span className="font-mono">{picked.map((r) => r.key).join(', ')}</span> — làm chung một task (một nhánh, một PR).
+          </span>
+          {!pickOk && (
+            <span className="text-warn">
+              {picked.length < 2 ? 'Chọn thêm ít nhất 1 subtask nữa.' : picked.some((r) => r.repo !== picked[0].repo) ? 'Các subtask phải cùng một repo.' : 'Có subtask đã có task code.'}
+            </span>
+          )}
+          <span className="ml-auto flex gap-2">
+            <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + (pickOk ? '' : ' pointer-events-none opacity-50')}>
+              Tạo task code chung ({picked.length})
+            </a>
+            <button type="button" className={BTN} onClick={() => setPick(new Set())}>
+              Bỏ chọn
+            </button>
+          </span>
+        </div>
+      )}
       {data && data.rows.length > 0 && (
         <section className="overflow-x-auto rounded-[9px] border border-line bg-surface">
           <div className="min-w-[640px]">
@@ -1596,9 +1660,16 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                     </Link>
                   ) : r.key ? (
                     // A full load: the page reads ?step= and ?add= when it opens.
-                    <a href={addHref([r])} className={BTN + ' text-center'}>
-                      Tạo task code
-                    </a>
+                    pick.has(r.id) ? (
+                      // Ticked: this row is part of the combined task.
+                      <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + ' text-center' + (pickOk ? '' : ' pointer-events-none opacity-50')}>
+                        Tạo chung ({picked.length})
+                      </a>
+                    ) : (
+                      <a href={addHref([r])} className={BTN + ' text-center'} title="Chỉ subtask này — muốn làm chung thì tick các subtask rồi bấm «Tạo task code chung»">
+                        Tạo task code
+                      </a>
+                    )
                   ) : (
                     <span className="text-[11.5px] text-ink-3">chưa tạo trên Jira</span>
                   )}
@@ -1610,12 +1681,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
       )}
       {created && subtasks.some((r) => r.key) && (
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
-          <span>Subtask đã có mã Jira: bấm “Tạo task code” để mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo để làm chung một task (một nhánh, một PR).</span>
-          {pick.size > 0 && (
-            <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + (pickOk ? '' : ' pointer-events-none opacity-50')} title={pickOk ? '' : 'Chọn từ 2 subtask cùng repo, chưa có task code'}>
-              Tạo task code chung ({picked.length})
-            </a>
-          )}
+          <span>Subtask đã có mã Jira: bấm “Tạo task code” để mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo rồi bấm «Tạo task code chung» để làm chung một task (một nhánh, một PR).</span>
           {!data?.hasWaits && plan && plan.state !== 'running' && (
             <button type="button" className={BTN} disabled={busy} onClick={askWaits} title="Agent chia task xem subtask nào phải đợi subtask nào merge (kể cả repo khác) — bản chia giữ nguyên">
               Nhờ agent xác định phụ thuộc
@@ -2280,7 +2346,7 @@ function SourcesPanel({ feature: f }: { feature: FeatureInfo }) {
   )
 }
 
-function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded }: { feature: FeatureInfo; unmerged: TaskView[]; tasks: TaskView[]; onAdded: (id: number, start: boolean) => void }) {
+function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }: { feature: FeatureInfo; unmerged: TaskView[]; tasks: TaskView[]; onAdded: (id: number, start: boolean) => void; onClose?: () => void }) {
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
   const [note, setNote] = useState('')
@@ -2333,7 +2399,14 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded }: { featur
 
   return (
     <section className={CARD + ' flex flex-col gap-3'}>
-      <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra mới' : 'Task mới'}</h2>
+      <div className="flex items-center gap-2">
+        <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra mới' : 'Task mới'}</h2>
+        {onClose && (
+          <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} onClick={onClose}>
+            Đóng
+          </button>
+        )}
+      </div>
       {unmerged.length > 0 && f.kind !== 'improve' && !investigating && (
         <div className="truncate rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]" title={`${unmerged.map((t) => t.jiraKey || t.title).join(', ')} — vẫn thêm task để lên kế hoạch được; chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.`}>
           ⚠ Còn {unmerged.length} task {f.repos.find((r) => r.repoId === repoId)?.name ?? ''} chưa merge vào <span className="font-mono">{base}</span> — task mới của repo này chỉ tách nhánh sau khi chúng merge
