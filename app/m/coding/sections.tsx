@@ -322,7 +322,7 @@ function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn
           <div key={x.name} className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-2">
             <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
               <span className="min-w-0 flex-1 text-ink">
-                <b className="text-warn">Hình «{x.name}» được agent vẽ lại</b> lúc {x.atText} (chữ của phần không đổi). {rows.length ? 'Chữ trong hình đã đổi:' : 'Chữ trong hình giữ nguyên — chỉ đổi cách vẽ.'}
+                <b className="text-warn">Hình «{x.name}» được agent vẽ lại</b> lúc {x.atText} — so với hình lúc {x.fromText}. {rows.length ? 'Chữ trong hình đã đổi:' : 'Chữ trong hình giữ nguyên — chỉ đổi cách vẽ.'}
               </span>
               <button type="button" aria-pressed={open === x.name} className={BTN + ' !py-0.5 text-[12px]'} onClick={() => setOpen(open === x.name ? null : x.name)}>
                 {open === x.name ? 'Ẩn hình trước / sau' : 'Xem hình trước / sau'}

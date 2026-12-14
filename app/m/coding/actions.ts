@@ -24,7 +24,7 @@ import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/codin
 import { cleanSvg, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
-import { type DocSection, type SectionReview, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { type DocSection, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { confluenceHost, fetchPages, resolvePageLink } from '@/lib/modules/code-review/confluence'
 import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
 import { attachFile, attachmentHashes, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
@@ -983,7 +983,7 @@ export interface SectionView extends DocSection {
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
   impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
   /** Images of this part the agent redrew since it was approved: the drawing before and now (SVG), and when it was redrawn. */
-  redrawn?: Array<{ name: string; at: number; atText: string; before: string; after: string }>
+  redrawn?: Array<{ name: string; at: number; atText: string; fromText: string; before: string; after: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
   partReview?: {
     /** part = "Góp ý phần này" was asked · final = the user's final review · auto = left over by the review-and-fix loop (settled after its rounds). */
@@ -1089,15 +1089,24 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
   const drawings = r.taskId ? drawingsOf(r.taskId) : new Map<string, Array<{ at: number; svg: string }>>()
   const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
-    const redrawn = redrawnIn(p.body, drawings, rv)
-    const state = sectionState(p, rv)
-    // The text reads the same but an image of it was redrawn since it was approved: it is to be looked at again.
-    return { ...p, state: state === 'ok' && redrawn.length ? 'changed' : state, reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [], ...(redrawn.length ? { redrawn } : {}) } as SectionView
+    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] } as SectionView
   })
+  const redraws = (p: SectionView, since: number) => {
+    const redrawn = redrawnIn(p.body, drawings, since)
+    if (!redrawn.length) return
+    p.redrawn = redrawn
+    // The text reads the same but an image of it was redrawn since it was approved: it is to be looked at again.
+    if (p.state === 'ok') p.state = 'changed'
+  }
   // What each part is read against and whose change it shows: its review state (part-state), one record per part,
   // written when things happen — not guessed from the history of versions and messages.
   if (!r.taskId) return parts
   const states = partStatesOf(r.taskId, r.md)
+  // Images are read against the same version the text is (the part-state base); a part not tracked, against its approval.
+  for (const p of parts) {
+    const rv = reviews[p.id]
+    redraws(p, states[p.title]?.base.at ?? (rv?.state === 'ok' ? Math.floor(Date.parse(rv.at) / 1000) : 0))
+  }
   const now = Math.floor(Date.now() / 1000)
   // A part not tracked yet (new since): read as it is now.
   const fresh = parts.filter((p) => !states[p.title])
@@ -1153,19 +1162,18 @@ function drawingsOf(taskId: number): Map<string, Array<{ at: number; svg: string
 }
 
 /**
- * Images of a part the agent redrew (the text that shows them stays the same, so the text diff shows nothing):
- * the drawing it is read against, while the part has not been approved since.
+ * Images of a part the agent redrew since `since` (the version the part is read against — the text that shows them
+ * stays the same, so the text diff shows nothing): the drawing as it was then, and the one now.
  */
-function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: string }>>, rv: SectionReview | undefined): NonNullable<SectionView['redrawn']> {
-  const approved = rv?.state === 'ok' ? Math.floor(Date.parse(rv.at) / 1000) : 0
+function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: string }>>, since: number): NonNullable<SectionView['redrawn']> {
   const names = [...new Set([...body.matchAll(/mockups\/([^)\s"'/]+?)\.svg/g)].map((x) => x[1]))]
   return names.flatMap((name) => {
     const list = drawings.get(name) ?? []
     const last = list.at(-1)
-    // Read against the drawing the user approved (the last one before the approval), else the one before the last.
-    const prev = (approved ? list.filter((x) => x.at <= approved).at(-1) : undefined) ?? list.at(-2)
-    if (!last || !prev || prev === last || prev.svg === last.svg || approved >= last.at) return []
-    return [{ name, at: last.at, atText: stampOf(last.at), before: prev.svg, after: last.svg }]
+    // As it was at `since`; nothing tracked yet (no `since`): the drawing before the last.
+    const prev = since ? list.filter((x) => x.at <= since).at(-1) : list.at(-2)
+    if (!last || !prev || prev === last || prev.svg === last.svg || last.at <= since) return []
+    return [{ name, at: last.at, atText: stampOf(last.at), fromText: stampOf(prev.at), before: prev.svg, after: last.svg }]
   })
 }
 
