@@ -118,6 +118,9 @@ export interface SourceRef {
   title: string
   /** Path inside the shared folder, e.g. docs/refs/confluence-451480597.md */
   file: string
+  /** The page's version on Confluence when the copy was saved (ref-watch takes a newer one in). */
+  version?: number
+  editedAt?: string
 }
 
 function parseJson<T>(raw: string, fallback: T): T {

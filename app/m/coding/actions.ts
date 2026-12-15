@@ -497,25 +497,12 @@ export async function addSourceAction(featureId: number, url: string): Promise<R
   if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
   try {
     const info = await resolvePageLink(url.trim())
-    // fetchPages saves under data/code-review/docs/<id>/…; a scratch id, moved into the shared folder, then removed.
-    const scratch = 900_000_000 + featureId
-    const docs = await fetchPages(scratch, [{ url: info.url, pageId: info.pageId, title: info.title, children: false, role: 'other', templateId: '' } as ConfluenceRef])
-    const doc = docs[0]
-    if (!doc) return { ok: false, message: 'Không đọc được trang.' }
-    const refs = path.join(f.folder, 'docs', 'refs')
-    await fs.mkdir(refs, { recursive: true })
-    const srcDir = path.dirname(doc.path)
-    const filesDir = path.join(srcDir, `${info.pageId}-files`)
-    const outFiles = `confluence-${info.pageId}-files`
-    let md = await fs.readFile(doc.path, 'utf8')
-    md = md.split(`${filesDir}/`).join(`${outFiles}/`)
-    await fs.writeFile(path.join(refs, `confluence-${info.pageId}.md`), md)
-    if (await folderExists(filesDir)) await fs.cp(filesDir, path.join(refs, outFiles), { recursive: true })
-    await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
+    const { savePageToRefs } = await import('@/lib/modules/coding/ref-watch')
+    const ref = await savePageToRefs(f, info)
     const list = featureSources(f).filter((x) => x.pageId !== info.pageId)
-    list.push({ url: info.url, pageId: info.pageId, title: info.title, file: `docs/refs/confluence-${info.pageId}.md` })
+    list.push(ref)
     patchFeature(f.id, { sources: JSON.stringify(list) })
-    return { ok: true, message: `Đã lưu "${info.title}" vào docs/refs/.`, file: `docs/refs/confluence-${info.pageId}.md`, title: info.title } as Result
+    return { ok: true, message: `Đã lưu "${ref.title}" vào docs/refs/ — app tự theo dõi trang này, có bản mới thì tự cập nhật và mở thay đổi yêu cầu.`, file: ref.file, title: ref.title } as Result
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
