@@ -3793,6 +3793,10 @@ export interface EmbedView {
   /** Slices of the SDK build: 'sim' only, 'device' only, 'both'; null = unknown. */
   sdkTarget: 'sim' | 'device' | 'both' | null
   packageDir: string
+  /** The SDK version the app's project.yml pins. */
+  pinned: string
+  /** The latest release of the SDK task's branch (Release SDK module). */
+  release: import('@/lib/modules/coding/sdk-pin').SdkRelease | null
 }
 
 export async function depsAction(featureId: number): Promise<Result & { deps?: import('@/lib/modules/coding/deps').FeatureDeps; embeds?: EmbedView[] }> {
@@ -3819,7 +3823,10 @@ async function embedsOf(featureId: number, deps: import('@/lib/modules/coding/de
     const sdkRow = getTaskRow(sdk.taskId!)
     const v = sdkRow ? await sdkLocalView(sdk.taskId!, sdk.worktree, taskScope(sdkRow, f).base) : null
     const built = v?.jobs.build
-    out.push({ appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), sdkTarget: v?.packageReady && built?.state === 'ok' ? (built.target ?? null) : null, packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
+    const { sdkReleaseOf, pinnedSdkVersion } = await import('@/lib/modules/coding/sdk-pin')
+    const release = sdkRow ? await sdkReleaseOf(sdk.worktree, sdkRow.branch).catch(() => null) : null
+    const pinned = await pinnedSdkVersion(app.worktree)
+    out.push({ pinned, release, appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), sdkTarget: v?.packageReady && built?.state === 'ok' ? (built.target ?? null) : null, packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
   }
   return out
 }
@@ -3981,4 +3988,44 @@ export async function planEditAction(featureId: number, itemId: string, apply: b
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, jiraPlan: { ...plan, edits } }) })
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: apply ? `Đã cập nhật ${item.key} trên Jira.` : '' }
+}
+
+/**
+ * The SDK task's branch was released (Release SDK): take the local build out of the app task, pin that version in
+ * project.yml (xcodegen), and — unless `agent` is false — ask the app's agent to resolve, build, run the unit tests
+ * and add the version bump to its commits (one paid turn).
+ */
+export async function pinSdkReleaseAction(appTaskId: number, sdkTaskId: number, version: string, agent = true): Promise<Result> {
+  if (!on()) return OFF
+  const app = getTaskRow(appTaskId)
+  const sdk = getTaskRow(sdkTaskId)
+  if (!app?.worktree || !sdk?.worktree) return { ok: false, message: 'Cả hai task phải có worktree.' }
+  if (listMessages(appTaskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent của task app đang chạy — đợi xong rồi ghim.' }
+  const { sdkReleaseOf, pinSdkVersion } = await import('@/lib/modules/coding/sdk-pin')
+  const rel = await sdkReleaseOf(sdk.worktree, sdk.branch)
+  if (!rel || rel.version !== version) return { ok: false, message: 'Không còn thấy bản phát hành này — tải lại trang.' }
+  const m = await import('@/lib/modules/coding/sdk-embed')
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(app.basis || '{}')
+  } catch {}
+  if ((await m.embedState(app.worktree)).embedded) {
+    const saved = (basis.sdkEmbed as { cleanResolved?: string[] } | undefined)?.cleanResolved ?? []
+    const u = await m.unembedSdk(app.worktree, saved)
+    if (!u.ok) return u
+  }
+  const r = await pinSdkVersion(app.worktree, version)
+  if (!r.ok) return r
+  delete basis.sdkEmbed
+  // Pinned on purpose: the local build is not put back in by the next agent turn.
+  patchTask(appTaskId, { basis: JSON.stringify({ src: {}, ...basis, sdkReleaseSeen: version, sdkPinned: version }) })
+  insertMessage({ taskId: appTaskId, role: 'app', body: `Đã bỏ SDK local. ${r.message}`, state: 'done' })
+  revalidatePath(`/m/coding/t/${appTaskId}`)
+  if (!agent) return { ok: true, message: `${r.message} Build lại app (hoặc nhờ agent) để Package.resolved cập nhật, rồi commit thay đổi version.` }
+  const label = taskLinks(sdk.basis).extraKeys[0] ?? sdk.jiraKey ?? '#' + sdk.id
+  const t = await talkToAgent(
+    appTaskId,
+    `[SDK đã phát hành] SDK của task đi cùng ${label} đã phát hành bản ${version} (nhánh ${sdk.branch}, commit ${rel.commitSha.slice(0, 10)}). App đã bỏ SDK local và ghi \`exactVersion: ${version}\` vào project.yml, chạy xcodegen. Việc của bạn: resolve lại package (xcodebuild -resolvePackageDependencies) để Package.resolved trỏ đúng ${version}, build và chạy lại unit test với bản SDK này; lỗi do API SDK khác bản local thì sửa. Thêm vào \`commits\` một commit riêng cho đổi version SDK (project.yml, project.pbxproj, Package.resolved), vd «chore: bump MatrixRustSDK ${version}». Không nhúng lại SDK local.`,
+  )
+  return { ok: t.ok, message: t.ok ? `Đã ghim ${version}; agent đang build / test lại.` : t.message }
 }

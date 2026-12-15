@@ -102,6 +102,9 @@ export async function codingTick() {
     // Confluence pages the work reads (BE TDD, contracts…) edited since they were saved: taken in, a change request opened.
     const { tickRefWatch } = await import('./ref-watch')
     tickRefWatch()
+    // An SDK task's branch released (Release SDK): the app tasks going with it are told to pin that version.
+    const { tickSdkReleases } = await import('./sdk-pin')
+    await tickSdkReleases()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -583,6 +586,10 @@ async function autoEmbedSdk(taskId: number, workdir: string): Promise<void> {
     if (v && built?.state === 'failed') insertMessage({ taskId, role: 'app', body: `⚠ Lần build SDK local gần nhất của ${label} bị lỗi — bản SDK app dùng là bản build trước đó (nếu có). Xem tab Test & build SDK của ${label}.`, state: 'done' })
   }
   if (st.embedded) return
+  // The released SDK was pinned on purpose (Release SDK): the local build is not put back.
+  try {
+    if ((JSON.parse(task.basis || '{}') as { sdkPinned?: string }).sdkPinned) return
+  } catch {}
   const dir = path.join(sdk.worktree, 'matrix-rust-sdk')
   if (!existsSync(path.join(dir, 'Package.swift'))) {
     insertMessage({ taskId, role: 'app', body: `⚠ Task đi cùng ${label} (SDK) chưa có bản build local — chưa nhúng SDK local được. Build ở tab Test & build SDK của task đó rồi bấm «Nhúng SDK local».`, state: 'done' })
