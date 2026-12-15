@@ -131,3 +131,22 @@ export async function tickSdkReleases(): Promise<void> {
     }
   }
 }
+
+/**
+ * After a task branch is pushed: the Release SDK module builds from its own clone of the SDK repo, which only knows
+ * the branches it last fetched. Same origin → fetch just this branch there (refs only, no working tree touched), so
+ * the branch is in the Release list right away. Best effort: any failure leaves it to «Fetch» on the Release page.
+ */
+export async function shareBranchWithRelease(worktree: string, branch: string): Promise<void> {
+  const { getSdkConfig } = await import('@/lib/modules/sdk-release/config')
+  const sdkPath = getSdkConfig().sdkPath
+  if (!sdkPath || !branch) return
+  const run = promisify(execFile)
+  const url = async (dir: string) => (await run('git', ['-C', dir, 'remote', 'get-url', 'origin'], { timeout: 10_000 })).stdout.trim().replace(/^https:\/\/[^@/]+@/, 'https://').replace(/\.git$/, '')
+  try {
+    if ((await url(worktree)) !== (await url(sdkPath))) return
+    await run('git', ['-C', sdkPath, 'fetch', '--no-tags', 'origin', `+refs/heads/${branch}:refs/remotes/origin/${branch}`], { timeout: 60_000 })
+  } catch {
+    /* the Release page can still fetch it */
+  }
+}

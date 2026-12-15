@@ -3441,6 +3441,7 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
     if (push) {
       await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
       insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
+      await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)
     }
     const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
     const left = splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep
@@ -3464,6 +3465,7 @@ export async function pushAction(taskId: number): Promise<Result> {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
     await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
     insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
+    await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)
     if ((await changes(t.worktree)).length === 0) patchTask(taskId, { state: 'pushed' })
     await refreshStatus(t.featureId)
     return { ok: true, message: 'Đã push.' }

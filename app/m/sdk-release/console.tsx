@@ -319,7 +319,7 @@ export function SdkRelease({ view, runs }: { view: SdkConfigView; runs: RunRow[]
                     onClick={() => load({ branch: pick || undefined, fetch: true })}
                     disabled={busy}
                     title={
-                      "git fetch trên cả hai repo, rồi git merge --ff-only origin/main ở repo swift.\n" +
+                      "git fetch trên cả hai repo (nhánh mới push cũng hiện trong danh sách), rồi git merge --ff-only origin/main ở repo swift.\n" +
                       "Fast-forward nên không thể sinh conflict; lệch nhánh thì app dừng và báo."
                     }
                     className={BTN}

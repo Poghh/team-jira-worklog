@@ -514,18 +514,13 @@ export async function fetchBoth(input: {
     if (await hasRemoteBranch(input.sdkPath, b)) have.add(b);
   const plan = fetchPlan(input.branches, (b) => have.has(b));
 
-  // Lượt trơn trước: nó là lượt duy nhất chắc chắn chạy được, và nó có thể
-  // mang về đúng cái ref mà vòng trên kết luận là không có.
-  if (plan.full) {
+  // Luôn fetch trơn cả repo SDK (chỉ cập nhật ref, không đụng working tree):
+  // danh sách nhánh đọc từ refs/remotes/origin của clone này, nên nhánh mới
+  // push (từ clone / worktree khác, vd module Coding) chỉ hiện ra sau một lượt
+  // fetch trơn — fetch theo tên chỉ làm mới nhánh đã biết.
+  {
     try {
       await git(input.sdkPath, ["fetch", "--no-tags", "origin"], 120_000);
-    } catch (err) {
-      return { ok: false, message: `fetch repo SDK thất bại — ${gitSays(err)}`, note: "" };
-    }
-  }
-  for (const b of plan.named) {
-    try {
-      await git(input.sdkPath, ["fetch", "--no-tags", "origin", b], 60_000);
     } catch (err) {
       return { ok: false, message: `fetch repo SDK thất bại — ${gitSays(err)}`, note: "" };
     }
