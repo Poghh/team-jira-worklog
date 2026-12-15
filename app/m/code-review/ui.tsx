@@ -777,13 +777,50 @@ function CellText({ text }: { text: string }) {
   )
 }
 
+/** Which document images are wider than tall, by src (see DocImg). */
+const WIDE = new Map<string, boolean>()
+
+/**
+ * A document's image. A phone screenshot (much taller than wide) is held by height and stays narrow; anything else
+ * (a flow, a sequence diagram, a table drawn as SVG — its text drawn small) takes the whole width of the document.
+ */
+function DocImg({ src, alt }: { src: string; alt: string }) {
+  // Remembered per image: the document is redrawn every few seconds while the agent works, and an image measured
+  // again from narrow each time flickered.
+  // The same image fetched again after a redraw (`v=`) keeps the size it had.
+  const key = src.replace(/([?&])v=\d+&/, '$1')
+  const [wide, setWide] = useState(() => WIDE.get(key) ?? false)
+  const ref = useRef<HTMLImageElement>(null)
+  const measure = (x: HTMLImageElement | null) => {
+    if (!x || x.naturalWidth <= 0) return
+    // A phone screen is about twice as tall as wide (390×844); a diagram — a flow, a sequence diagram — may be a
+    // little taller than wide and still needs the width to be read.
+    const w = x.naturalHeight < x.naturalWidth * 1.6
+    WIDE.set(key, w)
+    setWide(w)
+  }
+  // Loaded from cache before React listened: onLoad never comes.
+  useEffect(() => {
+    if (ref.current?.complete) measure(ref.current)
+  }, [src])
+  return (
+    // eslint-disable-next-line @next/next/no-img-element
+    <img
+      ref={ref}
+      src={src}
+      alt={alt}
+      onLoad={(e) => measure(e.currentTarget)}
+      className={(wide ? 'w-full max-w-[1400px]' : 'max-h-[640px] max-w-full') + ' rounded-md border border-line bg-white'}
+    />
+  )
+}
+
 function DocLine({ line, imageBase }: { line: string; imageBase?: string }) {
   const img = imageBase ? /^\s*!\[([^\]]*)\]\(([^)\s]+)\)\s*$/.exec(line) : null
   if (img) {
     return (
       <figure className="my-1.5 flex flex-col items-start gap-1">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
-        <img src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} className="max-h-[520px] max-w-[320px] rounded-md border border-line bg-white" />
+        <DocImg src={`${imageBase}${encodeURIComponent(img[2])}`} alt={img[1]} />
         {img[1] && <figcaption className="text-[11.5px] text-ink-3">{img[1]}</figcaption>}
       </figure>
     )

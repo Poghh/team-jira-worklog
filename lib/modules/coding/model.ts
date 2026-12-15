@@ -118,6 +118,9 @@ export interface SourceRef {
   title: string
   /** Path inside the shared folder, e.g. docs/refs/confluence-451480597.md */
   file: string
+  /** The page's version on Confluence when the copy was saved (ref-watch takes a newer one in). */
+  version?: number
+  editedAt?: string
 }
 
 function parseJson<T>(raw: string, fallback: T): T {
@@ -819,6 +822,19 @@ export const SECTION_SCHEMA = {
         },
       },
       required: ['rule', 'spots'],
+    },
+    mockups: {
+      type: 'array',
+      description: 'Hình (SVG) vẽ mới / vẽ lại cho các phần này. Vẽ lại hình đã có: đúng `name` cũ (app ghi đè file, dòng ![…](mockups/<name>.svg) trong tài liệu giữ nguyên). Không đổi hình thì mảng rỗng.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', description: 'Tên file không dấu, a-z 0-9 -, không đuôi (app thêm .svg).' },
+          title: { type: 'string', description: 'Hình minh hoạ gì.' },
+          svg: { type: 'string', description: 'Toàn bộ mã SVG (chỉ hình, chữ, khung — không script, không ảnh ngoài).' },
+        },
+        required: ['name', 'svg'],
+      },
     },
   },
   required: ['status', 'reply'],
