@@ -42,6 +42,7 @@ import { isPointAsk } from '@/lib/modules/coding/point-talks'
 import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
 import { type PartStates, apply as applyPart, initState, needsReview, pointStatus, pointsLeft, undoPart } from '@/lib/modules/coding/part-state'
 import { reopenFixed, resolvePoint } from '@/lib/modules/coding/doc-findings'
+import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
@@ -677,6 +678,42 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   return { t, f, view: { file, title, text, hash, reviewed, published: Boolean(hash && publish?.hash === hash), publish, external, analysisNewer, imported } }
 }
 
+/** docs/history/<doc>/ — the text of the last publish (written at each publish). */
+const PUBLISHED_COPY = 'published.md'
+
+/** The images of a publish, by file name with their sha1 — `published-files/.publish.json` says which publish they are. */
+type PublishedManifest = { at: number; files: Record<string, string> }
+
+async function keepPublished(dir: string, text: string, images: Array<{ name: string; bytes: Buffer } | null>) {
+  const files = path.join(dir, PUBLISHED_FILES)
+  await fs.rm(files, { recursive: true, force: true })
+  await fs.mkdir(files, { recursive: true })
+  await fs.writeFile(path.join(dir, PUBLISHED_COPY), text)
+  const manifest: PublishedManifest = { at: Date.now(), files: {} }
+  for (const im of images) {
+    if (!im) continue
+    await fs.writeFile(path.join(files, im.name), im.bytes)
+    manifest.files[im.name] = createHash('sha1').update(im.bytes).digest('hex')
+  }
+  await fs.writeFile(path.join(files, '.publish.json'), JSON.stringify(manifest, null, 2))
+}
+
+export interface SincePublish {
+  at: string
+  /** Parts that read differently from the page on Confluence (text or images). */
+  parts: string[]
+}
+
+/** How much of a published document differs from its page on Confluence — the parts themselves show the diff. */
+export async function sincePublishAction(taskId: number): Promise<Result & { since?: SincePublish }> {
+  if (!on()) return OFF
+  const r = await resolveTarget({ kind: 'doc', taskId })
+  if (typeof r === 'string') return { ok: false, message: r }
+  const parts = (await partsOf(r)).filter((p) => p.published !== undefined)
+  const pub = parsePublish(getTaskRow(taskId)?.publish ?? '')
+  return { ok: true, message: '', since: parts.length && pub?.at ? { at: pub.at, parts: parts.map((p) => p.title) } : undefined }
+}
+
 export async function docAction(taskId: number): Promise<Result & { doc?: DocView }> {
   if (!on()) return OFF
   const r = await readDoc(taskId)
@@ -873,6 +910,8 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
     }
     const pub: DocPublish = { pageId: page.id, url: page.url, title: page.title, version: page.version, hash: view.hash, reviewedHash: view.hash, at: new Date().toISOString(), target: view.publish?.target }
     patchTask(t.id, { publish: JSON.stringify({ ...pub, review: view.publish?.review }) })
+    // The text and images as published: what «So với bản đã đăng» compares with, locally, until the next publish.
+    await keepPublished(path.join(f.folder, 'docs', 'history', path.basename(view.file, '.md')), view.text, images).catch(() => {})
     insertMessage({ taskId: t.id, role: 'app', body: `Đã ${plan.mode === 'create' ? 'tạo' : 'cập nhật'} trang Confluence "${page.title}" (bản ${page.version}).\n${page.url}`, state: 'done' })
     await refreshDocStage(t.id).catch(() => null)
     // From the first publish on, the page is reviewed by the Code review module — a round per publish,
@@ -969,6 +1008,17 @@ export interface SectionView extends DocSection {
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
   impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
+  /**
+   * The document was put on Confluence and this part reads differently now: the part as published ('' = not on the
+   * page then), and when — what a new publish brings, shown in the part like any other diff.
+   */
+  published?: string
+  publishedAt?: string
+  /**
+   * Images of the part that differ from the ones attached to the page (same name, new content): `rel` now, `old` the
+   * attachment as published, downloaded into docs/history/ ('' when it could not be fetched).
+   */
+  publishedImages?: Array<{ rel: string; old: string }>
   /** Images of this part the agent redrew since it was approved: the drawing before and now (SVG), and when it was redrawn. */
   redrawn?: Array<{ name: string; at: number; atText: string; fromText: string; before: string; after: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
@@ -1124,7 +1174,112 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     const cr = s.cr ?? (s.by === 'request' ? crBefore(p.title, s.base.at) : undefined)
     if (cr) p.changeNote = crNote(r.f.id, cr)
   }
+  await withPublished(r, parts)
   return parts
+}
+
+/** Each part that differs from the document as last published on Confluence: the published text beside it. */
+async function withPublished(r: Resolved, parts: SectionView[]) {
+  const row = getTaskRow(r.taskId)
+  if (!row || row.mode !== 'doc') return
+  const pub = await publishedOf(r.f, row)
+  if (!pub) return
+  const then = splitSections(pub.text)
+  const at = stampOf(Math.floor(pub.at / 1000))
+  const publish = parsePublish(row.publish)
+  const keep = path.join(r.f.folder, 'docs', 'history', path.basename(docPath(r.f, row), '.md'), PUBLISHED_FILES)
+  // The images as published, kept here at that publish: compared locally. Only a publish from before copies were
+  // kept asks the page on Confluence (by the hash recorded when attached), and keeps what it fetches.
+  const manifest = await fs.readFile(path.join(keep, '.publish.json'), 'utf8').then((x) => JSON.parse(x) as PublishedManifest, () => null)
+  const local = manifest && manifest.at >= pub.at - 60_000 ? manifest : null
+  const att = local ? null : publish?.pageId ? await attachmentsOf(publish.pageId) : null
+  for (const p of parts) {
+    const old = then.find((x) => x.title === p.title)
+    const images: Array<{ rel: string; old: string }> = []
+    for (const im of docImages(p.body)) {
+      const full = path.join(r.f.folder, 'docs', im.rel)
+      const st = await fs.stat(full).catch(() => null)
+      if (!st) continue
+      const name = path.basename(im.rel)
+      if (local) {
+        // Not in that publish at all ('' old), or the same name with other content.
+        const was = local.files[name]
+        if (was === (await sha1Of(full, st.mtimeMs))) continue
+        images.push({ rel: im.rel, old: was ? path.relative(path.join(r.f.folder, 'docs'), path.join(keep, name)) : '' })
+        continue
+      }
+      const a = att?.get(name)
+      const changed = a?.sha1 ? a.sha1 !== (await sha1Of(full, st.mtimeMs)) : st.mtimeMs > pub.at
+      if (!changed) continue
+      // The attachment as published, fetched once (read only) to show beside the new one.
+      let kept = ''
+      if (a?.download) {
+        const file = path.join(keep, `${a.sha1 || Math.floor(pub.at / 1000)}-${name}`)
+        const have = await fs.stat(file).then(() => true, () => false)
+        if (!have) {
+          const { download } = await import('@/lib/modules/code-review/confluence')
+          await fs.mkdir(keep, { recursive: true }).catch(() => {})
+          await download(a.download).then((b) => fs.writeFile(file, b)).catch(() => {})
+        }
+        if (await fs.stat(file).then(() => true, () => false)) kept = path.relative(path.join(r.f.folder, 'docs'), file)
+      }
+      images.push({ rel: im.rel, old: kept })
+    }
+    if (old?.body === p.body && !images.length) continue
+    // A rewritten image keeps its name: in the published text it points at the copy kept of it, so the diff shows
+    // the old image and the new one in place (removed / added), like any other changed line.
+    let was = old?.body ?? ''
+    for (const im of images) if (im.old) was = was.split(`](${im.rel})`).join(`](${im.old})`)
+    p.published = was
+    p.publishedAt = at
+    if (images.length) p.publishedImages = images
+  }
+}
+
+/** docs/history/<doc>/ — the images of the last publish, as attached to the page (fetched to compare). */
+const PUBLISHED_FILES = 'published-files'
+
+/** A page's attachments, kept a few minutes: the page polls its parts, Confluence is asked again only now and then. */
+const ATTACHMENTS = new Map<string, { at: number; map: Map<string, { sha1: string; download: string }> | null }>()
+async function attachmentsOf(pageId: string) {
+  const hit = ATTACHMENTS.get(pageId)
+  if (hit && Date.now() - hit.at < 5 * 60_000) return hit.map
+  const { pageAttachments } = await import('@/lib/modules/coding/confluence')
+  const map = await pageAttachments(pageId).catch(() => null)
+  ATTACHMENTS.set(pageId, { at: Date.now(), map })
+  return map
+}
+
+/** A file's sha1, kept by path and time (an image is read once until it changes). */
+const SHA1 = new Map<string, { mtime: number; sha1: string }>()
+async function sha1Of(file: string, mtime: number): Promise<string> {
+  const hit = SHA1.get(file)
+  if (hit?.mtime === mtime) return hit.sha1
+  const sha1 = createHash('sha1').update(await fs.readFile(file)).digest('hex')
+  SHA1.set(file, { mtime, sha1 })
+  return sha1
+}
+
+/**
+ * A doc task's text as last published, when the document changed since: the copy kept at that publish, or (a
+ * publish before copies were kept) the first snapshot in docs/history/ taken after it — the text as it was then.
+ */
+async function publishedOf(f: FeatureRow, t: NonNullable<ReturnType<typeof getTaskRow>>): Promise<{ text: string; at: number; exact: boolean } | null> {
+  const publish = parsePublish(t.publish)
+  if (!publish?.at || !f.folder) return null
+  const file = docPath(f, t)
+  const now = stripFrontMatter(await fs.readFile(file, 'utf8').catch(() => '')).trim()
+  if (!now || (await docFingerprint(f.folder, now)) === publish.hash) return null
+  const dir = path.join(f.folder, 'docs', 'history', path.basename(file, '.md'))
+  const at = Date.parse(publish.at)
+  const copy = path.join(dir, PUBLISHED_COPY)
+  if (await fs.stat(copy).then((st) => st.mtimeMs >= at - 60_000, () => false)) return { text: stripFrontMatter(await fs.readFile(copy, 'utf8')).trim(), at, exact: true }
+  const d = new Date(at)
+  const p2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
+  // A snapshot is the text before a save: the first one stamped after the publish holds the published text.
+  const next = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => /^\d{8}-\d{4}-.+\.md$/.test(n) && n.slice(0, 13) >= stamp).sort()[0]
+  return { text: next ? stripFrontMatter(await fs.readFile(path.join(dir, next), 'utf8').catch(() => '')).trim() : now, at, exact: !next }
 }
 
 /** Every drawing the agent sent (`mockups`), per image name, oldest first — the versions of docs/mockups/<name>.svg. */
@@ -2545,12 +2700,17 @@ export async function collectMockupsAction(taskId: number): Promise<Result> {
 }
 
 /** Illustrations of the work's documents: docs/mockups/. */
-export async function mockupsAction(featureId: number): Promise<Result & { files?: string[] }> {
+/**
+ * `versions`: each file's last change — put in its URL (`&v=`) so a re-shot image under the same name shows: the
+ * browser keeps an image it already drew by its URL, whatever the response's no-store says.
+ */
+export async function mockupsAction(featureId: number): Promise<Result & { files?: string[]; versions?: Record<string, number> }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
-  if (!f?.folder) return { ok: true, message: '', files: [] }
-  const names = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
-  return { ok: true, message: '', files: names.filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort() }
+  if (!f?.folder) return { ok: true, message: '', files: [], versions: {} }
+  const dir = path.join(f.folder, 'docs', 'mockups')
+  const files = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort()
+  return { ok: true, message: '', files, versions: await fileVersions(dir, files) }
 }
 
 /** The screen the booted iOS simulator shows now, saved as docs/mockups/<name>.png. */

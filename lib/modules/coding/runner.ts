@@ -3098,9 +3098,10 @@ export async function collectMockups(feature: NonNullable<ReturnType<typeof getF
   insertMessage({
     taskId: task.id,
     role: 'app',
+    // Images counted by screen by hand: Map.groupBy needs Node 21+ (the app runs on 20 — it threw here, after the copy).
     body: [
       names.length
-        ? `Đã lấy ${names.length} ảnh mockup vào docs/mockups/${render.rendered.length ? ` (${render.rendered.length} ảnh dựng từ HTML, khổ iPhone 390×844 @3x)` : ''}:\n${[...Map.groupBy(names, (n) => n.replace(/\.(png|jpe?g)$/i, '').split(/--|_/)[0]).entries()].map(([sl, ns]) => `- ${sl}: ${ns.length} ảnh`).join('\n')}`
+        ? `Đã lấy ${names.length} ảnh mockup vào docs/mockups/${render.rendered.length ? ` (${render.rendered.length} ảnh dựng từ HTML, khổ iPhone 390×844 @3x)` : ''}:\n${Object.entries(names.reduce<Record<string, number>>((acc, n) => { const sl = n.replace(/\.(png|jpe?g)$/i, '').split(/--|_/)[0]; acc[sl] = (acc[sl] ?? 0) + 1; return acc }, {})).map(([sl, k]) => `- ${sl}: ${k} ảnh`).join('\n')}`
         : '',
       render.failed.length ? `⚠ Không dựng được ảnh từ HTML: ${render.failed.map((f) => `${f.name} — ${f.why}`).join('; ')}` : '',
       wrong.length ? `⚠ Sai khổ màn iPhone (390×844): ${wrong.join(', ')}` : '',
