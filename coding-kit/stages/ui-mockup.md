@@ -84,7 +84,7 @@ Ví dụ màn cần dữ liệu thật, cần đăng nhập, hoặc không rende
 - test chụp ảnh (snapshot) — để lại trong worktree, không commit;
 - test chức năng / logic — KHÔNG viết ở bước mockup; để bước implement hoặc testing.
 
-App từ chối commit các file trên. Không cần tự review. `selftest` để trống — mockup chỉ để xem và chốt, không test trên máy.
+App từ chối commit các file trên. Không cần tự review. `selftest` và `cases` để trống — mockup chỉ để xem và chốt, không test trên máy.
 
 Code UI đã chốt sẽ được **dùng lại khi implement**: task code của app này lấy các commit của nhánh mockup về bằng cherry-pick, rồi chỉ nối dữ liệu / logic thật. Vì vậy:
 - Code UI viết như code thật: đúng chỗ, đúng tên, dùng component / style / chuỗi của app; dữ liệu mẫu tách riêng (vd một file `…Preview` / `…SampleData`) để dễ thay.

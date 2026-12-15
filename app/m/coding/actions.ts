@@ -3150,18 +3150,19 @@ export async function folderAction(featureId: number): Promise<Result & { folder
 /* ── tasks ──────────────────────────────────────────────────────────────── */
 
 /** Jira keys as typed (comma / space separated), upper-cased, valid and unique; the task's own key is never extra nor waited for. */
-function cleanLinks(own: string, extraKeys: string[], waitFor: string[]): { extraKeys: string[]; waitFor: string[] } {
+function cleanLinks(own: string, extraKeys: string[], waitFor: string[], pairWith: string[] = []): { extraKeys: string[]; waitFor: string[]; pairWith: string[] } {
   const keys = (xs: string[]) => [...new Set(xs.flatMap((x) => x.split(/[\s,;]+/)).map((x) => x.trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)))]
   const extra = keys(extraKeys).filter((k) => k !== own)
-  return { extraKeys: extra, waitFor: keys(waitFor).filter((k) => k !== own && !extra.includes(k)) }
+  const wait = keys(waitFor).filter((k) => k !== own && !extra.includes(k))
+  return { extraKeys: extra, waitFor: wait, pairWith: keys(pairWith).filter((k) => k !== own && !extra.includes(k) && !wait.includes(k)) }
 }
 
 /** A code task's other Jira keys (subtasks done in it) and the tasks it waits for — edited on the task page. */
-export async function setTaskLinksAction(taskId: number, extraKeys: string[], waitFor: string[]): Promise<Result> {
+export async function setTaskLinksAction(taskId: number, extraKeys: string[], waitFor: string[], pairWith: string[] = []): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t || t.mode !== 'code') return { ok: false, message: 'Không thấy task code.' }
-  const links = cleanLinks(t.jiraKey, extraKeys, waitFor)
+  const links = cleanLinks(t.jiraKey, extraKeys, waitFor, pairWith)
   let b: Record<string, unknown> = {}
   try {
     b = JSON.parse(t.basis || '{}')
@@ -3182,7 +3183,7 @@ export async function planWaitsAction(featureId: number): Promise<Result> {
   return talkToAgent(plan.id, 'Xác định phụ thuộc giữa các subtask đã tạo trên Jira: trả lại đúng các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` và `after` theo mục «Phụ thuộc» của hướng dẫn. Không đổi bản chia.')
 }
 
-export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[] }): Promise<Result & { id?: number }> {
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[] }): Promise<Result & { id?: number }> {
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3199,8 +3200,8 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
   const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
   if (!investigating) {
-    const links = cleanLinks(key, input.extraKeys ?? [], input.waitFor ?? [])
-    if (links.extraKeys.length || links.waitFor.length) patchTask(id, { basis: JSON.stringify({ src: {}, ...links }) })
+    const links = cleanLinks(key, input.extraKeys ?? [], input.waitFor ?? [], input.pairWith ?? [])
+    if (links.extraKeys.length || links.waitFor.length || links.pairWith.length) patchTask(id, { basis: JSON.stringify({ src: {}, ...links }) })
   }
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: warn.length ? `Đã thêm. Lưu ý: ${warn.join(' ')}` : '', id }
@@ -3528,6 +3529,10 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — dừng hoặc đợi xong rồi mới commit.' }
+  if (push && !t.uiMockup) {
+    const hold = await testingHold(taskId)
+    if (hold) return { ok: false, message: `Chưa push được: ${hold}` }
+  }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
     const now = await changes(t.worktree)
@@ -3544,6 +3549,11 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       if (seen.has(x)) return { ok: false, message: `"${x}" nằm trong 2 commit.` }
       seen.add(x)
     }
+    const { embedState } = await import('@/lib/modules/coding/sdk-embed')
+    if ((await embedState(t.worktree)).embedded) return { ok: false, message: 'Worktree đang nhúng SDK local (project.yml / xcodeproj đang trỏ tới bản build của task SDK) — bấm «Bỏ SDK local» rồi commit.' }
+    const { findDebugTemp } = await import('@/lib/modules/coding/debug-temp')
+    const marked = (await findDebugTemp(t.worktree)).filter((d) => groups.some((g) => g.files.includes(d.file)))
+    if (marked.length) return { ok: false, message: `Còn ${marked.length} dòng log debug tạm (DEBUG-TEMP) trong ${[...new Set(marked.map((d) => d.file))].join(', ')} — bấm «Gỡ log debug» ở tab Testing rồi commit.` }
     const { commitBlock, nonAsciiTests } = await import('@/lib/modules/coding/commit-rules')
     const blocked = commitBlock(groups.flatMap((c) => c.files), Boolean(t.uiMockup))
     if (blocked) return { ok: false, message: blocked }
@@ -3582,6 +3592,10 @@ export async function pushAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (!t.uiMockup) {
+    const hold = await testingHold(taskId)
+    if (hold) return { ok: false, message: `Chưa push được: ${hold}` }
+  }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
     await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
@@ -3731,14 +3745,14 @@ export async function sdkLocalAction(taskId: number, withSizes = false): Promise
   return { ok: true, message: '', view: await sdkLocalView(taskId, t.worktree, t.baseRef, withSizes) }
 }
 
-export async function sdkJobAction(taskId: number, kind: 'test' | 'testAll' | 'build', stop = false): Promise<Result> {
+export async function sdkJobAction(taskId: number, kind: 'test' | 'testAll' | 'build', stop = false, withTrybuild = false, target: 'sim' | 'device' | 'both' = 'sim', force = false): Promise<Result & { busy?: boolean }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   const { startSdkJob, stopSdkJob } = await import('@/lib/modules/coding/sdk-local')
   if (stop) return stopSdkJob(taskId, kind)
   if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang làm trong worktree này — đợi agent xong rồi chạy.' }
-  return startSdkJob(taskId, kind, t.worktree, t.baseRef)
+  return startSdkJob(taskId, kind, t.worktree, t.baseRef, withTrybuild, target, force)
 }
 
 export async function sdkCleanAction(taskId: number, level: 'light' | 'all'): Promise<Result> {
@@ -3762,4 +3776,290 @@ export async function branchDiffAction(taskId: number): Promise<Result & { diff?
   } catch (err) {
     return { ok: false, message: gitSays(err) }
   }
+}
+
+/* ── Step «Testing»: test cases per code task, results, and the PR gate ── */
+
+export async function featureTestingAction(featureId: number): Promise<Result & { data?: import('@/lib/modules/coding/testing').TaskTesting[] }> {
+  if (!on()) return OFF
+  const { featureTesting } = await import('@/lib/modules/coding/testing')
+  return { ok: true, message: '', data: await featureTesting(featureId) }
+}
+
+export async function taskTestingAction(taskId: number): Promise<Result & { data?: import('@/lib/modules/coding/testing').TaskTesting | null }> {
+  if (!on()) return OFF
+  const { taskTesting } = await import('@/lib/modules/coding/testing')
+  return { ok: true, message: '', data: await taskTesting(taskId) }
+}
+
+/** The user's result for a case (null clears it): pass / fail (with what was seen) / skip (with a reason). */
+export async function setCaseAction(taskId: number, caseId: string, status: 'pass' | 'fail' | 'skip' | null, note = ''): Promise<Result> {
+  if (!on()) return OFF
+  const { setCaseResult } = await import('@/lib/modules/coding/testing')
+  const r = await setCaseResult(taskId, caseId, status, note)
+  const t = getTaskRow(taskId)
+  if (r.ok && t) {
+    void refreshStatus(t.featureId)
+    revalidatePath(`/m/coding/${t.featureId}`)
+  }
+  return r
+}
+
+/** Why the cases hold this task's push / PR, or null. */
+async function testingHold(taskId: number): Promise<string | null> {
+  const { taskTesting } = await import('@/lib/modules/coding/testing')
+  return (await taskTesting(taskId).catch(() => null))?.prBlocked ?? null
+}
+
+/* ── Testing: logs of a hand test, the agent on a case, debug lines ── */
+
+export async function logTargetsAction(featureId: number): Promise<Result & { targets?: import('@/lib/modules/coding/test-logs').LogTarget[] }> {
+  if (!on()) return OFF
+  const { logTargets } = await import('@/lib/modules/coding/test-logs')
+  return { ok: true, message: '', targets: await logTargets(featureId) }
+}
+
+export async function caseLogAction(taskId: number, caseId: string, op: 'start' | 'finish' | 'drop', target?: import('@/lib/modules/coding/test-logs').CaseLog['target']): Promise<Result> {
+  if (!on()) return OFF
+  const m = await import('@/lib/modules/coding/test-logs')
+  if (op === 'start') return m.startCaseLog(taskId, caseId, target ?? { kind: 'sim', id: '', name: '', bundleId: '' })
+  if (op === 'drop') {
+    m.dropCaseLog(taskId, caseId)
+    return { ok: true, message: 'Đã xoá log.' }
+  }
+  const r = await m.finishCaseLog(taskId, caseId)
+  return { ok: r.ok, message: r.message }
+}
+
+/** The last lines of a case's log, for a look in the page. */
+export async function caseLogTextAction(taskId: number, caseId: string): Promise<Result & { text?: string }> {
+  if (!on()) return OFF
+  const { caseLogs } = await import('@/lib/modules/coding/test-logs')
+  const log = caseLogs(getTaskRow(taskId)?.basis)[caseId]
+  if (!log?.file) return { ok: false, message: 'Chưa có log.' }
+  const text = await fs.readFile(log.file, 'utf8').catch(() => '')
+  const lines = text.split('\n')
+  return { ok: true, message: '', text: lines.slice(-400).join('\n') }
+}
+
+/**
+ * Hands a case to a task's agent (one turn, paid): `log` — read the log of the
+ * test and find the cause; `debug` — add DEBUG-TEMP logs along the case's flow
+ * for the next run; `detail` — rewrite this task's cases with full steps.
+ */
+export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail', toTaskId?: number): Promise<Result> {
+  if (!on()) return OFF
+  const { featureTesting } = await import('@/lib/modules/coding/testing')
+  const { logExcerpt } = await import('@/lib/modules/coding/test-logs')
+  const { DEBUG_MARK } = await import('@/lib/modules/coding/debug-temp')
+  const owner = getTaskRow(ownerTaskId)
+  if (!owner) return { ok: false, message: 'Không thấy task.' }
+  const all = await featureTesting(owner.featureId)
+  const tt = all.find((x) => x.taskId === ownerTaskId)
+  const c = tt?.cases.find((x) => x.id === caseId)
+  const target = toTaskId ?? ownerTaskId
+  if (kind === 'detail') {
+    const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.steps ? `\n   Bước: ${x.steps}` : ''}`)
+    const text = [
+      'Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      'Mỗi case manual phải có: `setup` (build nào — vd SDK local nhúng vào worktree task app —, app / môi trường, tài khoản, dữ liệu cần có và cách tạo), `steps` đánh số từng thao tác trên màn hình, `expect` thấy gì cụ thể, `verify` cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
+      list.length ? `Các case hiện có:\n${list.join('\n')}` : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    return talkToAgent(target, text)
+  }
+  if (!c) return { ok: false, message: 'Không thấy case — tải lại.' }
+  const head = [`Case test: «${c.title}» (${c.kind}, của task ${tt?.label}).`, c.setup ? `Chuẩn bị: ${c.setup}` : '', c.steps ? `Các bước: ${c.steps}` : '', c.expect ? `Mong đợi: ${c.expect}` : '', c.result?.note ? `Người test ghi: ${c.result.note}` : ''].filter(Boolean).join('\n')
+  if (kind === 'debug') {
+    const text = [
+      head,
+      '',
+      `Thêm log debug TẠM để trace case này ở lần test tới (người dùng test trên máy, app lấy log file của app). Quy tắc: mỗi dòng log là MỘT câu lệnh trên MỘT dòng và kết thúc bằng comment \`// ${DEBUG_MARK}\` (Swift: \`MXLog.info("[${DEBUG_MARK}] …") // ${DEBUG_MARK}\`; Rust: \`tracing::info!("[${DEBUG_MARK}] …"); // ${DEBUG_MARK}\`). Không đổi logic, không thêm dòng nào khác. Log giá trị cần để thấy luồng đi đúng / sai ở đâu. Không commit các dòng này — app không cho commit, sau khi test xong người dùng bấm «Gỡ log debug». Kết thúc lượt: \`summary\` nói đã log ở đâu và cần đọc dòng nào; \`commits\` để trống.`,
+    ].join('\n')
+    return talkToAgent(target, text)
+  }
+  const log = c.log
+  if (!log?.file) return { ok: false, message: 'Case này chưa có log — bấm «Ghi log» rồi test lại.' }
+  const excerpt = await logExcerpt(log.file)
+  const text = [
+    head,
+    '',
+    `Người dùng đã test case này trên ${log.target.name} (app ${log.target.bundleId}) từ ${new Date(log.start * 1000).toISOString()} tới ${new Date((log.end ?? log.start) * 1000).toISOString()}. Trích log của app trong khoảng đó (mọi dòng ERROR / WARN / ${DEBUG_MARK} kèm ngữ cảnh, và các dòng cuối):`,
+    '```',
+    excerpt,
+    '```',
+    c.logCheck ? `Cần thấy trong log: ${c.logCheck}` : '',
+    'Đọc log, đối chiếu code để tìm nguyên nhân (đúng / sai so với mong đợi, lỗi ở đâu). Lỗi nằm ở code task này thì sửa + chạy lại test; nằm ở task khác thì nói rõ task nào, chỗ nào. Thiếu thông tin thì đề xuất thêm log debug tạm (quy tắc DEBUG-TEMP). Trả lời ngắn gọn trong `summary`, DÒNG ĐẦU đúng dạng `KẾT LUẬN: PASS — …` (log cho thấy case đúng) hoặc `KẾT LUẬN: FAIL — …` (sai / thiếu dòng cần thấy).',
+  ]
+    .filter((x) => x !== '')
+    .join('\n')
+  const r = await talkToAgent(target, text)
+  if (r.ok) {
+    const { noteLogRead } = await import('@/lib/modules/coding/testing')
+    noteLogRead(ownerTaskId, caseId, target, log.end ?? 0)
+  }
+  return r
+}
+
+export async function removeDebugAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — đợi xong rồi gỡ.' }
+  const { removeDebugTemp } = await import('@/lib/modules/coding/debug-temp')
+  const r = await removeDebugTemp(t.worktree)
+  if (r.lines) insertMessage({ taskId, role: 'app', body: `Đã gỡ ${r.lines} dòng log debug tạm (DEBUG-TEMP) trong ${r.files.join(', ')}.`, state: 'done' })
+  return { ok: true, message: r.lines ? `Đã gỡ ${r.lines} dòng trong ${r.files.length} file.` : 'Không còn dòng log debug tạm nào.' }
+}
+
+/* ── Tasks that go together (SDK ⇄ app): the dependency map, the local SDK in the app worktree ── */
+
+export interface EmbedView {
+  appTaskId: number
+  appLabel: string
+  sdkTaskId: number
+  sdkLabel: string
+  /** The app worktree has an xcodegen project with the SDK package. */
+  supported: boolean
+  embedded: boolean
+  /** The SDK task has a local package build; built before its latest code change → stale. */
+  sdkBuilt: boolean
+  sdkStale: boolean
+  packageDir: string
+}
+
+export async function depsAction(featureId: number): Promise<Result & { deps?: import('@/lib/modules/coding/deps').FeatureDeps; embeds?: EmbedView[] }> {
+  if (!on()) return OFF
+  const { featureDeps } = await import('@/lib/modules/coding/deps')
+  const deps = featureDeps(featureId)
+  return { ok: true, message: '', deps, embeds: await embedsOf(featureId, deps) }
+}
+
+async function embedsOf(featureId: number, deps: import('@/lib/modules/coding/deps').FeatureDeps): Promise<EmbedView[]> {
+  const { isRustSdk, sdkLocalView } = await import('@/lib/modules/coding/sdk-local')
+  const { embedState } = await import('@/lib/modules/coding/sdk-embed')
+  const f = getFeature(featureId)
+  if (!f) return []
+  const byKey = new Map(deps.nodes.map((n) => [n.key, n]))
+  const out: EmbedView[] = []
+  for (const e of deps.edges.filter((x) => x.kind === 'pair')) {
+    const [a, b] = [byKey.get(e.a), byKey.get(e.b)]
+    if (!a?.taskId || !b?.taskId || !a.worktree || !b.worktree) continue
+    const sdk = isRustSdk(a.worktree) ? a : isRustSdk(b.worktree) ? b : null
+    const app = sdk === a ? b : a
+    if (!sdk || isRustSdk(app.worktree) || !(await folderExists(app.worktree))) continue
+    const st = await embedState(app.worktree)
+    const sdkRow = getTaskRow(sdk.taskId!)
+    const v = sdkRow ? await sdkLocalView(sdk.taskId!, sdk.worktree, taskScope(sdkRow, f).base) : null
+    const built = v?.jobs.build
+    out.push({ appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
+  }
+  return out
+}
+
+/** Puts the local build of an SDK task into an app task's worktree (or takes it out). */
+export async function embedSdkAction(appTaskId: number, sdkTaskId: number, op: 'embed' | 'unembed'): Promise<Result> {
+  if (!on()) return OFF
+  const app = getTaskRow(appTaskId)
+  const sdk = getTaskRow(sdkTaskId)
+  if (!app?.worktree || !sdk?.worktree) return { ok: false, message: 'Cả hai task phải có worktree.' }
+  if (listMessages(appTaskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent của task app đang chạy — đợi xong rồi đổi.' }
+  const m = await import('@/lib/modules/coding/sdk-embed')
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(app.basis || '{}')
+  } catch {}
+  if (op === 'embed') {
+    const r = await m.embedSdk(app.worktree, path.join(sdk.worktree, 'matrix-rust-sdk'))
+    if (r.ok && r.cleanResolved) patchTask(appTaskId, { basis: JSON.stringify({ src: {}, ...basis, sdkEmbed: { sdkTaskId, cleanResolved: r.cleanResolved } }) })
+    if (r.ok) insertMessage({ taskId: appTaskId, role: 'app', body: r.message, state: 'done' })
+    return r
+  }
+  const saved = (basis.sdkEmbed as { cleanResolved?: string[] } | undefined)?.cleanResolved ?? []
+  const r = await m.unembedSdk(app.worktree, saved)
+  if (r.ok) {
+    delete basis.sdkEmbed
+    patchTask(appTaskId, { basis: JSON.stringify({ src: {}, ...basis }) })
+    insertMessage({ taskId: appTaskId, role: 'app', body: r.message, state: 'done' })
+  }
+  return r
+}
+
+/** Sends a request a task's agent wrote for the task it goes with to that task's agent (one turn, paid). */
+export async function forwardRequestAction(fromTaskId: number, index: number): Promise<Result> {
+  if (!on()) return OFF
+  const from = getTaskRow(fromTaskId)
+  if (!from) return { ok: false, message: 'Không thấy task.' }
+  const view = toTask(from)
+  const req = view.result?.requests?.[index]
+  if (!req) return { ok: false, message: 'Không thấy yêu cầu — tải lại.' }
+  const to = listTasks(from.featureId).find((t) => t.mode === 'code' && !t.uiMockup && t.keys.includes(req.key))
+  if (!to) return { ok: false, message: `Chưa có task code ${req.key} — tạo task trước.` }
+  const repoName = getRepo(from.repoId)?.name ?? from.repoId
+  const r = await talkToAgent(to.id, `Yêu cầu từ task đi cùng ${view.keys.join(', ') || '#' + from.id} (${repoName}, worktree ${from.worktree || 'chưa có'} — đọc được):\n\n${req.text}\n\nLàm phần thuộc task này; phần nào không hợp lý hoặc cần phía kia đổi thì ghi lại vào \`requests\` cho task ${view.keys[0] ?? ''}.`)
+  if (r.ok) {
+    let basis: Record<string, unknown> = {}
+    try {
+      basis = JSON.parse(from.basis || '{}')
+    } catch {}
+    const sent = { ...((basis.sentRequests as Record<string, number>) ?? {}), [createHash('sha1').update(`${req.key}|${req.text}`).digest('hex').slice(0, 12)]: Math.floor(Date.now() / 1000) }
+    patchTask(from.id, { basis: JSON.stringify({ src: {}, ...basis, sentRequests: sent }) })
+  }
+  return r
+}
+
+/** Which of a task's requests were already sent (by hash of key + text). */
+export async function sentRequestsAction(taskId: number): Promise<Result & { sent?: Record<string, number> }> {
+  if (!on()) return OFF
+  try {
+    return { ok: true, message: '', sent: (JSON.parse(getTaskRow(taskId)?.basis || '{}') as { sentRequests?: Record<string, number> }).sentRequests ?? {} }
+  } catch {
+    return { ok: true, message: '', sent: {} }
+  }
+}
+
+/* ── Run the task's iOS app on a simulator / connected iPhone or iPad ── */
+
+export async function runDestinationsAction(repoId: string): Promise<Result & { dests?: import('@/lib/modules/coding/ios-run').RunDest[]; xcode?: string }> {
+  if (!on()) return OFF
+  const { runDestinations } = await import('@/lib/modules/coding/ios-run')
+  const r = await runDestinations(repoId)
+  return { ok: true, message: '', dests: r.dests, xcode: r.xcode }
+}
+
+export async function appRunAction(taskId: number, withSchemes = false): Promise<Result & { run?: import('@/lib/modules/coding/ios-run').AppRunView | null; schemes?: string[] }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  const m = await import('@/lib/modules/coding/ios-run')
+  const run = await m.appRunView(taskId)
+  if (!withSchemes) return { ok: true, message: '', run }
+  const s = await m.appSchemes(t.worktree, t.repoId)
+  return { ok: !s.error, message: s.error ?? '', run, schemes: s.schemes }
+}
+
+export async function startAppRunAction(taskId: number, destId: string, scheme: string, force = false): Promise<Result & { busy?: boolean }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (!scheme) return { ok: false, message: 'Chọn scheme.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent của task đang chạy (dùng chung thư mục build) — đợi xong rồi chạy app.' }
+  const m = await import('@/lib/modules/coding/ios-run')
+  const dest = (await m.runDestinations(t.repoId)).dests.find((d) => d.id === destId)
+  if (!dest) return { ok: false, message: 'Không thấy máy đã chọn — bấm «Tìm lại máy».' }
+  return m.startAppRun(taskId, t.worktree, t.repoId, dest, scheme, force)
+}
+
+export async function stopAppRunAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const { stopAppRun } = await import('@/lib/modules/coding/ios-run')
+  return stopAppRun(taskId)
+}
+
+/** Builds running on this Mac now (xcodebuild / cargo / the Xcode app), so the user waits before starting another. */
+export async function busyBuildsAction(): Promise<Result & { jobs?: import('@/lib/modules/coding/busy').BusyJob[] }> {
+  if (!on()) return OFF
+  const { busyBuilds } = await import('@/lib/modules/coding/busy')
+  return { ok: true, message: '', jobs: await busyBuilds() }
 }

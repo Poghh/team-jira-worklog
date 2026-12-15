@@ -12,7 +12,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -23,6 +23,10 @@ import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
+import { Help } from '../help'
+import { TaskCases, caseCounts } from '../testing-view'
+import { DepsPanel } from '../deps-view'
+import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 export interface FeatureInfo {
   id: number
@@ -143,9 +147,12 @@ export function FeatureView({
               Lịch sử
             </button>
             {!f.shared && f.canShare && <ShareButton featureId={f.id} />}
-            <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
-              {f.shared ? 'Mở thư mục Drive' : 'Mở thư mục'}
-            </button>
+            <span className="inline-flex items-center gap-1.5">
+              <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
+                {f.shared ? 'Mở thư mục Drive' : 'Mở thư mục'}
+              </button>
+              <Help text="Mở thư mục của việc (tài liệu, quyết định, trạng thái…) trong Finder — thư mục chung trên Drive nếu đã chia sẻ. Chỉ mở để xem, không đổi gì." />
+            </span>
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[12.5px] text-ink-3">
@@ -304,7 +311,8 @@ const STEP_HINT: Record<StepId, string> = {
   jira: 'Agent chia việc thành task cha / subtask (ít mà đủ — làm với AI code nhanh), point và prefix theo quy tắc trong jira-logwork. Bạn xem lại và tạo ở màn Tạo hàng loạt của Task board — chưa bấm tạo thì Jira chưa có gì.',
   spec: 'Mô tả chức năng cho TỪNG app (iOS Lite, iOS Classic…), dạng User Story – Acceptance Criteria, bám UI của từng app, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
-  tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit & push → PR vào nhánh cha. Task trước merge xong mới tách task sau.',
+  tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit. Task trước merge xong mới tách task sau. Test, push, PR ở bước Testing.',
+  testing: 'Case test của từng task / nhánh: Auto (agent, app chạy) và Manual (bạn test trên máy). Task chỉ push và tạo PR vào nhánh cha khi mọi case của nó — kể cả case test chung với task khác — đã Pass hoặc bỏ qua có lý do.',
   env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
   release: 'Rút bài học cho các lần review sau, đánh dấu đã release, dọn worktree.',
   report: 'Mô tả hiện tượng ở bước 1, agent đọc code và viết báo cáo + khung markdown để bạn copy lên Jira.',
@@ -317,7 +325,8 @@ const STEP_TODO: Record<StepId, string> = {
   spec: 'đăng mô tả chức năng của mọi app lên Confluence',
   jira: 'tạo các task / subtask trên Jira',
   tdd: 'đăng TDD của mọi repo lên Confluence',
-  tasks: 'mọi task merge vào nhánh cha',
+  tasks: 'agent code xong mọi task',
+  testing: 'mọi task test xong, PR đã merge vào nhánh cha',
   env: 'đưa code lên các môi trường',
   release: 'đánh dấu đã release',
   report: 'có báo cáo điều tra',
@@ -364,6 +373,7 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
         <button type="button" className={BTN_GHOST + ' !py-0.5 text-[11.5px]'} disabled={checking} onClick={() => void load(true)}>
           {checking ? 'Đang kiểm tra…' : '↻ Kiểm tra lại'}
         </button>
+        <Help text="Fetch lại mọi repo của việc và hỏi GitHub ngay (bỏ qua kết quả nhớ 1 phút) để xem nhánh nào còn code mới cần sync. Chỉ đọc — không rebase / merge / push gì." />
       </div>
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </section>
@@ -392,6 +402,7 @@ export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?
             Quét trước
           </button>
         )}
+        {onScan && <Help text="Tạo task quét ảnh hưởng và cho agent chỉ đọc so code mới của master với việc này (tốn chi phí agent), rồi mở trang task. Dùng khi muốn biết trước khi sync có đụng chỗ đang làm không." />}
       </div>
       {open && r.advice.commands && (
         <div className="flex flex-col gap-1">
@@ -417,6 +428,7 @@ function SkipButton({ featureId, step }: { featureId: number; step: StepId }) {
       <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => (setErr(''), setAsk(true))}>
         Bỏ qua bước {STEP_LABEL[step].toLowerCase()}…
       </button>
+      <Help text="Mở hộp ghi lý do rồi đánh dấu bỏ qua bước này: lưu vào việc và ghi một file quyết định vào thư mục chung để member khác và agent biết vì sao. Các bước sau không còn bị khoá bởi bước này." />
       {ask && (
         <ConfirmDialog
           title={`Bỏ qua bước "${STEP_LABEL[step]}"`}
@@ -459,6 +471,7 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
       <button type="button" className={BTN_GHOST + ' ml-auto text-[12px]'} disabled={busy} onClick={() => start(async () => { await unskipStepAction(featureId, step); router.refresh() })}>
         Làm lại bước này
       </button>
+      <Help text="Bỏ đánh dấu «đã bỏ qua»: bước này lại tính là chưa làm và các bước sau chờ nó như thường. File quyết định đã ghi trong thư mục chung vẫn giữ." />
     </div>
   )
 }
@@ -492,8 +505,13 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
       return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
     case 'tasks':
       return (
-        <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
+        <>
+          <DepsPanel featureId={f.id} />
+          <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
+        </>
       )
+    case 'testing':
+      return <TestingStep featureId={f.id} />
     case 'env':
       return <EnvPanel feature={f} />
     case 'release':
@@ -545,6 +563,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
                 Nhận làm tiếp
               </button>
             )}
+            {t.state !== 'merged' && <Help text="Tạo trên máy này một task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của member đó (có hỏi xác nhận), rồi mở task. Dùng khi họ vắng; báo họ dừng agent để hai máy không cùng sửa." />}
           </div>
           <div className="truncate font-mono text-[11.5px] text-ink-3">
             {t.repo}
@@ -604,6 +623,7 @@ function RepoSettings({ feature: f }: { feature: FeatureInfo }) {
       <button type="button" className="text-[12px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
         Nhánh &amp; phạm vi…
       </button>
+      <Help align="left" text="Mở hộp sửa nhánh cha và phạm vi riêng của từng repo. Chưa lưu thì chưa đổi gì." />
       {open && <RepoSettingsDialog feature={f} onClose={() => setOpen(false)} />}
     </>
   )
@@ -675,6 +695,7 @@ function RepoSettingsDialog({ feature: f, onClose }: { feature: FeatureInfo; onC
                 >
                   {c.loaded ? '↻ Fetch' : 'Đang fetch…'}
                 </button>
+                <Help text="git fetch repo này rồi đọc lại danh sách nhánh trên origin — dùng khi vừa tạo và push nhánh cha mới. Chỉ đọc." />
               </div>
               {f.kind !== 'improve' && (
                 <>
@@ -706,9 +727,12 @@ function RepoSettingsDialog({ feature: f, onClose }: { feature: FeatureInfo; onC
           <button type="button" className={BTN} disabled={busy} onClick={onClose}>
             Đóng
           </button>
-          <button type="button" className={BTN_PRI} disabled={busy || !canSave} onClick={save}>
-            {busy ? 'Đang lưu…' : changed.length ? `Lưu ${changed.length} repo` : 'Chưa đổi gì'}
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN_PRI} disabled={busy || !canSave} onClick={save}>
+              {busy ? 'Đang lưu…' : changed.length ? `Lưu ${changed.length} repo` : 'Chưa đổi gì'}
+            </button>
+            <Help text="Lưu nhánh cha / phạm vi đã đổi vào việc. Nhánh cha mới phải đúng quy ước và có trên origin; task chưa bắt đầu đi theo, task đã bắt đầu giữ nhánh cũ; đổi nhánh được ghi quyết định vào thư mục chung. Phạm vi áp cho mọi agent của repo từ lượt sau." />
+          </span>
         </div>
       </div>
     </div>
@@ -724,6 +748,7 @@ function ShareButton({ featureId }: { featureId: number }) {
   const [busy, start] = useTransition()
   return (
     <>
+      <span className="inline-flex items-center gap-1.5">
       <button
         type="button"
         className={BTN_LG}
@@ -739,6 +764,8 @@ function ShareButton({ featureId }: { featureId: number }) {
       >
         Chia sẻ với team…
       </button>
+      <Help text="Xem trước rồi (sau khi xác nhận) chép cả thư mục của việc sang thư mục chung trên Drive và chuyển việc sang đó để member khác tham gia. Thư mục cũ giữ nguyên trên máy; không chạy được khi agent của việc đang chạy." />
+      </span>
       {msg && <span className="self-center text-[12px] text-ink-2">{msg}</span>}
       {plan && (
         <ConfirmDialog
@@ -782,18 +809,24 @@ function MarkInProgress({ featureId }: { featureId: number }) {
   const [busy, start] = useTransition()
   if (!open)
     return (
-      <button type="button" className="self-start text-[12.5px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
-        Việc này đã làm dở (có tài liệu, đã code một phần)? Đánh dấu để phân tích theo hiện trạng…
-      </button>
+      <span className="inline-flex items-center gap-1.5 self-start">
+        <button type="button" className="self-start text-[12.5px] text-accent-ink hover:underline" onClick={() => setOpen(true)}>
+          Việc này đã làm dở (có tài liệu, đã code một phần)? Đánh dấu để phân tích theo hiện trạng…
+        </button>
+        <Help align="left" text="Mở ô ghi hiện trạng để đánh dấu việc đang làm dở. Chưa lưu thì chưa đổi gì." />
+      </span>
     )
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2 text-[12.5px]">
       <span className="font-medium">Việc đang làm dở — phân tích lập bảng Đã làm / Đang làm / Chưa làm từng repo, chỉ đề xuất task cho phần còn lại</span>
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className={INPUT + ' text-[12.5px]'} placeholder="Hiện trạng (tuỳ chọn): Lite xong A, B; đang làm C ở nhánh ctalk/task/VT-123; Classic chưa làm…" />
       <span className="flex gap-2">
-        <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); router.refresh() })}>
-          Đánh dấu đang làm dở
-        </button>
+        <span className="inline-flex items-center gap-1.5">
+          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); router.refresh() })}>
+            Đánh dấu đang làm dở
+          </button>
+          <Help align="left" text="Lưu vào việc: đang làm dở, kèm ghi chú hiện trạng. Lượt phân tích sau đọc code để lập bảng Đã làm / Đang làm / Chưa làm từng repo và chỉ đề xuất task cho phần còn lại." />
+        </span>
         <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
           Huỷ
         </button>
@@ -817,12 +850,18 @@ function InProgressChip({ featureId, note }: { featureId: number; note: string }
         <span className="flex w-full min-w-[420px] flex-col gap-1">
           <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} autoFocus className={INPUT + ' text-[12.5px]'} placeholder="Hiện trạng: đã xong gì, đang làm gì ở nhánh nào, app nào chưa làm…" />
           <span className="flex gap-2">
-            <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); setEdit(false); router.refresh() })}>
-              Lưu
-            </button>
-            <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, false); setEdit(false); router.refresh() })}>
-              Bỏ đánh dấu
-            </button>
+            <span className="inline-flex items-center gap-1.5">
+              <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, true, text); setEdit(false); router.refresh() })}>
+                Lưu
+              </button>
+              <Help align="left" text="Lưu ghi chú hiện trạng mới vào việc — lượt phân tích sau đọc theo ghi chú này." />
+            </span>
+            <span className="inline-flex items-center gap-1.5">
+              <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => start(async () => { await setInProgressAction(featureId, false); setEdit(false); router.refresh() })}>
+                Bỏ đánh dấu
+              </button>
+              <Help align="left" text="Bỏ trạng thái «đang làm dở» (xoá cả ghi chú): lượt phân tích sau coi như việc làm từ đầu." />
+            </span>
           </span>
         </span>
       )}
@@ -844,6 +883,7 @@ function ImportBranches({ featureId }: { featureId: number }) {
   const id = (r: ExistingBranch) => `${r.repoId} ${r.branch}`
   if (rows === null)
     return (
+      <span className="inline-flex items-center gap-1.5 self-start">
       <button
         type="button"
         className={BTN + ' self-start'}
@@ -860,6 +900,8 @@ function ImportBranches({ featureId }: { featureId: number }) {
       >
         {busy ? 'Đang tìm nhánh trên origin…' : 'Nhập các nhánh task đã có…'}
       </button>
+      <Help text="Fetch các repo rồi liệt kê nhánh task trên origin thuộc nhánh cha mà việc chưa có task (kèm đã merge hay chưa). Chỉ đọc — chọn nhánh rồi bấm Nhập mới tạo task." />
+      </span>
     )
   return (
     <section aria-labelledby="imp-br-h" className={CARD + ' order-last flex w-full flex-col gap-2'}>
@@ -924,6 +966,7 @@ function ImportBranches({ featureId }: { featureId: number }) {
             >
               Nhập {pick.size} nhánh
             </button>
+            <Help align="left" text="Tạo task code cho các nhánh đã chọn (trong DB của app): nhánh đã merge thành task «đã merge» (tính vào tiến độ), nhánh chưa merge thành task để làm tiếp từ code đã push, PR (nếu có) được đọc như mọi task. Không đụng git." />
             {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
           </div>
         </>
@@ -944,6 +987,7 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
   const [busy, start] = useTransition()
   if (list === null)
     return (
+      <span className="inline-flex items-center gap-1.5 self-start">
       <button
         type="button"
         className={BTN + ' self-start'}
@@ -958,6 +1002,8 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
       >
         {busy ? 'Đang đọc Jira…' : `Task / subtask đã có dưới ${f.jiraKey}…`}
       </button>
+      <Help align="left" text={`Đọc từ Jira các task / subtask đã có dưới ${f.jiraKey} (trạng thái, point, người làm, đã có task code chưa). Chỉ đọc — dùng khi việc đã được chia trên Jira trước khi vào module.`} />
+      </span>
     )
   const open = list.filter((i) => !/done|closed|resolved|xong|hoàn thành/i.test(i.status))
   return (
@@ -993,6 +1039,7 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
                   Tạo task code
                 </a>
               )}
+              {!i.taskId && <Help text="Sang bước Task với form task mới điền sẵn mã và tên issue này. Chưa lưu gì cho tới khi bạn xác nhận trong form." />}
             </div>
           ))}
           <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2 text-[12px] text-ink-2">
@@ -1011,6 +1058,7 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
             >
               Dùng các task đã có, bỏ qua chia task
             </button>
+            <Help text="Đánh dấu bỏ qua bước Chia task Jira, lý do ghi sẵn là dùng các issue đã có (liệt kê mã), lưu thành quyết định trong thư mục chung. Không tạo / sửa gì trên Jira." />
           </div>
         </>
       )}
@@ -1119,9 +1167,12 @@ function DescribeStep({ feature: f }: { feature: FeatureInfo }) {
         </h3>
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-2">
           <span>Kéo thả PDF, Markdown, text, ảnh PNG / JPG vào đây (tối đa 25 MB mỗi file)</span>
-          <button type="button" className={BTN} disabled={uploading} onClick={() => input.current?.click()}>
-            {uploading ? 'Đang lưu…' : 'Chọn file'}
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN} disabled={uploading} onClick={() => input.current?.click()}>
+              {uploading ? 'Đang lưu…' : 'Chọn file'}
+            </button>
+            <Help align="left" text="Chọn file (PDF, md, txt, ảnh PNG / JPG) để lưu ngay vào docs/refs/ trong thư mục của việc — mọi agent của việc này đọc từ lượt sau." />
+          </span>
           <input ref={input} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
         </div>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -1176,18 +1227,24 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
     <>
       <div className="flex flex-wrap items-center gap-2">
         {!a ? (
-          <button type="button" className={BTN_PRI} disabled={busy || f.refs === 0} onClick={run}>
-            Cho agent phân tích
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN_PRI} disabled={busy || f.refs === 0} onClick={run}>
+              Cho agent phân tích
+            </button>
+            <Help align="left" text="Tạo task phân tích và chạy agent (tốn chi phí): đọc docs/refs/, ticket và code mọi repo (chỉ đọc), viết bản phân tích + đề xuất chia task. Cần ít nhất một tài liệu ở bước 1." />
+          </span>
         ) : (
           <>
             <Link href={`/m/coding/t/${a.id}`} className={BTN}>
               {a.state === 'running' ? 'Xem agent đang phân tích' : 'Mở trang phân tích (trao đổi với agent)'}
             </Link>
             {a.state !== 'running' && (
-              <button type="button" className={BTN} disabled={busy} onClick={run} title="Đọc lại docs/refs/ (có thể có thông tin mới) và viết lại cả bản phân tích — phần nào chữ không đổi vẫn giữ trạng thái duyệt">
-                Phân tích lại
-              </button>
+              <>
+                <button type="button" className={BTN} disabled={busy} onClick={run} title="Đọc lại docs/refs/ (có thể có thông tin mới) và viết lại cả bản phân tích — phần nào chữ không đổi vẫn giữ trạng thái duyệt">
+                  Phân tích lại
+                </button>
+                <Help text="Chạy lại agent phân tích (tốn chi phí): đọc lại docs/refs/ và các repo, viết lại cả bản phân tích và đề xuất task. Phần nào chữ không đổi vẫn giữ trạng thái duyệt. Dùng khi có tài liệu / thông tin mới." />
+              </>
             )}
             {a.state === 'reported' &&
               (approved ? (
@@ -1196,6 +1253,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
                   {left ? ` — sau đó ${left} phần đã đổi / chưa duyệt lại` : ''}
                 </span>
               ) : (
+                <span className="inline-flex items-center gap-1.5">
                 <button
                   type="button"
                   className={BTN_PRI}
@@ -1214,6 +1272,8 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
                 >
                   {left ? `Duyệt bản phân tích (còn ${left} phần)` : 'Duyệt bản phân tích'}
                 </button>
+                <Help text="Ghi nhận bạn đã duyệt bản phân tích (lưu vào việc + file quyết định trong thư mục chung) rồi sang bước sau — TDD và chia task làm theo bản này. Chỉ bấm được khi mọi phần đã duyệt." />
+                </span>
               ))}
             <StatePill s={a.state} mode={a.mode} blocked={a.result?.status === 'blocked'} />
           </>
@@ -1264,6 +1324,7 @@ function InvestigateStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: T
           >
             Cho agent điều tra
           </button>
+          <Help align="left" text="Tạo một lượt điều tra và chạy agent (tốn chi phí): chỉ đọc code và thông tin bạn dán (kèm tài liệu bước 1), không sửa file, không tạo nhánh — rồi mở trang task để theo dõi báo cáo." />
           {msg && <span className="text-[12px] text-crit">{msg}</span>}
         </div>
       </section>
@@ -1310,9 +1371,12 @@ function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; task
         <span className="ml-auto" />
         {!investigating && <ImportBranches featureId={f.id} />}
         {!adding && (
-          <button type="button" className={BTN_PRI} onClick={() => setAdding(true)}>
-            + {investigating ? 'Lượt điều tra mới' : 'Task mới'}
-          </button>
+          <>
+            <button type="button" className={BTN_PRI} onClick={() => setAdding(true)}>
+              + {investigating ? 'Lượt điều tra mới' : 'Task mới'}
+            </button>
+            <Help text={investigating ? 'Mở form lượt điều tra mới (hiện tượng, log, bước tái hiện). Chưa lưu gì cho tới khi bạn xác nhận.' : 'Mở form task code mới: mã Jira, repo, nhánh ctalk/task/*, task phải đợi. Chưa lưu gì cho tới khi bạn xác nhận; nhánh chỉ tạo khi cho agent chạy.'} />
+          </>
         )}
       </div>
       {adding && (
@@ -1335,12 +1399,13 @@ function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; task
   )
 }
 
-function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void }) {
+function useAddPrefill(set: { key: (v: string) => void; title: (v: string) => void; note: (v: string) => void; keys?: (v: string) => void; wait?: (v: string) => void; pair?: (v: string) => void }) {
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
     if (q.get('add') !== '1') return
     if (q.get('keys')) set.keys?.(q.get('keys') ?? '')
     if (q.get('wait')) set.wait?.(q.get('wait') ?? '')
+    if (q.get('pair')) set.pair?.(q.get('pair') ?? '')
     if (q.get('key')) set.key(q.get('key') ?? '')
     if (q.get('title')) set.title(q.get('title') ?? '')
     if (q.get('note')) set.note(q.get('note') ?? '')
@@ -1375,6 +1440,7 @@ function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={load}>
           {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
         </button>
+        <Help text="Fetch lại các repo và đọc PR nhánh cha để cập nhật dấu ✓ code đã lên môi trường nào. Chỉ đọc." />
       </div>
       <p className="text-[12px] text-ink-3">
         {f.kind === 'improve' ? 'Mỗi task đã PR thẳng vào ctalk/develop.' : `Task merge hết vào nhánh cha → PR nhánh cha vào ${f.kind === 'hotfix' ? 'staging' : 'ctalk/develop'} (Soạn PR theo quy tắc, bạn tạo & merge trên GitHub).`} Dấu ✓ = code đã có ở môi trường đó.
@@ -1392,9 +1458,12 @@ function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
                 </a>
               ) : (
                 r.compose && (
-                  <a href={r.compose} className={BTN}>
-                    Soạn PR → {r.target}
-                  </a>
+                  <>
+                    <a href={r.compose} className={BTN}>
+                      Soạn PR → {r.target}
+                    </a>
+                    <Help align="left" text={`Mở màn soạn PR của Code review với nhánh cha → ${r.target} điền sẵn, để soạn nội dung PR theo quy tắc. Bấm ở đây chưa tạo PR — bạn tạo & merge trên GitHub.`} />
+                  </>
                 )
               )}
             </div>
@@ -1432,6 +1501,7 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
             Bài học rút ra
           </Link>
         ) : (
+          <span className="inline-flex items-center gap-1.5">
           <button
             type="button"
             className={BTN}
@@ -1446,15 +1516,23 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
           >
             Rút bài học
           </button>
+          <Help align="left" text="Tạo task Rút bài học và chạy agent chỉ đọc (tốn chi phí) trên thư mục chung và các repo, rồi mở trang task. Bài học bạn chọn ở đó mới được lưu vào Code review cho các lần review sau." />
+          </span>
         )}
         {f.status === 'released' ? (
-          <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reopenAction(f.id); setMsg(r.message); router.refresh() })}>
-            Mở lại việc
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN} disabled={busy} onClick={() => start(async () => { const r = await reopenAction(f.id); setMsg(r.message); router.refresh() })}>
+              Mở lại việc
+            </button>
+            <Help align="left" text="Đưa việc về trạng thái đang làm (bỏ «đã release») và cập nhật file trạng thái trong thư mục chung. Worktree đã dọn không được tạo lại." />
+          </span>
         ) : (
-          <button type="button" className={BTN_PRI} disabled={busy} onClick={() => (setMsg(''), setAsk(true))}>
-            Đánh dấu đã release…
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={() => (setMsg(''), setAsk(true))}>
+              Đánh dấu đã release…
+            </button>
+            <Help align="left" text="Sau khi xác nhận: đánh dấu việc đã release và xoá worktree của các task (nhánh git giữ nguyên; worktree còn thay đổi chưa commit thì giữ lại). Thư mục Drive không bị đụng — xoá tay khi bản release ổn định." />
+          </span>
         )}
       </div>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -1543,9 +1621,12 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
     <>
       <div className="flex flex-wrap items-center gap-2">
         {!plan ? (
-          <button type="button" className={BTN_PRI} disabled={busy} onClick={run}>
-            Nhờ agent chia task Jira
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN_PRI} disabled={busy} onClick={run}>
+              Nhờ agent chia task Jira
+            </button>
+            <Help align="left" text="Tạo task chia việc và chạy agent chỉ đọc (tốn chi phí) trên tài liệu và repo: chia task cha / subtask, point, repo và lưu thành một lô ở Task board. Jira chưa có gì cho tới khi bạn bấm tạo ở Task board." />
+          </span>
         ) : plan.state === 'running' ? (
           <Link href={`/m/coding/t/${plan.id}`} className={BTN}>
             Xem agent đang chia task
@@ -1553,13 +1634,17 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
         ) : (
           <>
             {data?.batchId && (
-              <Link href={`/new/batch?id=${data.batchId}`} className={BTN_PRI}>
-                {created ? 'Mở lô trên Task board' : 'Xem lại & tạo trên Jira (Task board) →'}
-              </Link>
+              <>
+                <Link href={`/new/batch?id=${data.batchId}`} className={BTN_PRI}>
+                  {created ? 'Mở lô trên Task board' : 'Xem lại & tạo trên Jira (Task board) →'}
+                </Link>
+                <Help align="left" text={created ? 'Mở lô task này ở màn Tạo hàng loạt của Task board để xem các issue đã tạo trên Jira.' : 'Mở lô ở màn Tạo hàng loạt của Task board: sửa lại rồi bấm tạo ở đó mới ghi lên Jira. Mở trang này chưa tạo gì.'} />
+              </>
             )}
             <button type="button" className={BTN} disabled={busy} onClick={run} title={created ? 'Đã có task được tạo — bản chia mới thành một lô mới' : 'Viết lại bản chia (lô cũ chưa tạo gì sẽ được thay)'}>
               Chia lại
             </button>
+            <Help text="Chạy lại agent chia task (tốn chi phí) theo tài liệu / quyết định mới nhất. Nếu lô cũ chưa tạo gì trên Jira thì bị thay; nếu đã tạo thì bản chia mới thành một lô mới. Không sửa gì trên Jira." />
             <Link href={`/m/coding/t/${plan.id}`} className={BTN_GHOST}>
               Trao đổi với agent
             </Link>
@@ -1588,9 +1673,12 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
             </span>
           )}
           <span className="ml-auto flex gap-2">
+            <span className="inline-flex items-center gap-1.5">
             <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + (pickOk ? '' : ' pointer-events-none opacity-50')}>
               Tạo task code chung ({picked.length})
             </a>
+            <Help text="Sang bước Task với form task mới điền sẵn: mã các subtask đã chọn (làm chung một nhánh, một PR), tên, repo và các task phải đợi. Chưa lưu gì cho tới khi bạn xác nhận. Các subtask phải cùng repo và chưa có task code." />
+            </span>
             <button type="button" className={BTN} onClick={() => setPick(new Set())}>
               Bỏ chọn
             </button>
@@ -1687,6 +1775,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
               Nhờ agent xác định phụ thuộc
             </button>
           )}
+          {!data?.hasWaits && plan && plan.state !== 'running' && <Help text="Gửi agent chia task một lượt (tốn chi phí) chỉ để xác định subtask nào phải đợi subtask nào merge (kể cả repo khác). Bản chia và Jira giữ nguyên; xong thì cột «đợi» tự hiện." />}
           {waitMsg && <span className="text-ink-2">{waitMsg}</span>}
         </div>
       )}
@@ -1703,9 +1792,12 @@ function ImportDocPage({ featureId, repoId, kind }: { featureId: number; repoId:
   const [busy, start] = useTransition()
   if (!open)
     return (
-      <button type="button" className={BTN_GHOST} onClick={() => setOpen(true)} title="Tài liệu đã viết sẵn trên Confluence: lấy trang đó làm tài liệu này, cập nhật sau ghi vào chính trang đó">
-        Dùng trang Confluence có sẵn…
-      </button>
+      <>
+        <button type="button" className={BTN_GHOST} onClick={() => setOpen(true)} title="Tài liệu đã viết sẵn trên Confluence: lấy trang đó làm tài liệu này, cập nhật sau ghi vào chính trang đó">
+          Dùng trang Confluence có sẵn…
+        </button>
+        <Help text="Mở ô dán link trang Confluence đã viết sẵn để lấy làm tài liệu này thay vì cho agent viết mới. Chưa đọc / ghi gì cho tới khi bấm «Dùng trang này»." />
+      </>
     )
   return (
     <div className="flex w-full flex-col gap-1.5 rounded-md border border-line px-2.5 py-2 text-[12.5px]">
@@ -1726,6 +1818,7 @@ function ImportDocPage({ featureId, repoId, kind }: { featureId: number; repoId:
         >
           {busy ? 'Đang đọc trang…' : 'Dùng trang này'}
         </button>
+        <Help align="left" text="Đọc trang Confluence (không ghi gì lên đó), lưu nội dung + ảnh làm bản hiện tại của tài liệu trong thư mục chung và nhớ trang này là nơi đăng, rồi mở trang tài liệu. Trang trống thì chỉ đặt làm nơi đăng." />
         <button type="button" className={BTN_GHOST} disabled={busy} onClick={() => setOpen(false)}>
           Huỷ
         </button>
@@ -1774,6 +1867,7 @@ function DocTarget({ task: t }: { task: TaskView }) {
         <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setEdit(true)}>
           {target ? 'Đổi' : 'Chọn trang…'}
         </button>
+        <Help text="Mở ô chọn nơi đăng tài liệu trên Confluence: cập nhật một trang có sẵn hoặc tạo trang con mới dưới một trang. Chỉ ghi lại trang đích — đăng thật ở màn tài liệu." />
         {msg && <span className="text-ink-2">{msg}</span>}
       </div>
     )
@@ -1807,22 +1901,26 @@ function DocTarget({ task: t }: { task: TaskView }) {
         >
           Lưu
         </button>
+        <Help align="left" text="Đọc link Confluence để kiểm tra trang rồi lưu làm trang đích của tài liệu này (trong DB của app). Không ghi gì lên Confluence — đăng thật ở màn tài liệu, sau khi review sạch, duyệt đủ phần và xác nhận." />
         {target && (
-          <button
-            type="button"
-            className={BTN_GHOST}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                const r = await setDocTargetAction(t.id, { mode, url: '' })
-                setMsg(r.message)
-                setEdit(false)
-                router.refresh()
-              })
-            }
-          >
-            Bỏ trang đích
-          </button>
+          <>
+            <button
+              type="button"
+              className={BTN_GHOST}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await setDocTargetAction(t.id, { mode, url: '' })
+                  setMsg(r.message)
+                  setEdit(false)
+                  router.refresh()
+                })
+              }
+            >
+              Bỏ trang đích
+            </button>
+            <Help align="left" text="Xoá trang đích đã chọn của tài liệu này (chỉ trong app) — trang trên Confluence không bị đụng." />
+          </>
         )}
         <button type="button" className={BTN_GHOST} onClick={() => setEdit(false)}>
           Huỷ
@@ -1882,6 +1980,7 @@ function SpecTemplateBox() {
           >
             Tải lại
           </button>
+          <Help text="Đọc lại trang mẫu từ Confluence và ghi đè bản lưu trên máy này — dùng khi trang mẫu vừa được sửa. Không ghi gì lên Confluence." />
           <button
             type="button"
             className={BTN_GHOST + ' text-[12px]'}
@@ -1896,6 +1995,7 @@ function SpecTemplateBox() {
           >
             Bỏ
           </button>
+          <Help text="Bỏ trang này khỏi danh sách mẫu mô tả chức năng (cấu hình chung cho mọi việc) và xoá bản lưu trên máy. Trang Confluence không bị đụng." />
         </div>
       ))}
       <div className="flex flex-wrap items-center gap-2">
@@ -1915,6 +2015,7 @@ function SpecTemplateBox() {
         >
           {busy ? 'Đang tải trang…' : 'Thêm mẫu'}
         </button>
+        <Help text="Đọc trang Confluence (chỉ đọc), lưu thành mẫu trên máy này và thêm vào cấu hình chung — agent viết mô tả chức năng của mọi việc bắt chước cấu trúc, cách viết của mẫu; reviewer soát theo mẫu." />
       </div>
       <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
         <label className="flex items-center gap-1.5">
@@ -1995,6 +2096,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
                 </Link>
               </>
             ) : (
+              <span className="inline-flex items-center gap-1.5">
               <button
                 type="button"
                 className={BTN}
@@ -2009,6 +2111,8 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
               >
                 Viết mô tả chức năng
               </button>
+              <Help text={`Tạo task tài liệu «Mô tả chức năng ${r.name}» và chạy agent viết ngay (tốn chi phí), rồi mở trang tài liệu. Agent viết → tự review → bạn duyệt từng phần mới đăng Confluence.`} />
+              </span>
             )}
             {!t && <ImportDocPage featureId={f.id} repoId={r.repoId} kind="spec" />}
             {t && <DocTarget task={t} />}
@@ -2135,6 +2239,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                 <Link href={detail} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} title="Mở trang của màn: mô tả đầy đủ, ảnh, ghi chú + ảnh đính kèm gửi cho agent mockup">
                   Làm mockup
                 </Link>
+                <Help text="Mở trang của màn này: mô tả đầy đủ, ảnh, phác thảo / code mockup với agent. Bấm ở đây chưa chạy agent." />
                 {/* Screens listed by the analysis (no description of this app yet) can be ruled out too, before any picture exists. */}
                 {(source === 'analysis' || gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
                   <button
@@ -2153,6 +2258,15 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                   >
                     {(noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? 'Cần mockup lại' : 'Không cần mockup'}
                   </button>
+                )}
+                {source === 'spec' && (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name)) || (noMockup[app.name] ?? []).some((x) => same(x, sc.name))) && (
+                  <Help
+                    text={
+                      (noMockup[app.name] ?? []).some((x) => same(x, sc.name))
+                        ? 'Bỏ đánh dấu «không cần mockup»: màn này lại tính là thiếu mockup và bước mô tả chức năng chờ nó.'
+                        : 'Đánh dấu màn này không cần hình (chỉ đổi logic / một chữ trên màn đang có): lưu vào việc, ghi quyết định vào thư mục chung, không tính là thiếu mockup nữa.'
+                    }
+                  />
                 )}
 
               </div>
@@ -2193,6 +2307,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
             Code UI mockup (task riêng)…
           </button>
         )}
+        {!open && <Help text="Mở form tạo task code UI mockup riêng (chọn repo, mô tả màn / trạng thái). Chưa tạo gì cho tới khi bấm tạo task." />}
       </div>
       {existing.map((t) => (
         <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
@@ -2233,6 +2348,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
             >
               Tạo task &amp; sang bước tạo nhánh
             </button>
+            <Help align="left" text={`Lưu task code UI mockup (nhánh …task/${f.jiraKey}_ui-mockup trong repo đã chọn) rồi mở trang task để xác nhận tạo nhánh và cho agent chạy. Bấm ở đây chưa tạo nhánh, chưa chạy agent.`} />
             <button type="button" className={BTN_GHOST} onClick={() => setOpen(false)}>
               Huỷ
             </button>
@@ -2272,6 +2388,7 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 </Link>
               </>
             ) : (
+              <span className="inline-flex items-center gap-1.5">
               <button
                 type="button"
                 className={BTN}
@@ -2286,6 +2403,8 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
               >
                 Viết TDD
               </button>
+              <Help text={`Tạo task tài liệu «TDD ${r.name}» và chạy agent viết ngay (tốn chi phí), rồi mở trang tài liệu. Agent viết theo mẫu Code review → tự review → bạn duyệt mới đăng Confluence.`} />
+              </span>
             )}
             {!t && <ImportDocPage featureId={f.id} repoId={r.repoId} kind="tdd" />}
             {t && <DocTarget task={t} />}
@@ -2328,20 +2447,27 @@ function SourcesPanel({ feature: f }: { feature: FeatureInfo }) {
               <button type="button" className="text-[11.5px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => run(() => addSourceAction(f.id, s.url), () => {})} title="Đọc lại bản mới nhất từ Confluence">
                 Cập nhật
               </button>
+              <Help text="Đọc lại bản mới nhất của trang từ Confluence và ghi đè bản trong docs/refs/ — agent đọc bản mới từ lượt sau. Không ghi gì lên Confluence." />
             </li>
           ))}
         </ul>
       )}
       <div className="flex gap-2">
         <input value={url} onChange={(e) => setUrl(e.target.value)} placeholder="Link trang Confluence" className={INPUT + ' min-w-0 flex-1'} aria-label="Link Confluence" />
-        <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => run(() => addSourceAction(f.id, url), () => setUrl(''))}>
-          Thêm
-        </button>
+        <span className="inline-flex items-center gap-1.5">
+          <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => run(() => addSourceAction(f.id, url), () => setUrl(''))}>
+            Thêm
+          </button>
+          <Help text="Đọc trang Confluence (chỉ đọc), lưu thành markdown kèm ảnh vào docs/refs/ trong thư mục của việc và thêm vào danh sách tài liệu — mọi agent của việc đọc từ lượt sau." />
+        </span>
       </div>
       <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={INPUT} placeholder="Thông tin thêm cho agent: yêu cầu khách hàng, quyết định của PO, link Figma (mô tả lại)…" aria-label="Thông tin thêm" />
-      <button type="button" className={BTN + ' self-start'} disabled={busy || !note.trim()} onClick={() => run(() => addNoteAction(f.id, note), () => setNote(''))}>
-        Lưu thông tin
-      </button>
+      <span className="inline-flex items-center gap-1.5 self-start">
+        <button type="button" className={BTN + ' self-start'} disabled={busy || !note.trim()} onClick={() => run(() => addNoteAction(f.id, note), () => setNote(''))}>
+          Lưu thông tin
+        </button>
+        <Help align="left" text="Lưu nội dung đã gõ thành một file ghi chú mới mang tên bạn trong docs/refs/ của thư mục việc — mọi agent của việc này đọc từ lượt sau." />
+      </span>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </section>
   )
@@ -2356,7 +2482,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   /** Other subtasks done in this task, and the tasks (any repo) merged before its branch is cut — Jira keys, comma separated. */
   const [extraKeys, setExtraKeys] = useState('')
   const [waitFor, setWaitFor] = useState('')
-  useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor })
+  const [pairWith, setPairWith] = useState('')
+  useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor, pair: setPairWith })
   const [branch, setBranch] = useState('')
   const [branchTouched, setBranchTouched] = useState(false)
   const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
@@ -2390,7 +2517,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor) })
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith) })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -2422,9 +2549,12 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
       <div className="flex flex-wrap gap-2">
         <input value={key} onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={() => key && !title && read()} placeholder="VT-2460" className={INPUT + ' w-36 font-mono'} aria-label="Mã task" />
         <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên task (đọc từ Jira)" className={INPUT + ' min-w-0 flex-1'} aria-label="Tên task" />
-        <button type="button" className={BTN} disabled={busy || !key} onClick={read}>
-          Đọc từ Jira
-        </button>
+        <span className="inline-flex items-center gap-1.5">
+          <button type="button" className={BTN} disabled={busy || !key} onClick={read}>
+            Đọc từ Jira
+          </button>
+          <Help text="Đọc ticket từ Jira (chỉ đọc) để kiểm tra mã và điền tên task nếu ô tên đang trống." />
+        </span>
       </div>
       {!investigating && f.repos.length > 1 && (
         <label className="flex flex-col gap-1">
@@ -2447,6 +2577,10 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
           <label className="flex flex-col gap-1">
             <span className="text-[12px] text-ink-2">Đợi task (merge xong mới tách nhánh — repo nào cũng được)</span>
             <input value={waitFor} onChange={(e) => setWaitFor(e.target.value.toUpperCase())} placeholder="VT-7444" className={INPUT + ' font-mono text-[12px]'} />
+          </label>
+          <label className="flex flex-col gap-1 sm:col-span-2">
+            <span className="text-[12px] text-ink-2">Đi cùng task (repo khác, code và test chung trước khi merge — vd task iOS dùng API mới của task SDK)</span>
+            <input value={pairWith} onChange={(e) => setPairWith(e.target.value.toUpperCase())} placeholder="VT-7442" className={INPUT + ' font-mono text-[12px]'} />
           </label>
           {waitRows.length > 0 && (
             <div className="flex flex-wrap gap-1.5 text-[12px] sm:col-span-2">
@@ -2488,9 +2622,18 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
         <button type="button" className={BTN_PRI} disabled={busy || (!investigating && !branch)} onClick={() => (setAskErr(''), setAsk({ run: true }))}>
           {investigating ? 'Thêm & cho agent điều tra' : 'Thêm & cho agent làm'}
         </button>
+        <Help
+          align="left"
+          text={
+            investigating
+              ? 'Hỏi xác nhận rồi lưu lượt điều tra và mở trang task để agent chạy (chỉ đọc code, không tạo nhánh; tốn chi phí agent).'
+              : 'Hỏi xác nhận rồi lưu task (tên nhánh chỉ được lưu, chưa tạo) và mở trang task — ở đó app hỏi xác nhận lần nữa trước khi tạo nhánh / worktree và cho agent code (tốn chi phí).'
+          }
+        />
         <button type="button" className={BTN} disabled={busy || (!investigating && !branch)} onClick={() => (setAskErr(''), setAsk({ run: false }))}>
           Chỉ thêm
         </button>
+        <Help align="left" text="Hỏi xác nhận rồi chỉ lưu task vào danh sách để lên kế hoạch — chưa tạo nhánh, chưa chạy agent. Cho agent chạy sau ở trang task." />
         {msg && <span className="text-[12px] text-crit">{msg}</span>}
       </div>
       {ask && (
@@ -2648,6 +2791,7 @@ function ChainAct({ item }: { item: ChainItem }) {
           Đã xem — không cần task bổ sung
         </button>
       )}
+      {/đã merge/.test(item.what) && <Help text="Ghi nhận bạn đã xem thay đổi đầu vào của task đã merge này và không cần task bổ sung — cảnh báo này tắt. Không tạo / sửa task nào." />}
     </div>
   )
 }
@@ -2688,9 +2832,11 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
           <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Fetch mọi repo của việc rồi kiểm tra lại" onClick={() => fetchScan(false)}>
             {busy ? 'Đang fetch…' : '↻ Fetch'}
           </button>
+          <Help text="git fetch mọi repo của việc rồi kiểm tra lại: repo nào đã sync. Sync đủ thì lượt quét ảnh hưởng tự bắt đầu; chưa đủ thì vẫn chờ." />
           <button type="button" className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Fetch rồi quét ngay các repo đã đồng bộ, không chờ repo còn lại" onClick={() => fetchScan(true)}>
             Quét ngay
           </button>
+          <Help text="Fetch rồi cho agent quét ảnh hưởng ngay các repo đã sync (chỉ đọc, tốn chi phí agent), không chờ các repo còn lại." />
         </div>
       )}
       {scans.map((t) => {
@@ -2712,6 +2858,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
                 Đã xem
               </button>
             )}
+            {!live && <Help text="Đánh dấu đã đọc kết quả quét này — dòng biến khỏi thanh thông báo. Task quét vẫn còn, không áp dụng gì vào việc." />}
           </div>
         )
       })}
@@ -2732,6 +2879,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
           <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(c.taskId); router.refresh() })}>
             Đã xem
           </button>
+          <Help text="Đánh dấu đã đọc kết quả kiểm tra theo thay đổi này — dòng biến khỏi thanh thông báo. Không duyệt hay đổi gì trong task." />
         </div>
       ))}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -2844,16 +2992,109 @@ export function MockupAsk({
             </button>
           )}
           {alt && (
-            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send(alt.onSend)}>
-              {alt.label}
-            </button>
+            <span className="inline-flex items-center gap-1.5">
+              <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send(alt.onSend)}>
+                {alt.label}
+              </button>
+              <Help text={`«${alt.label}»: gửi cùng ghi chú và ảnh (ảnh lưu vào docs/refs/ trong thư mục chung) cho agent mockup theo cách này — agent chạy một lượt, tốn chi phí; agent đang bận thì xếp hàng.`} />
+            </span>
           )}
-          <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
-            {sending ? 'Đang gửi…' : label}
-          </button>
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || sending} onClick={() => void send()}>
+              {sending ? 'Đang gửi…' : label}
+            </button>
+            <Help text={`«${label}»: gửi ghi chú và ảnh đính kèm (ảnh lưu vào docs/refs/ trong thư mục chung) cho agent mockup — agent chạy một lượt, tốn chi phí; agent đang bận thì xếp hàng. Gửi xong khung được xoá trống.`} />
+          </span>
         </span>
       </div>
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
     </div>
+  )
+}
+
+/**
+ * Step «Testing»: every code task with its cases — what the agent / the app
+ * ran, what the user checks by hand — and whether it may go to PR.
+ */
+function TestingStep({ featureId }: { featureId: number }) {
+  const [data, setData] = useState<TaskTesting[] | null>(null)
+  const [err, setErr] = useState('')
+  const load = useCallback(async () => {
+    const r = await featureTestingAction(featureId)
+    if (!r.ok) return setErr(r.message)
+    setData(r.data ?? [])
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  if (err) return <div className="text-[12.5px] text-crit">{err}</div>
+  if (!data) return <div className="text-[12.5px] text-ink-3">Đang đọc case test của các task…</div>
+  if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
+  const open = data.filter((t) => t.state !== 'merged')
+  const held = open.filter((t) => t.coded && t.prBlocked).length
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+        <span>
+          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} được tạo PR · {held} còn case chưa pass · {data.filter((t) => t.state === 'merged').length} đã merge
+        </span>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      <DepsPanel featureId={featureId} />
+      <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
+        {data.map((t) => (
+          <TestingRow key={t.taskId} t={t} featureId={featureId} onChanged={() => void load()} />
+        ))}
+      </ul>
+    </div>
+  )
+}
+
+/** One task / PR in the step Testing: a line with where it stands; its cases open below on a click. */
+function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: number; onChanged: () => void }) {
+  const [open, setOpen] = useState(false)
+  const all = [...t.cases, ...t.foreign]
+  const left = all.filter((c) => c.state !== 'pass' && c.state !== 'skip')
+  const manualLeft = left.filter((c) => c.kind === 'manual').length
+  const logLeft = left.filter((c) => c.kind === 'manual' && c.logCheck && c.logRead?.state !== 'done' && !c.needs.some((n) => !n.ready)).length
+  const status =
+    t.state === 'merged'
+      ? { text: 'đã merge', cls: 'bg-good-soft text-good' }
+      : !t.coded
+        ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
+        : t.prBlocked
+          ? { text: '🔒 chưa được tạo PR', cls: 'bg-warn-soft text-warn' }
+          : { text: '✓ được tạo PR', cls: 'bg-good-soft text-good' }
+  return (
+    <li className="flex flex-col">
+      <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2.5 text-left hover:bg-surface-2">
+        <span className="text-ink-3">{open ? '▾' : '▸'}</span>
+        <span className="flex min-w-0 flex-col gap-0.5">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="shrink-0 font-mono text-[12.5px] text-ink-3">{t.label}</span>
+            <span className="truncate text-[13.5px] font-medium">{t.title}</span>
+          </span>
+          <span className="truncate text-[12px] text-ink-3">
+            {t.repoName}
+            {t.branch ? ` · ${t.branch}` : ''}
+            {all.length ? ` · ${caseCounts(all)}` : t.coded ? ' · agent chưa ghi case' : ''}
+            {manualLeft ? ` · ${manualLeft} case manual chờ bạn` : ''}
+            {logLeft ? ` · ${logLeft} case cần ghi log cho agent đọc` : ''}
+            {t.debugTemp.length ? ` · ${t.debugTemp.length} dòng log debug tạm` : ''}
+          </span>
+        </span>
+        <span className={'shrink-0 rounded-full px-2 py-[1px] text-[12px] whitespace-nowrap ' + status.cls}>{status.text}</span>
+      </button>
+      {open && (
+        <div className="border-t border-line px-3 py-3">
+          <TaskCases t={t} featureId={featureId} showHeader={false} onChanged={onChanged} />
+          <Link href={`/m/coding/t/${t.taskId}?tab=testing`} className="mt-2 inline-block text-[12px] text-accent-ink hover:underline">
+            Mở trang task →
+          </Link>
+        </div>
+      )}
+    </li>
   )
 }
