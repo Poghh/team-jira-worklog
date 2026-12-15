@@ -44,7 +44,10 @@ export function MockupScreen({
   unplaced = [],
   placing = null,
   codedSince = false,
+  changed = false,
 }: {
+  /** Came from the warning «description changed after the mockup was merged»: guide to redo it. */
+  changed?: boolean
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
   screen: Screen
@@ -125,6 +128,26 @@ export function MockupScreen({
   const noDetail = sketch ? sketch.options.some((o) => !o.detail) : false
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-4 py-6">
+      {changed && (
+        <div className="flex flex-col gap-1.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+          <b className="text-warn">Mockup lại màn này theo mô tả chức năng mới</b>
+          <ol className="flex list-decimal flex-col gap-0.5 pl-5 text-ink">
+            <li>
+              Kéo xuống <b>«2. Code mockup thật»</b>, ghi chú thêm nếu muốn, bấm nút <b>«Code mockup…»</b>. Agent code lại UI đúng mô tả hiện tại (app đã dặn agent đây là mockup lại vì mô tả đổi) trên một task mockup mới, rồi chụp ảnh.
+            </li>
+            <li>Mở task mockup, xem ảnh và chốt — ảnh chốt tự chèn vào mô tả chức năng, cảnh báo trên trang việc tự tắt.</li>
+            <li>Muốn chọn bố cục khác trước khi code thì dùng «1. Phác thảo bố cục» (rẻ, nhanh) rồi mới code.</li>
+          </ol>
+          <div className="flex flex-wrap items-center gap-2">
+            <a href="#code-mockup" className={BTN_PRI + ' !py-1 text-[12px]'}>
+              Tới «2. Code mockup thật» ↓
+            </a>
+            <Link href={`/m/coding/${f.id}?step=spec`} className={BTN + ' !py-1 text-[12px]'}>
+              Thôi — không cần mockup lại
+            </Link>
+          </div>
+        </div>
+      )}
       <header className="flex flex-col gap-2 border-b border-line pb-4">
         <Link href={`/m/coding/${f.id}?step=spec`} className={BACK_BTN}>
           ← {f.jiraKey} · Mô tả chức năng
@@ -535,7 +558,7 @@ export function MockupScreen({
         <p className="text-[12.5px] text-ink-3">
           {chosen ? `Code UI thật theo phác thảo ${chosen.option} đã chốt, trên nhánh mockup, tự chụp bằng test — bạn xem và chốt trên trang task.` : 'Nên chốt một phác thảo ở bước 1 trước. Không có phác thảo thì agent tự đề xuất 2–3 cách bố trí, code thật rồi chụp.'}
         </p>
-        <div id="code-mockup" />
+        <div id="code-mockup" className="scroll-mt-6" />
         <MockupAsk
           featureId={f.id}
           screen={sc.name}
@@ -550,7 +573,8 @@ export function MockupScreen({
                     states?.frames.length ? `\nCác trạng thái đã phác thảo theo phương án này (chụp đủ từng trạng thái, đúng như khung):\n${states.frames.map((x) => `- ${x.state}: \`${x.file}\``).join('\n')}` : ''
                   }`
                 : ''
-              const r = await mockupScreenAction(f.id, app.repoId, `${brief}${follow}${extra}`)
+              const redo = changed ? '\nMô tả chức năng của màn này đã đổi sau lần mockup trước (thay đổi yêu cầu): làm lại mockup đúng mô tả HIỆN TẠI (đọc kỹ các quy tắc / trạng thái đã đổi), chụp lại các ảnh bị ảnh hưởng.' : ''
+              const r = await mockupScreenAction(f.id, app.repoId, `${brief}${follow}${redo}${extra}`)
               if (!r.taskId) return setMsg(r.message)
               router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
             })

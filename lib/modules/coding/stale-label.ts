@@ -40,13 +40,15 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   const missing = n((w) => w.startsWith(MARK.missing))
   const unplaced = n((w) => w.startsWith(MARK.unplaced))
   const act = n((w) => w.startsWith(MARK.act))
+  // A merged UI mockup whose description changed after: the user says whether the code tasks cover it.
+  const mockupAct = n((w) => w.startsWith(MARK.act) && w.includes('mockup đã merge'))
   const updating = n((w) => w.startsWith(MARK.updating))
   const wait = n((w) => w.startsWith(MARK.wait))
   const manual = n((w) => w.includes('sửa tay chưa nhờ agent check'))
   const republish = n((w) => w.includes('chưa đăng lại Confluence') && !w.includes('phần chưa duyệt lại'))
   const review = what.length - missing - unplaced - act - updating - wait - manual - republish
   const parts = [
-    act ? 'cần bạn xử lý' : '',
+    act ? (mockupAct === act ? 'mockup đã merge — cần bạn xác nhận' : 'cần bạn xử lý') : '',
     review ? 'cần duyệt lại' : '',
     missing ? `thiếu mockup ${missing} màn` : '',
     unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',
