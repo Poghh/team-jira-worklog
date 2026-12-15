@@ -21,7 +21,7 @@ import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isS
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { cleanSvg, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
@@ -42,7 +42,7 @@ import { isPointAsk } from '@/lib/modules/coding/point-talks'
 import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
 import { type PartStates, apply as applyPart, initState, needsReview, pointStatus, pointsLeft, undoPart } from '@/lib/modules/coding/part-state'
 import { reopenFixed, resolvePoint } from '@/lib/modules/coding/doc-findings'
-import { type ServerHealth, serverHealth } from '@/lib/server-health'
+import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
 
@@ -499,25 +499,12 @@ export async function addSourceAction(featureId: number, url: string): Promise<R
   if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
   try {
     const info = await resolvePageLink(url.trim())
-    // fetchPages saves under data/code-review/docs/<id>/…; a scratch id, moved into the shared folder, then removed.
-    const scratch = 900_000_000 + featureId
-    const docs = await fetchPages(scratch, [{ url: info.url, pageId: info.pageId, title: info.title, children: false, role: 'other', templateId: '' } as ConfluenceRef])
-    const doc = docs[0]
-    if (!doc) return { ok: false, message: 'Không đọc được trang.' }
-    const refs = path.join(f.folder, 'docs', 'refs')
-    await fs.mkdir(refs, { recursive: true })
-    const srcDir = path.dirname(doc.path)
-    const filesDir = path.join(srcDir, `${info.pageId}-files`)
-    const outFiles = `confluence-${info.pageId}-files`
-    let md = await fs.readFile(doc.path, 'utf8')
-    md = md.split(`${filesDir}/`).join(`${outFiles}/`)
-    await fs.writeFile(path.join(refs, `confluence-${info.pageId}.md`), md)
-    if (await folderExists(filesDir)) await fs.cp(filesDir, path.join(refs, outFiles), { recursive: true })
-    await fs.rm(path.join(process.cwd(), 'data', 'code-review', 'docs', String(scratch)), { recursive: true, force: true })
+    const { savePageToRefs } = await import('@/lib/modules/coding/ref-watch')
+    const ref = await savePageToRefs(f, info)
     const list = featureSources(f).filter((x) => x.pageId !== info.pageId)
-    list.push({ url: info.url, pageId: info.pageId, title: info.title, file: `docs/refs/confluence-${info.pageId}.md` })
+    list.push(ref)
     patchFeature(f.id, { sources: JSON.stringify(list) })
-    return { ok: true, message: `Đã lưu "${info.title}" vào docs/refs/.`, file: `docs/refs/confluence-${info.pageId}.md`, title: info.title } as Result
+    return { ok: true, message: `Đã lưu "${ref.title}" vào docs/refs/ — app tự theo dõi trang này, có bản mới thì tự cập nhật và mở thay đổi yêu cầu.`, file: ref.file, title: ref.title } as Result
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
@@ -982,6 +969,8 @@ export interface SectionView extends DocSection {
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
   impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
+  /** Images of this part the agent redrew since it was approved: the drawing before and now (SVG), and when it was redrawn. */
+  redrawn?: Array<{ name: string; at: number; atText: string; fromText: string; before: string; after: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
   partReview?: {
     /** part = "Góp ý phần này" was asked · final = the user's final review · auto = left over by the review-and-fix loop (settled after its rounds). */
@@ -1084,14 +1073,27 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     // Sent: how each document's sweep is going, so the box does not just sit there while agents work.
     for (const x of items) if (x.elsewhere!.sent && !x.elsewhere!.covered) x.elsewhere = { ...x.elsewhere!, sweep: sweepsOf(r.taskId, x.elsewhere!.rule) }
   }
+  const drawings = r.taskId ? drawingsOf(r.taskId) : new Map<string, Array<{ at: number; svg: string }>>()
   const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
     return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] } as SectionView
   })
+  const redraws = (p: SectionView, since: number) => {
+    const redrawn = redrawnIn(p.body, drawings, since)
+    if (!redrawn.length) return
+    p.redrawn = redrawn
+    // The text reads the same but an image of it was redrawn since it was approved: it is to be looked at again.
+    if (p.state === 'ok') p.state = 'changed'
+  }
   // What each part is read against and whose change it shows: its review state (part-state), one record per part,
   // written when things happen — not guessed from the history of versions and messages.
   if (!r.taskId) return parts
   const states = partStatesOf(r.taskId, r.md)
+  // Images are read against the same version the text is (the part-state base); a part not tracked, against its approval.
+  for (const p of parts) {
+    const rv = reviews[p.id]
+    redraws(p, states[p.title]?.base.at ?? (rv?.state === 'ok' ? Math.floor(Date.parse(rv.at) / 1000) : 0))
+  }
   const now = Math.floor(Date.now() / 1000)
   // A part not tracked yet (new since): read as it is now.
   const fresh = parts.filter((p) => !states[p.title])
@@ -1123,6 +1125,43 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
     if (cr) p.changeNote = crNote(r.f.id, cr)
   }
   return parts
+}
+
+/** Every drawing the agent sent (`mockups`), per image name, oldest first — the versions of docs/mockups/<name>.svg. */
+function drawingsOf(taskId: number): Map<string, Array<{ at: number; svg: string }>> {
+  const out = new Map<string, Array<{ at: number; svg: string }>>()
+  for (const m of listMessages(taskId)) {
+    if (m.role !== 'agent' || m.state !== 'done' || !m.result) continue
+    let list: unknown
+    try {
+      list = (JSON.parse(m.result) as { mockups?: unknown }).mockups
+    } catch {
+      continue
+    }
+    if (!Array.isArray(list)) continue
+    for (const x of list as Array<{ name?: unknown; svg?: unknown }>) {
+      if (typeof x?.name !== 'string' || typeof x.svg !== 'string' || !x.svg.trim()) continue
+      const name = path.basename(x.name).replace(/\.svg$/i, '')
+      out.set(name, [...(out.get(name) ?? []), { at: m.createdAt, svg: cleanSvg(x.svg) }])
+    }
+  }
+  return out
+}
+
+/**
+ * Images of a part the agent redrew since `since` (the version the part is read against — the text that shows them
+ * stays the same, so the text diff shows nothing): the drawing as it was then, and the one now.
+ */
+function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: string }>>, since: number): NonNullable<SectionView['redrawn']> {
+  const names = [...new Set([...body.matchAll(/mockups\/([^)\s"'/]+?)\.svg/g)].map((x) => x[1]))]
+  return names.flatMap((name) => {
+    const list = drawings.get(name) ?? []
+    const last = list.at(-1)
+    // As it was at `since`; nothing tracked yet (no `since`): the drawing before the last.
+    const prev = since ? list.filter((x) => x.at <= since).at(-1) : list.at(-2)
+    if (!last || !prev || prev === last || prev.svg === last.svg || last.at <= since) return []
+    return [{ name, at: last.at, atText: stampOf(last.at), fromText: stampOf(prev.at), before: prev.svg, after: last.svg }]
+  })
 }
 
 /** A change request said as what it was: new code merged from master (and when), else a changed requirement. */
@@ -1187,7 +1226,10 @@ function withImpacts(taskId: number, parts: SectionView[]): SectionView[] {
       titles = [...(out?.parts ?? []).map((x) => x.title), ...(out?.edits ?? []).map((x) => x.part)]
       raised = out?.impacts ?? []
     } catch {}
-    for (const t of titles) {
+    // A part asked about its warnings is answered by this turn even when the agent kept it as is (and said why in its
+    // reply): the warnings asked about are dealt with, else they stay and get sent again and again.
+    const kept = [...answered].filter(([t, said]) => !titles.includes(t) && said.length && said.every(impactAsked)).map(([t]) => t)
+    for (const t of [...titles, ...kept]) {
       // Asked to fix one warning ("Nhờ AI sửa"): that one is done, the others still stand — any other change reads anew.
       const said = answered.get(t) ?? []
       const left = said.length && said.every(impactAsked) ? (impacts.get(t) ?? []).filter((y) => !said.some((a) => a.includes(y.why))) : []
@@ -3733,6 +3775,22 @@ function changedParts(result: string): string[] {
 /** The app server's memory and the work still running anywhere: whether it can (and should) be restarted now. */
 export async function serverHealthAction(): Promise<ServerHealth> {
   return serverHealth()
+}
+
+/** Disk the dev server's caches take (Turbopack's cache grows without end while `next dev` runs). */
+export async function devCacheAction(): Promise<{ bytes: number; dev: boolean }> {
+  return { bytes: await devCacheBytes(), dev: process.env.NODE_ENV !== 'production' }
+}
+
+/** "Xoá cache": the dev caches go; Next makes what it needs again. */
+export async function clearDevCacheAction(): Promise<Result & { freed?: number }> {
+  if (process.env.NODE_ENV === 'production') return { ok: false, message: 'Server đang chạy bản build — không có cache dev để xoá.' }
+  try {
+    const freed = await clearDevCache()
+    return { ok: true, message: 'Đã xoá cache.', freed }
+  } catch (err) {
+    return { ok: false, message: `Không xoá được: ${(err as Error).message}` }
+  }
 }
 
 /* ── Rust SDK in a task's worktree: test, local iOS build, clean (run by the app, no agent) ── */

@@ -89,6 +89,16 @@ export function DocSections({
     const t = setInterval(() => void load(), 4000)
     return () => clearInterval(t)
   }, [agentBusy, editing, load])
+  // An image redrawn under the same name keeps its URL, and the browser kept showing the old one: each time the
+  // agent is done, image URLs change (`v=`) so they are fetched again.
+  const busyNow = agentBusy || editing
+  const [bust, setBust] = useState(0)
+  const wasBusy = useRef(busyNow)
+  useEffect(() => {
+    if (wasBusy.current && !busyNow) setBust((b) => b + 1)
+    wasBusy.current = busyNow
+  }, [busyNow])
+  const images = imageBase && bust ? imageBase.replace(/([?&])rel=/, `$1v=${bust}&rel=`) : imageBase
   const was = useRef(false)
   useEffect(() => {
     if (was.current && !editing) onAgentDone?.()
@@ -219,7 +229,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok')} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={imageBase} talkAt={talkAt} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
       ))}
     </div>
   )
@@ -296,6 +306,49 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
     </div>
   )
 }
+
+/**
+ * Images of the part the agent redrew: the text showing them did not change, so the text diff has nothing — the
+ * drawing as it was (the part's base) shows next to the one now.
+ */
+function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn']>; imageBase?: string }) {
+  const [hidden, setHidden] = useState<string[]>([])
+  return (
+    <div className="flex flex-col gap-2">
+      {items.map((x) => {
+        const shown = !hidden.includes(x.name)
+        return (
+          <div key={x.name} className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-2">
+            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="min-w-0 flex-1 text-ink">
+                <b className="text-warn">Hình «{x.name}» được agent vẽ lại</b> lúc {x.atText} — so với hình lúc {x.fromText}.
+              </span>
+              <button type="button" aria-pressed={!shown} className={BTN_GHOST + ' !py-0.5 text-[12px]'} onClick={() => setHidden(shown ? [...hidden, x.name] : hidden.filter((n) => n !== x.name))}>
+                {shown ? 'Ẩn hình cũ / mới' : 'Xem hình cũ / mới'}
+              </button>
+            </div>
+            {shown && (
+              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-surface p-2">
+                  <figcaption className="text-[11.5px] font-semibold text-crit">Hình cũ · {x.fromText}</figcaption>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
+                  <img src={svgUrl(x.before)} alt={`${x.name} — hình cũ`} className="w-full bg-white" />
+                </figure>
+                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-surface p-2">
+                  <figcaption className="text-[11.5px] font-semibold text-good">Hình mới · {x.atText}</figcaption>
+                  {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
+                  <img src={imageBase ? `${imageBase}mockups/${x.name}.svg` : svgUrl(x.after)} alt={`${x.name} — hình mới`} className="w-full bg-white" />
+                </figure>
+              </div>
+            )}
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
+const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 
 function Part({
   target,
@@ -528,6 +581,20 @@ function Part({
             ⚠ sửa tay · chưa check
           </span>
         )}
+        {(() => {
+          // Points still to settle (the final review's "chờ bạn xác nhận" too): shown on a part even once approved.
+          const left = p.reviewing ? 0 : (p.partReview?.items ?? []).filter((x) => x.state === 'open' && x.status !== 'minor').length
+          return left ? (
+            <span className="rounded bg-accent-soft px-1.5 py-[1px] text-[11px] font-semibold text-accent-ink" title="Điểm reviewer nêu ở phần này chưa xử lý — mở phần để sửa theo đề xuất, trao đổi, hoặc đánh dấu đã giải quyết">
+              {left} điểm chờ xác nhận
+            </span>
+          ) : null
+        })()}
+        {p.redrawn?.length ? (
+          <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={`Agent vẽ lại: ${p.redrawn.map((x) => x.name).join(', ')}`}>
+            Hình vẽ lại
+          </span>
+        ) : null}
         {p.impacts?.length ? (
           <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={p.impacts.map((x) => `Do sửa «${x.from.join('», «')}»: ${x.why}`).join('\n')}>
             ⚠ {IMPACT_KIND[p.impacts[0].kind]}
@@ -544,6 +611,7 @@ function Part({
             </div>
           ) : null}
           {p.impacts?.length ? <ImpactWarnings target={target} part={p} busy={agentBusy} reload={reload} onStarted={onStarted} /> : null}
+          {p.redrawn?.length ? <Redrawn items={p.redrawn} imageBase={imageBase} /> : null}
           {p.reviewing ? null : p.partReview && !p.partReview.items.length ? (
             <div className="rounded-md bg-good-soft px-3 py-1.5 text-[12.5px] text-good" role="status">
               Góp ý gần nhất cho phần này: không còn gì phải sửa.

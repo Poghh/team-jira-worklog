@@ -104,6 +104,9 @@ export async function codingTick() {
     // What changed up the chain (documents approved anew, master synced) goes down to the tasks made from it.
     const { tickChains } = await import('./chain')
     await tickChains(listFeatures('active'))
+    // Confluence pages the work reads (BE TDD, contracts…) edited since they were saved: taken in, a change request opened.
+    const { tickRefWatch } = await import('./ref-watch')
+    tickRefWatch()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -1161,6 +1164,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     ...(mode === 'doc' && asks.some((a) => /\bCR-\d+/.test(a.text))
       ? ['- Góp ý có mã CR-… (thay đổi yêu cầu): sửa thẳng nội dung cho đúng yêu cầu mới, viết như thể từ đầu đã vậy — KHÔNG ghi "thay quyết định…", "trước đây…", mã CR, ngày thay đổi, và không thêm dòng lịch sử thay đổi (feature đang làm; lịch sử nằm ở app).']
       : []),
+    ...(mode === 'doc' ? [imageRule(feature.folder, parts.filter((p) => targets.includes(p.title)).map((p) => p.body).join('\n'))] : []),
     ...(onPoints ? ['', POINT_RULES] : []),
     mode === 'doc' ? `\n## Cách viết của team (phần viết lại phải theo)\n${await writingRules(task)}` : '',
     ...(openPoints.length
@@ -1816,6 +1820,21 @@ const pickArgs = (cfg: { stageModels?: Record<string, { model: string; effort: s
   return ['--model', p.model, '--effort', p.effort]
 }
 
+/**
+ * Images in a document part: where the files are, and how to redraw one. An agent asked to "redraw the flow" looked
+ * for `mockups/…` at the folder's root, found nothing, and put a mermaid block in its place — which neither the
+ * app nor Confluence draws.
+ */
+function imageRule(folder: string, body: string): string {
+  const imgs = [...new Set([...body.matchAll(/!\[[^\]]*\]\((mockups\/[^)\s]+)\)/g)].map((x) => x[1]))]
+  return [
+    `- Hình trong tài liệu (\`![…](mockups/<tên>.svg)\`) là file trong \`docs/mockups/\` của thư mục dùng chung${imgs.length ? ` — phần được góp ý có: ${imgs.map((x) => `\`${folder}/docs/${x}\``).join(', ')} (xem bằng Read)` : ''}.`,
+    '- Sửa / vẽ lại một hình: đọc file SVG cũ, trả bản mới trong `mockups` với ĐÚNG `name` cũ (không đuôi .svg) — app ghi đè file; giữ nguyên dòng `![…](…)` trong tài liệu. Hình mới: `mockups` với tên mới + chèn dòng `![mô tả](mockups/<tên>.svg)` vào phần. KHÔNG thay hình bằng mermaid / khối code / ASCII — trang xem và Confluence không vẽ chúng.',
+    '- Vẽ SVG: mọi chữ nằm gọn trong khung của nó (khung đủ rộng, xuống dòng bằng nhiều `<text>`), mũi tên và ghi chú không đè lên chữ / khung khác; sơ đồ nhiều nhánh thì giãn khung hình (width / height / viewBox) thay vì dồn chật.',
+    '- Sơ đồ (luồng, trạng thái…) chọn loại nào cũng được — khối, sequence, state machine, swimlane… — miễn người đọc nhìn vào hình dung được luồng ngay: chọn loại hợp với điều cần nói nhất, đi theo một hướng đọc (trên xuống / trái sang phải), luồng chính nổi rõ, nhánh phụ / lỗi tách ra. Mỗi khung chỉ tên thành phần / trạng thái (một dòng, cùng lắm thêm một dòng phụ ngắn); nhãn mũi tên ≤ 5 từ. Chi tiết (ai ghi, khi nào xoá, ca nào giữ màn…) để ở bảng / mục khác của tài liệu, không nhồi vào khung. Mỗi mũi tên một ý; hai mũi tên ngược chiều từ cùng một cột không vẽ chung một dòng (nhìn thành mũi tên hai chiều).',
+  ].join('\n')
+}
+
 /** Marks the app's ask to send a whole part again (sent once). */
 const CUT_TAG = '[Gửi lại đủ phần]'
 /** Marks the app's ask to send small edits again that did not match (sent once). */
@@ -1970,6 +1989,8 @@ async function settleTalkedPoints(feature: NonNullable<ReturnType<typeof getFeat
 async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult, cost: number) {
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
+  // Images it drew or redrew for these parts (same name = the file is replaced).
+  if (mode === 'doc' && feature && out.mockups.length) await saveMockups(feature, out.mockups).catch((err) => console.error('[coding] mockups', err))
   let note = ''
   // Parts the user wrote by hand stay theirs: changed only when this turn is their own feedback on that part —
   // or a fix of the reviewer's points, which may change every part the point touches (R9 was fixed in another part).
@@ -3153,7 +3174,8 @@ async function saveMockups(feature: NonNullable<ReturnType<typeof getFeature>>, 
   if (!feature.folder || !(await folderExists(feature.folder))) return
   const dir = path.join(feature.folder, 'docs', 'mockups')
   await fs.mkdir(dir, { recursive: true })
-  for (const m of mockups) await fs.writeFile(path.join(dir, `${m.name}.svg`), cleanSvg(m.svg))
+  // A name sent as `mockups/x.svg` or `x.svg` is the same file `x.svg` — never a path out of docs/mockups/.
+  for (const m of mockups) await fs.writeFile(path.join(dir, `${path.basename(m.name).replace(/\.svg$/i, '')}.svg`), cleanSvg(m.svg))
 }
 
 /** The TDD draft as this member's write of docs/tdd-<repo>.md; the page title rides in the front matter. */

@@ -29,6 +29,7 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
 - Đọc nhánh / PR, không đọc mô tả PR.
 - Chỉ ghi hành vi code thật sự làm. Không suy ra hành vi UI từ thiết kế.
 - Sơ đồ luồng vẽ theo code, không theo ý định ban đầu.
+- Sơ đồ (luồng, trạng thái…) chọn loại nào cũng được — khối, sequence, state machine, swimlane… — miễn người đọc nhìn vào hình dung được luồng ngay: chọn loại hợp với điều cần nói nhất, đi theo một hướng đọc (trên xuống / trái sang phải), luồng chính nổi rõ, nhánh phụ / lỗi tách ra. Mỗi khung chỉ tên thành phần / trạng thái (một dòng, cùng lắm thêm một dòng phụ ngắn); nhãn mũi tên ≤ 5 từ. Chi tiết (ai ghi, khi nào xoá, ca nào giữ màn…) để ở bảng / mục khác của tài liệu, không nhồi vào khung. Mỗi mũi tên một ý; hai mũi tên ngược chiều từ cùng một cột không vẽ chung một dòng (nhìn thành mũi tên hai chiều).
 
 ## Nội dung
 
@@ -73,7 +74,7 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
   - **Truy vết yêu cầu:** chỉ BR / AC sinh ra code. Không giải thích vì sao bỏ cái khác.
   - **Tái sử dụng hiện có:** cột "File: symbol" có cả tên file lẫn tên hàm. Cột kết luận chỉ icon + trạng thái (`✅ tái sử dụng`, `🟡 phải sửa`, `🔴 viết mới`) kèm số mục. Một cách diễn đạt cho cả bảng.
   - **Thay đổi theo tầng:** mỗi dòng một file, ghi việc tính năng này làm ở file đó — không ghi vai trò của file. Protocol khai trong cùng file thì gộp vào dòng của file.
-  - **Luồng dữ liệu:** một sơ đồ khối, hết. Không bảng trạng thái, không văn xuôi kể lại sơ đồ.
+  - **Luồng dữ liệu / Luồng & trạng thái:** một sơ đồ (loại nào dễ hiểu nhất — xem quy tắc vẽ sơ đồ ở trên), hết. Không bảng trạng thái, không văn xuôi kể lại sơ đồ.
   - **Bảng tổng hợp file:** chỉ file người đọc cần mở. Bỏ file sinh tự động, file project, fixture của mock, thay đổi chỉ do formatter.
   - **Ảnh hưởng tới chức năng đang có:** hành vi user thấy được. Không ảnh hưởng thì không thêm dòng nào.
   - AC trùng nội dung với BR hoặc Feature Scope thì gộp một dòng.

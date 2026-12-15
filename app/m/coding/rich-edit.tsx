@@ -106,7 +106,7 @@ const EDITOR = [
   '[&_code]:rounded [&_code]:bg-surface-2 [&_code]:px-1 [&_code]:font-mono [&_code]:text-[12.5px]',
   '[&_pre]:my-2 [&_pre]:overflow-x-auto [&_pre]:rounded-md [&_pre]:border [&_pre]:border-line [&_pre]:bg-ground [&_pre]:px-3 [&_pre]:py-2 [&_pre]:font-mono [&_pre]:text-[12px]',
   '[&_blockquote]:border-l-2 [&_blockquote]:border-line-strong [&_blockquote]:pl-3 [&_blockquote]:text-ink-2 [&_a]:underline [&_hr]:my-2 [&_hr]:border-line',
-  '[&_img]:max-h-[520px] [&_img]:max-w-[320px] [&_img]:rounded-md [&_img]:border [&_img]:border-line [&_img]:bg-white',
+  '[&_img]:max-h-[640px] [&_img]:max-w-full [&_img]:rounded-md [&_img]:border [&_img]:border-line [&_img]:bg-white',
 ].join(' ')
 
 /* ── on screen → markdown ─────────────────────────────────────────────── */

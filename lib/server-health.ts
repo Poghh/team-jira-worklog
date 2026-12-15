@@ -66,3 +66,33 @@ function busyWork(): ServerHealth['busy'] {
 export async function serverHealth(): Promise<ServerHealth> {
   return { memBytes: await footprint(), uptimeSec: Math.round(process.uptime()), dev: process.env.NODE_ENV !== 'production', busy: busyWork() }
 }
+
+/** What `next dev` keeps on disk and never trims (Turbopack's cache, the trace): it only grows while the server runs. */
+const DEV_CACHE = ['.next/dev/cache', '.next/dev/trace']
+
+/** Bytes the dev caches take now (`du`, so a huge cache still answers in a few seconds). */
+export async function devCacheBytes(): Promise<number> {
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const dirs: string[] = []
+  for (const d of DEV_CACHE) if (await fs.stat(path.join(process.cwd(), d)).then(() => true, () => false)) dirs.push(d)
+  if (!dirs.length) return 0
+  try {
+    const { stdout } = await promisify(execFile)('du', ['-sk', ...dirs], { cwd: process.cwd(), timeout: 60000 })
+    return stdout.split('\n').reduce((n, l) => n + (Number(l.split('\t')[0]) || 0), 0) * 1024
+  } catch {
+    return 0
+  }
+}
+
+/**
+ * Deletes the dev caches. Next makes them again as it needs; the build output it serves from
+ * (.next/dev/server, .next/dev/static) stays — deleting that under a running server breaks its pages.
+ */
+export async function clearDevCache(): Promise<number> {
+  const fs = await import('node:fs/promises')
+  const path = await import('node:path')
+  const before = await devCacheBytes()
+  for (const d of DEV_CACHE) await fs.rm(path.join(process.cwd(), d), { recursive: true, force: true })
+  return before
+}
