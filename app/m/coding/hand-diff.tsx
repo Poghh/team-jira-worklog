@@ -3,7 +3,7 @@
 import { useState } from 'react'
 
 import { Markdown } from '../code-review/ui'
-import { DocDiff } from './doc-diff'
+import { DocDiff, IMAGE, ImageChange } from './doc-diff'
 import { Help } from './help'
 import { segments } from '@/lib/modules/coding/line-diff'
 
@@ -61,7 +61,10 @@ export function HandDiff({
                 className={'absolute inset-y-0 left-0 w-2 cursor-pointer border-l-[3px] hover:w-2.5 hover:bg-surface-2 ' + bar}
                 onClick={() => setOpen(i)}
               />
-              {removed ? (
+              {/* Only an image changed (same name, new picture): the line reads the same, so both pictures show. */}
+              {imageOnly(s.old, s.now) ? (
+                <ImageChange old={s.old.find((l) => l.trim())!} now={s.now.find((l) => l.trim())!} imageBase={imageBase} />
+              ) : removed ? (
                 <button type="button" className="text-[11.5px] text-crit hover:underline" onClick={() => setOpen(i)}>
                   ▸ đã xoá {s.old.filter((l) => l.trim()).length} dòng
                 </button>
@@ -113,4 +116,11 @@ export function HandDiff({
       })}
     </div>
   )
+}
+
+/** A place where one image line became another (the same image redrawn, its old copy kept), and nothing else. */
+function imageOnly(old: string[], now: string[]): boolean {
+  const a = old.filter((l) => l.trim())
+  const b = now.filter((l) => l.trim())
+  return a.length === 1 && b.length === 1 && IMAGE.test(a[0]) && IMAGE.test(b[0])
 }

@@ -153,16 +153,25 @@ export async function updatePage(input: { pageId: string; title: string; storage
   return pageState(input.pageId)
 }
 
-/** The page's attachments by file name → the content hash this app recorded when it attached them ('' if unknown). */
-export async function attachmentHashes(pageId: string): Promise<Map<string, string>> {
-  const out = new Map<string, string>()
+/** The page's attachments by file name: the content hash this app recorded when it attached them ('' if unknown), and where to download it. */
+export async function pageAttachments(pageId: string): Promise<Map<string, { sha1: string; download: string }>> {
+  const out = new Map<string, { sha1: string; download: string }>()
   let next: string | undefined = `/wiki/rest/api/content/${encodeURIComponent(pageId)}/child/attachment?limit=100`
   while (next) {
-    const j: { results?: Array<{ title?: string; metadata?: { comment?: string } }>; _links?: { next?: string } } = await call('GET', next)
-    for (const a of j.results ?? []) if (a.title) out.set(a.title, /^sha1:([0-9a-f]{40})$/.exec(a.metadata?.comment ?? '')?.[1] ?? '')
+    const j: { results?: Array<{ title?: string; metadata?: { comment?: string }; _links?: { download?: string } }>; _links?: { next?: string } } = await call('GET', next)
+    for (const a of j.results ?? [])
+      if (a.title) {
+        const dl = a._links?.download ?? ''
+        out.set(a.title, { sha1: /^sha1:([0-9a-f]{40})$/.exec(a.metadata?.comment ?? '')?.[1] ?? '', download: dl && !dl.startsWith('/wiki') ? `/wiki${dl}` : dl })
+      }
     next = j._links?.next ? (j._links.next.startsWith('/wiki/') ? j._links.next : `/wiki${j._links.next}`) : undefined
   }
   return out
+}
+
+/** The page's attachments by file name → the content hash this app recorded when it attached them ('' if unknown). */
+export async function attachmentHashes(pageId: string): Promise<Map<string, string>> {
+  return new Map([...(await pageAttachments(pageId))].map(([k, v]) => [k, v.sha1]))
 }
 
 /** Confirmed with the page's publish: one image of the document, attached (or replaced by file name). */

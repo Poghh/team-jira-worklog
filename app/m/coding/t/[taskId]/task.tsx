@@ -10,7 +10,7 @@ import type { TurnView } from '@/lib/modules/coding/runner'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
+import { mockupCodeAction, pickMockupAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
@@ -34,7 +34,7 @@ import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number; preparing?: boolean }
 
-export function TaskScreen({ feature, initial, autoStart }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean }) {
+export function TaskScreen({ feature, initial, autoStart, back }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string } }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -141,9 +141,20 @@ export function TaskScreen({ feature, initial, autoStart }: { feature: { id: num
   return (
     <div className="flex flex-col gap-4">
       <header className="flex flex-col gap-2.5 border-b border-line pb-4">
-        <Link href={`/m/coding/${feature.id}`} className={BACK_BTN}>
-          ← {feature.jiraKey} {feature.title}
-        </Link>
+        {back ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <Link href={back.href} className={BACK_BTN}>
+              ← {back.label}
+            </Link>
+            <Link href={`/m/coding/${feature.id}`} className="text-[12.5px] text-ink-3 hover:text-ink hover:underline">
+              {feature.jiraKey} {feature.title}
+            </Link>
+          </div>
+        ) : (
+          <Link href={`/m/coding/${feature.id}`} className={BACK_BTN}>
+            ← {feature.jiraKey} {feature.title}
+          </Link>
+        )}
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-[21px] font-semibold tracking-tight">
             <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
@@ -677,6 +688,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
           </div>
         </div>
         <div className="font-mono text-[11.5px] text-ink-3">{doc.file}</div>
+        {doc.text && !doc.published && doc.publish?.at && <SincePublishBox taskId={t.id} version={doc.hash} />}
         {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} activity={activity} onChange={setLeft} onAgentDone={() => void onChanged()} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={doc.hash} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
@@ -949,15 +961,19 @@ function KeptPoints({ task: t, points, reason, onChanged }: { task: TaskView; po
  */
 function MockupOptions({ task: t, running, onChanged }: { task: TaskView; running: boolean; onChanged: () => Promise<void> }) {
   const [files, setFiles] = useState<string[]>([])
+  const [vers, setVers] = useState<Record<string, number>>({})
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   useEffect(() => {
-    void mockupsAction(t.featureId).then((r) => setFiles(r.files ?? []))
+    void mockupsAction(t.featureId).then((r) => {
+      setFiles(r.files ?? [])
+      setVers(r.versions ?? {})
+    })
   }, [t.featureId, t.updatedAt, t.state])
   const opts = t.result?.mockupOptions ?? []
   const screens = [...new Map(opts.map((o) => [o.slug, o.screen])).entries()]
   if (!screens.length) return null
-  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
+  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}${vers[n] ? `&v=${vers[n]}` : ''}`
   return (
     <section aria-label="Phương án mockup" className={CARD + ' flex flex-col gap-3'}>
       <h2 className="text-[14px] font-semibold">Mockup từng màn</h2>
@@ -1259,11 +1275,16 @@ function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { i
 /** Illustrations for the document: screenshots from the simulator, uploaded images, the agent's wireframes. */
 function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onChanged: () => Promise<void>; task?: TaskView }) {
   const [files, setFiles] = useState<string[] | null>(null)
+  const [vers, setVers] = useState<Record<string, number>>({})
   const [name, setName] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const input = useRef<HTMLInputElement>(null)
-  const load = useCallback(async () => setFiles((await mockupsAction(featureId)).files ?? []), [featureId])
+  const load = useCallback(async () => {
+    const r = await mockupsAction(featureId)
+    setFiles(r.files ?? [])
+    setVers(r.versions ?? {})
+  }, [featureId])
   useEffect(() => {
     void load()
   }, [load])
@@ -1360,22 +1381,38 @@ function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onCha
         />
       )}
       {files && files.length > 0 && (
-        <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
-          {files.map((f) => (
-            <figure key={f} className="flex flex-col gap-1">
-              <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
-              <figcaption className="flex items-center gap-1 text-[11px]">
-                <span className="flex min-w-0 flex-1 flex-col" title={f}>
-                  <span className="truncate font-medium text-ink-2">{shotLabel(f).title}</span>
-                  <span className="truncate font-mono text-ink-3" style={{ direction: 'rtl', textAlign: 'left' }}>
-                    {f}
-                  </span>
-                </span>
-                <CopyButton text={`![${f.replace(/\.[a-z]+$/, '')}](mockups/${f})`} label="Chèn" />
-              </figcaption>
-            </figure>
-          ))}
-        </div>
+        <>
+          {/* Shots of screens, apart from the drawings agents make for the documents (flows, diagrams, wireframes). */}
+          {[
+            { title: 'Ảnh màn hình', list: files.filter((f) => !/\.svg$/i.test(f)), drawn: false },
+            { title: 'Sơ đồ / hình vẽ', list: files.filter((f) => /\.svg$/i.test(f)), drawn: true },
+          ]
+            .filter((g) => g.list.length)
+            .map((g) => (
+              <div key={g.title} className="flex flex-col gap-1.5">
+                <h3 className="text-[12.5px] font-semibold text-ink-2">
+                  {g.title} · {g.list.length}
+                </h3>
+                <div className="grid grid-cols-[repeat(auto-fill,minmax(130px,1fr))] gap-2.5">
+                  {g.list.map((f) => (
+                    <figure key={f} className="flex flex-col gap-1">
+                      <ZoomImg src={`/api/coding/file?featureId=${featureId}&rel=${encodeURIComponent(`docs/mockups/${f}`)}${vers[f] ? `&v=${vers[f]}` : ''}`} alt={f} className="h-[200px] w-full rounded-md border border-line bg-white object-contain" />
+                      <figcaption className="flex items-center gap-1 text-[11px]">
+                        <span className="flex min-w-0 flex-1 flex-col" title={f}>
+                          {/* A drawing's name is not a screen and its states: shown as it is. */}
+                          <span className="truncate font-medium text-ink-2">{g.drawn ? f.replace(/\.svg$/i, '') : shotLabel(f).title}</span>
+                          <span className="truncate font-mono text-ink-3" style={{ direction: 'rtl', textAlign: 'left' }}>
+                            {f}
+                          </span>
+                        </span>
+                        <CopyButton text={`![${f.replace(/\.[a-z]+$/, '')}](mockups/${f})`} label="Chèn" />
+                      </figcaption>
+                    </figure>
+                  ))}
+                </div>
+              </div>
+            ))}
+        </>
       )}
     </section>
   )
@@ -1583,6 +1620,7 @@ function ReportCard({ result: r, feature, task }: { result: AgentResult; feature
  */
 function QuestionShots({ task: t, turns }: { task: TaskView; turns: number }) {
   const [files, setFiles] = useState<string[]>([])
+  const [vers, setVers] = useState<Record<string, number>>({})
   const opts = t.result?.mockupOptions ?? []
   const slugs = [...new Set(opts.map((o) => o.slug))]
   const shotsOf = (all: string[]) =>
@@ -1596,9 +1634,10 @@ function QuestionShots({ task: t, turns }: { task: TaskView; turns: number }) {
     let stop = false
     let tries = 0
     const look = async () => {
-      const r = await mockupsAction(t.featureId).catch(() => ({ files: [] as string[] }))
+      const r = await mockupsAction(t.featureId).catch(() => ({ files: [] as string[], versions: {} as Record<string, number> }))
       if (stop) return
       setFiles(r.files ?? [])
+      setVers(r.versions ?? {})
       if (!shotsOf(r.files ?? []).length && slugs.length && ++tries < 20) timer = setTimeout(look, 3000)
     }
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -1611,7 +1650,7 @@ function QuestionShots({ task: t, turns }: { task: TaskView; turns: number }) {
   }, [t.featureId, t.updatedAt, turns, slugs.join('|')])
   const shots = shotsOf(files)
   if (!shots.length) return null
-  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
+  const img = (n: string) => `/api/coding/file?featureId=${t.featureId}&rel=${encodeURIComponent(`docs/mockups/${n}`)}${vers[n] ? `&v=${vers[n]}` : ''}`
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
       <div className="flex items-center gap-2">
@@ -2688,5 +2727,30 @@ function Composer({ box, asking, running, busy, msg, onSend }: { box: React.RefO
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
     </>
+  )
+}
+
+/**
+ * The document was put on Confluence and some parts read differently now: which ones (each part shows its own diff
+ * against the published text — a click opens it there).
+ */
+function SincePublishBox({ taskId, version }: { taskId: number; version: string }) {
+  const [since, setSince] = useState<SincePublish | null>(null)
+  useEffect(() => {
+    void sincePublishAction(taskId).then((r) => setSince(r.since ?? null))
+  }, [taskId, version])
+  if (!since?.parts.length) return null
+  const when = new Date(since.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
+  return (
+    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-1.5 text-[12.5px]">
+      <span>
+        <b className="text-warn">{since.parts.length} phần khác bản trên Confluence</b> (đăng {when}) — đăng lại để đưa lên:
+      </span>
+      {since.parts.map((title) => (
+        <button key={title} type="button" className="text-accent-ink underline" onClick={() => window.dispatchEvent(new CustomEvent('coding:show-published', { detail: title }))}>
+          {title}
+        </button>
+      ))}
+    </div>
   )
 }

@@ -46,6 +46,7 @@ function Words({ parts }: { parts: Word[] }) {
 }
 
 const BLOCK = /^(\s*)(#{1,6}\s+|[-*]\s+|\d+[.)]\s+|>\s?)?/
+export const IMAGE = /^\s*!\[[^\]]*\]\([^)\s]+\)\s*$/
 
 /** One line edited: drawn as its kind of line (heading, bullet, quote, text) with the changed words marked. */
 function EditedLine({ old, now }: { old: string; now: string }) {
@@ -144,6 +145,12 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
       continue
     }
     flush()
+    // An image line pointing at another file (an image redrawn under the same name, its old copy kept): the two
+    // images, old struck and new — not their markdown compared word by word.
+    if (l.k === '~' && IMAGE.test(l.old) && IMAGE.test(l.now)) {
+      out.push(<ImageChange key={out.length} old={l.old} now={l.now} imageBase={imageBase} />)
+      continue
+    }
     if (l.k === '~') {
       out.push(
         <div key={out.length} data-change className="rounded-sm bg-warn-soft/40 text-[13.5px] leading-relaxed">
@@ -160,4 +167,20 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
   }
   flush()
   return <div className="flex flex-col gap-1">{out}</div>
+}
+
+/** An image redrawn under the same name (its old copy kept): before and after side by side, as changes are marked here (blue). */
+export function ImageChange({ old, now, imageBase }: { old: string; now: string; imageBase?: string }) {
+  return (
+    <div data-change className="grid grid-cols-1 gap-3 rounded-md border border-blue/50 bg-blue-soft/40 p-2 md:grid-cols-2">
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-[11.5px] font-semibold text-ink-3">Trước</span>
+        <Markdown text={old} doc imageBase={imageBase} />
+      </div>
+      <div className="flex min-w-0 flex-col gap-1">
+        <span className="text-[11.5px] font-semibold text-blue-ink">Sau</span>
+        <Markdown text={now} doc imageBase={imageBase} />
+      </div>
+    </div>
+  )
 }

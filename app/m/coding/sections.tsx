@@ -4,7 +4,6 @@ import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { createPortal } from 'react-dom'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
-import { lineDiff } from '@/lib/modules/coding/line-diff'
 
 import { AskSelection } from './ask-selection'
 import { HandDiff } from './hand-diff'
@@ -13,6 +12,7 @@ import { type PointMark, anchorOf, nearLine, usePointMarks } from './point-marks
 import { talksByPoint } from '@/lib/modules/coding/point-talks'
 import { impactAsk } from '@/lib/modules/coding/sections'
 import { type SectionTarget, type SectionView, applyEverywhereAction, dismissEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, undoHunkAction, undoPartAction } from './actions'
+import { ZoomImg } from './zoom'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
   todo: { label: 'Chưa xem', cls: 'bg-surface-2 text-ink-3' },
@@ -163,6 +163,17 @@ export function DocSections({
     setOpened((cur) => new Set([...(cur ?? []), q.id]))
     setTimeout(() => window.dispatchEvent(new CustomEvent('coding:show-change', { detail: q.id })), 60)
   }
+  // «N phần khác bản trên Confluence» (above the parts): that part opened on what differs from the published page.
+  useEffect(() => {
+    const on = (e: Event) => {
+      const q = parts?.find((x) => x.title === (e as CustomEvent<string>).detail)
+      if (!q) return
+      setOpened((cur) => new Set([...(cur ?? []), q.id]))
+      setTimeout(() => window.dispatchEvent(new CustomEvent('coding:pub-diff', { detail: q.id })), 60)
+    }
+    window.addEventListener('coding:show-published', on)
+    return () => window.removeEventListener('coding:show-published', on)
+  }, [parts])
   const approved = (id: string) => {
     if (!parts) return
     const i = parts.findIndex((x) => x.id === id)
@@ -312,38 +323,28 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
  * drawing as it was (the part's base) shows next to the one now.
  */
 function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn']>; imageBase?: string }) {
-  const [hidden, setHidden] = useState<string[]>([])
   return (
     <div className="flex flex-col gap-2">
-      {items.map((x) => {
-        const shown = !hidden.includes(x.name)
-        return (
-          <div key={x.name} className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-2">
-            <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
-              <span className="min-w-0 flex-1 text-ink">
-                <b className="text-warn">Hình «{x.name}» được agent vẽ lại</b> lúc {x.atText} — so với hình lúc {x.fromText}.
-              </span>
-              <button type="button" aria-pressed={!shown} className={BTN_GHOST + ' !py-0.5 text-[12px]'} onClick={() => setHidden(shown ? [...hidden, x.name] : hidden.filter((n) => n !== x.name))}>
-                {shown ? 'Ẩn hình cũ / mới' : 'Xem hình cũ / mới'}
-              </button>
-            </div>
-            {shown && (
-              <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
-                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-surface p-2">
-                  <figcaption className="text-[11.5px] font-semibold text-crit">Hình cũ · {x.fromText}</figcaption>
-                  {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
-                  <img src={svgUrl(x.before)} alt={`${x.name} — hình cũ`} className="w-full bg-white" />
-                </figure>
-                <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-surface p-2">
-                  <figcaption className="text-[11.5px] font-semibold text-good">Hình mới · {x.atText}</figcaption>
-                  {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
-                  <img src={imageBase ? `${imageBase}mockups/${x.name}.svg` : svgUrl(x.after)} alt={`${x.name} — hình mới`} className="w-full bg-white" />
-                </figure>
-              </div>
-            )}
+      {items.map((x) => (
+        <div key={x.name} data-change className="flex flex-col gap-1.5 rounded-md border border-blue/50 bg-blue-soft/40 p-2">
+          <span className="text-[12px] text-ink-2">
+            Hình «{x.name}» agent vẽ lại lúc {x.atText}
+          </span>
+          {/* As every change is marked here (one diff style for the whole app): before and after side by side. */}
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <figure className="flex min-w-0 flex-col gap-1">
+              <figcaption className="text-[11.5px] font-semibold text-ink-3">Trước · {x.fromText}</figcaption>
+              {/* eslint-disable-next-line @next/next/no-img-element -- an SVG drawn by the agent, kept in the turn's result */}
+              <img src={svgUrl(x.before)} alt={`${x.name} — trước`} className="w-full bg-white" />
+            </figure>
+            <figure className="flex min-w-0 flex-col gap-1">
+              <figcaption className="text-[11.5px] font-semibold text-blue-ink">Sau · {x.atText}</figcaption>
+              {/* eslint-disable-next-line @next/next/no-img-element -- the file in docs/mockups/ */}
+              <img src={imageBase ? `${imageBase}mockups/${x.name}.svg` : svgUrl(x.after)} alt={`${x.name} — sau`} className="w-full bg-white" />
+            </figure>
           </div>
-        )
-      })}
+        </div>
+      ))}
     </div>
   )
 }
@@ -416,7 +417,6 @@ function Part({
   // The part's text: "Xem chỗ sửa" in the points panel scrolls here, to the first marked change.
   const bodyRef = useRef<HTMLDivElement>(null)
   const showFix = () => {
-    setRawDiff(false)
     if (p.before !== undefined) setShowDiff(true)
     setTimeout(() => {
       const root = bodyRef.current
@@ -432,7 +432,26 @@ function Part({
   const [mounted, setMounted] = useState(false)
   useEffect(() => setMounted(true), [])
   // The change drawn as the document reads; the markdown line diff on demand.
-  const [rawDiff, setRawDiff] = useState(false)
+  // The part against the text on Confluence (its last publish), instead of against its base here: shown by default
+  // when nothing here waits for review (an approved part that the page does not have yet), like any other diff.
+  const pubKey = p.published !== undefined && !diffable ? `${p.publishedAt}|${p.hash}` : ''
+  const [pubDiff, setPubDiff] = useState(Boolean(pubKey))
+  const lastPub = useRef(pubKey)
+  useEffect(() => {
+    if (pubKey === lastPub.current) return
+    lastPub.current = pubKey
+    setPubDiff(Boolean(pubKey))
+  }, [pubKey])
+  useEffect(() => {
+    const on = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== p.id) return
+      setPubDiff(true)
+      setTimeout(() => document.getElementById(`part-${p.id}`)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 50)
+    }
+    window.addEventListener('coding:pub-diff', on)
+    return () => window.removeEventListener('coding:pub-diff', on)
+  }, [p.id])
+  const pubDiffOn = pubDiff && p.published !== undefined && !settledView
   const [editing, setEditing] = useState<string | null>(null)
   const [editMode, setEditMode] = useState<'rich' | 'md'>('rich')
   const readRich = useRef<(() => string) | null>(null)
@@ -590,6 +609,11 @@ function Part({
             </span>
           ) : null
         })()}
+        {p.published !== undefined && !talkAt ? (
+          <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink" title={`Khác trang trên Confluence (đăng ${p.publishedAt}) — đăng lại để đưa lên`}>
+            Khác bản đã đăng
+          </span>
+        ) : null}
         {p.redrawn?.length ? (
           <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={`Agent vẽ lại: ${p.redrawn.map((x) => x.name).join(', ')}`}>
             Hình vẽ lại
@@ -617,6 +641,17 @@ function Part({
               Góp ý gần nhất cho phần này: không còn gì phải sửa.
             </div>
           ) : null}
+          {p.published !== undefined && !settledView && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <span className="text-blue-ink">
+                Khác bản trên Confluence (đăng {p.publishedAt}){p.published ? '' : ' — phần này chưa có trên trang'}
+                {p.publishedImages?.length ? ` · ${p.publishedImages.length} ảnh vẽ / chụp lại sau lần đăng` : ''}
+              </span>
+              <button type="button" aria-pressed={pubDiffOn} className={BTN_GHOST + ' text-[12px]'} onClick={() => { setPubDiff(!pubDiffOn); if (!pubDiffOn) setShowDiff(false) }}>
+                {pubDiffOn ? 'Xem bản hiện tại' : 'So với bản đã đăng'}
+              </button>
+            </div>
+          )}
           {p.before !== undefined && !settledView && (
             <div className="flex flex-wrap items-center gap-2 text-[12px]">
               <span className={p.state === 'ok' && p.changedBy !== 'hand' ? 'text-ink-3' : 'text-warn'}>
@@ -633,14 +668,9 @@ function Part({
                   {p.changeNote ? `Đổi ${p.changeNote}` : p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
                 </span>
               )}
-              <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setShowDiff(!showDiff)}>
+              <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => { setShowDiff(!showDiff); setPubDiff(false) }}>
                 {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
               </button>
-              {showDiff && !scopeOnly && (
-                <button type="button" aria-pressed={rawDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setRawDiff(!rawDiff)}>
-                  {rawDiff ? 'Dạng tài liệu' : 'Dạng markdown'}
-                </button>
-              )}
               {undoable && !scopeOnly && (
                 <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — bỏ mọi thay đổi sau bản đó`} onClick={() => setUndoAsk(true)}>
                   ↶ Hoàn tác về bản trước
@@ -807,8 +837,13 @@ function Part({
                 return r
               }}
             >
-              {showDiff && p.before !== undefined && !settledView ? (
-                rawDiff && !scopeOnly ? <LineDiff before={p.before} after={p.body} /> : <HandDiff
+              {pubDiffOn ? (
+                <div className="flex flex-col gap-2">
+                  <HandDiff before={p.published!} after={p.body} imageBase={imageBase} who="đổi sau lần đăng" />
+                  {p.publishedImages?.some((x) => !x.old) ? <PublishedImages items={p.publishedImages.filter((x) => !x.old)} at={p.publishedAt ?? ''} imageBase={imageBase} /> : null}
+                </div>
+              ) : showDiff && p.before !== undefined && !settledView ? (
+                <HandDiff
                   before={p.before}
                   after={p.body}
                   imageBase={imageBase}
@@ -1053,40 +1088,6 @@ function DoneBar({ done, onClose }: { done: { at: number; kind: AgentActivity['k
   )
 }
 
-/** Lines removed (red, struck) and added (green) between two versions of a part, a line only edited shown once with the changed words marked; unchanged lines kept for context. */
-function LineDiff({ before, after }: { before: string; after: string }) {
-  const rows = lineDiff(before, after)
-  return (
-    <div className="overflow-x-auto rounded-md border border-line font-mono text-[12px] leading-relaxed">
-      {rows.map((r, x) =>
-        r.k === '~' ? (
-          // One line edited: the line once, only the words that changed marked.
-          <div key={x} data-change className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
-            <span className="mr-2 select-none opacity-60">~</span>
-            {r.parts.map((w, y) =>
-              w.k === '-' ? (
-                <del key={y} className="rounded-sm bg-crit-soft text-ink-2">
-                  {w.t}
-                </del>
-              ) : w.k === '+' ? (
-                <ins key={y} className="rounded-sm bg-good-soft no-underline">
-                  {w.t}
-                </ins>
-              ) : (
-                <span key={y}>{w.t}</span>
-              ),
-            )}
-          </div>
-        ) : (
-          <div key={x} data-change={r.k === ' ' ? undefined : true} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
-            <span className="mr-2 select-none opacity-60">{r.k}</span>
-            {r.t || ' '}
-          </div>
-        ),
-      )}
-    </div>
-  )
-}
 
 const POINT_TONE: Record<string, { cls: string; text: string }> = {
   open: { cls: 'bg-crit-soft text-crit', text: 'nên sửa' },
@@ -1392,5 +1393,34 @@ function FeedBox({ title, talk, elsewhere, disabled, agentBusy, onSend, children
         {children}
       </div>
     </>
+  )
+}
+
+/** Images of a part that differ from the last publish: the one published (kept at that publish) beside the one now. */
+function PublishedImages({ items, at, imageBase }: { items: NonNullable<SectionView['publishedImages']>; at: string; imageBase?: string }) {
+  const src = (rel: string) => (imageBase ? `${imageBase}${encodeURIComponent(rel)}` : '')
+  return (
+    <div className="flex flex-col gap-2">
+      <span className="text-[12px] font-semibold text-blue-ink">{items.length} ảnh khác bản đã đăng</span>
+      {items.map((x) => (
+        <div key={x.rel} className="flex flex-col gap-1.5 rounded-md border border-blue-ink/30 bg-blue-soft/30 px-2.5 py-2">
+          <span className="font-mono text-[11.5px] text-ink-2">{x.rel.replace(/^mockups\//, '')}</span>
+          <div className="grid grid-cols-2 gap-3">
+            <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-crit/30 bg-surface p-2">
+              <figcaption className="text-[11.5px] font-semibold text-crit">Bản đã đăng · {at}</figcaption>
+              {x.old ? (
+                <ZoomImg src={src(x.old)} alt={`${x.rel} — bản đã đăng`} className="max-h-[520px] w-full bg-white object-contain" />
+              ) : (
+                <span className="py-6 text-center text-[12px] text-ink-3">Không có ảnh này trong bản đã đăng (ảnh mới, hoặc không lấy được)</span>
+              )}
+            </figure>
+            <figure className="flex min-w-0 flex-col gap-1 rounded-md border border-good/30 bg-surface p-2">
+              <figcaption className="text-[11.5px] font-semibold text-good">Bây giờ</figcaption>
+              <ZoomImg src={src(x.rel)} alt={`${x.rel} — bây giờ`} className="max-h-[520px] w-full bg-white object-contain" />
+            </figure>
+          </div>
+        </div>
+      ))}
+    </div>
   )
 }

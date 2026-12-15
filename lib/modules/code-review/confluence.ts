@@ -99,7 +99,7 @@ async function request(method: 'GET' | 'POST', pathname: string, body?: unknown)
  * media service carrying a short-lived signed URL; that hop is followed
  * WITHOUT the account's credentials, and only to an atlassian.com host.
  */
-async function download(pathname: string): Promise<Buffer> {
+export async function download(pathname: string): Promise<Buffer> {
   const s = site()
   const url = new URL(pathname, s.origin)
   if (url.origin !== s.origin) throw new ConfluenceError('Chặn: link không thuộc site Atlassian đã cấu hình.', 0)
