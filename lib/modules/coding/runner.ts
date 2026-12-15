@@ -116,6 +116,8 @@ type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: b
 
 /** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
 const REVIEW_MARK = '[[tự review]]'
+/** A turn that only rewrites the test cases (no code change): no self-review after it. */
+export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 
 /**
  * The user's message to the task's agent (or none: start / continue). While
@@ -773,7 +775,14 @@ async function finalize(m: MessageRow) {
   }
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
-  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  // The turn only rewrote the test cases (asked from the Testing step): the code did not change, nothing to review.
+  const asked = (() => {
+    const msgs = listMessages(task.id)
+    const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
+    return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
+  })()
+  const casesOnly = mode === 'code' && asked.length > 0 && asked.every((x) => x.body.startsWith(CASES_ONLY_TAG))
+  if (state === 'ready' && !casesOnly && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */

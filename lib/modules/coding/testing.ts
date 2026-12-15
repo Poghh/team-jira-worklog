@@ -1,6 +1,8 @@
 import 'server-only'
 
+import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
+import { promisify } from 'node:util'
 import { existsSync } from 'node:fs'
 
 import { getBatch } from '@/lib/batch/store'
@@ -46,6 +48,8 @@ export interface CaseNeed {
   state: TaskState | null
   /** No task yet: the form to create it, prefilled. */
   createHref: string
+  /** How the case's app gets this SDK task's code: its local build embedded, or the released version pinned. */
+  via?: 'local' | 'release' | ''
 }
 
 export interface CaseView {
@@ -96,6 +100,19 @@ export interface TaskTesting {
   hasWorktree: boolean
   /** The worktree is an iOS app: it can be built and run on a simulator / device from step Testing. */
   iosApp: boolean
+  /**
+   * What holds the push and a DRAFT PR (code review — Copilot… — before the hand tests): auto cases not passed,
+   * a requirement change not taken in, debug lines left. `prBlocked` (every case, manual too) holds «Ready for review».
+   */
+  pushBlocked: string | null
+  /** The branch the task's PR goes into. */
+  prBase: string
+  /** The branch as git has it (read live): a PR needs it pushed with nothing left behind. */
+  git: { pushed: boolean; ahead: number; dirty: number } | null
+  /** A library (Rust SDK) task: its manual cases are tested on the app that goes with it. */
+  library: boolean
+  /** Keys of this task (its own subtasks): a case needing one of them needs nothing more here. */
+  keys: string[]
   repoId: string
   /** The worktree folder name (to tell its own builds from others'). */
   worktreeName: string
@@ -353,7 +370,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     }
     const hasWorktree = !!t.worktree && existsSync(t.worktree)
     const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
-    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
   }
   // Requirements changed upstream and the task's agent has not followed yet (updating, or waiting for the documents / the agent).
   const f2 = getFeature(featureId)
@@ -363,18 +380,49 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const mine = chain.filter((c) => c.taskId === t.taskId && (c.kind === 'updating' || c.kind === 'wait'))
     t.reqChange = mine.map((c) => c.what).join('; ')
   }
+  // Where each branch stands in git (for «push first» before a PR): on origin, commits not pushed, files not committed.
+  await Promise.all(
+    out.map(async (o) => {
+      const t = tasks.find((x) => x.id === o.taskId)
+      if (!t?.worktree || !t.branch || t.state === 'merged' || !existsSync(t.worktree)) return
+      o.git = await branchGit(t.worktree, t.branch).catch(() => null)
+    }),
+  )
+  // An app task with an SDK task's local build embedded (or its release pinned): cases between them have it.
+  const sdkOf = new Map<number, { sdk: number; via: 'local' | 'release' }>()
+  for (const x of tasks) {
+    try {
+      const b = JSON.parse(getTaskRow(x.id)?.basis || '{}') as { sdkEmbed?: { sdkTaskId?: number }; sdkPinned?: string }
+      if (b.sdkEmbed?.sdkTaskId) sdkOf.set(x.id, { sdk: b.sdkEmbed.sdkTaskId, via: 'local' })
+      else if (b.sdkPinned) for (const p of tasks.filter((y) => y.id !== x.id && y.worktree && isRustSdk(y.worktree))) sdkOf.set(x.id, { sdk: p.id, via: 'release' })
+    } catch {}
+  }
+  for (const t of out)
+    for (const c of t.cases)
+      for (const n of c.needs) {
+        const a = sdkOf.get(t.taskId)
+        const b = n.taskId ? sdkOf.get(n.taskId) : undefined
+        n.via = a && a.sdk === n.taskId ? a.via : b && b.sdk === t.taskId ? b.via : ''
+      }
   for (const t of out) {
     const keys = new Set(tasks.find((x) => x.id === t.taskId)?.keys ?? [])
     t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.needs.some((n) => keys.has(n.key))))
     t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
-    if (t.reqChange) t.prBlocked = [`Yêu cầu đã đổi, task chưa cập nhật xong (${t.reqChange}) — đợi agent cập nhật code / case rồi test lại.`, t.prBlocked].filter(Boolean).join(' ')
-    if (t.state !== 'merged' && t.debugTemp.length) t.prBlocked = [t.prBlocked, `Còn ${t.debugTemp.length} dòng log debug tạm (DEBUG-TEMP) — bấm «Gỡ log debug».`].filter(Boolean).join(' ')
+    t.pushBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign].filter((c) => c.kind === 'auto'), 'auto')
+    const extra = [
+      t.reqChange ? `Yêu cầu đã đổi, task chưa cập nhật xong (${t.reqChange}) — đợi agent cập nhật code / case rồi test lại.` : '',
+      t.state !== 'merged' && t.debugTemp.length ? `Còn ${t.debugTemp.length} dòng log debug tạm (DEBUG-TEMP) — bấm «Gỡ log debug».` : '',
+    ].filter(Boolean)
+    if (extra.length) {
+      t.prBlocked = [...extra, t.prBlocked].filter(Boolean).join(' ')
+      t.pushBlocked = [...extra, t.pushBlocked].filter(Boolean).join(' ')
+    }
   }
   return out
 }
 
 /** Why push / PR are held by the cases, or null. */
-function gate(cases: CaseView[]): string | null {
+function gate(cases: CaseView[], only: 'auto' | '' = ''): string | null {
   const left = cases.filter((c) => !OK.includes(c.state))
   if (!left.length) return null
   const n = (s: CaseState) => left.filter((c) => c.state === s).length
@@ -384,7 +432,7 @@ function gate(cases: CaseView[]): string | null {
     n('stale') ? `${n('stale')} cần test lại` : '',
     n('blocked') ? `${n('blocked')} chờ ${[...new Set(left.filter((c) => c.state === 'blocked').flatMap((c) => c.needs.filter((x) => !x.ready).map((x) => x.key)))].join(', ')}` : '',
   ].filter(Boolean)
-  return `Còn ${left.length} case chưa pass (${parts.join(', ')}) — xem bước Testing. Case không cần thì bấm «Bỏ qua» và ghi lý do.`
+  return `Còn ${left.length} case ${only === 'auto' ? 'auto ' : ''}chưa pass (${parts.join(', ')}) — xem bước Testing. Case không cần thì bấm «Bỏ qua» và ghi lý do.`
 }
 
 export async function taskTesting(taskId: number): Promise<TaskTesting | null> {
@@ -399,4 +447,17 @@ function clock(sec: number): string {
   const d = new Date(sec * 1000)
   const p = (n: number) => String(n).padStart(2, '0')
   return `${p(d.getHours())}:${p(d.getMinutes())} ${p(d.getDate())}/${p(d.getMonth() + 1)}`
+}
+
+const sh = promisify(execFile)
+
+/** The task branch on origin (as of the last fetch / push), its commits not there yet, and files not committed. */
+async function branchGit(worktree: string, branch: string): Promise<{ pushed: boolean; ahead: number; dirty: number }> {
+  const g = (args: string[]) => sh('git', ['-C', worktree, ...args], { timeout: 15_000, maxBuffer: 8 << 20 }).then((r) => r.stdout)
+  const pushed = await g(['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${branch}`])
+    .then(() => true)
+    .catch(() => false)
+  const ahead = pushed ? Number((await g(['rev-list', '--count', `origin/${branch}..HEAD`]).catch(() => '0')).trim()) || 0 : 0
+  const dirty = (await g(['status', '--porcelain', '--untracked-files=normal']).catch(() => '')).split('\n').filter(Boolean).length
+  return { pushed, ahead, dirty }
 }

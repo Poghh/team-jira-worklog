@@ -38,7 +38,7 @@ import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/c
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, CASES_ONLY_TAG } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
@@ -3669,10 +3669,10 @@ export async function setCaseAction(taskId: number, caseId: string, status: 'pas
   return r
 }
 
-/** Why the cases hold this task's push / PR, or null. */
+/** Why the cases hold this task's push / draft PR (auto cases, requirement change, debug lines), or null. Manual cases hold only «Ready for review». */
 async function testingHold(taskId: number): Promise<string | null> {
   const { taskTesting } = await import('@/lib/modules/coding/testing')
-  return (await taskTesting(taskId).catch(() => null))?.prBlocked ?? null
+  return (await taskTesting(taskId).catch(() => null))?.pushBlocked ?? null
 }
 
 /* ── Testing: logs of a hand test, the agent on a case, debug lines ── */
@@ -3725,7 +3725,7 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   if (kind === 'detail') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.steps ? `\n   Bước: ${x.steps}` : ''}`)
     const text = [
-      'Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
       'Mỗi case manual phải có: `setup` (build nào — vd SDK local nhúng vào worktree task app —, app / môi trường, tài khoản, dữ liệu cần có và cách tạo), `steps` đánh số từng thao tác trên màn hình, `expect` thấy gì cụ thể, `verify` cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
       list.length ? `Các case hiện có:\n${list.join('\n')}` : '',
     ]

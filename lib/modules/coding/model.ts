@@ -1210,6 +1210,8 @@ export interface FeatureSteps {
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>
+  /** Steps that were done once: they stay open (warned, not locked) when an earlier step changes or runs again. */
+  reached?: StepId[]
 }
 
 export function parseSteps(raw: string): FeatureSteps {

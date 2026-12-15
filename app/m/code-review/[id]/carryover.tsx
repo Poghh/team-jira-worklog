@@ -142,8 +142,11 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
     if (r && withGh.some((x) => x.id === r)) setRepoId(r)
     if (q.get('head')) setHead(q.get('head') ?? '')
     if (q.get('base')) setBase(q.get('base') ?? '')
+    if (q.get('draft') === '1') setDraftPr(true)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  /** Opened from the Coding module to open the PR as a draft (code review before the hand tests). */
+  const [draftPr, setDraftPr] = useState(false)
   const [pr, setPr] = useState<ComposedPr | null>(null)
   const [title, setTitle] = useState('')
   const [body, setBody] = useState('')
@@ -346,6 +349,11 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
                 <input type="checkbox" checked={withTemplate} onChange={(e) => setWithTemplate(e.target.checked)} />
                 Kèm mẫu PR của repo (checklist) ở cuối — GitHub không tự thêm mẫu khi mô tả đã điền sẵn
               </label>
+            )}
+            {draftPr && (
+              <div className="rounded-md border border-accent/40 bg-accent-soft px-3 py-1.5 text-[12.5px]">
+                Tạo PR dạng <b>Draft</b>: trên trang GitHub bấm mũi tên cạnh nút «Create pull request» → chọn <b>«Create draft pull request»</b>. Task còn case test manual — chuyển Ready for review sau khi test xong.
+              </div>
             )}
             <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
               {url && url.length <= URL_MAX ? (

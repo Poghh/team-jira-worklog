@@ -224,6 +224,10 @@ export interface AppRunView {
   step: string
   bundleId: string
   log: string
+  /** The app's process on the device after launch (0 = unknown). */
+  appPid: number
+  /** The launched app is still running: simulator checked live; a real device unknown (null). */
+  appAlive: boolean | null
 }
 
 const files = (taskId: number) => {
@@ -245,14 +249,20 @@ export async function appRunView(taskId: number): Promise<AppRunView | null> {
   const alive = !status && meta.startedAt > (await bootTime()) && pidAlive(meta.pid)
   const log = stripAnsi(await tail(f.log, 64 * 1024))
   const steps = [...log.matchAll(/^### (.+)$/gm)].map((m) => m[1])
+  const bundleId = /^BUNDLE_ID=(\S+)$/m.exec(log)?.[1] ?? ''
+  const appPid = Number(/^APP_PID=(\d+)$/m.exec(log)?.[1] ?? 0)
+  const launched = status?.exitCode === 0 && !!bundleId
+  const appAlive = !launched ? false : meta.dest.kind === 'sim' ? await simAppRunning(meta.dest.id, bundleId) : null
   return {
+    appPid,
+    appAlive,
     state: status ? (status.exitCode === 0 ? 'ok' : 'failed') : alive ? 'running' : 'lost',
     startedAt: meta.startedAt,
     endedAt: status?.endedAt ?? 0,
     dest: meta.dest,
     scheme: meta.scheme,
     step: steps.at(-1) ?? '',
-    bundleId: /^BUNDLE_ID=(\S+)$/m.exec(log)?.[1] ?? '',
+    bundleId,
     log,
   }
 }
@@ -287,10 +297,28 @@ export async function startAppRun(taskId: number, worktree: string, repoId: stri
     `BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")`,
     'echo "APP=$APP"',
     'echo "BUNDLE_ID=$BID"',
+    // A dynamic package product (the local SDK's MatrixRustSDK.framework) stays in PackageFrameworks: Xcode's Run
+    // finds it there through DYLD_FRAMEWORK_PATH, an installed app does not — copy the ones the app links into it, re-sign.
+    'FW="$(dirname "$APP")/PackageFrameworks"',
+    `EXE=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$APP/Info.plist")`,
+    `NEED=$(for b in "$APP/$EXE" "$APP"/*.dylib; do [ -f "$b" ] && otool -L "$b" 2>/dev/null || true; done | sed -n 's#.*@rpath/\\([^/]*\\.framework\\)/.*#\\1#p' | sort -u)`,
+    'ADDED=""',
+    'for n in $NEED; do if [ ! -e "$APP/Frameworks/$n" ] && [ -d "$FW/$n" ]; then mkdir -p "$APP/Frameworks"; cp -R "$FW/$n" "$APP/Frameworks/"; ADDED="$ADDED $n"; fi; done',
+    'if [ -n "$ADDED" ]; then',
+    '  echo "### Nhúng framework vào app:$ADDED"',
+    sim ? '  SIGN=-' : `  SIGN=$(codesign -dvv "$APP" 2>&1 | sed -n 's/^Authority=//p' | head -1)`,
+    '  ENT=$(mktemp); codesign -d --entitlements :- "$APP" > "$ENT" 2>/dev/null || true',
+    '  for n in $ADDED; do codesign --force --sign "$SIGN" --timestamp=none "$APP/Frameworks/$n"; done',
+    '  if [ -s "$ENT" ]; then codesign --force --sign "$SIGN" --timestamp=none --entitlements "$ENT" --preserve-metadata=identifier,flags "$APP"; else codesign --force --sign "$SIGN" --timestamp=none --preserve-metadata=identifier,entitlements,flags "$APP"; fi',
+    '  rm -f "$ENT"',
+    'fi',
     'echo "### Cài app"',
     sim ? `xcrun simctl install ${q(dest.id)} "$APP"` : `xcrun devicectl device install app --device ${q(dest.id)} "$APP"`,
     'echo "### Mở app"',
-    sim ? `xcrun simctl launch ${q(dest.id)} "$BID"` : `xcrun devicectl device process launch --device ${q(dest.id)} "$BID"`,
+    // Like Xcode's Run: an app already running is stopped and started again. The pid is kept for «Dừng app».
+    sim
+      ? `OUT=$(xcrun simctl launch --terminate-running-process ${q(dest.id)} "$BID"); echo "$OUT"; echo "APP_PID=$(echo "$OUT" | grep -o '[0-9]*$')"`
+      : `J=$(mktemp); xcrun devicectl device process launch --terminate-existing --device ${q(dest.id)} --json-output "$J" "$BID"; echo "APP_PID=$(grep -o '"processIdentifier" *: *[0-9]*' "$J" | grep -o '[0-9]*$' | head -1)"; rm -f "$J"`,
     'echo "### Đã mở app"',
   ]
   const f = files(taskId)
@@ -303,8 +331,30 @@ export async function startAppRun(taskId: number, worktree: string, repoId: stri
   return { ok: true, message: '' }
 }
 
+async function simAppRunning(udid: string, bundleId: string): Promise<boolean> {
+  const out = await promisify(execFile)('xcrun', ['simctl', 'spawn', udid, 'launchctl', 'list'], { timeout: 8000, maxBuffer: 4 << 20 })
+    .then((r) => r.stdout)
+    .catch(() => '')
+  return out.includes(`UIKitApplication:${bundleId}[`)
+}
+
+/** Stops what «Build & chạy» started: the build while it runs, else the app it opened (like Xcode's Stop). */
 export async function stopAppRun(taskId: number): Promise<{ ok: boolean; message: string }> {
   const v = await appRunView(taskId)
+  if (v?.state === 'ok' && v.bundleId) {
+    const run = promisify(execFile)
+    try {
+      if (v.dest.kind === 'sim') await run('xcrun', ['simctl', 'terminate', v.dest.id, v.bundleId], { timeout: 20_000 })
+      else if (v.appPid) await run('xcrun', ['devicectl', 'device', 'process', 'terminate', '--device', v.dest.id, '--pid', String(v.appPid)], { timeout: 30_000 })
+      else return { ok: false, message: 'Không biết pid của app trên máy thật — tắt app trên máy.' }
+    } catch (err) {
+      const m = err instanceof Error ? err.message : String(err)
+      // Already closed (crashed / swiped away): nothing to stop.
+      if (/found nothing to terminate|No such process|not running|ESRCH/i.test(m)) return { ok: true, message: 'App đã tắt sẵn.' }
+      return { ok: false, message: `Không dừng được app: ${m.split('\n')[0]}` }
+    }
+    return { ok: true, message: `Đã dừng app trên ${v.dest.name}.` }
+  }
   if (v?.state !== 'running') return { ok: false, message: 'Không có gì đang chạy.' }
   const meta = JSON.parse(await fs.readFile(files(taskId).meta, 'utf8')) as { pid: number }
   try {

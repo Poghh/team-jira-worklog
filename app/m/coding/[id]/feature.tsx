@@ -329,7 +329,7 @@ const STEP_HINT: Record<StepId, string> = {
   spec: 'Mô tả chức năng cho TỪNG app (iOS Lite, iOS Classic…), dạng User Story – Acceptance Criteria, bám UI của từng app, theo mẫu bạn chọn trong Cấu hình: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tdd: 'Mỗi repo một TDD theo mẫu của Code review: agent viết → tự review → bạn duyệt mới đăng Confluence.',
   tasks: 'Mỗi task một repo, một nhánh ctalk/task/*: agent code + test → tự review → bạn duyệt commit. Task trước merge xong mới tách task sau. Test, push, PR ở bước Testing.',
-  testing: 'Case test của từng task / nhánh: Auto (agent, app chạy) và Manual (bạn test trên máy). Task chỉ push và tạo PR vào nhánh cha khi mọi case của nó — kể cả case test chung với task khác — đã Pass hoặc bỏ qua có lý do.',
+  testing: 'Case test của từng task / nhánh: Auto (agent, app chạy) và Manual (bạn test trên máy). Case auto pass thì được push và tạo PR Draft (Copilot / Code review xem code, agent sửa trước); test manual sau đó, khi mọi case — kể cả case chung với task khác — đã Pass hoặc bỏ qua có lý do thì mới chuyển PR sang Ready for review.',
   env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
   release: 'Rút bài học cho các lần review sau, đánh dấu đã release, dọn worktree.',
   report: 'Mô tả hiện tượng ở bước 1, agent đọc code và viết báo cáo + khung markdown để bạn copy lên Jira.',
@@ -3167,12 +3167,13 @@ function TestingStep({ featureId }: { featureId: number }) {
   if (!data) return <div className="text-[12.5px] text-ink-3">Đang đọc case test của các task…</div>
   if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
   const open = data.filter((t) => t.state !== 'merged')
-  const held = open.filter((t) => t.coded && t.prBlocked).length
+  const held = open.filter((t) => t.coded && t.pushBlocked).length
+  const draft = open.filter((t) => t.coded && !t.pushBlocked && t.prBlocked).length
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
         <span>
-          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} được tạo PR · {held} còn case chưa pass · {data.filter((t) => t.state === 'merged').length} đã merge
+          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} đủ test · {draft} được tạo PR Draft (còn test manual) · {held} còn case auto chưa pass · {data.filter((t) => t.state === 'merged').length} đã merge
         </span>
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
           Tải lại
@@ -3202,9 +3203,11 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
         ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
         : t.reqChange
           ? { text: '⚠ yêu cầu đổi — đang cập nhật', cls: 'bg-warn-soft text-warn' }
-          : t.prBlocked
+          : t.pushBlocked
           ? { text: '🔒 chưa được tạo PR', cls: 'bg-warn-soft text-warn' }
-          : { text: '✓ được tạo PR', cls: 'bg-good-soft text-good' }
+          : t.prBlocked
+            ? { text: 'được tạo PR Draft · còn test manual', cls: 'bg-accent-soft text-accent-ink' }
+            : { text: '✓ đủ test — PR Ready được', cls: 'bg-good-soft text-good' }
   return (
     <li className="flex flex-col">
       <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} className="grid grid-cols-[16px_minmax(0,1fr)_auto] items-center gap-x-3 gap-y-0.5 px-3 py-2.5 text-left hover:bg-surface-2">
