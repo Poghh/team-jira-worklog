@@ -14,7 +14,7 @@ import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { checkXcodeAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 
 export interface FeatureSummary {
@@ -152,11 +152,45 @@ function ServerBox() {
           <div className="text-ink-3">
             Khởi động lại: trong tab terminal đang chạy server, bấm <code>Ctrl+C</code> rồi chạy lại <code>{h.dev ? 'npx next dev -p 4000' : 'npx next start -p 4000'}</code>.
           </div>
+          {h.dev && <DevCache />}
           <button type="button" className={BTN + ' self-start'} onClick={() => void load()}>
             Kiểm tra lại
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** The dev server's caches on disk (Turbopack's never trims itself: it reached 170 GB and slowed every start). */
+function DevCache() {
+  const [bytes, setBytes] = useState<number | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void devCacheAction().then((r) => setBytes(r.bytes), () => setBytes(null))
+  }, [])
+  return (
+    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+      <span className="min-w-0 flex-1">
+        Cache dev: <b>{bytes === null ? 'đang đo…' : gb(bytes)}</b>
+      </span>
+      <button
+        type="button"
+        className={BTN}
+        disabled={busy || !bytes}
+        title="Xoá cache của next dev (.next/dev/cache, trace) — Next tự tạo lại phần cần; trang đang mở không bị ảnh hưởng"
+        onClick={() =>
+          start(async () => {
+            const r = await clearDevCacheAction()
+            setMsg(r.ok ? `Đã xoá ${gb(r.freed ?? 0)}.` : r.message)
+            setBytes((await devCacheAction().catch(() => null))?.bytes ?? 0)
+          })
+        }
+      >
+        {busy ? 'Đang xoá…' : 'Xoá cache'}
+      </button>
+      {msg && <span className="w-full text-[12px] text-ink-3">{msg}</span>}
     </div>
   )
 }

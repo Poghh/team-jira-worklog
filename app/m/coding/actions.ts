@@ -42,7 +42,7 @@ import { isPointAsk } from '@/lib/modules/coding/point-talks'
 import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
 import { type PartStates, apply as applyPart, initState, needsReview, pointStatus, pointsLeft, undoPart } from '@/lib/modules/coding/part-state'
 import { reopenFixed, resolvePoint } from '@/lib/modules/coding/doc-findings'
-import { type ServerHealth, serverHealth } from '@/lib/server-health'
+import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
 
@@ -3716,4 +3716,20 @@ function changedParts(result: string): string[] {
 /** The app server's memory and the work still running anywhere: whether it can (and should) be restarted now. */
 export async function serverHealthAction(): Promise<ServerHealth> {
   return serverHealth()
+}
+
+/** Disk the dev server's caches take (Turbopack's cache grows without end while `next dev` runs). */
+export async function devCacheAction(): Promise<{ bytes: number; dev: boolean }> {
+  return { bytes: await devCacheBytes(), dev: process.env.NODE_ENV !== 'production' }
+}
+
+/** "Xoá cache": the dev caches go; Next makes what it needs again. */
+export async function clearDevCacheAction(): Promise<Result & { freed?: number }> {
+  if (process.env.NODE_ENV === 'production') return { ok: false, message: 'Server đang chạy bản build — không có cache dev để xoá.' }
+  try {
+    const freed = await clearDevCache()
+    return { ok: true, message: 'Đã xoá cache.', freed }
+  } catch (err) {
+    return { ok: false, message: `Không xoá được: ${(err as Error).message}` }
+  }
 }
