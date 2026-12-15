@@ -3,7 +3,7 @@
 import { TASK_STATE_LABEL } from '@/lib/modules/coding/model'
 
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter, useSearchParams } from 'next/navigation'
 import { useEffect, useRef, useTransition, useState } from 'react'
 
 import type { Screen } from '@/lib/modules/coding/model'
@@ -45,6 +45,8 @@ export function MockupScreen({
   placing = null,
   codedSince = false,
   changed = false,
+  imagesBehind = '',
+  versions = {},
 }: {
   /** Came from the warning «description changed after the mockup was merged»: guide to redo it. */
   changed?: boolean
@@ -73,10 +75,15 @@ export function MockupScreen({
   /** The description's agent asked to put the images in, and where that stands. */
   /** Sent to be coded after the sketch's last change. */
   codedSince?: boolean
+  /** When the sketch last changed, if after the screen's images were shot ('' = the images are up to date). */
+  imagesBehind?: string
+  /** Each image's last change, for `&v=` in its URL (a re-shot image under the same name shows anew). */
+  versions?: Record<string, number>
   placing?: { taskId: number; state: 'queued' | 'running' | 'done' | 'failed' } | null
   shotOpts?: Array<{ slug: string; option: string; title?: string; states?: Array<{ key: string; title: string }> }>
 }) {
   const router = useRouter()
+  const taskHref = useTaskHref()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   // Just sent to the sketch agent: the box hides until the new sketches come back.
@@ -92,7 +99,7 @@ export function MockupScreen({
   // The sketch option open in the detail view.
   const [open, setOpen] = useState('')
   const brief = [`Màn: ${sc.name} (${sc.change === 'new' ? 'mới' : 'chỉnh sửa'})`, sc.what, sc.states.length ? `Trạng thái cần hình: ${sc.states.join('; ')}` : '', sc.reach ? `Vào tới màn: ${sc.reach}` : ''].filter(Boolean).join('\n')
-  const img = (n: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(`docs/mockups/${n}`)}`
+  const img = (n: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(`docs/mockups/${n}`)}${versions[n] ? `&v=${versions[n]}` : ''}`
   const file = (rel: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(rel)}&v=${encodeURIComponent(sketch?.at ?? '')}`
   // A sketch being drawn: the page follows it.
   useEffect(() => {
@@ -174,7 +181,7 @@ export function MockupScreen({
                     : placing.state === 'done'
                       ? 'Agent đã trả lời nhưng tài liệu vẫn chưa có ảnh của màn này — mở task để xem (có thể bản sửa đang chờ bạn duyệt).'
                       : 'Lượt chèn ảnh bị lỗi — mở task để gửi lại.'}
-                <Link href={`/m/coding/t/${placing.taskId}`} className="text-accent-ink underline">
+                <Link href={taskHref(placing.taskId)} className="text-accent-ink underline">
                   Mở task mô tả chức năng →
                 </Link>
               </span>
@@ -216,14 +223,14 @@ export function MockupScreen({
       {(() => {
         // The sketch settled, nothing asked any more: say so, and what comes next.
         const last = sketch?.thread?.at(-1)
-        if (!sketch || !chosen || pending || last?.questions?.length || images.length) return null
+        if (!sketch || !chosen || pending || last?.questions?.length || (images.length && !imagesBehind)) return null
         const needStates = sc.states.length > 0 && !states?.frames.length
         if (codedSince)
           return (
             <section className="flex flex-wrap items-center gap-2 rounded-lg border border-accent/50 bg-accent-soft px-4 py-2.5 text-[12.5px]">
               <span className="min-w-0 flex-1">✓ Phác thảo {chosen.option} đã chốt và đã gửi agent code mockup — chờ agent code xong, xem và chốt ảnh trên trang task.</span>
               {task && (
-                <Link href={`/m/coding/t/${task.id}`} className={BTN + ' !py-1 text-[12px]'}>
+                <Link href={taskHref(task.id)} className={BTN + ' !py-1 text-[12px]'}>
                   Mở task mockup →
                 </Link>
               )}
@@ -234,7 +241,11 @@ export function MockupScreen({
             <span className="min-w-0 flex-1">
               <b className="text-good">✓ Phác thảo đã xong:</b> đã chốt phương án {chosen.option}
               {states?.frames.length ? `, đã vẽ ${states.frames.length} trạng thái` : ''}, agent không còn câu hỏi nào.{' '}
-              {needStates ? 'Có thể cho vẽ các trạng thái trước, hoặc code mockup luôn.' : 'Bước tiếp theo: code mockup thật.'}
+              {imagesBehind
+                ? `Phác thảo đổi lúc ${fmtAt(imagesBehind)}, sau khi chụp ảnh của màn — ảnh chưa theo phác thảo mới cho tới khi code mockup lại.`
+                : needStates
+                  ? 'Có thể cho vẽ các trạng thái trước, hoặc code mockup luôn.'
+                  : 'Bước tiếp theo: code mockup thật.'}
             </span>
             <button type="button" className={BTN_PRI} onClick={() => document.getElementById('code-mockup')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
               Tới «Code mockup theo phác thảo {chosen.option}» ↓
@@ -343,7 +354,21 @@ export function MockupScreen({
       )}
       {images.length > 0 && (
         <section className={CARD + ' flex flex-col gap-2'}>
-          <h2 className="text-[14px] font-semibold">Ảnh của màn · {images.length}</h2>
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[14px] font-semibold">Ảnh của màn · {images.length}</h2>
+            {imagesBehind && (
+              <>
+                <span className="rounded-full bg-warn-soft px-2 py-0.5 text-[11.5px] font-medium text-warn" title="Ảnh là ảnh chụp mockup đã code — phác thảo đổi sau đó thì ảnh không tự vẽ lại">
+                  Cũ hơn phác thảo (đổi lúc {fmtAt(imagesBehind)}){codedSince ? ' · đang chờ agent code lại' : ''}
+                </span>
+                {!codedSince && (
+                  <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={() => document.getElementById('code-mockup')?.scrollIntoView({ behavior: 'smooth', block: 'center' })}>
+                    Code mockup lại ↓
+                  </button>
+                )}
+              </>
+            )}
+          </div>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-2">
             {images.map((n) => (
               <figure key={n} className="flex flex-col gap-1 rounded-md border border-line p-1.5">
@@ -484,7 +509,7 @@ export function MockupScreen({
               </div>
             )}
             {states && <div id="trang-thai" />}
-            {states && <SketchThread items={(sketch?.thread ?? []).filter((t) => t.states && !t.frame)} talk={talk} onAnswer={(kind, text) => drawStates(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý: ${text}`)} />}
+            {states && <SketchThread items={(sketch?.thread ?? []).filter((t) => t.states && !t.frame)} talk={talk} onAnswer={sketchAskDone ? undefined : (kind, text) => drawStates(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý: ${text}`)} />}
             {more && !pending && (
               <MockupAsk
                 featureId={f.id}
@@ -509,7 +534,7 @@ export function MockupScreen({
           </span>
         )}
         {sketch && <div id="trao-doi-chung" />}
-        {sketch && <SketchThread items={(sketch.thread ?? []).filter((t) => !t.option)} talk={talk} onAnswer={(kind, text) => ask(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý của người dùng: ${text}`)} />}
+        {sketch && <SketchThread items={(sketch.thread ?? []).filter((t) => !t.option)} talk={talk} onAnswer={sketchAskDone ? undefined : (kind, text) => ask(kind === 'ask' ? `Hỏi: ${text}` : `Góp ý của người dùng: ${text}`)} />}
         {!sketching && !sent && (
           <MockupAsk
             featureId={f.id}
@@ -550,7 +575,7 @@ export function MockupScreen({
         <div className="flex flex-wrap items-center gap-2">
           <h2 className="text-[14px] font-semibold">2. Code mockup thật</h2>
           {task && (
-            <Link href={`/m/coding/t/${task.id}`} className={BTN + ' ml-auto !py-1 text-[12px]'}>
+            <Link href={taskHref(task.id)} className={BTN + ' ml-auto !py-1 text-[12px]'}>
               Mở task mockup ({TASK_STATE_LABEL[task.state as keyof typeof TASK_STATE_LABEL] ?? task.state}) →
             </Link>
           )}
@@ -559,7 +584,30 @@ export function MockupScreen({
           {chosen ? `Code UI thật theo phác thảo ${chosen.option} đã chốt, trên nhánh mockup, tự chụp bằng test — bạn xem và chốt trên trang task.` : 'Nên chốt một phác thảo ở bước 1 trước. Không có phác thảo thì agent tự đề xuất 2–3 cách bố trí, code thật rồi chụp.'}
         </p>
         <div id="code-mockup" className="scroll-mt-6" />
-        <MockupAsk
+        {(() => {
+          // Coded after the sketch's last change: shots newer than it (done), or sent and not shot yet (being coded).
+          const shotAt = Math.max(0, ...Object.values(versions))
+          const done = Boolean(chosen && images.length && !imagesBehind)
+          const coding = Boolean(chosen && codedSince && imagesBehind)
+          // Sent here to redo it (the description changed after the mockup was merged): the form, not «done».
+          if (changed || !(done || coding)) return null
+          return (
+            <div className={'flex flex-wrap items-center gap-2 rounded-md px-3 py-2 text-[12.5px] ' + (done ? 'border border-good/40 bg-good-soft' : 'border border-accent/40 bg-accent-soft')}>
+              <span className="min-w-0 flex-1">
+                {done ? (
+                  <>
+                    <b className="text-good">✓ Đã code mockup theo phác thảo {chosen!.option}</b> — ảnh chụp lúc {fmtAt(new Date(shotAt).toISOString())}, mới hơn phác thảo. Cần sửa thì góp ý trong chat trên trang task — agent sửa và chụp lại.
+                  </>
+                ) : (
+                  <>Đã gửi agent code mockup theo phác thảo {chosen!.option} — chờ agent code và chụp xong.</>
+                )}
+              </span>
+            </div>
+          )
+        })()}
+        {/* Coded (or being coded) after the sketch's last change: changes go by the task's chat; the form comes back when the sketch changes. */}
+        {(changed || !(chosen && ((images.length && !imagesBehind) || (codedSince && imagesBehind)))) && (
+          <MockupAsk
           featureId={f.id}
           screen={sc.name}
           // While the sketches / states are being drawn: code after them, with every state frame in the brief.
@@ -576,10 +624,11 @@ export function MockupScreen({
               const redo = changed ? '\nMô tả chức năng của màn này đã đổi sau lần mockup trước (thay đổi yêu cầu): làm lại mockup đúng mô tả HIỆN TẠI (đọc kỹ các quy tắc / trạng thái đã đổi), chụp lại các ảnh bị ảnh hưởng.' : ''
               const r = await mockupScreenAction(f.id, app.repoId, `${brief}${follow}${redo}${extra}`)
               if (!r.taskId) return setMsg(r.message)
-              router.push(`/m/coding/t/${r.taskId}${r.needsStart ? '?start=1' : ''}`)
+              router.push(taskHref(r.taskId, r.needsStart ? 'start=1' : ''))
             })
           }
-        />
+          />
+        )}
         <div className="flex items-center gap-2 border-t border-line pt-2 text-[12.5px]">
           <span className="min-w-0 flex-1 text-ink-3">Màn này không cần hình (chỉ đổi logic / một chữ trên màn đang có)?</span>
           <button
@@ -879,6 +928,7 @@ function SharedRules({ taskId, app, rules }: { taskId: number; app: string; rule
 /** The mockup agent waits on the user: its question, quick answers, a reply box — without going to the task page. */
 function CodeAsk({ ask, shots = [], img, opts = [] }: { ask: { taskId: number; question: string; options: string[]; summary: string }; shots?: string[]; img: (n: string) => string; opts?: Parameters<typeof shotLabel>[1] }) {
   const router = useRouter()
+  const taskHref = useTaskHref()
   const [busy, start] = useTransition()
   const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
@@ -946,11 +996,22 @@ function CodeAsk({ ask, shots = [], img, opts = [] }: { ask: { taskId: number; q
           Gửi trả lời
         </button>
         <Help align="left" text="Gửi câu trả lời vào task mockup — agent mockup chạy tiếp một lượt (tốn token) theo trả lời này. Task chưa có nhánh thì phải mở task để xác nhận tạo nhánh trước." />
-        <Link href={`/m/coding/t/${ask.taskId}`} className="text-[12.5px] text-accent-ink underline">
+        <Link href={taskHref(ask.taskId)} className="text-[12.5px] text-accent-ink underline">
           Mở cả cuộc trao đổi
         </Link>
         {msg && <span className="text-[12.5px] text-crit">{msg}</span>}
       </div>
     </section>
   )
+}
+
+/** "10:53 15/12" — when the sketch changed. */
+function fmtAt(iso: string): string {
+  return new Date(iso).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })
+}
+
+/** A link to a task from this screen's page: the task page's back button then comes back here, not to the work. */
+function useTaskHref() {
+  const here = `${usePathname()}?${useSearchParams().toString()}`
+  return (taskId: number, query = '') => `/m/coding/t/${taskId}?from=${encodeURIComponent(here)}${query ? `&${query}` : ''}`
 }

@@ -79,6 +79,12 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const coded = Boolean(mockTask && lastAt && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(lastAt)))
   // Sent to be coded after the sketch's last change (chosen / states / answer): nothing left to do on the sketch.
   const codedSince = Boolean(mockTask && sketch?.at && listMessages(mockTask.id).some((m) => m.role === 'user' && m.body.startsWith(`[Mockup] Màn: ${screen.name}`) && m.createdAt * 1000 > Date.parse(sketch.at)))
+  // The screen's images are shots of the coded mockup: the sketch changed after they were taken → they are behind it
+  // until the mockup is coded again (nothing redraws them on its own).
+  const { fileVersions } = await import('@/lib/modules/coding/file-versions')
+  const versions = await fileVersions(path.join(f.folder, 'docs', 'mockups'), files)
+  const shotsAt = Math.max(0, ...Object.values(versions))
+  const imagesBehind = files.length && sketch?.at && Date.parse(sketch.at) > shotsAt ? sketch.at : ''
   const codeAsk = mt && mt.state === 'question' && (act?.state === 'question' || act?.state === 'choose-mockup') ? { taskId: mt.id, question: mt.result?.question ?? '', options: mt.result?.options ?? [], summary: mt.result?.summary ?? '' } : null
   // Rules shared by the app's screens, and the ones settled after this screen was.
   const { rulesOf } = await import('@/lib/modules/coding/mockup-rules')
@@ -97,6 +103,8 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
         unplaced={gapOf?.unplaced ?? []}
         placing={placing}
         codedSince={codedSince}
+        imagesBehind={imagesBehind}
+        versions={versions}
         images={files}
         task={mockTask ? { id: mockTask.id, title: mockTask.title, state: mockTask.state, docCrs: mockTask.docCrs } : null}
         slug={sketchSlug(app, screen.name)}

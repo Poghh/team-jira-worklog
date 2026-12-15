@@ -45,7 +45,10 @@ export function mockupActivity(tasks: TaskView[]): Record<string, MockupActivity
     // The agent asks the user something: in the sketch talk (its last answer has questions), or at the end of a mockup turn.
     for (const s of Object.values(sketchesOf(getTaskRow(t.id)?.basis ?? ''))) {
       const k = `${t.repoId}:${low(s.screen)}`
-      if (!out[k] && s.thread?.at(-1)?.questions?.length) out[k] = { state: 'question', taskId: t.id }
+      const last = s.thread?.at(-1)
+      // Coded since the question was asked: the mockup went on without it — no longer waiting on the user.
+      const codedSince = last ? msgs.some((m) => m.role === 'user' && screenOf(m.body) && !m.body.startsWith(SKETCH_TAG) && low(screenOf(m.body)) === low(s.screen) && m.createdAt * 1000 > Date.parse(last.at)) : false
+      if (!out[k] && last?.questions?.length && !codedSince) out[k] = { state: 'question', taskId: t.id }
     }
     if (t.state === 'question' && (t.result?.question || t.result?.summary)) {
       const last = [...msgs].reverse().find((m) => m.role === 'user' && /^\[Mockup\]/m.test(m.body))
