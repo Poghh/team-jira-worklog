@@ -3,7 +3,9 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { fetchPages } from '../code-review/confluence'
+import { confluenceHost, fetchPages, subpages } from '../code-review/confluence'
+import { parsePageUrl } from '../code-review/confluence-md'
+import { previewTickets } from '../code-review/jira'
 import type { ConfluenceRef } from '../code-review/model'
 import { lineDiff } from './chain'
 import { newChange, saveChange } from './changes'
@@ -60,8 +62,10 @@ export function tickRefWatch() {
 async function checkAll() {
   if (!getCodingConfig().member) return
   for (const f of listFeatures('active')) {
-    if (!f.folder || !featureSources(f).length || !(await folderExists(f.folder))) continue
-    await checkFeature(f).catch((err) => console.error(`[coding] ref watch ${f.jiraKey}`, err))
+    if (!f.folder || !(await folderExists(f.folder))) continue
+    await findRelated(f).catch((err) => console.error(`[coding] ref find ${f.jiraKey}`, err))
+    const fresh = getFeature(f.id)
+    if (fresh && featureSources(fresh).length) await checkFeature(fresh).catch((err) => console.error(`[coding] ref watch ${f.jiraKey}`, err))
   }
 }
 
@@ -133,8 +137,6 @@ async function takeNewVersion(f: Feature, s: SourceRef, known: number, now: { ve
   await savePageToRefs(f, s)
   const next = await fs.readFile(file, 'utf8').catch(() => '')
   if (old.trim() === next.trim()) return undefined
-  const fr = featureRepos(f)[0]
-  if (!fr) return undefined
   const title = now.title || s.title
   const when = now.editedAt ? new Date(now.editedAt).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' }) : ''
   const diff = lineDiff(old, next, 12000)
@@ -143,10 +145,92 @@ async function takeNewVersion(f: Feature, s: SourceRef, known: number, now: { ve
     'Đọc chỗ đổi, tìm mọi chỗ trong phân tích, mô tả chức năng, TDD và code của việc này phải sửa theo. Chỗ đổi chỉ là trình bày / chính tả, không đổi hành vi hay hợp đồng API thì nói rõ là không cần sửa gì.',
     diff ? `Chỗ đổi:\n\`\`\`diff\n${diff}\n\`\`\`` : 'Trang đổi nhiều — so cả hai bản.',
   ].join('\n\n')
-  const cr = await newChange(f.folder, { title: `«${title}» đổi${known ? ` (bản ${known} → ${now.version})` : ''}`, text, attachments: [{ label: title, rel: s.file }] })
-  const taskId = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${cr.id} · ${cr.title}`, mode: 'change', repoId: fr.repoId, baseRef: fr.baseRef, note: `${cr.id}: ${text}\n\nTài liệu đính kèm (đọc trước khi đánh giá):\n- ${title}: \`${s.file}\` trong thư mục chung` })
+  return openChange(f, `«${title}» đổi${known ? ` (bản ${known} → ${now.version})` : ''}`, text, [{ label: title, file: s.file }])
+}
+
+/** A change request the app opened itself, its agent started at once (as one made by hand). */
+async function openChange(f: Feature, title: string, text: string, files: Array<{ label: string; file: string }>): Promise<string | undefined> {
+  const fr = featureRepos(f)[0]
+  if (!fr) return undefined
+  const cr = await newChange(f.folder, { title, text, attachments: files.map((x) => ({ label: x.label, rel: x.file })) })
+  const list = files.map((x) => `- ${x.label}: \`${x.file}\` trong thư mục chung`).join('\n')
+  const taskId = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${cr.id} · ${cr.title}`, mode: 'change', repoId: fr.repoId, baseRef: fr.baseRef, note: `${cr.id}: ${text}\n\nTài liệu đính kèm (đọc trước khi đánh giá):\n${list}` })
   await saveChange(f.folder, { ...cr, taskId })
   const { talkToAgent } = await import('./runner')
   await talkToAgent(taskId, '').catch(() => {})
   return cr.id
+}
+
+/** Pages found on their own (not added by a person), at most this many per work. */
+const MAX_FOUND = 20
+/** At most this many new pages taken in per check (the rest wait for the next one). */
+const PER_CHECK = 5
+
+type Found = { seeded?: boolean; skipped?: string[] }
+const foundFile = (f: Feature) => path.join(f.folder, 'docs', 'refs', '.related.json')
+
+/**
+ * Documents related to the work that nobody added yet: Confluence pages linked on its Jira ticket (and the ticket
+ * above it), the subpages of the pages it reads, and the Confluence pages those pages link to. Each is saved into
+ * docs/refs/ and watched like the others. The first look at a work only takes in what is there; a page that shows up
+ * later (a new contract page, a page newly linked on the ticket) opens a change request for the agent to read it.
+ */
+async function findRelated(f: Feature) {
+  const host = confluenceHost()
+  if (!host) return
+  const own = new Set(listTasks(f.id).map((t) => t.publish?.pageId).filter(Boolean) as string[])
+  const sources = featureSources(f)
+  const have = new Set(sources.map((x) => x.pageId))
+  const found = await fs.readFile(foundFile(f), 'utf8').then((x) => JSON.parse(x) as Found, () => ({}) as Found)
+  const skip = new Set(found.skipped ?? [])
+  if (sources.filter((x) => x.found).length >= MAX_FOUND) return
+  const out = new Map<string, { url: string; title: string; why: string }>()
+  const add = (pageId: string | null, url: string, title: string, why: string) => {
+    if (pageId && !have.has(pageId) && !own.has(pageId) && !skip.has(pageId) && !out.has(pageId)) out.set(pageId, { url, title, why })
+  }
+  // On the Jira ticket of the work (and the one above it).
+  if (f.jiraKey) {
+    const [t] = await previewTickets([f.jiraKey]).catch(() => [])
+    if (t?.ok) for (const p of t.pages ?? []) add(parsePageUrl(p.url, host), p.url, p.title, `gắn trên ticket ${f.jiraKey}`)
+  }
+  // From the pages people added (not from pages found this way: that would crawl on without end).
+  for (const s of sources.filter((x) => !x.found)) {
+    for (const d of await subpages(s.pageId).catch(() => [])) if (!d.trail.length) add(d.pageId, `https://${host}/wiki/pages/viewpage.action?pageId=${d.pageId}`, d.title, `trang con của «${s.title}»`)
+    const md = await fs.readFile(path.join(f.folder, s.file), 'utf8').catch(() => '')
+    for (const m of md.matchAll(/https?:\/\/[^\s)\]>"'`]+/g)) add(parsePageUrl(m[0], host), m[0], '', `«${s.title}» dẫn link tới`)
+  }
+  if (!out.size) {
+    if (!found.seeded) await fs.writeFile(foundFile(f), JSON.stringify({ ...found, seeded: true }, null, 2))
+    return
+  }
+  const room = Math.min(PER_CHECK, MAX_FOUND - sources.filter((x) => x.found).length)
+  const taken: Array<SourceRef & { why: string }> = []
+  for (const [pageId, x] of [...out].slice(0, room)) {
+    const refs = path.join(f.folder, 'docs', 'refs', `confluence-${pageId}.md`)
+    // Another member's app took it in already: the copy is there — only list it here.
+    const there = await fs.stat(refs).then(() => true, () => false)
+    try {
+      const st = there ? await pageState(pageId) : null
+      const ref = there && st ? { url: x.url, pageId, title: st.title, file: `docs/refs/confluence-${pageId}.md`, version: st.version, editedAt: st.editedAt } : await savePageToRefs(f, { url: x.url, pageId, title: x.title })
+      taken.push({ ...ref, found: x.why, why: there ? '' : x.why })
+    } catch {
+      // Not readable (no access, deleted): not tried again.
+      skip.add(pageId)
+    }
+  }
+  const latest = getFeature(f.id)
+  if (latest && taken.length) patchFeature(f.id, { sources: JSON.stringify([...featureSources(latest), ...taken.map(({ why: _w, ...r }) => r)]) })
+  // The first look takes everything in quietly, over several checks if there are many pages.
+  const seeded = found.seeded || out.size <= room
+  await fs.writeFile(foundFile(f), JSON.stringify({ seeded, skipped: [...skip] }, null, 2))
+  // Pages there from the start are only taken in; ones that show up later are news the documents may have to follow.
+  const fresh = taken.filter((x) => x.why)
+  if (!found.seeded || !fresh.length) return
+  const text = [
+    `App tự tìm thấy ${fresh.length} tài liệu liên quan mới của việc này và đã lưu vào \`docs/refs/\`:`,
+    ...fresh.map((x) => `- «${x.title}» (${x.why}): \`${x.file}\``),
+    '',
+    'Đọc các tài liệu này, tìm mọi chỗ trong phân tích, mô tả chức năng, TDD và code của việc này phải đổi theo hoặc còn thiếu. Tài liệu không ảnh hưởng gì thì nói rõ là không cần sửa.',
+  ].join('\n')
+  await openChange(f, fresh.length === 1 ? `Tài liệu liên quan mới: «${fresh[0].title}»` : `${fresh.length} tài liệu liên quan mới`, text, fresh.map((x) => ({ label: x.title, file: x.file })))
 }

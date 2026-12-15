@@ -121,6 +121,8 @@ export interface SourceRef {
   /** The page's version on Confluence when the copy was saved (ref-watch takes a newer one in). */
   version?: number
   editedAt?: string
+  /** Found by the app (ref-watch), not added by a person: where — "gắn trên ticket …", "trang con của «…»", "«…» dẫn link tới". */
+  found?: string
 }
 
 function parseJson<T>(raw: string, fallback: T): T {
