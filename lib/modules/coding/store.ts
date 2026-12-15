@@ -51,6 +51,27 @@ export interface TaskView {
   docStage: DocStage | null
   /** Published documents: the Code review side — running | clean | open:N | '' (doc-review.ts). */
   docReview: string
+  /** Code tasks: every Jira issue it does — its own key first, then the subtasks folded into it. */
+  keys: string[]
+  /** Code tasks: Jira keys of the tasks (any repo) that must be merged before its branch is cut. */
+  waitFor: string[]
+  /** Code tasks: Jira keys of the tasks it is built and tested with before merging (declared on either side). */
+  pairWith: string[]
+}
+
+/**
+ * Extra Jira keys, the waited-for keys (merged before this branch is cut) and
+ * the tasks it goes with (pairWith: code of another repo built and tested
+ * together before either merges — an SDK change and the app code using it).
+ */
+export function taskLinks(basis: string | null | undefined): { extraKeys: string[]; waitFor: string[]; pairWith: string[] } {
+  try {
+    const b = JSON.parse(basis || '{}') as { extraKeys?: unknown; waitFor?: unknown; pairWith?: unknown }
+    const keys = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x).trim().toUpperCase()).filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x)) : [])
+    return { extraKeys: keys(b.extraKeys), waitFor: keys(b.waitFor), pairWith: keys(b.pairWith) }
+  } catch {
+    return { extraKeys: [], waitFor: [], pairWith: [] }
+  }
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -101,6 +122,9 @@ export function toTask(r: TaskRow): TaskView {
       return s === 'review' || s === 'parts' || s === 'publish' || s === 'published' ? s : null
     })(),
     docReview: /"docReview":"([\w:]*)"/.exec(r.basis ?? '')?.[1] ?? '',
+    keys: [...new Set([r.jiraKey, ...taskLinks(r.basis).extraKeys].filter(Boolean))],
+    waitFor: taskLinks(r.basis).waitFor,
+    pairWith: taskLinks(r.basis).pairWith,
     docCrs: (() => {
       try {
         const d = (JSON.parse(r.basis || '{}') as { docCrs?: Record<string, { id: string; base: string }> }).docCrs

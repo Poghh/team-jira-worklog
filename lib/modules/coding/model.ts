@@ -203,6 +203,25 @@ export interface Screen {
   reach: string
 }
 
+/** One test case a code turn hands over (step Testing). */
+export interface AgentCase {
+  title: string
+  kind: 'auto' | 'manual'
+  /** manual: what to have ready first (build, account, data, server state). */
+  setup: string
+  steps: string
+  expect: string
+  /** manual: how to confirm beyond the screen (log line, API call, account data). */
+  verify: string
+  /** manual: what the agent looks for in the app's log — set = the user records the log while testing and the agent reads it before the case can pass. */
+  logCheck: string
+  /** Jira keys of other tasks whose code this case needs. */
+  needs: string[]
+  command: string
+  /** auto: what the agent's own run gave. */
+  result: 'pass' | 'fail' | null
+}
+
 export interface AgentResult {
   /** done = code + tests ready for review; question = needs the user; blocked = cannot go on. */
   status: 'done' | 'question' | 'blocked'
@@ -240,6 +259,10 @@ export interface AgentResult {
   /** Files the agent wants gone (it cannot delete); the app removes them in the worktree. */
   remove: string[]
   selftest: string[]
+  /** Code tasks: the test cases of this task (step Testing) — what the agent ran itself, what the user has to check by hand. */
+  cases: AgentCase[]
+  /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
+  requests: Array<{ key: string; text: string }>
   /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
   report: string
   jira: string
@@ -338,7 +361,33 @@ export const AGENT_SCHEMA = {
         required: ['comment_id', 'action', 'reply'],
       },
     },
-    selftest: { type: 'array', items: { type: 'string' }, description: 'Khi status = done: 2-6 bước người dùng tự test trên máy / simulator để xác nhận, cụ thể theo màn hình.' },
+    selftest: { type: 'array', items: { type: 'string' }, description: 'Để trống — dùng `cases`.' },
+    cases: {
+      type: 'array',
+      description:
+        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.',
+      items: {
+        type: 'object',
+        properties: {
+          title: { type: 'string', description: 'Một dòng: kiểm tra gì.' },
+          kind: { type: 'string', enum: ['auto', 'manual'] },
+          setup: { type: 'string', description: 'manual: chuẩn bị trước khi test — build nào (vd SDK local nhúng vào worktree task app), app / môi trường, tài khoản, dữ liệu có sẵn (vd thư mục có cờ nào, tạo bằng cách nào).' },
+          steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác cụ thể trên màn hình (vào màn nào, bấm gì, nhập gì) — người test không đọc code vẫn làm được. auto: test nào / lệnh nào.' },
+          expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao.' },
+          verify: { type: 'string', description: 'manual: cách xác nhận ngoài màn hình nếu cần — dòng log nào (app ghi log theo case), gọi API / xem account data thế nào.' },
+          log_check: { type: 'string', description: 'manual: case chỉ xác nhận chắc được qua log (luồng ngầm, dữ liệu gửi / nhận, sync, không thấy rõ trên màn): ghi dòng / sự kiện log bạn sẽ tìm khi đọc (có sẵn hoặc log DEBUG-TEMP bạn đã gắn). Có thì người test BẮT BUỘC ghi log khi test và gửi bạn đọc trước khi pass. Nhìn màn hình là đủ thì để trống.' },
+          needs: { type: 'array', items: { type: 'string' }, description: 'Mã Jira của task khác phải có code mới test được case này.' },
+          command: { type: 'string', description: 'auto: lệnh đã chạy.' },
+          result: { type: 'string', enum: ['pass', 'fail'], description: 'auto: kết quả lần bạn chạy.' },
+        },
+        required: ['title', 'kind'],
+      },
+    },
+    requests: {
+      type: 'array',
+      description: 'Task code có task ĐI CÙNG (repo khác): việc phía task kia phải làm để hai bên khớp (API SDK thiếu / khác, chỗ app gọi phải sửa) — mỗi dòng một yêu cầu cụ thể (file / hàm / kiểu). Người dùng chuyển sang agent của task đó. Không có thì để trống.',
+      items: { type: 'object', properties: { key: { type: 'string', description: 'Mã Jira của task nhận.' }, text: { type: 'string' } }, required: ['key', 'text'] },
+    },
     doc_change: { type: 'string', description: DOC_CHANGE_HINT },
     shared_rules: { type: 'array', items: { type: 'string' }, description: 'Chỉ task UI mockup. ' + SHARED_RULES_HINT },
   },
@@ -442,6 +491,29 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       : [],
     remove: strs(r.remove),
     selftest: strs(r.selftest).slice(0, 8),
+    requests: Array.isArray(r.requests)
+      ? (r.requests as Array<Record<string, unknown>>)
+          .map((x) => ({ key: String(x?.key ?? '').trim().toUpperCase(), text: String(x?.text ?? '').trim() }))
+          .filter((x) => /^[A-Z][A-Z0-9]+-\d+$/.test(x.key) && x.text)
+          .slice(0, 12)
+      : [],
+    cases: Array.isArray(r.cases)
+      ? (r.cases as Array<Record<string, unknown>>)
+          .map((c) => ({
+            title: String(c?.title ?? '').trim(),
+            kind: c?.kind === 'auto' ? ('auto' as const) : ('manual' as const),
+            setup: String(c?.setup ?? '').trim(),
+            steps: String(c?.steps ?? '').trim(),
+            expect: String(c?.expect ?? '').trim(),
+            verify: String(c?.verify ?? '').trim(),
+            logCheck: String(c?.log_check ?? c?.logCheck ?? '').trim(),
+            needs: strs(c?.needs).map((k) => k.toUpperCase()).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)),
+            command: String(c?.command ?? '').trim(),
+            result: c?.result === 'pass' ? ('pass' as const) : c?.result === 'fail' ? ('fail' as const) : null,
+          }))
+          .filter((c) => c.title)
+          .slice(0, 30)
+      : [],
     report: String(r.report ?? '').trim(),
     jira: String(r.jira ?? '').trim(),
     analysis: String(r.analysis ?? '').trim(),
@@ -485,6 +557,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
                       dod: String(x?.dod ?? '').trim(),
                       points: [1, 2, 3].includes(Number(x?.points)) ? Number(x.points) : null,
                       repo: String(x?.repo ?? '').trim(),
+                      ref: String(x?.ref ?? '').trim(),
+                      after: Array.isArray(x?.after) ? (x.after as unknown[]).map((y) => String(y).trim()).filter(Boolean) : [],
                     }))
                     .filter((x) => x.title)
                 : [],
@@ -704,7 +778,7 @@ export interface JiraPlanTask {
   existingKey: string
   description: string
   dod: string
-  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string }>
+  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string; ref: string; after: string[] }>
 }
 
 /** The Jira breakdown of a work item, written for the batch screen of Task board (reviewed and created there). */
@@ -736,6 +810,8 @@ export const PLAN_SCHEMA = {
                 dod: { type: 'string', description: '1-3 gạch đầu dòng kiểm tra được.' },
                 points: { type: 'integer', description: '1, 2 hoặc 3 theo quy tắc point của team (không quá 3).' },
                 repo: { type: 'string', description: 'Repo làm subtask này, đúng tên trong danh sách repo.' },
+                ref: { type: 'string', description: 'Mã ngắn của subtask trong bản chia này, duy nhất (vd S1, S2…) — để subtask khác ghi `after`.' },
+                after: { type: 'array', items: { type: 'string' }, description: 'Mã `ref` các subtask PHẢI merge xong trước khi subtask này bắt đầu code (cần code / API / gói của chúng), kể cả subtask repo khác (vd app đợi subtask SDK phát hành gói). Chỉ ghi phụ thuộc thật; làm song song được thì để trống.' },
               },
               required: ['title', 'points'],
             },
@@ -1153,7 +1229,7 @@ Mỗi file chỉ một người ghi (owner trong tên file hoặc trong phần �
 
 /* ── the guided steps of a work item ────────────────────────────────────── */
 
-export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'jira' | 'tasks' | 'env' | 'release' | 'report'
+export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'jira' | 'tasks' | 'testing' | 'env' | 'release' | 'report'
 
 export const STEP_LABEL: Record<StepId, string> = {
   describe: 'Mô tả & tài liệu',
@@ -1163,6 +1239,7 @@ export const STEP_LABEL: Record<StepId, string> = {
   tdd: 'Tài liệu TDD',
   jira: 'Chia task Jira',
   tasks: 'Task & code',
+  testing: 'Testing',
   env: 'Lên môi trường',
   release: 'Release',
   report: 'Báo cáo điều tra',
@@ -1170,10 +1247,10 @@ export const STEP_LABEL: Record<StepId, string> = {
 
 /** Which steps each kind of work goes through, in order. */
 export const STEPS_OF: Record<ItemKind, StepId[]> = {
-  feature: ['describe', 'analyze', 'spec', 'tdd', 'jira', 'tasks', 'env', 'release'],
-  bugfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
-  hotfix: ['describe', 'investigate', 'tasks', 'env', 'release'],
-  improve: ['describe', 'tasks', 'env', 'release'],
+  feature: ['describe', 'analyze', 'spec', 'tdd', 'jira', 'tasks', 'testing', 'env', 'release'],
+  bugfix: ['describe', 'investigate', 'tasks', 'testing', 'env', 'release'],
+  hotfix: ['describe', 'investigate', 'tasks', 'testing', 'env', 'release'],
+  improve: ['describe', 'tasks', 'testing', 'env', 'release'],
   investigate: ['describe', 'report'],
 }
 
@@ -1187,7 +1264,8 @@ export interface FeatureSteps {
   /** Per-part reviews of a document ('analysis' …): part id → approved / feedback sent, at which version. */
   sectionReviews?: Record<string, Record<string, import('./sections').SectionReview>>
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
-  jiraPlan?: { batchId: number; repoByItem: Record<string, string> }
+  /** waitByItem: subtask item id → the item ids it waits for (merged first), from the agent's breakdown. */
+  jiraPlan?: { batchId: number; repoByItem: Record<string, string>; waitByItem?: Record<string, string[]> }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>
@@ -1201,6 +1279,9 @@ export function parseSteps(raw: string): FeatureSteps {
     return {}
   }
 }
+
+/** Code task states where the agent has finished the code (to test, commit, push, merge). */
+const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
 
 /** `approved`: the functional descriptions are approved (self review clean, parts approved) but not all on Confluence yet — the next steps may go on. */
 export type StepStatus = 'done' | 'approved' | 'skipped' | 'active' | 'waiting' | 'todo'
@@ -1274,8 +1355,12 @@ export function stepStatuses(input: {
         out[id] = j && j.total > 0 && j.created >= j.total ? 'done' : busy(p) ? 'active' : j && j.total > 0 ? 'waiting' : p.some((t) => t.state === 'question') ? 'waiting' : 'todo'
         break
       }
+      // «Task & code» is the coding (agent done, the code in the worktree); testing, PR and merge are step «Testing».
       case 'tasks':
-        out[id] = code.length && code.every((t) => t.state === 'merged') ? 'done' : busy(code) ? 'active' : waits(code) ? 'waiting' : code.length ? 'active' : 'todo'
+        out[id] = code.length && code.every((t) => CODED.includes(t.state)) ? 'done' : busy(code) ? 'active' : code.some((t) => t.state === 'question') ? 'waiting' : code.length ? 'active' : 'todo'
+        break
+      case 'testing':
+        out[id] = code.length && code.every((t) => t.state === 'merged') ? 'done' : code.some((t) => CODED.includes(t.state) && t.state !== 'merged') ? 'waiting' : 'todo'
         break
       case 'env':
         out[id] = input.status === 'released' ? 'done' : 'todo'

@@ -14,8 +14,9 @@ import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
+import { Help } from './help'
 
 export interface FeatureSummary {
   id: number
@@ -93,6 +94,17 @@ export function StatePill({ s, mode, blocked, docStage, docReview = '' }: { s: T
 
 /** What waits on the user: an answer, a commit to approve, a push. */
 export const WAITING: TaskState[] = ['question', 'ready', 'committed', 'pushed']
+
+/**
+ * Whether a task really waits on the user. A published document is done on
+ * the user's side unless Code review left points (open, or kept by the agent
+ * for the user to settle) — clean, still reviewing or not reviewed is not theirs.
+ */
+export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: string | null; docReview?: string }): boolean {
+  if (!WAITING.includes(t.state)) return false
+  if (t.mode === 'doc' && t.state === 'ready' && t.docStage === 'published') return /^(open|kept):/.test(t.docReview ?? '')
+  return true
+}
 
 /** Above this the server is worth restarting (a dev server grows over days). */
 const RESTART_AT = 4 * 1024 ** 3
@@ -238,7 +250,7 @@ export function CodingHome({
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
   const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
   // Waiting on the user, and turns that stopped on an error / the agent stuck (to send again or unblock).
-  const waiting = tasks.filter((t) => WAITING.includes(t.state) || t.state === 'failed')
+  const waiting = tasks.filter((t) => waitsOnUser(t) || t.state === 'failed')
   const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
 
   return (
@@ -301,6 +313,8 @@ export function CodingHome({
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">
                         <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                        {/* Same-titled tasks (one per app, e.g. the UI mockups): the app tells them apart. */}
+                        {t.mode === 'code' && repos.find((r) => r.id === t.repoId) && <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-[1px] text-[11.5px] font-normal text-ink-2">{repos.find((r) => r.id === t.repoId)?.name}</span>}
                       </div>
                       <div className="truncate text-[12px] text-ink-3">
                         {f ? `${f.jiraKey} · ${f.title}` : ''}
@@ -361,7 +375,7 @@ export function CodingHome({
                   const ts = byFeature(f.id).filter((t) => (t.mode === 'code' && !t.uiMockup) || (f.kind === 'investigate' && t.mode === 'investigate'))
                   const done = ts.filter((t) => t.state === 'merged').length
                   const live = ts.find((t) => t.state === 'running')
-                  const wait = ts.filter((t) => WAITING.includes(t.state)).length
+                  const wait = ts.filter(waitsOnUser).length
                   return (
                     <div key={f.id} className="grid grid-cols-[minmax(300px,1fr)_260px_200px] items-center gap-4 border-t border-line px-4 py-3 first:border-t-0 hover:bg-surface-2/40">
                       <div className="flex min-w-0 flex-col gap-1">
@@ -433,7 +447,7 @@ export function CodingHome({
                                 title={`${t.jiraKey} · ${t.state === 'failed' && t.result?.status === 'blocked' ? 'Agent bị vướng — cần bạn' : TASK_STATE_LABEL[t.state]}`}
                                 className={
                                   'h-1.5 flex-1 rounded-full ' +
-                                  (t.state === 'merged' ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : WAITING.includes(t.state) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
+                                  (t.state === 'merged' || (t.mode === 'doc' && t.docStage === 'published' && !waitsOnUser(t)) ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : waitsOnUser(t) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
                                 }
                               />
                             ))
@@ -675,6 +689,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
           <button type="button" className={BTN} disabled={busy || !key} onClick={readTicket}>
             Đọc từ Jira
           </button>
+          <Help text="Đọc ticket trên Jira (chỉ đọc, không ghi gì lên Jira) để kiểm tra mã có đúng không; ô Tên đang trống thì điền tên ticket vào." />
         </div>
         {ticketMsg && <div className="text-[12px] text-crit">{ticketMsg}</div>}
       </Step>
@@ -757,6 +772,14 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder) || (mode === 'new' && featureNeedsShare)} onClick={() => (setMsg(''), setAsk(true))}>
           {mode === 'join' ? 'Tham gia' : `Tạo ${KIND_LABEL[kind].toLowerCase()}`}
         </button>
+        <Help
+          align="left"
+          text={
+            mode === 'join'
+              ? 'Mở hộp xác nhận rồi thêm việc của member khác vào máy bạn: dùng thư mục có sẵn trên Drive (chỉ thêm thư mục con còn thiếu, không sửa file của người khác) và lưu việc vào DB của app. Chưa tạo nhánh git, chưa chạy agent.'
+              : 'Mở hộp xác nhận rồi tạo việc: kiểm tra nhánh cha có trên origin, tạo thư mục của việc (thư mục chung trên Drive hoặc thư mục riêng) với các thư mục con và _feature.md, lưu việc vào DB của app. Chưa tạo nhánh git, chưa chạy agent, không ghi gì lên Jira.'
+          }
+        />
         {folderName && (
           <span className="text-[12px] text-ink-3">
             Thư mục:{' '}
@@ -891,6 +914,7 @@ function RepoRow({
             >
               {loaded ? '↻ Fetch' : 'Đang fetch…'}
             </button>
+            <Help text="Chạy git fetch origin trong clone của repo rồi đọc lại danh sách nhánh — dùng khi vừa tạo / push nhánh cha mà chưa thấy trong danh sách. Không đổi nhánh hay file nào." />
           </span>
         )}
         {onRemove ? (
@@ -922,6 +946,7 @@ function RepoRow({
                 <button type="button" className={BTN} onClick={() => setReload((n) => n + 1)}>
                   Kiểm tra lại
                 </button>
+                <Help align="left" text="Fetch origin trong clone của repo rồi xem nhánh cha đã có chưa. Bấm sau khi đã chạy lệnh tạo và push nhánh ở trên." />
               </div>
             </>
           ) : (
@@ -1030,6 +1055,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
           >
             {n?.current ? 'Agent cập nhật' : 'Agent viết bản nháp'}
           </button>
+          <Help text={`Chạy một agent chỉ đọc (tốn token, vài phút) trên bản sao nhánh ctalk/develop / develop / master mới nhất của repo để ${n?.current ? 'cập nhật' : 'viết'} ghi chú kiến trúc. Kết quả là bản nháp chờ bạn xem, sửa và lưu — chưa thay ghi chú agent khác đang đọc.`} />
         </div>
       </div>
       {n?.error && !n.running && <span className="text-[12px] text-crit">Lần viết trước lỗi: {n.error.slice(0, 200)}</span>}
@@ -1053,6 +1079,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
             >
               Lưu ghi chú
             </button>
+            <Help align="left" text={`Ghi nội dung trong ô vào ${n?.file ?? 'file ghi chú của repo'} (mọi agent đọc trước khi làm trong repo này) và bỏ bản nháp. File nằm trong repo của app — nhớ commit để team cùng dùng.`} />
             <button type="button" className={BTN} onClick={() => setEditing(false)}>
               Đóng
             </button>
@@ -1071,6 +1098,7 @@ function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
                 Bỏ bản nháp
               </button>
             )}
+            {n?.draft && <Help align="left" text="Xoá bản nháp agent vừa viết; ghi chú hiện tại (nếu có) giữ nguyên." />}
           </div>
         </>
       )}
@@ -1108,6 +1136,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
           <button type="button" className={BTN} disabled={busy} onClick={() => add(p.kind, p.repoId, p.url)}>
             Cập nhật
           </button>
+          <Help text="Đọc lại trang Confluence này (chỉ đọc) và ghi đè bản markdown mẫu đã lưu trên máy — dùng khi trang gốc đã sửa." />
           <button
             type="button"
             className={BTN}
@@ -1122,6 +1151,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
           >
             Bỏ
           </button>
+          <Help text="Bỏ trang này khỏi danh sách mẫu trong cấu hình (lưu ngay) và xoá bản markdown đã lưu trên máy nếu không mẫu nào khác dùng nó. Trang Confluence không bị đụng tới." />
         </div>
       ))}
       <div className="flex flex-wrap gap-2">
@@ -1137,6 +1167,7 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
         <button type="button" className={BTN} disabled={busy || !url.trim()} onClick={() => (target === 'spec' ? add('spec', '', url) : add('tdd', target.slice(4), url))}>
           {busy ? 'Đang đọc…' : 'Thêm mẫu'}
         </button>
+        <Help text="Đọc trang Confluence ở link (chỉ đọc), lưu thành markdown trên máy và thêm vào cấu hình (lưu ngay) làm mẫu cho loại tài liệu đã chọn — agent viết bắt chước, reviewer soát theo." />
       </div>
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </div>
@@ -1144,6 +1175,53 @@ function TemplatePages({ pages, repos, onChanged }: { pages: CodingConfig['templ
 }
 
 /** The Xcode a repo builds with: one found on this Mac, or a path typed by hand (checked). */
+/** Fills a repo's test destination from the simulators / devices of this Mac (the list is read on demand: xcrun is slow). Save the settings after. */
+function DestPicker({ repoId, onPick }: { repoId: string; onPick: (destination: string) => void }) {
+  const [list, setList] = useState<Array<{ value: string; label: string; group: string; usable: boolean }> | null>(null)
+  const [busy, setBusy] = useState(false)
+  if (!list)
+    return (
+      <button
+        type="button"
+        className="self-start text-[12px] text-accent-ink hover:underline"
+        disabled={busy}
+        onClick={() => {
+          setBusy(true)
+          void runDestinationsAction(repoId).then((r) => {
+            setBusy(false)
+            setList(
+              (r.dests ?? []).map((d) => ({
+                value: d.kind === 'sim' ? `platform=iOS Simulator,name=${d.name},OS=${d.os}` : `platform=iOS,id=${d.id}`,
+                label: `${d.name}${d.kind === 'device' && d.os ? ` · iOS ${d.os}` : ''}${d.note ? ` — ${d.note}` : ''}`,
+                group: d.kind === 'device' ? 'Máy thật (test chạy trên máy: cần ký app được)' : `Simulator · iOS ${d.os}`,
+                usable: d.usable,
+              })),
+            )
+          })
+        }}
+      >
+        {busy ? 'Đang tìm simulator / máy…' : 'Chọn từ simulator / máy trên Mac này…'}
+      </button>
+    )
+  const groups = [...new Set(list.map((x) => x.group))]
+  return (
+    <select value="" onChange={(e) => e.target.value && onPick(e.target.value)} className={INPUT + ' text-[12.5px]'} aria-label="Chọn simulator / máy">
+      <option value="">— chọn simulator / máy ({list.length}) —</option>
+      {groups.map((g) => (
+        <optgroup key={g} label={g}>
+          {list
+            .filter((x) => x.group === g)
+            .map((x) => (
+              <option key={x.value} value={x.value} disabled={!x.usable}>
+                {x.label}
+              </option>
+            ))}
+        </optgroup>
+      ))}
+    </select>
+  )
+}
+
 function XcodePicker({ value, xcodes, onChange }: { value: string; xcodes: Array<{ path: string; version: string }>; onChange: (path: string) => void }) {
   const known = !value || xcodes.some((x) => x.path === value)
   const [typing, setTyping] = useState(false)
@@ -1172,6 +1250,7 @@ function XcodePicker({ value, xcodes, onChange }: { value: string; xcodes: Array
           >
             Dùng
           </button>
+          <Help text="Kiểm tra đường dẫn có phải Xcode…app cài thật không (đọc phiên bản), đúng thì chọn nó cho repo này. Chỉ lưu khi bấm «Lưu cấu hình»." />
           <button type="button" className={BTN_GHOST} onClick={() => setTyping(false)}>
             Huỷ
           </button>
@@ -1349,7 +1428,10 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
                 {field(
                   'Simulator riêng (destination)',
                   `Trống = ${c.destination || 'destination chung ở trên'} — simulator phải đúng iOS của Xcode chọn, vd OS=27.2 cho Xcode 27.2`,
-                  <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=27.2" className={INPUT + ' font-mono text-[12px]'} />,
+                  <span className="flex flex-col gap-1">
+                    <input value={v.destination ?? ''} onChange={(e) => put({ destination: e.target.value })} placeholder="platform=iOS Simulator,name=iPhone 17,OS=27.2" className={INPUT + ' font-mono text-[12px]'} />
+                    <DestPicker repoId={r.id} onPick={(d) => put({ destination: d })} />
+                  </span>,
                 )}
               </span>
               <span className="hidden sm:block" />
@@ -1402,6 +1484,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <button type="button" className={BTN_LG_PRI} disabled={busy} onClick={save}>
           Lưu cấu hình
         </button>
+        <Help align="left" text="Kiểm tra các thư mục rồi lưu toàn bộ cấu hình Coding vào DB của app (thư mục, member, repo tham khảo, Xcode, model / effort, giới hạn chi phí…). Áp dụng cho các lượt agent sau; mẫu Confluence và bài học được lưu riêng, không qua nút này." />
         {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
       </div>
     </div>
@@ -1471,6 +1554,7 @@ function DocLessonsSection() {
             >
               Xoá
             </button>
+            <Help text="Xoá bài học này khỏi danh sách trên máy (lưu ngay) — từ lượt sau, agent viết / review tài liệu không đọc nó nữa." />
           </div>
         ))
       )}

@@ -13,6 +13,7 @@ import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
 import { placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange, HeldChanges } from '../../doc-change'
 import { MockupAsk } from '../feature'
+import { Help } from '../../help'
 import { ZoomImg } from '../../zoom'
 import { shotLabel } from '../../shot-label'
 
@@ -157,9 +158,12 @@ export function MockupScreen({
             )}
           </span>
           {!(placing?.state === 'running' || placing?.state === 'queued') && (
-            <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { const r = await placeMockupsAction(f.id, app.repoId, sc.name); if (!r.ok) setMsg(r.message); router.refresh() })}>
-              {busy ? 'Đang gửi…' : placing ? 'Nhờ chèn lại' : 'Nhờ agent chèn vào tài liệu'}
-            </button>
+            <>
+              <button type="button" className={BTN_PRI} disabled={busy} onClick={() => start(async () => { const r = await placeMockupsAction(f.id, app.repoId, sc.name); if (!r.ok) setMsg(r.message); router.refresh() })}>
+                {busy ? 'Đang gửi…' : placing ? 'Nhờ chèn lại' : 'Nhờ agent chèn vào tài liệu'}
+              </button>
+              <Help text="Chèn các ảnh mockup đã chốt của màn này vào file mô tả chức năng của app (thay wireframe / ảnh cũ của màn). App tự chèn được thì không tốn lượt agent; không tìm được chỗ hoặc agent mô tả chức năng đang bận thì nhờ agent đó chèn." />
+            </>
           )}
           {msg && <span className="w-full text-crit">{msg}</span>}
         </section>
@@ -261,6 +265,7 @@ export function MockupScreen({
             >
               Nhờ agent kiểm tra màn này
             </button>
+            <Help align="left" text="Gửi agent mockup (một lượt agent, tốn token) đối chiếu màn này với các quy ước chung mới. Màn đã chốt phác thảo: agent chỉ liệt kê chỗ lệch và đề xuất, không vẽ lại; màn đã code mockup: agent sửa code UI và ảnh nếu lệch." />
             <button
               type="button"
               className={BTN}
@@ -274,6 +279,7 @@ export function MockupScreen({
             >
               Màn này vẫn đúng — bỏ qua
             </button>
+            <Help align="left" text="Chỉ xoá cảnh báo quy ước mới cho màn này — không gửi agent, không đổi phác thảo hay ảnh. Dùng khi bạn đã tự xem và thấy màn vẫn theo đúng quy ước." />
           </div>
         </section>
       )}
@@ -289,20 +295,23 @@ export function MockupScreen({
                 <div className="flex min-w-0 flex-col gap-1 text-[12px]">
                   <b className="line-clamp-2">{l.screen}</b>
                   <span className="line-clamp-3 text-ink-2">{l.title}</span>
-                  <button
-                    type="button"
-                    className={BTN_PRI + ' mt-auto self-start !py-1 text-[12px]'}
-                    disabled={busy}
-                    onClick={() =>
-                      start(async () => {
-                        const r = await tieMockupScreenAction(l.taskId, l.slug, sc.name)
-                        if (!r.ok) setMsg(r.message)
-                        router.refresh()
-                      })
-                    }
-                  >
-                    Là màn này
-                  </button>
+                  <span className="mt-auto inline-flex items-center gap-1.5 self-start">
+                    <button
+                      type="button"
+                      className={BTN_PRI + ' mt-auto self-start !py-1 text-[12px]'}
+                      disabled={busy}
+                      onClick={() =>
+                        start(async () => {
+                          const r = await tieMockupScreenAction(l.taskId, l.slug, sc.name)
+                          if (!r.ok) setMsg(r.message)
+                          router.refresh()
+                        })
+                      }
+                    >
+                      Là màn này
+                    </button>
+                    <Help align="left" text={`Gắn bộ ảnh agent vẽ dưới tên khác này vào màn «${sc.name}» (ghi trong task mockup), rồi cập nhật lại tiến độ việc — màn hết báo thiếu mockup. Không gọi agent.`} />
+                  </span>
                 </div>
               </div>
             ))}
@@ -363,6 +372,7 @@ export function MockupScreen({
                 <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await ask('Hỏi: Mô tả chi tiết từng phương án: từng vùng từ trên xuống, bấm / vuốt gì thì sao, trạng thái, ưu / nhược so với phương án khác.')))}>
                   Nhờ agent mô tả
                 </button>
+                <Help text="Gửi agent phác thảo một lượt hỏi (tốn token): mô tả chi tiết từng phương án — từng vùng, thao tác, trạng thái, ưu / nhược. Không vẽ lại wireframe." />
               </div>
             )}
             <div className="grid grid-cols-[repeat(auto-fill,minmax(220px,1fr))] gap-3">
@@ -385,9 +395,12 @@ export function MockupScreen({
                       {sketch.chosen === o.option ? (
                         <span className="flex flex-1 items-center justify-center text-[12px] font-semibold text-good">✓ Đã chốt</span>
                       ) : (
-                        <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} disabled={busy || Boolean(pending)} onClick={() => choose(o.option)}>
-                          Chốt {o.option}
-                        </button>
+                        <>
+                          <button type="button" className={BTN + ' flex-1 !py-1 text-[12px]'} disabled={busy || Boolean(pending)} onClick={() => choose(o.option)}>
+                            Chốt {o.option}
+                          </button>
+                          <Help text={`Chốt phương án ${o.option} làm bố cục của màn: lưu vào task mockup và ghi một file quyết định vào thư mục chung. Nếu phương án này chưa có khung trạng thái, agent phác thảo vẽ tiếp các trạng thái (một lượt agent).`} />
+                        </>
                       )}
                     </div>
                   </figure>
@@ -413,6 +426,7 @@ export function MockupScreen({
                 <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await drawStates('Phương án đã chốt vừa được vẽ lại: vẽ lại mọi khung trạng thái theo bản mới.')))}>
                   Vẽ lại trạng thái
                 </button>
+                <Help text={`Gửi agent phác thảo một lượt (tốn token) vẽ lại mọi khung trạng thái theo bản mới của phương án ${chosen.option}. Khung cũ được thay khi agent xong.`} />
               </div>
             )}
             {!states && !pending && (
@@ -421,6 +435,7 @@ export function MockupScreen({
                 <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await drawStates()))}>
                   Vẽ các trạng thái
                 </button>
+                <Help text={`Gửi agent phác thảo một lượt (tốn token) vẽ wireframe từng trạng thái của màn (trống, đang tải, lỗi…) theo phương án ${chosen.option} đã chốt. Chưa code gì.`} />
               </div>
             )}
             {states?.reply && <div className="max-h-[96px] overflow-auto rounded-md bg-surface-2 px-3 py-2 text-[12.5px]"><Markdown text={states.reply} doc /></div>}
@@ -557,6 +572,7 @@ export function MockupScreen({
           >
             {status === 'skipped' ? 'Cần mockup lại' : 'Không cần mockup'}
           </button>
+          <Help text={status === 'skipped' ? 'Bỏ đánh dấu «không cần mockup» của màn này (lưu trong việc): màn lại được tính là cần ảnh mockup trong mô tả chức năng.' : 'Đánh dấu màn này không cần hình (lưu trong việc, ghi một file quyết định vào thư mục chung): màn không còn bị tính là thiếu mockup. Dùng khi chỉ đổi logic / một chữ trên màn đang có.'} />
         </div>
         {msg && <span className="text-[12px] text-crit">{msg}</span>}
       </section>
@@ -684,6 +700,7 @@ function SketchDetail({
               Chốt phác thảo {o.nav}
             </button>
           )}
+          {!frame && !o.chosen && <Help text={`Chốt phương án ${o.nav} làm bố cục của màn: lưu vào task mockup, ghi file quyết định vào thư mục chung và đóng khung xem. Nếu phương án này chưa có khung trạng thái, agent phác thảo vẽ tiếp các trạng thái (một lượt agent).`} />}
         </div>
       </div>
     </div>
@@ -827,6 +844,7 @@ function SharedRules({ taskId, app, rules }: { taskId: number; app: string; rule
             >
               ✕
             </button>
+            <Help text="Bỏ quy ước này khỏi task mockup: các lượt phác thảo / mockup sau không phải theo nó nữa, cảnh báo kiểm tra lại do nó cũng mất. Không đổi các màn đã vẽ." />
           </li>
         ))}
       </ul>
@@ -903,6 +921,7 @@ function CodeAsk({ ask, shots = [], img, opts = [] }: { ask: { taskId: number; q
         <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => send(text)}>
           Gửi trả lời
         </button>
+        <Help align="left" text="Gửi câu trả lời vào task mockup — agent mockup chạy tiếp một lượt (tốn token) theo trả lời này. Task chưa có nhánh thì phải mở task để xác nhận tạo nhánh trước." />
         <Link href={`/m/coding/t/${ask.taskId}`} className="text-[12.5px] text-accent-ink underline">
           Mở cả cuộc trao đổi
         </Link>

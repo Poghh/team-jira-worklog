@@ -7,6 +7,7 @@ import { type ItemKind, KIND_LABEL, STEP_LABEL, type StepId, type StepStatus, TA
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../code-review/ui'
 import { KIND_TONE } from '../home'
+import { Help } from '../help'
 
 export interface TeamWorkData {
   kind: ItemKind
@@ -66,6 +67,7 @@ export function TeamWorkView({ work: w }: { work: TeamWorkData }) {
                 Tham gia làm chung
               </Link>
             )}
+            {!w.localId && <Help text="Mở form Thêm việc ở chế độ Tham gia, chọn sẵn thư mục chung của việc này và điền repo / nhánh cha theo việc của member. Chỉ khi bấm Tham gia ở đó mới tạo việc trên máy bạn." />}
           </div>
         </div>
         <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-3">
