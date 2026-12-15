@@ -16,7 +16,7 @@ import { isModuleEnabled } from '@/lib/modules/state'
 import { MockupScreen } from './mockup'
 
 /** One screen to mock up: what it is, what exists already, the user's note and images for the agent. */
-export default async function MockupPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ repo?: string; screen?: string }> }) {
+export default async function MockupPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ repo?: string; screen?: string; why?: string }> }) {
   await connection()
   if (!isModuleEnabled('coding')) return <ModuleGate id="coding">{null}</ModuleGate>
   ensureCodingTicker()
@@ -89,6 +89,7 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   return (
     <ModuleGate id="coding">
       <MockupScreen
+        changed={q.why === 'changed'}
         feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title }}
         app={{ repoId, name: app }}
         screen={screen}
