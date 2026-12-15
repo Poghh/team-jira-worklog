@@ -49,8 +49,14 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
             ? { title: 'Agent', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
             : { title: 'Agent', status: 'đã code xong', tone: 'good', tab: 'result' },
   )
+  // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
+  // (a port taken on the Mac…) are settled — nothing to run again.
+  const full = sdk?.supported ? sdk.jobs.testAll : undefined
+  const fullOk = !!full && full.state === 'ok' && !!full.tests && full.tests.failed === 0 && !full.skipped.some((x) => x.reason === 'port') && sdk!.codeChangedAt <= full.startedAt
   steps.push(
-    r?.tests
+    r?.tests && r.tests.failed && fullOk
+      ? { title: 'Test (agent chạy)', status: `${r.tests.failed} lỗi lúc agent chạy — app chạy lại full đã pass`, tone: 'good', tab: 'test' }
+      : r?.tests
       ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
   )
