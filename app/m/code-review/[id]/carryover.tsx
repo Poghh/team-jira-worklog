@@ -236,6 +236,10 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
 
   const full = [body, carry, withTemplate && pr?.template ? `---\n\n${pr.template}` : ''].filter(Boolean).join('\n\n')
   const url = repo && pr ? compareUrl(repo.githubRepo, base, head, title, full, pr.plan.label) : ''
+  // Vietnamese text grows ~6–9× once URL-encoded, so a long description cannot ride in the link: open the page
+  // with the title and label only, and put the description on the clipboard to paste.
+  const short = repo && pr ? compareUrl(repo.githubRepo, base, head, title, '', pr.plan.label).replace('&body=', '') : ''
+  const fits = !!url && url.length <= URL_MAX
   const sizeCls = pr?.size?.level === 'Quá lớn' ? 'text-crit' : pr?.size?.level === 'Lớn' ? 'text-warn' : pr?.size?.level === 'Không áp dụng' ? 'text-ink-2' : 'text-good'
 
   return (
@@ -356,13 +360,25 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
               </div>
             )}
             <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
-              {url && url.length <= URL_MAX ? (
+              {fits ? (
                 <a href={url} target="_blank" rel="noreferrer" className={BTN_PRI}>
                   Mở trang tạo PR trên GitHub ↗
                 </a>
-              ) : (
-                <span className="text-[12px] text-warn">Mô tả dài quá để điền qua link — copy tiêu đề và mô tả rồi dán vào GitHub.</span>
-              )}
+              ) : short ? (
+                <>
+                  <a
+                    href={short}
+                    target="_blank"
+                    rel="noreferrer"
+                    className={BTN_PRI}
+                    onClick={() => void navigator.clipboard?.writeText(full).catch(() => {})}
+                    title="Mô tả dài quá để điền qua link: trang GitHub mở với tiêu đề + label, mô tả được copy sẵn — dán (⌘V) vào ô mô tả"
+                  >
+                    Mở trang tạo PR trên GitHub (mô tả đã copy) ↗
+                  </a>
+                  <span className="w-full text-[12px] text-ink-2">Mô tả dài quá để điền qua link: bấm nút sẽ copy sẵn mô tả — trên GitHub dán (⌘V) vào ô mô tả.</span>
+                </>
+              ) : null}
               <CopyButton text={title} label="Copy tiêu đề" />
               <CopyButton text={full} label="Copy mô tả" />
             </div>
