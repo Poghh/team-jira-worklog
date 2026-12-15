@@ -101,6 +101,9 @@ export async function codingTick() {
     // What changed up the chain (documents approved anew, master synced) goes down to the tasks made from it.
     const { tickChains } = await import('./chain')
     await tickChains(listFeatures('active'))
+    // Confluence pages the work reads (BE TDD, contracts…) edited since they were saved: taken in, a change request opened.
+    const { tickRefWatch } = await import('./ref-watch')
+    tickRefWatch()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
