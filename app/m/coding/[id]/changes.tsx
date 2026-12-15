@@ -8,6 +8,7 @@ import type { ChangeAttachment } from '@/lib/modules/coding/changes'
 
 import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { ConfirmDialog } from '../confirm'
+import { Help } from '../help'
 import { type ChangeView, type HistoryEvent, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
 
 const KIND = { doc: 'Sửa tài liệu', update: 'Sửa code đã làm', task: 'Việc code mới' } as const
@@ -212,6 +213,7 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
         >
           {busy ? 'Đang ghi…' : 'Ghi thay đổi & phân tích ảnh hưởng'}
         </button>
+        <Help align="left" text="Lưu CR mới vào thư mục changes/ trên Drive (cả team thấy), file đính kèm vào docs/refs/, rồi chạy agent (tốn phí) chỉ đọc tìm mọi chỗ phải sửa theo. Tài liệu chưa đổi cho tới khi bạn áp dụng." />
         {onCancel && (
           <button type="button" className={BTN_GHOST} disabled={busy} onClick={onCancel}>
             Huỷ
@@ -325,6 +327,7 @@ function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeVie
             <button type="button" className={BTN_PRI} disabled={busy || !to.trim() || !text.trim()} onClick={() => run({ op: 'new', to, topic, text }, () => { setAdding(false); setTo(''); setTopic(''); setText('') })}>
               Thêm
             </button>
+            <Help align="left" text="Tạo cuộc trao đổi mới (trạng thái Nháp) trong CR trên Drive với tin bạn ghi. App không gửi tin đi đâu — bạn tự gửi cho team rồi bấm «Đã gửi»." />
             <button type="button" className={BTN_GHOST} onClick={() => setAdding(false)}>
               Huỷ
             </button>
@@ -352,6 +355,7 @@ function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeVie
           <button type="button" className={BTN_PRI} disabled={busy} onClick={() => run({ op: 'scan' })}>
             {busy ? 'Đang gửi cho agent…' : `Cho agent quét phản hồi (${fresh})`}
           </button>
+          <Help text="Gửi mọi phản hồi mới chưa đọc cho agent của CR trong một lượt (tốn phí): nhận xét từng cuộc trao đổi, đề xuất kết luận hoặc soạn tin hỏi tiếp. Không đổi danh sách mục." />
         </div>
       )}
       {threads.map((t) => (
@@ -379,6 +383,7 @@ function TeamThreads({ featureId, c, reload }: { featureId: number; c: ChangeVie
           >
             {open ? 'Cập nhật danh sách mục theo trao đổi' : 'Các bên đã chốt hết — cập nhật danh sách mục'}
           </button>
+          <Help text="Chạy agent của CR (một lượt, tốn phí) cập nhật danh sách mục theo các kết luận đã chốt, cuộc chưa chốt giữ là câu hỏi mở; kết luận được ghi vào file quyết định. Chưa sửa tài liệu — áp dụng là bước sau." />
         </div>
       )}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -432,6 +437,9 @@ function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['th
                     Đã gửi
                   </button>
                 )}
+                {t.status === 'draft' && lastMine && (
+                  <Help align="left" text="Đánh dấu tin nháp đã được bạn gửi cho team (chỉ đổi trạng thái trong CR, app không gửi gì)." />
+                )}
                 {t.status !== 'agreed' && (
                   <>
                     <button type="button" className={mode === 'reply' ? BTN_PRI : BTN} onClick={() => setMode(mode === 'reply' ? null : 'reply')}>
@@ -453,6 +461,7 @@ function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['th
                     Mở lại
                   </button>
                 )}
+                {t.status === 'agreed' && <Help align="left" text="Bỏ kết luận đã chốt, cuộc trao đổi quay lại chờ / đã phản hồi để trao đổi tiếp. Danh sách mục không tự đổi — chốt lại rồi cập nhật lại." />}
               </div>
               {mode && (
                 <div className="flex flex-col gap-1.5">
@@ -475,6 +484,18 @@ function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['th
                     >
                       {mode === 'reply' ? 'Lưu phản hồi' : mode === 'agree' ? 'Chốt' : mode === 'ask' ? 'Gửi cho agent' : 'Lưu'}
                     </button>
+                    <Help
+                      align="left"
+                      text={
+                        mode === 'reply'
+                          ? 'Lưu nguyên văn phản hồi của team vào cuộc trao đổi (trạng thái Đã phản hồi), chưa chạy agent. Dán xong hết thì bấm «Cho agent quét phản hồi».'
+                          : mode === 'agree'
+                            ? 'Chốt cuộc trao đổi với kết luận này (lưu trong CR, mở lại được). Chốt hết thì cập nhật danh sách mục theo các kết luận.'
+                            : mode === 'ask'
+                              ? 'Gửi cả cuộc trao đổi cho agent của CR (một lượt, tốn phí): phản hồi nghĩa là gì, đủ chốt chưa; cần hỏi tiếp thì agent soạn tin vào đây.'
+                              : 'Thêm ghi chú của bạn vào cuộc trao đổi (lưu trong CR, không gửi ai, không chạy agent).'
+                      }
+                    />
                     <button type="button" className={BTN_GHOST} onClick={done}>
                       Huỷ
                     </button>
@@ -565,6 +586,7 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
               >
                 Áp dụng thay đổi
               </button>
+              <Help text="Áp mọi mục chờ: mục tài liệu gửi cho agent của từng tài liệu sửa đúng các phần (mỗi tài liệu một lượt, tốn phí; bản trước được lưu để hoàn tác); sửa code đã làm gửi cho task đó; việc code mới để bước Chia task Jira." />
             </div>
           )}
           {c.mine && c.undo.length > 0 && (
@@ -575,6 +597,7 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
               <button type="button" className={BTN} disabled={busy} onClick={() => setUndoAsk(true)}>
                 Hoàn tác trên tài liệu…
               </button>
+              <Help text="Hỏi xác nhận rồi trả các tài liệu CR đã sửa về bản ngay trước khi áp dụng (bản hiện tại lưu vào docs/history/); các mục tài liệu chuyển lại chưa làm. Chỉnh sửa khác sau đó trên các tài liệu này cũng mất." />
             </div>
           )}
           {undoAsk && (

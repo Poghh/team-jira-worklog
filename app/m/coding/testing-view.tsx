@@ -1,0 +1,503 @@
+'use client'
+
+import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/testing'
+import type { LogTarget } from '@/lib/modules/coding/test-logs'
+import Link from 'next/link'
+import { useEffect, useState, useTransition } from 'react'
+
+import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
+import { caseAgentAction, caseLogAction, caseLogTextAction, logTargetsAction, removeDebugAction, setCaseAction } from './actions'
+import { StatePill } from './home'
+import { Help } from './help'
+import { RunApp } from './run-view'
+
+const STATE: Record<CaseState, { text: string; cls: string }> = {
+  pass: { text: 'Pass', cls: 'bg-good-soft text-good' },
+  fail: { text: 'Fail', cls: 'bg-crit-soft text-crit' },
+  skip: { text: 'Bỏ qua', cls: 'bg-surface-2 text-ink-3' },
+  todo: { text: 'Chưa test', cls: 'bg-warn-soft text-warn' },
+  stale: { text: 'Cần test lại', cls: 'bg-warn-soft text-warn' },
+  blocked: { text: 'Chờ task khác', cls: 'bg-surface-2 text-ink-2' },
+  running: { text: 'Đang chạy', cls: 'bg-accent-soft text-accent-ink' },
+}
+
+export function CasePill({ s }: { s: CaseState }) {
+  return <span className={'inline-flex shrink-0 items-center whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE[s].cls}>{STATE[s].text}</span>
+}
+
+/** Counts for a line like «3 pass · 1 chưa test · 1 chờ task khác». */
+export function caseCounts(cases: CaseView[]): string {
+  const order: CaseState[] = ['fail', 'todo', 'running', 'stale', 'blocked', 'pass', 'skip']
+  return order
+    .map((s) => [s, cases.filter((c) => c.state === s).length] as const)
+    .filter(([, n]) => n > 0)
+    .map(([s, n]) => `${n} ${STATE[s].text.toLowerCase()}`)
+    .join(' · ')
+}
+
+const open = (c: CaseView) => c.state !== 'pass' && c.state !== 'skip'
+
+/** The cases of one code task (its own, and the ones of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
+export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean }) {
+  const all = [...t.cases, ...t.foreign]
+  const manual = all.filter((c) => c.kind === 'manual')
+  const auto = all.filter((c) => c.kind === 'auto')
+  const [tab, setTab] = useState<'manual' | 'auto'>(manual.some(open) || !auto.some(open) ? 'manual' : 'auto')
+  const shown = tab === 'manual' ? manual : auto
+  const logLeft = manual.filter((c) => c.source === 'agent' && c.logCheck && open(c) && !c.needs.some((n) => !n.ready) && c.logRead?.state !== 'done')
+  const thin = t.cases.filter((c) => c.source === 'agent' && c.kind === 'manual' && !c.steps).length
+  return (
+    <div className="flex flex-col gap-2">
+      {showHeader && (
+        <div className="flex flex-wrap items-center gap-2">
+          <Link href={`/m/coding/t/${t.taskId}?tab=testing`} className="font-mono text-[12.5px] text-ink-3 hover:text-accent-ink">
+            {t.label}
+          </Link>
+          <Link href={`/m/coding/t/${t.taskId}?tab=testing`} className="min-w-0 truncate text-[13.5px] font-medium hover:underline">
+            {t.title}
+          </Link>
+          <span className="text-[12px] text-ink-3">
+            {t.repoName}
+            {t.branch ? ` · ${t.branch}` : ''}
+          </span>
+          <StatePill s={t.state} />
+        </div>
+      )}
+      <Gate t={t} />
+      {logLeft.length > 0 && (
+        <div className="rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+          <b className="text-warn">{logLeft.length} case manual cần log</b> — test có ghi log rồi gửi agent đọc mới Pass được: {logLeft.map((c) => `«${c.title.length > 60 ? c.title.slice(0, 60) + '…' : c.title}»`).join(', ')}. Mở case (tab Manual) và làm theo khung vàng.
+        </div>
+      )}
+      {t.debugTemp.length > 0 && <DebugLines t={t} onChanged={onChanged} />}
+      {t.iosApp && t.coded && <RunApp taskId={t.taskId} repoId={t.repoId} worktreeName={t.worktreeName} />}
+      {!t.coded && !all.length ? (
+        <div className="text-[12.5px] text-ink-3">Agent chưa code xong — case test có khi agent xong lượt code.</div>
+      ) : !all.length ? (
+        <div className="text-[12.5px] text-ink-3">Agent chưa ghi case test nào — nhắn agent liệt kê case (auto / manual) cho task này.</div>
+      ) : (
+        <>
+          <div role="tablist" aria-label="Loại case" className="flex items-center gap-1 border-b border-line">
+            {(
+              [
+                ['manual', `Manual · bạn test (${manual.length})`, manual.filter(open).length],
+                ['auto', `Auto · agent / app chạy (${auto.length})`, auto.filter(open).length],
+              ] as const
+            ).map(([id, label, left]) => (
+              <button key={id} type="button" role="tab" aria-selected={tab === id} onClick={() => setTab(id)} className={'-mb-px border-b-2 px-3 py-1.5 text-[13px] ' + (tab === id ? 'border-accent font-medium text-ink' : 'border-transparent text-ink-3 hover:text-ink')}>
+                {label}
+                {left > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] text-warn">{left} chưa xong</span>}
+              </button>
+            ))}
+            {tab === 'manual' && thin > 0 && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
+          </div>
+          {!shown.length ? (
+            <div className="text-[12.5px] text-ink-3">Không có case {tab === 'manual' ? 'manual' : 'auto'}.</div>
+          ) : (
+            <ul className="flex flex-col gap-2">
+              {shown.map((c) => (
+                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} onChanged={onChanged} />
+              ))}
+            </ul>
+          )}
+        </>
+      )}
+    </div>
+  )
+}
+
+function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; onChanged: () => void }) {
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  return (
+    <span className="ml-auto inline-flex items-center gap-1.5 pb-1">
+      {msg && <span className="text-[12px] text-ink-3">{msg}</span>}
+      <button
+        type="button"
+        className={BTN + ' !py-0.5 text-[12px]'}
+        disabled={busy}
+        onClick={() =>
+          start(async () => {
+            const r = await caseAgentAction(taskId, '', 'detail')
+            setMsg(r.ok ? 'Đã gửi — agent đang viết lại.' : r.message)
+            onChanged()
+          })
+        }
+      >
+        Nhờ agent viết chi tiết ({thin} case quá ngắn)
+      </button>
+      <Help text="Một lượt agent (tốn token), không sửa code: viết lại các case với phần chuẩn bị (build, tài khoản, dữ liệu), các bước đánh số trên màn hình, kết quả mong đợi và cách kiểm tra thêm. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi." />
+    </span>
+  )
+}
+
+function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) {
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const files = [...new Set(t.debugTemp.map((d) => d.file))]
+  return (
+    <div className="flex flex-col gap-1 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span>
+          🪲 <b>{t.debugTemp.length} dòng log debug tạm</b> (DEBUG-TEMP) trong {files.length} file — chưa commit được tới khi gỡ.
+        </span>
+        <button
+          type="button"
+          className={BTN + ' ml-auto !py-0.5 text-[12px]'}
+          disabled={busy}
+          onClick={() =>
+            start(async () => {
+              const r = await removeDebugAction(t.taskId)
+              setMsg(r.message)
+              onChanged()
+            })
+          }
+        >
+          Gỡ log debug
+        </button>
+        <Help text="App xoá đúng các dòng có đánh dấu DEBUG-TEMP trong worktree (không chạy agent, không tốn token). Gỡ sau khi đã test xong và lấy log; muốn trace tiếp thì nhờ agent thêm lại." />
+      </div>
+      <details>
+        <summary className="cursor-pointer text-[12px] text-ink-3">Xem các dòng</summary>
+        <div className="mt-1 flex flex-col gap-0.5 font-mono text-[11.5px] text-ink-2">
+          {t.debugTemp.map((d) => (
+            <div key={`${d.file}:${d.line}`} className="break-all">
+              {d.file}:{d.line} · {d.text}
+            </div>
+          ))}
+        </div>
+      </details>
+      {msg && <div className="text-ink-3">{msg}</div>}
+    </div>
+  )
+}
+
+function Gate({ t }: { t: TaskTesting }) {
+  if (t.state === 'merged') return <div className="text-[12.5px] text-good">✓ Đã merge vào nhánh cha.</div>
+  if (!t.coded) return null
+  return t.prBlocked ? (
+    <div className="flex items-start gap-2 rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-2 text-[12.5px]">
+      <span>
+        🔒 <b>Chưa được push / tạo PR.</b> {t.prBlocked}
+      </span>
+      <Help text="Task chỉ push và soạn PR được khi mọi case của nó — và các case của task khác cần code của nó — đã Pass hoặc được bỏ qua có lý do, và không còn log debug tạm. Case chờ task khác: làm task đó trước (cùng nhúng SDK local / cùng nhánh ở máy) rồi test chung." />
+    </div>
+  ) : (
+    <div className="text-[12.5px] text-good">✓ Đủ test — được push và tạo PR vào nhánh cha (tab «Duyệt & commit» của task).</div>
+  )
+}
+
+function Section({ label, text }: { label: string; text: string }) {
+  if (!text) return null
+  return (
+    <div className="flex flex-col gap-0.5">
+      <div className="text-[11.5px] font-semibold tracking-wide text-ink-3 uppercase">{label}</div>
+      <div className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{text}</div>
+    </div>
+  )
+}
+
+function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId: number; foreign: boolean; onChanged: () => void }) {
+  const manual = c.kind === 'manual'
+  const [expanded, setExpanded] = useState(manual ? open(c) : c.state === 'fail' || c.state === 'blocked')
+  const [ask, setAsk] = useState<'' | 'fail' | 'skip'>('')
+  const [note, setNote] = useState('')
+  const [err, setErr] = useState('')
+  const [info, setInfo] = useState('')
+  const [busy, start] = useTransition()
+  const set = (status: 'pass' | 'fail' | 'skip' | null, why = '') =>
+    start(async () => {
+      const r = await setCaseAction(c.taskId, c.id, status, why)
+      if (!r.ok) return setErr(r.message)
+      setErr('')
+      setAsk('')
+      setNote('')
+      onChanged()
+    })
+  const agent = (kind: 'log' | 'debug', to?: number) =>
+    start(async () => {
+      const r = await caseAgentAction(c.taskId, c.id, kind, to)
+      setInfo(r.ok ? 'Đã gửi cho agent — xem ở trang task.' : r.message)
+      onChanged()
+    })
+  const waiting = c.needs.filter((n) => !n.ready)
+  const logNeeded = manual && c.source === 'agent' && !!c.logCheck
+  const logStep: 'record' | 'send' | 'reading' | 'done' = !c.log?.file ? 'record' : !c.logRead || c.logRead.state === 'failed' ? 'send' : c.logRead.state === 'running' ? 'reading' : 'done'
+  const canMark = c.source === 'agent' && manual
+  // Who can be asked: this case's task, and the tasks it needs that have code (the fault may be on either side).
+  const agents = [{ id: c.taskId, label: c.ownerLabel.split(',')[0] }, ...c.needs.filter((n) => n.ready && n.taskId).map((n) => ({ id: n.taskId!, label: n.key }))]
+  return (
+    <li className="flex flex-col gap-2 rounded-md border border-line px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className="min-w-0 flex-1 text-left text-[13.5px] font-medium hover:underline" onClick={() => setExpanded((x) => !x)} aria-expanded={expanded}>
+          <span className="mr-1.5 text-ink-3">{expanded ? '▾' : '▸'}</span>
+          {c.title}
+        </button>
+        {foreign && <span className="text-[11.5px] text-ink-3">case của {c.ownerLabel}</span>}
+        {c.needs.map((n) => (
+          <span key={n.key} className={'shrink-0 rounded-full border px-1.5 py-[1px] font-mono text-[11px] ' + (n.ready ? 'border-good/40 text-good' : 'border-warn/50 text-warn')} title={`${n.key} · ${n.title || 'chưa có task'}${n.repoName ? ` (${n.repoName})` : ''}`}>
+            cần {n.key}
+          </span>
+        ))}
+        {logNeeded && c.state !== 'pass' && c.state !== 'skip' && (
+          <span className="shrink-0 rounded-full bg-warn-soft px-2 py-[1px] text-[11.5px] text-warn" title="Phải ghi log khi test và gửi agent đọc trước khi Pass">
+            {logStep === 'record' ? '● cần ghi log' : logStep === 'send' ? '● gửi agent đọc log' : logStep === 'reading' ? 'agent đang đọc log' : 'agent đã đọc log'}
+          </span>
+        )}
+        <CasePill s={c.state} />
+      </div>
+      {expanded && (
+        <div className="flex flex-col gap-2 pl-4">
+          {logNeeded && !waiting.length && c.state !== 'skip' && (
+            <div className="flex flex-col gap-1.5 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+              <div className="font-semibold text-warn">Case này cần log để xác nhận — làm đủ 3 bước rồi mới Pass được</div>
+              <div className="text-ink-2">Agent sẽ tìm trong log: {c.logCheck}</div>
+              <ol className="flex flex-col gap-1">
+                <li className={logStep === 'record' ? 'font-semibold' : 'text-ink-3'}>
+                  {logStep === 'record' ? '①' : '✓'} Chọn máy / app ở khung «Log khi test» bên dưới → «Bắt đầu ghi log» → làm theo các bước → «Xong, lấy log».
+                  {c.log?.error ? <span className="text-crit"> Lần ghi trước lỗi: {c.log.error}</span> : ''}
+                </li>
+                <li className={logStep === 'send' ? 'font-semibold' : 'text-ink-3'}>
+                  {logStep === 'record' || logStep === 'send' ? '②' : '✓'} Gửi log cho agent đọc{' '}
+                  {logStep === 'send' && (
+                    <button type="button" className={BTN_PRI + ' ml-1 !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('log', c.taskId)}>
+                      Gửi log cho agent {agents[0].label} đọc
+                    </button>
+                  )}
+                </li>
+                <li className={logStep === 'reading' || logStep === 'done' ? 'font-semibold' : 'text-ink-3'}>
+                  ③ Xem kết luận của agent rồi bấm Pass / Fail.
+                  {logStep === 'reading' && <span className="text-ink-3"> Agent đang đọc…</span>}
+                </li>
+              </ol>
+              {c.logRead?.state === 'done' && (
+                <div className={'rounded border px-2 py-1 whitespace-pre-wrap ' + (c.logRead.verdict === 'fail' ? 'border-crit/40 text-crit' : c.logRead.verdict === 'pass' ? 'border-good/40 text-good' : 'border-line text-ink-2')}>
+                  {c.logRead.verdict ? `Agent kết luận: ${c.logRead.verdict.toUpperCase()}\n` : ''}
+                  {c.logRead.text}
+                  <Link href={`/m/coding/t/${c.logRead.taskId}`} className="ml-2 text-accent-ink hover:underline">
+                    Xem cả lượt →
+                  </Link>
+                </div>
+              )}
+              {c.logRead?.state === 'failed' && <div className="text-crit">Lượt agent đọc log bị lỗi / dừng — gửi lại.</div>}
+            </div>
+          )}
+          {manual && !c.steps && !c.setup && <div className="text-[12.5px] text-warn">Agent chưa ghi bước chi tiết cho case này — bấm «Nhờ agent viết chi tiết» ở trên.</div>}
+          <Section label="Chuẩn bị" text={c.setup} />
+          <Section label={manual ? 'Các bước' : 'Test / lệnh'} text={c.steps} />
+          <Section label="Kết quả mong đợi" text={c.expect} />
+          <Section label="Kiểm tra thêm" text={c.verify} />
+          {c.command && <div className="font-mono text-[12px] break-all text-ink-3">$ {c.command}</div>}
+          {c.detail.length > 0 && (
+            <div className="flex flex-col gap-0.5 text-[12.5px] text-ink-2">
+              {c.detail.map((d, i) => (
+                <div key={i} className="break-words">
+                  {d}
+                </div>
+              ))}
+            </div>
+          )}
+          {c.result && (
+            <div className="text-[12.5px] text-ink-3">
+              Kết quả: {c.result.status === 'pass' ? 'Pass' : c.result.status === 'fail' ? 'Fail' : 'Bỏ qua'}
+              {c.result.by ? ` · ${c.result.by}` : ''}
+              {c.result.note ? ` — “${c.result.note}”` : ''}
+            </div>
+          )}
+          {waiting.map((n) => (
+            <div key={n.key} className="flex flex-wrap items-center gap-2 text-[12.5px] text-warn">
+              <span>
+                Cần code của <b>{n.key}</b>
+                {n.title ? ` · ${n.title}` : ''}
+                {n.repoName ? ` (${n.repoName})` : ''} — {n.taskId ? 'task chưa code xong.' : 'chưa có task code.'}
+              </span>
+              {n.taskId ? (
+                <Link href={`/m/coding/t/${n.taskId}`} className={BTN + ' !py-0.5 text-[12px]'}>
+                  Mở task {n.key}
+                </Link>
+              ) : (
+                n.createHref && (
+                  <>
+                    <Link href={n.createHref} className={BTN_PRI + ' !py-0.5 text-[12px]'}>
+                      Tạo task code {n.key}
+                    </Link>
+                    <Help text={`Mở form Task mới ở bước Task & code, điền sẵn ${n.key} và repo. Chưa tạo gì cho tới khi bạn lưu; tạo xong cho agent code phần đó rồi quay lại test case này cùng task hiện tại.`} />
+                  </>
+                )
+              )}
+            </div>
+          ))}
+          {c.link && (
+            <Link href={c.link.href} className="self-start text-[12px] text-accent-ink hover:underline">
+              {c.link.label} →
+            </Link>
+          )}
+          {manual && c.source === 'agent' && !waiting.length && <LogBox c={c} featureId={featureId} onChanged={onChanged} />}
+          {manual && c.source === 'agent' && !waiting.length && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              {agents.map((a) => (
+                <span key={a.id} className="inline-flex items-center gap-1.5">
+                  {c.log?.file && (
+                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('log', a.id)}>
+                      Nhờ agent {a.label} đọc log
+                    </button>
+                  )}
+                  <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('debug', a.id)}>
+                    Nhờ agent {a.label} gắn log debug
+                  </button>
+                </span>
+              ))}
+              <Help text="Mỗi nút là một lượt agent (tốn token). «Đọc log»: gửi case, ghi chú của bạn và trích log lần test (dòng ERROR / WARN / DEBUG-TEMP + các dòng cuối) để agent đối chiếu code, tìm nguyên nhân — lỗi ở task mình thì sửa, ở task khác thì chỉ ra. «Gắn log debug»: agent thêm log tạm (đánh dấu DEBUG-TEMP, không đổi logic) dọc luồng của case; test lại có ghi log rồi nhờ đọc. Log tạm không commit được — gỡ bằng «Gỡ log debug»." />
+              {info && <span className="text-ink-3">{info}</span>}
+            </div>
+          )}
+        </div>
+      )}
+      {ask ? (
+        <div className="flex flex-wrap items-start gap-2">
+          <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} className={INPUT + ' min-w-[260px] flex-1 text-[12.5px]'} placeholder={ask === 'fail' ? 'Thấy lỗi gì (ngắn gọn)' : 'Vì sao không cần test case này'} aria-label={ask === 'fail' ? 'Lỗi thấy được' : 'Lý do bỏ qua'} autoFocus />
+          <button type="button" className={BTN_PRI + ' text-[12px]'} disabled={busy} onClick={() => set(ask, note)}>
+            {ask === 'fail' ? 'Ghi fail' : 'Bỏ qua case'}
+          </button>
+          <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setAsk('')}>
+            Thôi
+          </button>
+        </div>
+      ) : (
+        <div className="flex flex-wrap items-center gap-1.5">
+          {canMark && c.state !== 'pass' && !waiting.length && (
+            <>
+              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || (logNeeded && logStep !== 'done')} title={logNeeded && logStep !== 'done' ? 'Ghi log và cho agent đọc trước' : undefined} onClick={() => set('pass')}>
+                ✓ Pass{logNeeded && logStep !== 'done' ? ' (cần agent đọc log)' : ''}
+              </button>
+              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => setAsk('fail')}>
+                ✗ Fail
+              </button>
+              <Help text="Bạn tự làm theo các bước rồi ghi kết quả. Kết quả gắn với code lúc test: code của task (hoặc task nó cần) sửa sau đó thì case chuyển «Cần test lại». Fail: ghi lỗi thấy được — rồi nhờ agent đọc log / sửa." />
+            </>
+          )}
+          {c.state !== 'skip' && c.state !== 'pass' && (
+            <>
+              <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => setAsk('skip')}>
+                Bỏ qua…
+              </button>
+              <Help text="Case không cần cho PR này (vd đã có test khác phủ, môi trường chưa có): ghi lý do — lý do lưu lại cùng case. Case bỏ qua không chặn push / PR nữa." />
+            </>
+          )}
+          {c.result && (
+            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => set(null)}>
+              Xoá kết quả
+            </button>
+          )}
+          {err && <span className="text-[12px] text-crit">{err}</span>}
+        </div>
+      )}
+    </li>
+  )
+}
+
+/** Record the app's logs while testing a case by hand: pick the device and the app, start, test, stop. */
+function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; onChanged: () => void }) {
+  const [targets, setTargets] = useState<LogTarget[] | null>(null)
+  const [pick, setPick] = useState('')
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [text, setText] = useState<string | null>(null)
+  const log = c.log
+  const recording = !!log && log.end === null
+  const scan = () =>
+    start(async () => {
+      const r = await logTargetsAction(featureId)
+      const ts = r.targets ?? []
+      setTargets(ts)
+      let saved = ''
+      try {
+        saved = localStorage.getItem('coding.logTarget') ?? ''
+      } catch {}
+      const keys = ts.flatMap((t) => t.apps.map((a) => `${t.kind}|${t.id}|${a.bundleId}`))
+      setPick(keys.includes(saved) ? saved : keys[0] ?? '')
+      if (!keys.length) setMsg('Không thấy simulator đang chạy hay iPhone đang cắm có cài app của việc này.')
+    })
+  useEffect(() => {
+    if (targets === null && !recording) scan()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  const begin = () =>
+    start(async () => {
+      const [kind, id, bundleId] = pick.split('|')
+      const t = targets?.find((x) => x.kind === kind && x.id === id)
+      try {
+        localStorage.setItem('coding.logTarget', pick)
+      } catch {}
+      const r = await caseLogAction(c.taskId, c.id, 'start', { kind: kind as 'sim' | 'device', id, name: t?.name ?? id, bundleId })
+      setMsg(r.message)
+      onChanged()
+    })
+  const finish = () =>
+    start(async () => {
+      setMsg('Đang lấy log từ máy…')
+      const r = await caseLogAction(c.taskId, c.id, 'finish')
+      setMsg(r.message)
+      setText(null)
+      onChanged()
+    })
+  const view = () =>
+    start(async () => {
+      const r = await caseLogTextAction(c.taskId, c.id)
+      setText(r.ok ? (r.text ?? '') : r.message)
+    })
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md bg-surface-2 px-3 py-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="font-medium">Log khi test</span>
+        <Help text="App lấy file log của chính app (log SDK + MXLog, kể cả dòng DEBUG-TEMP agent gắn) trong đúng khoảng thời gian bạn test — từ simulator đang chạy hoặc iPhone đang cắm (bản dev cài từ Xcode). Không cài gì lên máy, không gửi đi đâu; log lưu trong data/ của app. Có log thì nhờ agent đọc để tìm nguyên nhân." align="left" />
+        {recording ? (
+          <>
+            <span className="text-accent-ink">● Đang ghi từ {new Date(log!.start * 1000).toLocaleTimeString('vi-VN')} trên {log!.target.name} ({log!.target.bundleId}) — test xong bấm:</span>
+            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={finish}>
+              Xong, lấy log
+            </button>
+            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => start(async () => (await caseLogAction(c.taskId, c.id, 'drop'), onChanged()))}>
+              Huỷ
+            </button>
+          </>
+        ) : (
+          <>
+            {targets && targets.some((t) => t.apps.length) && (
+              <select value={pick} onChange={(e) => setPick(e.target.value)} className={INPUT + ' !w-auto !py-0.5 text-[12px]'} aria-label="Máy và app lấy log">
+                {targets.map((t) => (
+                  <optgroup key={t.id} label={t.name}>
+                    {t.apps.map((a) => (
+                      <option key={a.bundleId} value={`${t.kind}|${t.id}|${a.bundleId}`}>
+                        {a.name} · {a.bundleId}
+                      </option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            )}
+            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || !pick} onClick={begin}>
+              {log?.file ? 'Ghi log lại' : 'Bắt đầu ghi log'}
+            </button>
+            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={scan}>
+              Tìm lại máy
+            </button>
+          </>
+        )}
+      </div>
+      {log?.file && !recording && (
+        <div className="flex flex-wrap items-center gap-2 text-ink-2">
+          <span>
+            Log {new Date(log.start * 1000).toLocaleTimeString('vi-VN')}–{log.end ? new Date(log.end * 1000).toLocaleTimeString('vi-VN') : ''} · {log.target.name}: {log.lines} dòng · <span className={log.errors ? 'text-crit' : ''}>{log.errors} ERROR</span> · {log.warnings} WARN{log.marked ? ` · ${log.marked} DEBUG-TEMP` : ''}
+          </span>
+          <button type="button" className="text-[12px] text-accent-ink hover:underline" disabled={busy} onClick={() => (text === null ? view() : setText(null))}>
+            {text === null ? 'Xem log' : 'Ẩn log'}
+          </button>
+        </div>
+      )}
+      {log?.error && !recording && <div className="text-crit">{log.error}</div>}
+      {msg && <div className="text-ink-3">{msg}</div>}
+      {text !== null && <pre className="max-h-[360px] overflow-auto rounded bg-surface px-2 py-1.5 font-mono text-[11px] leading-snug whitespace-pre-wrap break-all text-ink-2">{text}</pre>}
+    </div>
+  )
+}

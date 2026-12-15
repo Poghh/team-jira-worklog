@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState } from 'react'
 
 import { BTN_PRI, INPUT } from '../code-review/ui'
+import { Help } from './help'
 
 /** What the user does with the words they selected: ask about them, or have them rewritten. */
 export type SelectionKind = 'ask' | 'fix'
@@ -179,6 +180,13 @@ export function AskSelection({
             >
               {busy ? 'Đang gửi…' : mode === 'ask' ? 'Hỏi' : 'Gửi yêu cầu sửa'}
             </button>
+            <Help
+              text={
+                mode === 'ask'
+                  ? 'Gửi câu hỏi kèm đoạn đã chọn cho agent viết tài liệu này (một lượt agent, tốn token). Agent trả lời; chỉ sửa phần này khi câu trả lời cho thấy đoạn đó sai / thiếu.'
+                  : 'Gửi yêu cầu kèm đoạn đã chọn cho agent viết tài liệu này (một lượt agent, tốn token). Agent sửa đúng đoạn đó và chỗ khác bắt buộc phải đổi theo, giữ nguyên phần còn lại.'
+              }
+            />
           </div>
         </div>
       )}

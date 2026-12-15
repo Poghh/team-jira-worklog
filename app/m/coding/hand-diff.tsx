@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { Markdown } from '../code-review/ui'
 import { DocDiff } from './doc-diff'
+import { Help } from './help'
 import { segments } from '@/lib/modules/coding/line-diff'
 
 /**
@@ -76,6 +77,7 @@ export function HandDiff({
                 Chỗ {who} {at + 1} / {changes.length}
               </span>
               {onRevert && (
+                <>
                 <button
                   type="button"
                   className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
@@ -89,6 +91,8 @@ export function HandDiff({
                 >
                   ↶ Hoàn tác
                 </button>
+                <Help text="Đưa riêng chỗ này về như trước khi sửa và ghi lại vào tài liệu — các chỗ khác giữ nguyên. Không chạy agent." />
+                </>
               )}
               <button type="button" className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-40" disabled={at <= 0} aria-label="Chỗ sửa trước" onClick={() => setOpen(changes[at - 1])}>
                 ↑
