@@ -1,6 +1,6 @@
 'use client'
 
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { BranchDiff } from '@/lib/modules/coding/branch-diff'
 import { type ReviewResult, mustFix } from '@/lib/modules/coding/model'
@@ -242,31 +242,7 @@ export function CodeChanges({ taskId, version }: { taskId: number; version: numb
         <div className={CARD + ' text-[12.5px] text-ink-3'}>Nhánh chưa đổi gì so với {d.base}.</div>
       ) : (
         <div className="flex flex-wrap items-start gap-3">
-          <ul className={CARD + ' flex min-w-[200px] max-w-[320px] flex-[1_1_220px] flex-col gap-0.5 !p-1.5 lg:sticky lg:top-2 lg:max-h-[80vh] lg:overflow-y-auto'}>
-            {files.map((f) => {
-              const i = f.path.lastIndexOf('/')
-              return (
-                <li key={f.path}>
-                  <button
-                    type="button"
-                    onClick={() => setPick(f.path)}
-                    title={f.path}
-                    className={'flex w-full items-center gap-2 rounded px-2 py-1 text-left text-[12px] ' + (pick === f.path ? 'bg-accent-soft' : 'hover:bg-surface-2')}
-                  >
-                    <span className={'w-3 font-mono ' + (KIND_CLS[f.kind] ?? '')}>{f.kind}</span>
-                    <span className="flex min-w-0 flex-1 flex-col">
-                      <span className="truncate font-mono">{f.path.slice(i + 1)}</span>
-                      <span className="truncate font-mono text-[10.5px] text-ink-3">{f.path.slice(0, i)}</span>
-                    </span>
-                    {f.uncommitted && <span className="size-1.5 shrink-0 rounded-full bg-warn" title="Có thay đổi chưa commit" />}
-                    <span className="shrink-0 font-mono text-[11px]">
-                      <span className="text-good">+{f.added}</span> <span className="text-crit">−{f.removed}</span>
-                    </span>
-                  </button>
-                </li>
-              )
-            })}
-          </ul>
+          <FileTree files={files} pick={pick} onPick={setPick} />
           <div className={CARD + ' min-w-0 flex-[999_1_420px] !p-0'}>
             {cur && (
               <>
@@ -306,4 +282,86 @@ export function CodeChanges({ taskId, version }: { taskId: number; version: numb
       )}
     </section>
   )
+}
+
+type ChangeFile = BranchDiff['files'][number]
+interface Dir {
+  name: string
+  key: string
+  dirs: Dir[]
+  files: ChangeFile[]
+}
+
+/** Folders of the changed files, a chain of single folders folded into one row (a/b/c) like GitHub. */
+function buildTree(files: ChangeFile[]): Dir {
+  const root: Dir = { name: '', key: '', dirs: [], files: [] }
+  for (const f of files) {
+    const parts = f.path.split('/')
+    let d = root
+    for (const p of parts.slice(0, -1)) {
+      const key = d.key ? `${d.key}/${p}` : p
+      let sub = d.dirs.find((x) => x.name === p)
+      if (!sub) d.dirs.push((sub = { name: p, key, dirs: [], files: [] }))
+      d = sub
+    }
+    d.files.push(f)
+  }
+  const fold = (d: Dir): Dir => {
+    d.dirs = d.dirs.map(fold).sort((a, b) => a.name.localeCompare(b.name))
+    d.files.sort((a, b) => a.path.localeCompare(b.path))
+    if (d.key && d.files.length === 0 && d.dirs.length === 1) {
+      const only = d.dirs[0]
+      return { ...only, name: `${d.name}/${only.name}` }
+    }
+    return d
+  }
+  return fold(root)
+}
+
+function FileTree({ files, pick, onPick }: { files: ChangeFile[]; pick: string; onPick: (path: string) => void }) {
+  const tree = useMemo(() => buildTree(files), [files])
+  const [closed, setClosed] = useState<Set<string>>(new Set())
+  const toggle = (key: string) =>
+    setClosed((c) => {
+      const n = new Set(c)
+      if (n.has(key)) n.delete(key)
+      else n.add(key)
+      return n
+    })
+  const rows = (d: Dir, depth: number): ReactNode[] => {
+    const out: ReactNode[] = []
+    for (const sub of d.dirs) {
+      const shut = closed.has(sub.key)
+      out.push(
+        <li key={`d:${sub.key}`}>
+          <button type="button" onClick={() => toggle(sub.key)} title={sub.key} style={{ paddingLeft: 6 + depth * 12 }} className="flex w-full items-center gap-1 rounded py-[3px] pr-2 text-left font-mono text-[11.5px] text-ink-3 hover:bg-surface-2">
+            <span className="w-3 shrink-0">{shut ? '▸' : '▾'}</span>
+            <span className="min-w-0 truncate">📁 {sub.name}</span>
+          </button>
+        </li>,
+      )
+      if (!shut) out.push(...rows(sub, depth + 1))
+    }
+    for (const f of d.files)
+      out.push(
+        <li key={f.path}>
+          <button
+            type="button"
+            onClick={() => onPick(f.path)}
+            title={f.path}
+            style={{ paddingLeft: 6 + depth * 12 }}
+            className={'flex w-full items-center gap-2 rounded py-1 pr-2 text-left text-[12px] ' + (pick === f.path ? 'bg-accent-soft' : 'hover:bg-surface-2')}
+          >
+            <span className={'w-3 shrink-0 font-mono ' + (KIND_CLS[f.kind] ?? '')}>{f.kind}</span>
+            <span className="min-w-0 flex-1 truncate font-mono">{f.path.slice(f.path.lastIndexOf('/') + 1)}</span>
+            {f.uncommitted && <span className="size-1.5 shrink-0 rounded-full bg-warn" title="Có thay đổi chưa commit" />}
+            <span className="shrink-0 font-mono text-[11px]">
+              <span className="text-good">+{f.added}</span> <span className="text-crit">−{f.removed}</span>
+            </span>
+          </button>
+        </li>,
+      )
+    return out
+  }
+  return <ul className={CARD + ' flex min-w-[220px] max-w-[360px] flex-[1_1_240px] flex-col gap-0.5 !p-1.5 lg:sticky lg:top-2 lg:max-h-[80vh] lg:overflow-y-auto'}>{rows(tree, 0)}</ul>
 }

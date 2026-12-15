@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -373,7 +373,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               )}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
               {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
@@ -469,7 +469,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               )}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
               {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
@@ -2154,7 +2154,7 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
     if (!r.ok) return setMsg(r.message)
     setPrNo(r.pr?.number ?? null)
     setThreads(r.threads ?? [])
-    setPick(new Set((r.threads ?? []).filter((x) => !x.answered).map((x) => x.commentId)))
+    setPick(new Set((r.threads ?? []).filter((x) => !x.answered && !x.skipped).map((x) => x.commentId)))
   }, [taskId])
   useEffect(() => {
     void load()
@@ -2171,6 +2171,25 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
           Tải lại
         </button>
       </div>
+      {threads.some((th) => !th.bodyVi) && (
+        <div className="flex items-center gap-2 text-[12px]">
+          <button
+            type="button"
+            className={BTN + ' !py-0.5 text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await translateCommentsAction(taskId)
+                setMsg(r.message)
+                await load()
+              })
+            }
+          >
+            Dịch sang tiếng Việt
+          </button>
+          <Help align="left" text="Dịch các comment (Copilot viết tiếng Anh) bằng Claude Haiku — một lần, lưu lại, lần sau mở là có. Tốn rất ít token. Bản gốc vẫn xem được (rê chuột / link ↗)." />
+        </div>
+      )}
       <p className="text-[12px] text-ink-3">Chọn comment nhờ agent xử lý: đúng thì sửa code (rồi bạn duyệt commit & push như thường), sai thì không sửa — mỗi comment agent soạn sẵn câu trả lời, bạn bấm mới gửi.</p>
       <div className="flex flex-col gap-2">
         {threads.map((th) => (
@@ -2198,10 +2217,13 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
                 </span>
               )}
               {th.answered && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3">đã trả lời</span>}
+              {th.skipped && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3" title="Bạn đã bấm «Bỏ qua» điểm này bên Code review — không gửi cho agent; resolve thread trên GitHub nếu muốn">đã bỏ qua bên Code review</span>}
               <a href={th.url} target="_blank" rel="noreferrer" className="ml-1 text-[11.5px] text-accent-ink">
                 ↗
               </a>
-              <span className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-2" style={{ display: "-webkit-box" }}>{th.body}</span>
+              <span className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-2" style={{ display: "-webkit-box" }} title={th.bodyVi ? `Bản gốc:\n${th.body}` : undefined}>
+                {th.bodyVi || th.body}
+              </span>
             </span>
           </label>
         ))}
@@ -2228,14 +2250,21 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
   )
 }
 
-function RepliesPanel({ taskId, replies }: { taskId: number; replies: AgentResult['replies'] }) {
+function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId: number; replies: AgentResult['replies']; running?: boolean; onStarted?: () => Promise<void> }) {
+  const [pickQ, setPickQ] = useState<Record<number, { choice: 'agent' | 'skip' | 'other'; note: string }>>({})
+  // Points skipped («Bỏ qua») in the Code review module since: shown greyed, nothing to send / decide.
+  const [skipped, setSkipped] = useState<Set<number>>(new Set())
+  useEffect(() => {
+    void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
+  }, [taskId, replies])
+  const [qMsg, setQMsg] = useState('')
   const [text, setText] = useState<Record<number, string>>(() => Object.fromEntries(replies.map((r) => [r.commentId, r.reply])))
   const [sent, setSent] = useState<Record<number, string>>({})
   const [ask, setAsk] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [busy, start] = useTransition()
   const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: '❓ Cần bạn quyết' } as const
-  const asks = replies.filter((r) => r.action === 'question').length
+  const asks = replies.filter((r) => r.action === 'question' && !skipped.has(r.commentId)).length
   // Questions first: they wait on the user.
   const list = [...replies].sort((a, b) => Number(b.action === 'question') - Number(a.action === 'question'))
   return (
@@ -2245,15 +2274,86 @@ function RepliesPanel({ taskId, replies }: { taskId: number; replies: AgentResul
       </h2>
       {asks > 0 && (
         <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-[12.5px]">
-          <b>{asks} điểm agent chưa sửa, cần bạn quyết</b> (xem câu hỏi bên dưới) — trả lời agent ở khung trao đổi («Cho agent làm tiếp»), agent sẽ làm theo.
+          <b>{asks} điểm agent chưa sửa, cần bạn quyết.</b> Đọc câu hỏi ở từng điểm (tô vàng) → chọn «Làm theo đề xuất của agent» / «Không sửa» / «Ý khác» → bấm «Gửi quyết định cho agent». Agent làm theo, rồi soạn câu trả lời gửi lên PR như các điểm khác.
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI + ' !py-0.5 text-[12px]'}
+              disabled={busy || running || !Object.values(pickQ).some((d) => d.choice !== 'other' || d.note.trim())}
+              onClick={() =>
+                start(async () => {
+                  const res = await decideQuestionsAction(taskId, Object.entries(pickQ).map(([id, d]) => ({ commentId: Number(id), ...d })))
+                  setQMsg(res.message)
+                  if (res.ok) await onStarted?.()
+                })
+              }
+            >
+              Gửi quyết định cho agent ({Object.values(pickQ).filter((d) => d.choice !== 'other' || d.note.trim()).length}/{asks})
+            </button>
+            {running && <span className="text-[12px] text-ink-3">Agent đang chạy — chờ xong rồi gửi.</span>}
+            {qMsg && <span className="text-[12px] text-ink-2">{qMsg}</span>}
+          </div>
         </div>
       )}
       <p className="text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm. Điểm Code review chưa đăng lên PR thì không gửi — vòng «Review lại» sẽ tự kiểm đã sửa chưa.</p>
       {list.map((r) => (
+        skipped.has(r.commentId) ? (
+          <div key={r.commentId} className="flex flex-col gap-0.5 border-t border-line pt-2 text-[12px] text-ink-3 opacity-70 first:border-t-0 first:pt-0">
+            <span>
+              {r.commentId < 0 ? `điểm Code review #${-r.commentId}` : `comment ${r.commentId}`} · <b>đã bỏ qua bên Code review</b> — không cần gửi / quyết.
+            </span>
+            {r.pointVi && <span>Comment: {r.pointVi}</span>}
+          </div>
+        ) : (
         <div key={r.commentId} className={'flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0' + (r.action === 'question' ? ' rounded-md bg-warn-soft/40 px-2 pb-2' : '')}>
           <div className="text-[12px] text-ink-3">
             {r.commentId < 0 ? `điểm Code review #${-r.commentId}` : `comment ${r.commentId}`} · <span className={'font-medium ' + (r.action === 'question' ? 'text-warn' : 'text-ink-2')}>{LABEL[r.action]}</span>
           </div>
+          {(r.pointVi || r.noteVi) && (
+            <div className="flex flex-col gap-0.5 text-[12.5px]">
+              {r.pointVi && (
+                <span>
+                  <span className="text-ink-3">Comment: </span>
+                  {r.pointVi}
+                </span>
+              )}
+              {r.noteVi && (
+                <span>
+                  <span className="text-ink-3">{r.action === 'fixed' ? 'Agent đã sửa: ' : r.action === 'wontfix' ? 'Vì sao không sửa: ' : 'Agent: '}</span>
+                  {r.noteVi}
+                </span>
+              )}
+            </div>
+          )}
+          {r.action === 'question' && (
+            <div className="flex flex-col gap-1.5 text-[12.5px]">
+              <div className="whitespace-pre-wrap rounded-md border border-warn/40 bg-surface px-2.5 py-1.5">{r.reply}</div>
+              <div className="flex flex-wrap items-center gap-3">
+                {(
+                  [
+                    ['agent', 'Làm theo đề xuất của agent'],
+                    ['skip', 'Không sửa'],
+                    ['other', 'Ý khác'],
+                  ] as const
+                ).map(([v, label]) => (
+                  <label key={v} className="flex items-center gap-1">
+                    <input type="radio" name={`q-${r.commentId}`} checked={pickQ[r.commentId]?.choice === v} onChange={() => setPickQ((x) => ({ ...x, [r.commentId]: { choice: v, note: x[r.commentId]?.note ?? '' } }))} />
+                    {label}
+                  </label>
+                ))}
+              </div>
+              {pickQ[r.commentId] && (
+                <textarea
+                  rows={2}
+                  className={INPUT}
+                  placeholder={pickQ[r.commentId].choice === 'other' ? 'Bạn muốn agent làm thế nào…' : 'Ghi chú thêm cho agent (không bắt buộc)'}
+                  value={pickQ[r.commentId].note}
+                  onChange={(e) => setPickQ((x) => ({ ...x, [r.commentId]: { ...x[r.commentId], note: e.target.value } }))}
+                />
+              )}
+            </div>
+          )}
+          {r.action !== 'question' && r.commentId > 0 && <span className="text-[11.5px] text-ink-3">Câu trả lời gửi lên PR (ngôn ngữ theo Cấu hình Code review → ngôn ngữ trả lời Copilot):</span>}
           <textarea value={text[r.commentId] ?? ''} onChange={(e) => setText((x) => ({ ...x, [r.commentId]: e.target.value }))} rows={3} className={INPUT} disabled={Boolean(sent[r.commentId])} />
           <div className="flex items-center gap-2">
             {r.commentId < 0 || r.action === 'question' ? null : sent[r.commentId] ? (
@@ -2271,6 +2371,7 @@ function RepliesPanel({ taskId, replies }: { taskId: number; replies: AgentResul
             <CopyButton text={text[r.commentId] ?? ''} />
           </div>
         </div>
+        )
       ))}
       {ask !== null && (
         <ConfirmDialog

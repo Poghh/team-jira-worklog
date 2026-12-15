@@ -2409,6 +2409,10 @@ export interface PrThread {
   url: string
   /** The viewer already answered in this thread. */
   answered: boolean
+  /** Vietnamese of `body` once translated ('' = not yet). */
+  bodyVi: string
+  /** A Code review point posted here that the user skipped («Bỏ qua») in that module. */
+  skipped: boolean
 }
 
 /** Unresolved threads on the task's PR, read from GitHub now (GET only). */
@@ -2434,7 +2438,13 @@ export async function prCommentsAction(taskId: number): Promise<Result & { pr?: 
         body: th.comments[0].body,
         url: th.comments[0].url,
         answered: th.comments.slice(1).some((c) => c.author === d.viewer),
+        bodyVi: '',
+        skipped: false,
       }))
+    const skipped = await skippedPoints(taskId)
+    for (const th of threads) th.skipped = skipped.has(th.commentId)
+    const { cachedVi } = await import('@/lib/modules/coding/translate')
+    cachedVi(threads.map((th) => th.body)).forEach((v, i) => (threads[i].bodyVi = v))
     return { ok: true, message: '', pr, threads }
   } catch (err) {
     return { ok: false, message: (err as Error).message }
@@ -2446,7 +2456,7 @@ export async function fixCommentsAction(taskId: number, commentIds: number[]): P
   if (!on()) return OFF
   const r = await prCommentsAction(taskId)
   if (!r.ok || !r.pr) return { ok: false, message: r.message || 'Task chưa có PR.' }
-  const pick = (r.threads ?? []).filter((th) => commentIds.includes(th.commentId))
+  const pick = (r.threads ?? []).filter((th) => commentIds.includes(th.commentId) && !th.skipped)
   if (!pick.length) return { ok: false, message: 'Chọn ít nhất một comment.' }
   const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
   const list = pick
@@ -2459,6 +2469,50 @@ export async function fixCommentsAction(taskId: number, commentIds: number[]): P
   )
 }
 
+/** Vietnamese for the unresolved PR comments (Copilot writes English): one Haiku call, kept by content. */
+export async function translateCommentsAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const r = await prCommentsAction(taskId)
+  if (!r.ok) return r
+  const todo = (r.threads ?? []).filter((th) => !th.bodyVi).map((th) => th.body)
+  if (!todo.length) return { ok: true, message: 'Đã có bản tiếng Việt.' }
+  try {
+    const { translateVi } = await import('@/lib/modules/coding/translate')
+    await translateVi(todo)
+    return { ok: true, message: `Đã dịch ${todo.length} comment.` }
+  } catch (err) {
+    return { ok: false, message: `Không dịch được: ${(err as Error).message.split('\n')[0]}` }
+  }
+}
+
+/**
+ * The user's answers to the review points the agent left as `question`: one agent turn applies them (fix as it
+ * proposed / do not fix / the user's own way) and returns `replies` for those points again (fixed / wontfix).
+ */
+export async function decideQuestionsAction(taskId: number, decisions: Array<{ commentId: number; choice: 'agent' | 'skip' | 'other'; note: string }>): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const asked = new Map((toTask(t).result?.replies ?? []).filter((r) => r.action === 'question').map((r) => [r.commentId, r]))
+  const list = decisions.filter((d) => asked.has(d.commentId) && (d.choice !== 'other' || d.note.trim()))
+  if (!list.length) return { ok: false, message: 'Chọn quyết định cho ít nhất một điểm.' }
+  const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
+  // The other points of the last turn (fixed / wontfix, replies maybe not sent yet) must survive this turn's result.
+  const keep = (toTask(t).result?.replies ?? []).filter((r) => !list.some((d) => d.commentId === r.commentId))
+  const CHOICE = { agent: 'Làm theo cách bạn đề xuất.', skip: 'Không sửa điểm này.', other: '' } as const
+  const body = list
+    .map((d) => {
+      const q = asked.get(d.commentId)!
+      return `- comment_id ${d.commentId}${q.pointVi ? ` · ${q.pointVi}` : ''}\n  Bạn hỏi: ${q.reply.replace(/\n/g, '\n  ')}\n  Người dùng quyết: ${[CHOICE[d.choice], d.note.trim()].filter(Boolean).join(' ')}`
+    })
+    .join('\n')
+  ensureCodingTicker()
+  return talkToAgent(
+    taskId,
+    `Quyết định của người dùng cho các điểm review bạn đã hỏi:\n\n${body}\n\nLàm theo từng quyết định (sửa thì kèm test nếu là hành vi, chạy lại test). Trả \`replies\` lại cho đúng các comment_id trên với action \`fixed\` hoặc \`wontfix\`; \`reply\` = câu trả lời ${lang} để đăng trên PR; \`point_vi\`, \`note_vi\` tiếng Việt.${keep.length ? `\nTrả kèm NGUYÊN VẸN các replies cũ sau trong \`replies\` (chưa được gửi, đừng làm mất):\n${JSON.stringify(keep.map((r) => ({ comment_id: r.commentId, action: r.action, reply: r.reply, point_vi: r.pointVi, note_vi: r.noteVi })))}` : ''} Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+  )
+}
+
 /** How the agent weighs each review point (PR comment or Code review finding) before touching code. */
 const JUDGE_RULE = (lang: string) =>
   [
@@ -2466,7 +2520,7 @@ const JUDGE_RULE = (lang: string) =>
     '- Đúng và cách sửa rõ, nằm trong phạm vi task → sửa code (kèm test nếu là hành vi), chạy lại test → action `fixed`.',
     '- Sai / không áp dụng / đã đúng sẵn → không sửa → action `wontfix`, nêu dẫn chứng file:dòng.',
     '- Không chắc, hoặc cần người dùng quyết: đổi hành vi / nghiệp vụ / UI so với spec, đánh đổi lớn, đụng ngoài task (task / repo khác, Lite ⇄ Classic), hai cách đều hợp lý → KHÔNG sửa → action `question`, câu trả lời là câu hỏi cụ thể cho người dùng: vấn đề, các lựa chọn, bạn nghiêng về cách nào và vì sao.',
-    `Trả \`replies\` cho MỖI điểm ở trên (comment_id đúng như đã cho): action và câu trả lời ${lang}, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa. Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+    `Trả \`replies\` cho MỖI điểm ở trên (comment_id đúng như đã cho): action; \`reply\` = câu trả lời ${lang} để đăng trên PR, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa (action \`question\`: \`reply\` là câu hỏi cho người dùng, LUÔN tiếng Việt); \`point_vi\` và \`note_vi\` LUÔN tiếng Việt cho người dùng đọc (comment nói gì · bạn đã làm gì / vì sao không sửa). Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
   ].join('\n')
 
 /**
@@ -2483,7 +2537,7 @@ export async function fixFindingsAction(taskId: number): Promise<Result> {
   const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
   // Unresolved threads on the PR not answered yet: Copilot, people, and Code review points already posted there.
   const c = await prCommentsAction(taskId)
-  const threads = c.ok ? (c.threads ?? []).filter((th) => !th.answered) : []
+  const threads = c.ok ? (c.threads ?? []).filter((th) => !th.answered && !th.skipped) : []
   const onGh = new Set(threads.map((th) => th.commentId))
   const findings = (pts?.open ?? []).filter((x) => !x.ghCommentId || !onGh.has(x.ghCommentId))
   if (!threads.length && !findings.length) return { ok: false, message: 'Không còn comment / điểm review nào chưa xử lý.' }
@@ -2497,6 +2551,34 @@ export async function fixFindingsAction(taskId: number): Promise<Result> {
     taskId,
     `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).`,
   )
+}
+
+/**
+ * Points the user skipped («Bỏ qua») in the Code review module for the task's PR: their ids as the Coding module
+ * knows them (-findingId, and the GitHub comment id once posted). Read live, so a skip there shows here on reload.
+ */
+async function skippedPoints(taskId: number): Promise<Set<number>> {
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  const out = new Set<number>()
+  if (!t || !scope?.repo?.githubRepo) return out
+  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  if (!pr) return out
+  const { findPrItem, listItemFindings } = await import('@/lib/modules/code-review/store')
+  const item = findPrItem(scope.repo.id, pr.number)
+  for (const x of item ? listItemFindings(item.id) : [])
+    if (x.status === 'dismissed') {
+      out.add(-x.id)
+      if (x.ghCommentId) out.add(x.ghCommentId)
+    }
+  return out
+}
+
+/** Ids of review points skipped in the Code review module (see `skippedPoints`), for the replies panel. */
+export async function skippedPointsAction(taskId: number): Promise<number[]> {
+  if (!on()) return []
+  return [...(await skippedPoints(taskId))]
 }
 
 /** The PR's latest finished Code review round and its points still open. */

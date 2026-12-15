@@ -273,7 +273,7 @@ export interface AgentResult {
   /** Document only: screenshots of existing screens the agent asks the user for. */
   screenshotRequests: Array<{ name: string; screen: string; howToReach: string; why: string }>
   /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
-  replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string }>
+  replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string; pointVi: string; noteVi: string }>
   /** Plan mode: the Jira breakdown — parent tasks and their subtasks. */
   jiraPlan: { epicKey: string; tasks: JiraPlanTask[] } | null
   /** Impact mode: what the new master commits mean for this work. */
@@ -352,7 +352,9 @@ export const AGENT_SCHEMA = {
         properties: {
           comment_id: { type: 'integer', description: 'comment_id đúng như trong danh sách (số âm = điểm Code review chưa đăng lên PR).' },
           action: { type: 'string', enum: ['fixed', 'wontfix', 'question'], description: 'fixed = đã sửa · wontfix = không sửa (sai / không áp dụng) · question = chưa sửa, cần người dùng quyết — reply là câu hỏi cho người dùng.' },
-          reply: { type: 'string', description: 'Câu trả lời để đăng trong thread đó, hoàn chỉnh, ngắn gọn; ngôn ngữ theo hướng dẫn.' },
+          reply: { type: 'string', description: 'Câu trả lời để đăng trong thread đó, hoàn chỉnh, ngắn gọn; ngôn ngữ theo hướng dẫn. Action question: câu hỏi cho người dùng, tiếng Việt.' },
+          point_vi: { type: 'string', description: 'Tiếng Việt, 1 câu: comment / điểm review nói gì.' },
+          note_vi: { type: 'string', description: 'Tiếng Việt, ngắn: bạn đã làm gì (sửa ở đâu, test nào) hoặc vì sao không sửa — cho người dùng đọc.' },
         },
         required: ['comment_id', 'action', 'reply'],
       },
@@ -521,6 +523,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             commentId: Number(x?.comment_id) || 0,
             action: (x?.action === 'wontfix' || x?.action === 'question' ? x.action : 'fixed') as 'fixed' | 'wontfix' | 'question',
             reply: String(x?.reply ?? '').trim(),
+            pointVi: String(x?.point_vi ?? '').trim(),
+            noteVi: String(x?.note_vi ?? '').trim(),
           }))
           .filter((x) => x.commentId && x.reply)
       : [],
