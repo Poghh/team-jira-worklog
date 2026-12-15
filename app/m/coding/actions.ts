@@ -817,21 +817,26 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
  * write: the text is still the reviewed one, and the page is still at the
  * version the user saw — Confluence refuses the update otherwise too.
  */
-export async function publishAction(taskId: number, plan: PublishPlan, takeOverConfirmed: boolean): Promise<Result & { url?: string }> {
+/** `again`: the same text put on the page once more (the page renders wrong — e.g. the markdown → Confluence conversion was fixed since). */
+export async function publishAction(taskId: number, plan: PublishPlan, takeOverConfirmed: boolean, again = false): Promise<Result & { url?: string }> {
   if (!on()) return OFF
   const r = await readDoc(taskId)
   if (typeof r === 'string') return { ok: false, message: r }
   const { t, f, view } = r
   if (!view.reviewed) return { ok: false, message: 'Tài liệu đã đổi sau lần review sạch gần nhất — review lại trước khi đăng.' }
-  if (view.published) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
+  if (view.published && !again) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
   const held = await heldBlocks(f.folder, 'đăng Confluence')
   if (held) return { ok: false, message: held }
   const left = await docPartsLeft(taskId)
   if (left.length) return { ok: false, message: `Còn ${left.length} phần bạn chưa duyệt — duyệt hết rồi mới đăng.` }
   const unchecked = manualEditsOf(taskId)
   if (unchecked.length) return { ok: false, message: `Còn ${unchecked.length} phần bạn sửa tay chưa nhờ agent check — bấm “Xong — cho agent xem lại” trước khi đăng.` }
-  // A TDD's leading `# title` is the page title itself: not repeated in the body.
-  const storage = markdownToStorageDoc(t.docKind === 'spec' ? view.text : view.text.replace(/^# .*\n+/, ''))
+  // A TDD's leading `# title` is the page title itself: not repeated in the body. A spec keeps its own — unless it
+  // reads the same as the page's title (Confluence shows that above the body: the same line twice).
+  const h1 = /^# (.*)\n+/.exec(view.text)
+  const same = (a: string) => a.replace(/[*_`]/g, '').replace(/\s+/g, ' ').trim().toLowerCase()
+  const body = h1 && (t.docKind !== 'spec' || same(h1[1]) === same(plan.title)) ? view.text.slice(h1[0].length) : view.text
+  const storage = markdownToStorageDoc(body)
   try {
     // The document's images (docs/mockups/, docs/refs/), attached to the page with it.
     const images = await Promise.all(
