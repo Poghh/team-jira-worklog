@@ -6,6 +6,7 @@ import { createPortal } from 'react-dom'
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 
 import { AskSelection } from './ask-selection'
+import { OldImages } from './doc-diff'
 import { HandDiff } from './hand-diff'
 import { RichEdit } from './rich-edit'
 import { type PointMark, anchorOf, nearLine, usePointMarks } from './point-marks'
@@ -349,6 +350,21 @@ function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn
   )
 }
 
+/** Diff on or off for a part: two choices side by side, the one in use filled — seen at a glance, unlike a text link. */
+function DiffSwitch({ on, onChange, label = 'Chỗ đã đổi' }: { on: boolean; onChange: (on: boolean) => void; label?: string }) {
+  const opt = (active: boolean) => 'px-2.5 py-0.5 text-[12px] ' + (active ? 'bg-blue-soft font-medium text-blue-ink' : 'text-ink-3 hover:bg-surface-2 hover:text-ink')
+  return (
+    <span role="group" aria-label="Xem diff" className="inline-flex overflow-hidden rounded-md border border-line-strong">
+      <button type="button" aria-pressed={on} className={opt(on)} onClick={() => onChange(true)}>
+        {label}
+      </button>
+      <button type="button" aria-pressed={!on} className={opt(!on) + ' border-l border-line-strong'} onClick={() => onChange(false)}>
+        Bản hiện tại
+      </button>
+    </span>
+  )
+}
+
 const svgUrl = (svg: string) => `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 
 function Part({
@@ -635,7 +651,15 @@ function Part({
             </div>
           ) : null}
           {p.impacts?.length ? <ImpactWarnings target={target} part={p} busy={agentBusy} reload={reload} onStarted={onStarted} /> : null}
-          {p.redrawn?.length ? <Redrawn items={p.redrawn} imageBase={imageBase} /> : null}
+          {(() => {
+            // A redrawn drawing whose line also changed shows in the diff, at its place (old picture | new): not twice.
+            const base = pubDiffOn ? p.published : showDiff && !settledView ? p.before : undefined
+            const lineOf = (text: string, name: string) => text.split('\n').find((l) => l.includes(`(mockups/${name}.svg)`))
+            // Diff turned off («Xem bản hiện tại»): the part as it reads now, no before / after anywhere.
+            const off = !settledView && (p.before !== undefined || p.published !== undefined) && !showDiff && !pubDiffOn
+            const left = off ? [] : (p.redrawn ?? []).filter((x) => base === undefined || lineOf(base, x.name) === lineOf(p.body, x.name))
+            return left.length ? <Redrawn items={left} imageBase={imageBase} /> : null
+          })()}
           {p.reviewing ? null : p.partReview && !p.partReview.items.length ? (
             <div className="rounded-md bg-good-soft px-3 py-1.5 text-[12.5px] text-good" role="status">
               Góp ý gần nhất cho phần này: không còn gì phải sửa.
@@ -647,9 +671,7 @@ function Part({
                 Khác bản trên Confluence (đăng {p.publishedAt}){p.published ? '' : ' — phần này chưa có trên trang'}
                 {p.publishedImages?.length ? ` · ${p.publishedImages.length} ảnh vẽ / chụp lại sau lần đăng` : ''}
               </span>
-              <button type="button" aria-pressed={pubDiffOn} className={BTN_GHOST + ' text-[12px]'} onClick={() => { setPubDiff(!pubDiffOn); if (!pubDiffOn) setShowDiff(false) }}>
-                {pubDiffOn ? 'Xem bản hiện tại' : 'So với bản đã đăng'}
-              </button>
+              <DiffSwitch on={pubDiffOn} label="So với bản đã đăng" onChange={(v) => { setPubDiff(v); if (v) setShowDiff(false) }} />
             </div>
           )}
           {p.before !== undefined && !settledView && (
@@ -668,9 +690,7 @@ function Part({
                   {p.changeNote ? `Đổi ${p.changeNote}` : p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
                 </span>
               )}
-              <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => { setShowDiff(!showDiff); setPubDiff(false) }}>
-                {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
-              </button>
+              <DiffSwitch on={showDiff} onChange={(v) => { setShowDiff(v); setPubDiff(false) }} />
               {undoable && !scopeOnly && (
                 <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — bỏ mọi thay đổi sau bản đó`} onClick={() => setUndoAsk(true)}>
                   ↶ Hoàn tác về bản trước
@@ -837,6 +857,7 @@ function Part({
                 return r
               }}
             >
+              <OldImages.Provider value={(src) => { const x = p.redrawn?.find((r) => src === `mockups/${r.name}.svg`); return x ? svgUrl(x.before) : undefined }}>
               {pubDiffOn ? (
                 <div className="flex flex-col gap-2">
                   <HandDiff before={p.published!} after={p.body} imageBase={imageBase} who="đổi sau lần đăng" />
@@ -863,6 +884,7 @@ function Part({
               ) : (
                 <Markdown text={p.body} doc imageBase={imageBase} />
               )}
+              </OldImages.Provider>
             </AskSelection>
             </div>
           )}
