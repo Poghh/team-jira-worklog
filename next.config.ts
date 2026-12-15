@@ -9,6 +9,12 @@ const nextConfig: NextConfig = {
      * doubly confusing to chase.
      */
     serverComponentsHmrCache: false,
+    /**
+     * On by default since 16.1: Turbopack keeps its dev cache in .next/dev/cache
+     * and never trims it. A dev server left running for days while the code is
+     * edited grew it to 170 GB, and every `next dev` start then crawled reading it.
+     */
+    turbopackFileSystemCacheForDev: false,
   },
 };
 
