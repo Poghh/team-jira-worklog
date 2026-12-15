@@ -19,6 +19,8 @@ export interface TaskPr {
   title: string
   state: 'open' | 'closed'
   merged: boolean
+  /** A draft PR: opened for code review (Copilot…) before the hand tests. */
+  draft: boolean
 }
 
 export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; error: string }> {

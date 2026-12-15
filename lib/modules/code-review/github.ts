@@ -671,10 +671,10 @@ export async function viewerLogin(): Promise<string> {
 }
 
 /** PRs from one branch into another (any state) — GET only; used by the Coding module to know a task was merged. */
-export async function pullsForHead(repo: string, head: string, base: string): Promise<Array<{ number: number; url: string; title: string; state: 'open' | 'closed'; merged: boolean }>> {
+export async function pullsForHead(repo: string, head: string, base: string): Promise<Array<{ number: number; url: string; title: string; state: 'open' | 'closed'; merged: boolean; draft: boolean }>> {
   const owner = repo.split('/')[0]
-  const rows = await gh<Array<RawPull & { state: 'open' | 'closed'; merged_at: string | null }>>(
+  const rows = await gh<Array<RawPull & { state: 'open' | 'closed'; merged_at: string | null; draft?: boolean }>>(
     `/repos/${repo}/pulls?state=all&per_page=20&head=${encodeURIComponent(`${owner}:${head}`)}&base=${encodeURIComponent(base)}`,
   )
-  return rows.map((p) => ({ number: p.number, url: p.html_url, title: p.title, state: p.state, merged: Boolean(p.merged_at) }))
+  return rows.map((p) => ({ number: p.number, url: p.html_url, title: p.title, state: p.state, merged: Boolean(p.merged_at), draft: Boolean(p.draft) }))
 }
