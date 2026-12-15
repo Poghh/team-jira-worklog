@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, prCommentsAction, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -374,6 +374,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
               </div>
@@ -469,6 +470,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
+              {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
               {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
@@ -2035,6 +2037,105 @@ function SquashHint({ squash }: { squash: { title: string; body: string; commits
 
 /* ── step 8: comments on the PR ─────────────────────────────────────────── */
 
+/** The open PR in review: Copilot on GitHub and a round in the Code review module, one click to queue / re-queue. */
+function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
+  const [v, setV] = useState<PrReviewView | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(async () => {
+    const r = await prReviewAction(taskId)
+    if (!r.ok) return setMsg(r.message)
+    setV(r.view ?? null)
+  }, [taskId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const live = !!v?.review?.live
+  useEffect(() => {
+    if (!live) return
+    const id = setInterval(() => void load(), 15_000)
+    return () => clearInterval(id)
+  }, [live, load])
+  if (!v?.pr) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
+  const rv = v.review
+  const queue = () =>
+    start(async () => {
+      const r = await queuePrReviewAction(taskId)
+      setMsg(r.message)
+      await load()
+    })
+  return (
+    <section aria-labelledby="prr-h" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      <div className="flex items-center gap-2">
+        <h2 id="prr-h" className="text-[14px] font-semibold">
+          Review code · PR <a href={v.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">#{v.pr.number}</a>
+          {v.pr.draft && <span className="ml-1.5 rounded bg-surface-2 px-1.5 text-[11px] font-normal text-ink-3">Draft</span>}
+        </h2>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+          Tải lại
+        </button>
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="w-[92px] shrink-0 text-ink-3">Copilot</span>
+        {v.copilot.reviewed ? (
+          <span className={v.copilot.open ? 'text-warn' : 'text-good'}>{v.copilot.open ? `đã review · ${v.copilot.open} comment chưa xử lý` : '✓ đã review · không còn comment mở'}</span>
+        ) : (
+          <span className="text-ink-2">chưa review — đang chạy, hoặc chưa yêu cầu (trên GitHub: Reviewers → Copilot)</span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="w-[92px] shrink-0 text-ink-3">Code review</span>
+        {!rv ? (
+          <>
+            <span className="text-ink-2">chưa review</span>
+            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue}>
+              Yêu cầu review code
+            </button>
+          </>
+        ) : (
+          <>
+            <span className={live ? 'text-accent-ink' : rv.state === 'done' ? 'text-good' : 'text-warn'}>
+              {live ? `vòng ${rv.round} đang review…` : rv.state === 'done' ? `vòng ${rv.round} xong${rv.verdict ? ` · ${rv.verdict}` : ''}` : `vòng ${rv.round}: ${rv.state}`}
+            </span>
+            <a href={`/m/code-review/${rv.itemId}`} target="_blank" rel="noreferrer" className={BTN + ' !py-0.5 text-[12px]'}>
+              Mở bên Code review ↗
+            </a>
+            {!live && (
+              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue} title="Xếp một vòng review mới trên code mới nhất của PR (vd sau khi đã push bản sửa)">
+                Review lại
+              </button>
+            )}
+          </>
+        )}
+        <Help text="Xếp PR vào module Code review (chỉ review, không sửa code) — kèm mã Jira và PR của task đi cùng (SDK ⇄ app) để reviewer đọc cả hai phía. Tốn token. Điểm cần sửa: bên Code review đăng lên PR thành comment → hiện ở khung «Comment chưa resolve» bên dưới cùng comment Copilot → chọn và «Nhờ agent xử lý» → duyệt commit & push." />
+      </div>
+      {(v.open > 0 || v.findings > 0) && (
+        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
+          <span className="text-ink-2">
+            Còn {[v.open ? `${v.open} comment chưa resolve trên PR` : '', v.findings ? `${v.findings} điểm Code review mở` : ''].filter(Boolean).join(' · ')}
+          </span>
+          <button
+            type="button"
+            className={BTN_PRI + ' !py-0.5 text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await fixFindingsAction(taskId)
+                setMsg(r.message)
+                await onStarted()
+              })
+            }
+          >
+            Nhờ agent kiểm & xử lý review
+          </button>
+          <Help text="Một lượt agent cho tất cả: comment Copilot / người chưa trả lời và điểm Code review còn mở. Agent tự kiểm từng điểm: đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết (đổi hành vi / nghiệp vụ, ngoài task, hai cách đều được) thì không sửa mà hỏi bạn. Câu trả lời cho Copilot / comment trên PR chỉ gửi khi bạn bấm. Tốn token." />
+        </div>
+      )}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
+  )
+}
+
 function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
   const [threads, setThreads] = useState<PrThread[] | null>(null)
   const [prNo, setPrNo] = useState<number | null>(null)
@@ -2126,21 +2227,29 @@ function RepliesPanel({ taskId, replies }: { taskId: number; replies: AgentResul
   const [ask, setAsk] = useState<number | null>(null)
   const [err, setErr] = useState('')
   const [busy, start] = useTransition()
-  const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: 'Cần hỏi lại' } as const
+  const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: '❓ Cần bạn quyết' } as const
+  const asks = replies.filter((r) => r.action === 'question').length
+  // Questions first: they wait on the user.
+  const list = [...replies].sort((a, b) => Number(b.action === 'question') - Number(a.action === 'question'))
   return (
     <section aria-labelledby="rep2-h" className={CARD + ' flex flex-col gap-2.5'}>
       <h2 id="rep2-h" className="text-[14px] font-semibold">
-        Trả lời comment PR (agent soạn)
+        Agent xử lý review · {replies.filter((r) => r.action === 'fixed').length} sửa · {replies.filter((r) => r.action === 'wontfix').length} không sửa{asks ? ` · ${asks} cần bạn quyết` : ''}
       </h2>
-      <p className="text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm.</p>
-      {replies.map((r) => (
-        <div key={r.commentId} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0">
+      {asks > 0 && (
+        <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-[12.5px]">
+          <b>{asks} điểm agent chưa sửa, cần bạn quyết</b> (xem câu hỏi bên dưới) — trả lời agent ở khung trao đổi («Cho agent làm tiếp»), agent sẽ làm theo.
+        </div>
+      )}
+      <p className="text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm. Điểm Code review chưa đăng lên PR thì không gửi — vòng «Review lại» sẽ tự kiểm đã sửa chưa.</p>
+      {list.map((r) => (
+        <div key={r.commentId} className={'flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0' + (r.action === 'question' ? ' rounded-md bg-warn-soft/40 px-2 pb-2' : '')}>
           <div className="text-[12px] text-ink-3">
-            comment {r.commentId} · <span className="font-medium text-ink-2">{LABEL[r.action]}</span>
+            {r.commentId < 0 ? `điểm Code review #${-r.commentId}` : `comment ${r.commentId}`} · <span className={'font-medium ' + (r.action === 'question' ? 'text-warn' : 'text-ink-2')}>{LABEL[r.action]}</span>
           </div>
           <textarea value={text[r.commentId] ?? ''} onChange={(e) => setText((x) => ({ ...x, [r.commentId]: e.target.value }))} rows={3} className={INPUT} disabled={Boolean(sent[r.commentId])} />
           <div className="flex items-center gap-2">
-            {sent[r.commentId] ? (
+            {r.commentId < 0 || r.action === 'question' ? null : sent[r.commentId] ? (
               <a href={sent[r.commentId]} target="_blank" rel="noreferrer" className="text-[12px] text-good">
                 ✓ Đã gửi ↗
               </a>

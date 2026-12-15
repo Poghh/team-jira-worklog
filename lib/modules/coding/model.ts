@@ -346,12 +346,12 @@ export const AGENT_SCHEMA = {
     },
     replies: {
       type: 'array',
-      description: 'Chỉ khi được nhờ xử lý comment trên PR: một mục cho MỖI comment được nêu.',
+      description: 'Chỉ khi được nhờ xử lý review (comment trên PR / điểm Code review): một mục cho MỖI điểm được nêu.',
       items: {
         type: 'object',
         properties: {
-          comment_id: { type: 'integer', description: 'id comment đúng như trong danh sách.' },
-          action: { type: 'string', enum: ['fixed', 'wontfix', 'question'], description: 'fixed = đã sửa · wontfix = không sửa (comment sai / không áp dụng) · question = cần người review trả lời.' },
+          comment_id: { type: 'integer', description: 'comment_id đúng như trong danh sách (số âm = điểm Code review chưa đăng lên PR).' },
+          action: { type: 'string', enum: ['fixed', 'wontfix', 'question'], description: 'fixed = đã sửa · wontfix = không sửa (sai / không áp dụng) · question = chưa sửa, cần người dùng quyết — reply là câu hỏi cho người dùng.' },
           reply: { type: 'string', description: 'Câu trả lời để đăng trong thread đó, hoàn chỉnh, ngắn gọn; ngôn ngữ theo hướng dẫn.' },
         },
         required: ['comment_id', 'action', 'reply'],

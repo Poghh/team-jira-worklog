@@ -2450,8 +2450,59 @@ export async function fixCommentsAction(taskId: number, commentIds: number[]): P
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\nVới từng comment: đúng thì sửa code (kèm test nếu là hành vi) và chạy lại test; sai / không áp dụng thì không sửa. Trả \`replies\` cho MỖI comment ở trên: action và câu trả lời ${lang}, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa (dẫn chứng file:dòng). Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\n${JUDGE_RULE(lang)}`,
   )
+}
+
+/** How the agent weighs each review point (PR comment or Code review finding) before touching code. */
+const JUDGE_RULE = (lang: string) =>
+  [
+    'Với TỪNG điểm: đọc code liên quan, tự kiểm điểm đó có đúng không rồi mới làm.',
+    '- Đúng và cách sửa rõ, nằm trong phạm vi task → sửa code (kèm test nếu là hành vi), chạy lại test → action `fixed`.',
+    '- Sai / không áp dụng / đã đúng sẵn → không sửa → action `wontfix`, nêu dẫn chứng file:dòng.',
+    '- Không chắc, hoặc cần người dùng quyết: đổi hành vi / nghiệp vụ / UI so với spec, đánh đổi lớn, đụng ngoài task (task / repo khác, Lite ⇄ Classic), hai cách đều hợp lý → KHÔNG sửa → action `question`, câu trả lời là câu hỏi cụ thể cho người dùng: vấn đề, các lựa chọn, bạn nghiêng về cách nào và vì sao.',
+    `Trả \`replies\` cho MỖI điểm ở trên (comment_id đúng như đã cho): action và câu trả lời ${lang}, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa. Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+  ].join('\n')
+
+/**
+ * Points of the latest Code review round of the task's PR that are still open, handed to the agent: it checks each,
+ * fixes what is right, explains what is not, and asks the user (action `question`) where it is the user's call.
+ * Points already posted on GitHub keep their comment id (the reply can go to that thread); the rest use -findingId.
+ */
+export async function fixFindingsAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
+  // Unresolved threads on the PR not answered yet: Copilot, people, and Code review points already posted there.
+  const c = await prCommentsAction(taskId)
+  const threads = c.ok ? (c.threads ?? []).filter((th) => !th.answered) : []
+  const onGh = new Set(threads.map((th) => th.commentId))
+  const findings = (pts?.open ?? []).filter((x) => !x.ghCommentId || !onGh.has(x.ghCommentId))
+  if (!threads.length && !findings.length) return { ok: false, message: 'Không còn comment / điểm review nào chưa xử lý.' }
+  const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
+  const list = [
+    ...threads.map((th) => `- comment_id ${th.commentId} · ${th.author}${th.bot ? ' (bot)' : ''} · comment trên PR · ${th.path ? `\`${th.path}${th.line ? `:${th.line}` : ''}\`` : 'chung'}\n  ${th.body.replace(/\n/g, '\n  ').slice(0, 2000)}`),
+    ...findings.map((x) => `- comment_id ${x.ghCommentId ?? -x.id} · Code review vòng ${pts!.round} [${x.severity}] ${x.title} · ${x.file ? `\`${x.file}${x.line ? `:${x.line}` : ''}\`` : 'chung'}\n  ${x.body.replace(/\n/g, '\n  ').slice(0, 2000)}`),
+  ].join('\n')
+  ensureCodingTicker()
+  return talkToAgent(
+    taskId,
+    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).`,
+  )
+}
+
+/** The PR's latest finished Code review round and its points still open. */
+async function reviewPoints(repoId: string, githubRepo: string, branch: string, target: string) {
+  const pr = (await pullsForHead(githubRepo, branch, target).catch(() => [])).find((x) => x.state === 'open')
+  if (!pr) return null
+  const { findPrItem, lastDoneRound, openFindings, getRound } = await import('@/lib/modules/code-review/store')
+  const item = findPrItem(repoId, pr.number)
+  const last = item ? lastDoneRound(item.id) : null
+  if (!item || !last) return null
+  return { pr: pr.number, itemId: item.id, round: getRound(last.id)?.round ?? 0, open: openFindings(last.id).filter((x) => x.status !== 'dismissed' && x.status !== 'fixed') }
 }
 
 /** The user clicked "Gửi" on one reply (confirmed in the UI): posted in that thread of the task's PR. */
@@ -4030,4 +4081,90 @@ export async function pinSdkReleaseAction(appTaskId: number, sdkTaskId: number, 
     `[SDK đã phát hành] SDK của task đi cùng ${label} đã phát hành bản ${version} (nhánh ${sdk.branch}, commit ${rel.commitSha.slice(0, 10)}). App đã bỏ SDK local và ghi \`exactVersion: ${version}\` vào project.yml, chạy xcodegen. Việc của bạn: resolve lại package (xcodebuild -resolvePackageDependencies) để Package.resolved trỏ đúng ${version}, build và chạy lại unit test với bản SDK này; lỗi do API SDK khác bản local thì sửa. Thêm vào \`commits\` một commit riêng cho đổi version SDK (project.yml, project.pbxproj, Package.resolved), vd «chore: bump MatrixRustSDK ${version}». Không nhúng lại SDK local.`,
   )
   return { ok: t.ok, message: t.ok ? `Đã ghim ${version}; agent đang build / test lại.` : t.message }
+}
+
+export interface PrReviewView {
+  pr: { number: number; url: string; draft: boolean } | null
+  /** The PR's item in the Code review module, if it was queued there. */
+  review: { itemId: number; round: number; state: string; live: boolean; verdict: string } | null
+  /** Copilot on GitHub: reviewed (on some commit), and its threads still unresolved. */
+  copilot: { reviewed: boolean; open: number }
+  /** All unresolved threads on the PR (Copilot, Code review findings posted, people). */
+  open: number
+  /** Points of the latest finished Code review round still open (posted or not). */
+  findings: number
+}
+
+/** Where the task's open PR stands in review: Code review module round + Copilot / threads on GitHub. */
+export async function prReviewAction(taskId: number): Promise<Result & { view?: PrReviewView }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  const { pr, error } = await syncTaskPr(taskId)
+  if (error) return { ok: false, message: error }
+  if (!pr || pr.state !== 'open') return { ok: true, message: '', view: { pr: null, review: null, copilot: { reviewed: false, open: 0 }, open: 0, findings: 0 } }
+  const { findPrItem, lastRound } = await import('@/lib/modules/code-review/store')
+  const { LIVE_STATES, isCopilot } = await import('@/lib/modules/code-review/model')
+  const bot = (a: string) => a === 'Copilot' || isCopilot(a)
+  const item = findPrItem(scope.repo.id, pr.number)
+  const last = item ? lastRound(item.id) : null
+  let copilot = { reviewed: false, open: 0 }
+  let open = 0
+  try {
+    const d = await getDiscussion(scope.repo.githubRepo, pr.number)
+    const live = d.threads.filter((th) => !th.isResolved && th.comments.length)
+    open = live.length
+    copilot = {
+      reviewed: d.reviews.some((r) => bot(r.author)) || d.threads.some((th) => th.comments.some((c) => bot(c.author))),
+      open: live.filter((th) => bot(th.comments[0].author)).length,
+    }
+  } catch {
+    /* GitHub unreachable: show the module side only */
+  }
+  return {
+    ok: true,
+    message: '',
+    view: {
+      pr: { number: pr.number, url: pr.url, draft: pr.draft },
+      review: item ? { itemId: item.id, round: last?.round ?? 0, state: last?.state ?? '', live: !!last && (LIVE_STATES as string[]).includes(last.state), verdict: last?.verdict ?? '' } : null,
+      copilot,
+      open,
+      findings: (await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target))?.open.length ?? 0,
+    },
+  }
+}
+
+/**
+ * Queues the task's open PR in the Code review module (review only, as always there): Jira keys of the task and the
+ * open PRs of its paired tasks (SDK ⇄ app) go along, so the reviewer reads both sides.
+ */
+export async function queuePrReviewAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  const { error } = await syncTaskPr(taskId)
+  if (error) return { ok: false, message: error }
+  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  if (!pr) return { ok: false, message: 'Task chưa có PR đang mở.' }
+  const { pairedTasks } = await import('@/lib/modules/coding/deps')
+  const links: Array<{ repoId: string; prNumber: number | null; baseRef: string; headRef: string; title: string; url: string }> = []
+  for (const p of pairedTasks(t.featureId, t.id)) {
+    const pf = getFeature(p.featureId)
+    const ps = pf ? taskScope(getTaskRow(p.id)!, pf) : undefined
+    if (!ps?.repo?.githubRepo || !p.branch) continue
+    const other = (await pullsForHead(ps.repo.githubRepo, p.branch, ps.target).catch(() => [])).find((x) => x.state === 'open')
+    if (other) links.push({ repoId: ps.repo.id, prNumber: other.number, baseRef: ps.target, headRef: p.branch, title: other.title, url: other.url })
+  }
+  const keys = (toTask(t).keys ?? []).filter(Boolean)
+  const { queuePullsAction } = await import('@/app/m/code-review/actions')
+  return queuePullsAction({
+    repoId: scope.repo.id,
+    pulls: [{ number: pr.number, title: pr.title, author: pr.author, headRef: t.branch, baseRef: scope.target, url: pr.url, links }],
+    note: '',
+    jira: keys.length ? { keys, auto: false } : undefined,
+  })
 }
