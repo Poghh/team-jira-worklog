@@ -8,7 +8,8 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { getCodingConfig, xcodeEnv } from './config'
-import { JOB_DIR, SUPERVISE, bootTime, isRustSdk, pidAlive, stripAnsi, tail } from './sdk-local'
+import { type IosTarget, JOB_DIR, SUPERVISE, bootTime, isRustSdk, pidAlive, sdkLocalView, stripAnsi, tail } from './sdk-local'
+import { getTaskRow, toTask } from './store'
 
 /*
  * Build the iOS app of a task's worktree and run it on a simulator (any the
@@ -115,6 +116,41 @@ export async function runDestinations(repoId: string): Promise<{ dests: RunDest[
   }
   out.sort((a, b) => (a.kind !== b.kind ? (a.kind === 'device' ? -1 : 1) : Number(b.usable) - Number(a.usable) || (newer(b.os, a.os) ? 1 : newer(a.os, b.os) ? -1 : 0) || a.name.localeCompare(b.name)))
   return { dests: out, xcode, sdk: simSdk }
+}
+
+/** The local SDK embedded in an app task's worktree, and what its build was made for. */
+export interface EmbeddedSdk {
+  sdkTaskId: number
+  label: string
+  /** Slices of the SDK build: 'sim' = simulators only, 'device' = iPhone / iPad only. null = unknown / not built. */
+  target: IosTarget | null
+}
+
+export async function embeddedSdk(appTaskId: number): Promise<EmbeddedSdk | null> {
+  const app = getTaskRow(appTaskId)
+  if (!app?.worktree) return null
+  let id = 0
+  try {
+    id = Number((JSON.parse(app.basis || '{}') as { sdkEmbed?: { sdkTaskId?: number } }).sdkEmbed?.sdkTaskId ?? 0)
+  } catch {}
+  if (!id) return null
+  const { embedState } = await import('./sdk-embed')
+  if (!(await embedState(app.worktree)).embedded) return null
+  const sdk = getTaskRow(id)
+  if (!sdk?.worktree) return { sdkTaskId: id, label: `#${id}`, target: null }
+  const v = await sdkLocalView(id, sdk.worktree, sdk.baseRef).catch(() => null)
+  const b = v?.jobs.build
+  return { sdkTaskId: id, label: toTask(sdk).keys[0] ?? `#${id}`, target: v?.packageReady && b?.state === 'ok' ? (b.target ?? null) : null }
+}
+
+/** Destinations the embedded SDK build can't run on are locked, with why. */
+export function limitBySdk(dests: RunDest[], sdk: EmbeddedSdk | null): RunDest[] {
+  if (!sdk?.target || sdk.target === 'both') return dests
+  return dests.map((d) =>
+    (sdk.target === 'sim' && d.kind === 'device') || (sdk.target === 'device' && d.kind === 'sim')
+      ? { ...d, usable: false, note: `SDK local của ${sdk.label} chỉ build cho ${sdk.target === 'sim' ? 'simulator' : 'máy thật'} — build lại «iPhone thật + simulator» ở task ${sdk.label}` }
+      : d,
+  )
 }
 
 /** Whether a worktree holds an iOS app project (not the Rust SDK). */
