@@ -30,6 +30,8 @@ export interface SdkJobView {
   command: string
   log: string
   tests: TestSummary | null
+  /** build: the slices it made (simulator / iPhone / both). */
+  target?: IosTarget
   /** Tests this run did not run, and why (trybuild by default, a fixed port that was busy) — a green run is not «everything ran». */
   skipped: SkippedTest[]
 }
@@ -169,7 +171,7 @@ async function jobView(taskId: number, kind: SdkJobKind): Promise<SdkJobView | u
   const f = files(taskId, kind)
   const meta = await fs
     .readFile(f.meta, 'utf8')
-    .then((x) => JSON.parse(x) as { pid: number; startedAt: number; command: string; skipped?: SkippedTest[] })
+    .then((x) => JSON.parse(x) as { pid: number; startedAt: number; command: string; skipped?: SkippedTest[]; target?: IosTarget })
     .catch(() => null)
   if (!meta) return undefined
   const status = await fs
@@ -189,6 +191,7 @@ async function jobView(taskId: number, kind: SdkJobKind): Promise<SdkJobView | u
     exitCode: status?.exitCode ?? null,
     command: meta.command,
     skipped: meta.skipped ?? [],
+    target: kind === 'build' ? (meta.target ?? (Object.entries(TARGET_LABEL).find(([, l]) => meta.command.includes(l))?.[0] as IosTarget | undefined)) : undefined,
     log,
     tests: kind === 'build' ? null : parseCargoTests(full),
   }
@@ -410,7 +413,7 @@ export async function startSdkJob(taskId: number, kind: SdkJobKind, worktree: st
     env: { ...process.env, CARGO_TERM_COLOR: 'never' },
   })
   child.unref()
-  await fs.writeFile(f.meta, JSON.stringify({ pid: child.pid ?? 0, startedAt: Math.floor(Date.now() / 1000), command: s.command, skipped: 'skipped' in s ? (s.skipped ?? []) : [] }))
+  await fs.writeFile(f.meta, JSON.stringify({ pid: child.pid ?? 0, startedAt: Math.floor(Date.now() / 1000), command: s.command, skipped: 'skipped' in s ? (s.skipped ?? []) : [], target: kind === 'build' ? target : undefined }))
   return { ok: true, message: '' }
 }
 

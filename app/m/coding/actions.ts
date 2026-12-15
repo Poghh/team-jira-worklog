@@ -3984,6 +3984,8 @@ export interface EmbedView {
   /** The SDK task has a local package build; built before its latest code change → stale. */
   sdkBuilt: boolean
   sdkStale: boolean
+  /** Slices of the SDK build: 'sim' only, 'device' only, 'both'; null = unknown. */
+  sdkTarget: 'sim' | 'device' | 'both' | null
   packageDir: string
 }
 
@@ -4011,7 +4013,7 @@ async function embedsOf(featureId: number, deps: import('@/lib/modules/coding/de
     const sdkRow = getTaskRow(sdk.taskId!)
     const v = sdkRow ? await sdkLocalView(sdk.taskId!, sdk.worktree, taskScope(sdkRow, f).base) : null
     const built = v?.jobs.build
-    out.push({ appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
+    out.push({ appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), sdkTarget: v?.packageReady && built?.state === 'ok' ? (built.target ?? null) : null, packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
   }
   return out
 }
@@ -4079,11 +4081,12 @@ export async function sentRequestsAction(taskId: number): Promise<Result & { sen
 
 /* ── Run the task's iOS app on a simulator / connected iPhone or iPad ── */
 
-export async function runDestinationsAction(repoId: string): Promise<Result & { dests?: import('@/lib/modules/coding/ios-run').RunDest[]; xcode?: string }> {
+export async function runDestinationsAction(repoId: string, taskId?: number): Promise<Result & { dests?: import('@/lib/modules/coding/ios-run').RunDest[]; xcode?: string; sdk?: import('@/lib/modules/coding/ios-run').EmbeddedSdk | null }> {
   if (!on()) return OFF
-  const { runDestinations } = await import('@/lib/modules/coding/ios-run')
+  const { runDestinations, embeddedSdk, limitBySdk } = await import('@/lib/modules/coding/ios-run')
   const r = await runDestinations(repoId)
-  return { ok: true, message: '', dests: r.dests, xcode: r.xcode }
+  const sdk = taskId ? await embeddedSdk(taskId) : null
+  return { ok: true, message: '', dests: limitBySdk(r.dests, sdk), xcode: r.xcode, sdk }
 }
 
 export async function appRunAction(taskId: number, withSchemes = false): Promise<Result & { run?: import('@/lib/modules/coding/ios-run').AppRunView | null; schemes?: string[] }> {
@@ -4104,7 +4107,7 @@ export async function startAppRunAction(taskId: number, destId: string, scheme: 
   if (!scheme) return { ok: false, message: 'Chọn scheme.' }
   if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent của task đang chạy (dùng chung thư mục build) — đợi xong rồi chạy app.' }
   const m = await import('@/lib/modules/coding/ios-run')
-  const dest = (await m.runDestinations(t.repoId)).dests.find((d) => d.id === destId)
+  const dest = m.limitBySdk((await m.runDestinations(t.repoId)).dests, await m.embeddedSdk(taskId)).find((d) => d.id === destId)
   if (!dest) return { ok: false, message: 'Không thấy máy đã chọn — bấm «Tìm lại máy».' }
   return m.startAppRun(taskId, t.worktree, t.repoId, dest, scheme, force)
 }
