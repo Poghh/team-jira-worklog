@@ -542,6 +542,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
                       points: [1, 2, 3].includes(Number(x?.points)) ? Number(x.points) : null,
                       repo: String(x?.repo ?? '').trim(),
                       ref: String(x?.ref ?? '').trim(),
+                      key: /^[A-Z][A-Z0-9]+-\d+$/.test(String(x?.key ?? '').trim().toUpperCase()) ? String(x.key).trim().toUpperCase() : '',
                       after: Array.isArray(x?.after) ? (x.after as unknown[]).map((y) => String(y).trim()).filter(Boolean) : [],
                     }))
                     .filter((x) => x.title)
@@ -730,7 +731,7 @@ export interface JiraPlanTask {
   existingKey: string
   description: string
   dod: string
-  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string; ref: string; after: string[] }>
+  subtasks: Array<{ title: string; description: string; dod: string; points: number | null; repo: string; ref: string; after: string[]; /** Already on Jira: this is a new version of that subtask. */ key?: string }>
 }
 
 /** The Jira breakdown of a work item, written for the batch screen of Task board (reviewed and created there). */
@@ -763,6 +764,7 @@ export const PLAN_SCHEMA = {
                 points: { type: 'integer', description: '1, 2 hoặc 3 theo quy tắc point của team (không quá 3).' },
                 repo: { type: 'string', description: 'Repo làm subtask này, đúng tên trong danh sách repo.' },
                 ref: { type: 'string', description: 'Mã ngắn của subtask trong bản chia này, duy nhất (vd S1, S2…) — để subtask khác ghi `after`.' },
+                key: { type: 'string', description: 'Subtask ĐÃ TẠO trên Jira mà bản này sửa nội dung: ghi mã Jira của nó (vd VT-7448). Trống = subtask mới cần tạo.' },
                 after: { type: 'array', items: { type: 'string' }, description: 'Mã `ref` các subtask PHẢI merge xong trước khi subtask này bắt đầu code (cần code / API / gói của chúng), kể cả subtask repo khác (vd app đợi subtask SDK phát hành gói). Chỉ ghi phụ thuộc thật; làm song song được thì để trống.' },
               },
               required: ['title', 'points'],
@@ -1198,7 +1200,13 @@ export interface FeatureSteps {
   sectionReviews?: Record<string, Record<string, import('./sections').SectionReview>>
   /** The Jira breakdown saved as a Task board batch; which repo each row is for. */
   /** waitByItem: subtask item id → the item ids it waits for (merged first), from the agent's breakdown. */
-  jiraPlan?: { batchId: number; repoByItem: Record<string, string>; waitByItem?: Record<string, string[]> }
+  jiraPlan?: {
+    batchId: number
+    repoByItem: Record<string, string>
+    waitByItem?: Record<string, string[]>
+    /** New content the breakdown agent proposed for subtasks already on Jira (after a requirement change), by item id. */
+    edits?: Record<string, { title: string; description: string; dod: string; points: number | null; why: string; at: number }>
+  }
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>

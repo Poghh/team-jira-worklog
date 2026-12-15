@@ -12,7 +12,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -1583,9 +1583,83 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
   )
 }
 
+/** Subtasks already on Jira whose content the breakdown agent rewrote after a requirement change: apply or drop each. */
+function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: PlanEdit[]; onDone: () => Promise<void> }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [open, setOpen] = useState('')
+  const act = (e: PlanEdit, apply: boolean) =>
+    start(async () => {
+      const r = await planEditAction(featureId, e.itemId, apply)
+      setMsg(r.message)
+      await onDone()
+      router.refresh()
+    })
+  const Field = ({ label, a, b }: { label: string; a: string; b: string }) =>
+    a.trim() === b.trim() ? null : (
+      <div className="grid gap-1 md:grid-cols-2">
+        <div>
+          <div className="text-[11px] text-ink-3">{label} — trên Jira</div>
+          <div className="rounded bg-crit-soft/40 px-2 py-1 whitespace-pre-wrap">{a || '—'}</div>
+        </div>
+        <div>
+          <div className="text-[11px] text-ink-3">{label} — đề xuất</div>
+          <div className="rounded bg-good-soft/50 px-2 py-1 whitespace-pre-wrap">{b || '—'}</div>
+        </div>
+      </div>
+    )
+  return (
+    <section className="flex flex-col gap-2 rounded-[9px] border border-warn/50 bg-warn-soft/40 px-3 py-2.5 text-[12.5px]">
+      <div className="flex items-center gap-2">
+        <b className="text-warn">⚠ Yêu cầu đổi — agent đề xuất sửa {edits.length} subtask đã tạo trên Jira</b>
+        <Help text="Sau khi tài liệu đổi, agent chia task xem lại và thấy các subtask này cần đổi nội dung (không cần tạo task mới). Bấm «Cập nhật lên Jira» để ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào đúng issue; «Bỏ qua» nếu không muốn đổi. Không bấm thì Jira giữ nguyên — task code vẫn làm theo tài liệu mới." />
+      </div>
+      {edits.map((e) => (
+        <div key={e.itemId} className="flex flex-col gap-1.5 rounded-md border border-line bg-surface px-3 py-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {e.url ? (
+              <a href={e.url} target="_blank" rel="noreferrer" className="font-mono text-accent-ink hover:underline">
+                {e.key}
+              </a>
+            ) : (
+              <span className="font-mono">{e.key}</span>
+            )}
+            <span className="min-w-0 flex-1">{e.next.title}</span>
+            {e.repo && <span className="text-ink-3">{e.repo}</span>}
+            <button type="button" className={BTN_GHOST + ' !py-1 text-[12px]'} onClick={() => setOpen(open === e.itemId ? '' : e.itemId)}>
+              {open === e.itemId ? 'Ẩn so sánh' : 'Xem khác gì'}
+            </button>
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, true)}>
+              Cập nhật lên Jira
+            </button>
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, false)}>
+              Bỏ qua
+            </button>
+          </div>
+          {open === e.itemId && (
+            <div className="flex flex-col gap-1.5">
+              <Field label="Tiêu đề" a={e.now.title} b={e.next.title} />
+              <Field label="Mô tả" a={e.now.description} b={e.next.description} />
+              <Field label="DoD" a={e.now.dod} b={e.next.dod} />
+              {e.next.points !== null && e.next.points !== e.now.points && (
+                <div className="text-warn">
+                  Point đề xuất {e.next.points} (đang {e.now.points ?? '—'}) — point không tự ghi, sửa trên board nếu đồng ý.
+                </div>
+              )}
+              {e.why && <div className="text-ink-3">Lý do: {e.why}</div>}
+            </div>
+          )}
+        </div>
+      ))}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
+  )
+}
+
 function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
-  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean } | null>(null)
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[] } | null>(null)
   /** Subtasks ticked to be done together in one code task (one branch, one PR). */
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState('')
@@ -1593,7 +1667,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const plan = tasks.find((t) => t.mode === 'plan')
   const load = useCallback(async () => {
     const r = await jiraBatchAction(f.id)
-    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits })
+    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [] })
   }, [f.id])
   useEffect(() => {
     void load()
@@ -1658,10 +1732,10 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                 <Help align="left" text={created ? 'Mở lô task này ở màn Tạo hàng loạt của Task board để xem các issue đã tạo trên Jira.' : 'Mở lô ở màn Tạo hàng loạt của Task board: sửa lại rồi bấm tạo ở đó mới ghi lên Jira. Mở trang này chưa tạo gì.'} />
               </>
             )}
-            <button type="button" className={BTN} disabled={busy} onClick={run} title={created ? 'Đã có task được tạo — bản chia mới thành một lô mới' : 'Viết lại bản chia (lô cũ chưa tạo gì sẽ được thay)'}>
+            <button type="button" className={BTN} disabled={busy} onClick={run} title={created ? 'Đã có task được tạo — giữ nguyên lô; subtask mới thêm vào lô, subtask đã tạo mà đổi nội dung thành đề xuất sửa' : 'Viết lại bản chia (lô cũ chưa tạo gì sẽ được thay)'}>
               Chia lại
             </button>
-            <Help text="Chạy lại agent chia task (tốn chi phí) theo tài liệu / quyết định mới nhất. Nếu lô cũ chưa tạo gì trên Jira thì bị thay; nếu đã tạo thì bản chia mới thành một lô mới. Không sửa gì trên Jira." />
+            <Help text="Chạy lại agent chia task (tốn chi phí) theo tài liệu / quyết định mới nhất. Nếu lô chưa tạo gì trên Jira thì bị thay. Nếu đã tạo thì lô giữ nguyên: subtask mới được thêm vào lô (chờ bạn tạo), subtask đã tạo mà đổi nội dung hiện thành «đề xuất sửa» để bạn cập nhật lên Jira hoặc bỏ qua. Không tự sửa gì trên Jira." />
             <Link href={`/m/coding/t/${plan.id}`} className={BTN_GHOST}>
               Trao đổi với agent
             </Link>
@@ -1678,6 +1752,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
         </div>
       )}
       {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
+      {data && data.edits.length > 0 && <PlanEdits featureId={f.id} edits={data.edits} onDone={load} />}
       {pick.size > 0 && (
         // Ticked subtasks: one code task for all of them — said where the ticks are, not under the table.
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">

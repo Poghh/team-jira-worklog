@@ -2449,6 +2449,57 @@ async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, pla
       return
     }
   }
+  // Already on Jira: a later plan (a requirement change…) only proposes what changed. The batch stays as it is;
+  // a subtask already created gets the new content as a proposed edit (the user applies it on Jira), a new one
+  // is added to the batch to be created. The batch is never replaced by the changed part alone.
+  if (prev && steps.jiraPlan && prev.items.some((i) => i.key)) {
+    const plan0 = steps.jiraPlan
+    const words = (x: string) => new Set(norm(x).replace(/[^\p{L}\p{N} ]/gu, ' ').split(' ').filter((w) => w.length > 1))
+    const like = (a: string, b: string) => {
+      const A = words(a)
+      const B = words(b)
+      const both = [...A].filter((w) => B.has(w)).length
+      return both / Math.max(1, Math.min(A.size, B.size))
+    }
+    const created = prev.items.filter((i) => i.parentId !== null && i.key)
+    const items = [...prev.items]
+    const edits = { ...(plan0.edits ?? {}) }
+    const repoByItem = { ...plan0.repoByItem }
+    const idOf = new Map<string, string>()
+    const at = Date.now()
+    for (const t of plan.tasks) {
+      const parentItem = prev.items.find((i) => i.parentId === null && ((t.existingKey && (i.existingKey === t.existingKey || i.key === t.existingKey)) || (t.title && norm(i.title) === norm(t.title))))
+      for (const sub of t.subtasks) {
+        const same =
+          created.find((i) => sub.key && i.key === sub.key) ??
+          created
+            .filter((i) => !sub.repo || !plan0.repoByItem[i.id] || plan0.repoByItem[i.id] === sub.repo)
+            .map((i) => ({ i, s: like(i.title, sub.title) }))
+            .filter((x) => x.s >= 0.6)
+            .sort((x, y) => y.s - x.s)[0]?.i
+        if (same) {
+          if (sub.ref) idOf.set(sub.ref, same.id)
+          const changed = norm(same.title) !== norm(sub.title) || norm(same.description) !== norm(sub.description) || norm(same.dod ?? '') !== norm(sub.dod) || (sub.points !== null && same.points !== sub.points)
+          if (changed) edits[same.id] = { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, why: summary, at }
+          continue
+        }
+        let parent = parentItem ?? items.find((i) => i.parentId === null && t.title && norm(i.title) === norm(t.title))
+        if (!parent) {
+          parent = blankItem(null, { title: t.existingKey ? '' : t.title, existingKey: t.existingKey || null, description: t.description, dod: t.dod, source: t.title })
+          items.push(parent)
+        }
+        const child = blankItem(parent.id, { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, source: sub.title })
+        items.push(child)
+        if (sub.repo) repoByItem[child.id] = sub.repo
+        if (sub.ref) idOf.set(sub.ref, child.id)
+      }
+    }
+    if (items.length !== prev.items.length) saveBatch({ id: prev.id, name: prev.name, source: prev.source, items, settings: prev.settings })
+    const waitByItem = { ...(plan0.waitByItem ?? {}) }
+    for (const [k, v] of Object.entries(waits(idOf))) if (!prev.items.some((i) => i.id === k)) waitByItem[k] = v
+    patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { ...plan0, repoByItem, waitByItem, edits } }) })
+    return
+  }
   const reuse = prev && !prev.items.some((i) => i.key) ? prev.id : undefined
   const items: ReturnType<typeof blankItem>[] = []
   const repoByItem: Record<string, string> = {}

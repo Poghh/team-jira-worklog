@@ -209,7 +209,7 @@ function messageFor(t: TaskView, labels: string, changes: string): string {
   if (t.uiMockup)
     return `${head}\n\n${changes}\n\nXem các màn mockup có bị ảnh hưởng không (bố cục, thành phần, trạng thái, chuỗi). Có thì sửa code UI và chụp lại đúng tên file cũ, cập nhật mockup_options. Không ảnh hưởng thì nói rõ, không chụp lại.`
   if (t.mode === 'plan')
-    return `${head}\n\n${changes}\n\nXem việc chia task có cần thêm / sửa / bỏ task nào không. Chỉ đề xuất lại phần bị ảnh hưởng; không ảnh hưởng thì nói rõ.`
+    return `${head}\n\n${changes}\n\nXem việc chia task có cần thêm / sửa / bỏ task nào không. Chỉ đề xuất lại phần bị ảnh hưởng (task cha giữ đúng tiêu đề / existing_key như bản trước); subtask đã tạo trên Jira mà bạn sửa nội dung thì ghi \`key\` = mã Jira của nó, subtask mới thì để trống \`key\`. Không ảnh hưởng thì nói rõ.`
   return `${head}\n\n${changes}\n\nKiểm tra code của task này còn đúng tài liệu mới không. Cần sửa thì sửa + viết / chạy test như thường (người dùng duyệt commit). Không ảnh hưởng thì nói rõ, không đổi code. Dù có sửa hay không, trả lại ĐỦ danh sách \`cases\` (bước Testing) theo yêu cầu mới: sửa case có kết quả mong đợi đổi, thêm case cho phần mới, bỏ case không còn đúng; giữ nguyên tiêu đề case không đổi (để giữ kết quả test cũ). Phần đổi cần task đi cùng (repo khác) làm thì ghi vào \`requests\`.`
 }
 
