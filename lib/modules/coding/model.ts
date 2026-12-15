@@ -1239,7 +1239,8 @@ export function stepStatuses(input: {
   refs: number
   steps: FeatureSteps
   repos: string[]
-  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean }>
+  /** mine false: a teammate's task (their status file) — what it waits on is theirs to do, not this user's. */
+  tasks: Array<{ mode: TaskMode; state: TaskState; repoId: string; published: boolean; docKind?: 'tdd' | 'spec'; uiMockup?: boolean; mine?: boolean }>
   /** Repos that are apps (have a functional description); default: every repo. */
   appRepos?: string[]
   /** Rows of the Jira batch: how many, how many created on Jira. */
@@ -1252,7 +1253,7 @@ export function stepStatuses(input: {
   // UI mockup code belongs to the description step, not to "Task & code".
   const code = input.tasks.filter((t) => t.mode === 'code' && !t.uiMockup)
   const busy = (ts: typeof input.tasks) => ts.some((t) => t.state === 'running' || t.state === 'reviewing')
-  const waits = (ts: typeof input.tasks) => ts.some((t) => t.state === 'question' || t.state === 'ready' || t.state === 'committed' || t.state === 'pushed')
+  const waits = (ts: typeof input.tasks) => ts.some((t) => t.mine !== false && (t.state === 'question' || t.state === 'ready' || t.state === 'committed' || t.state === 'pushed'))
   for (const id of STEPS_OF[input.kind]) {
     if (skipped[id]) {
       out[id] = 'skipped'

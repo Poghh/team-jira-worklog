@@ -54,6 +54,7 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - Chỗ chưa rõ: "Cần xác nhận: …" và nêu trong `question` nếu chặn việc viết.
 - Markdown chuẩn: `#` / `##` cho mục, bảng `| a | b |` nếu mẫu có bảng.
 - Bảng: mỗi dòng bảng nằm trên MỘT dòng markdown. Xuống dòng trong ô dùng `<br>` (vd `ý 1<br>- ý 2`), không bấm xuống dòng thật giữa ô.
+- Mục **Câu hỏi cần xác nhận** là nhật ký hỏi – đáp, để sau này có khúc mắc thì lật lại xem ai đã trả lời gì: câu đã có trả lời **giữ nguyên dòng** (không xoá, không gộp), chỉ điền câu trả lời vào cột cuối dạng `<người làm tài liệu>: <câu trả lời>` — người trả lời là **người làm tài liệu** (member trên máy này), không ghi vai trò hay người khác ("PO", "PO + …"); nội dung chốt từ ai thì nói trong câu trả lời ("PO đã chốt: …"). Câu chưa có trả lời: cột cuối chỉ ghi ai cần trả lời (vd "PO").
 - Mục **Translation** (nếu mẫu có): chỉ bảng `EN | VN` gồm các chuỗi user nhìn thấy mà tính năng này **thêm mới hoặc đổi chữ**. Chuỗi app đã có sẵn và dùng lại nguyên văn (OK, Retry / Thử lại, Sign in, Đóng, Huỷ…) thì KHÔNG liệt kê — tra Localizable của repo trước khi ghi. Không placeholder, không ô trống, không ghi chú trong mục này.
 
 ## Bám mẫu, ngắn gọn (quy định)
