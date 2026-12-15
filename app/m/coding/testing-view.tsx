@@ -396,6 +396,16 @@ function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId:
   )
 }
 
+/**
+ * The devices / apps to record from, scanned once for every log box of the page (a task has many cases; each
+ * scan runs simctl + devicectl). Kept 30 s; «Quét lại» forces a new scan.
+ */
+let targetScan: { featureId: number; at: number; p: Promise<Awaited<ReturnType<typeof logTargetsAction>>> } | null = null
+function scanTargets(featureId: number, fresh = false) {
+  if (fresh || !targetScan || targetScan.featureId !== featureId || Date.now() - targetScan.at > 30_000) targetScan = { featureId, at: Date.now(), p: logTargetsAction(featureId) }
+  return targetScan.p
+}
+
 /** Record the app's logs while testing a case by hand: pick the device and the app, start, test, stop. */
 function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; onChanged: () => void }) {
   const [targets, setTargets] = useState<LogTarget[] | null>(null)
@@ -405,9 +415,9 @@ function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; o
   const [text, setText] = useState<string | null>(null)
   const log = c.log
   const recording = !!log && log.end === null
-  const scan = () =>
+  const scan = (fresh = false) =>
     start(async () => {
-      const r = await logTargetsAction(featureId)
+      const r = await scanTargets(featureId, fresh)
       const ts = r.targets ?? []
       setTargets(ts)
       let saved = ''
@@ -479,7 +489,7 @@ function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; o
             <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || !pick} onClick={begin}>
               {log?.file ? 'Ghi log lại' : 'Bắt đầu ghi log'}
             </button>
-            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={scan}>
+            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => scan(true)}>
               Tìm lại máy
             </button>
           </>
