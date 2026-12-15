@@ -2137,7 +2137,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
         )
       })}
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
-      <h3 className="mt-2 text-[13px] font-semibold">2. Màn hình cần thiết kế / chỉnh sửa &amp; mockup</h3>
+      <h3 id="mockups" className="mt-2 scroll-mt-4 text-[13px] font-semibold">2. Màn hình cần thiết kế / chỉnh sửa &amp; mockup</h3>
       {gaps.length > 0 && (
         // One line: how many, per app; each screen is marked in the list below.
         <div className="flex items-center gap-2 rounded-md border border-crit/40 bg-crit-soft px-3 py-1.5 text-[12.5px]" title="Mỗi màn: “Làm mockup” → chốt phương án → ảnh tự chèn vào tài liệu. Màn không cần hình thì bấm “Không cần mockup”.">
@@ -2783,6 +2783,61 @@ function staleLine(step: StepId, st: { count: number; what: string[] }): string 
 function ChainAct({ item }: { item: ChainItem }) {
   const router = useRouter()
   const [busy, start] = useTransition()
+  const [showDiff, setShowDiff] = useState(false)
+  const mc = item.mockupChange
+  const ack = () =>
+    start(async () => {
+      await acknowledgeChainAction(item.taskId)
+      router.refresh()
+    })
+  // A merged UI mockup whose description changed, with no code task of the app to carry the change yet: what to press.
+  if (mc)
+    return (
+      <div className="flex flex-col gap-1.5 rounded-md border border-crit/30 bg-surface/40 px-3 py-2 text-[13px]">
+        <div>
+          <span aria-hidden className="mr-1.5 text-crit">⚠</span>
+          <b>Mockup {mc.app}</b> <span className="text-ink-2">— mô tả chức năng {mc.app} đổi sau khi mockup đã merge, và chưa có task code {mc.app} nào để làm phần UI đổi.</span>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-[12.5px]">
+          {mc.screens.length > 0 ? (
+            <span>
+              <span className="text-ink-3">Màn có thể đổi UI:</span> <b>{mc.screens.join(' · ')}</b>
+            </span>
+          ) : (
+            <span className="text-ink-3">Không thấy tên màn nào trong chỗ đổi — có thể chỉ đổi chữ / logic.</span>
+          )}
+          {mc.diff && (
+            <button type="button" className="text-[12px] text-accent-ink hover:underline" onClick={() => setShowDiff((x) => !x)}>
+              {showDiff ? 'Ẩn chỗ đổi' : 'Xem chỗ đổi'}
+            </button>
+          )}
+        </div>
+        {showDiff && <pre className="ml-5 max-h-[320px] overflow-auto rounded bg-surface p-2 font-mono text-[11.5px] whitespace-pre-wrap">{mc.diff}</pre>}
+        <div className="flex flex-col gap-1.5 pl-5 text-[12.5px]">
+          <div className="font-semibold">Bạn chọn một trong hai:</div>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={ack}>
+              Không cần mockup lại — để task code làm
+            </button>
+            <span className="text-ink-3">Thường chọn cái này: task code {mc.app} tạo sau sẽ code theo mô tả mới (cả phần UI đổi). Cảnh báo tắt, không tạo gì.</span>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            {mc.screens.length > 0 ? (
+              mc.screens.map((sc) => (
+                <Link key={sc} href={`/m/coding/${mc.featureId}/mockup?${new URLSearchParams({ repo: mc.repoId, screen: sc, why: 'changed' })}`} className={BTN + ' !py-1 text-[12px]'} title={sc}>
+                  Mockup lại «{sc.length > 40 ? sc.slice(0, 40) + '…' : sc}»
+                </Link>
+              ))
+            ) : (
+              <a href="#mockups" className={BTN + ' !py-1 text-[12px]'}>
+                Chọn màn để mockup lại
+              </a>
+            )}
+            <span className="text-ink-3">Khi cần ảnh UI mới (gửi PO / dán vào tài liệu) trước khi code: mở trang mockup của màn, gửi agent phác thảo / code mockup theo mô tả mới rồi chốt. Trong lúc đó cảnh báo này chuyển thành «đang mockup lại».</span>
+          </div>
+        </div>
+      </div>
+    )
   return (
     <div className="flex items-center gap-2 text-[13px]" title={item.what}>
       <span aria-hidden className="text-crit">⚠</span>
@@ -2793,17 +2848,7 @@ function ChainAct({ item }: { item: ChainItem }) {
         Mở task
       </a>
       {/đã merge/.test(item.what) && (
-        <button
-          type="button"
-          className={BTN + ' shrink-0 !py-1 text-[12px]'}
-          disabled={busy}
-          onClick={() =>
-            start(async () => {
-              await acknowledgeChainAction(item.taskId)
-              router.refresh()
-            })
-          }
-        >
+        <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={ack}>
           Đã xem — không cần task bổ sung
         </button>
       )}

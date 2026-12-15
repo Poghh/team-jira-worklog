@@ -68,6 +68,8 @@ export interface ChainItem {
   scanWait?: { synced: string[]; behind: string[]; since: number }
   /** kind 'checked': the agent looked at a change — no impact / updated / see its answer. */
   verdict?: 'clean' | 'changed' | 'unknown'
+  /** A merged UI mockup whose description changed: what changed, so the user knows which screens to look at. */
+  mockupChange?: { screens: string[]; sections: string[]; diff: string; app: string; repoId: string; featureId: number }
 }
 
 const parseBasis = (s: string): Basis => {
@@ -306,8 +308,31 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         take(syncKeys)
       } else if (t.state === 'merged') {
         // Merged code cannot follow by itself: the user decides (a new task) and marks it seen.
-        const docs = docKeys.map((k) => inputs.get(k)!.label)
-        if (docs.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: t.uiMockup ? `mockup đã merge, nhưng ${docs.join(', ')} đổi sau đó — cần sửa UI thì làm trong task code hoặc mockup lại ở trang Mockup (task mới, nhánh mới từ nhánh feature); đừng commit tiếp nhánh mockup cũ` : `đã merge, nhưng ${docs.join(', ')} đổi sau đó — xem có cần task bổ sung không` })
+        let docs = docKeys.map((k) => inputs.get(k)!.label)
+        // A merged UI mockup: the app's code tasks are made from the description too. One of them already
+        // following the new description carries the UI change — nothing for the user to do.
+        if (t.uiMockup && docs.length) {
+          const specKey = `spec:${t.repoId}`
+          const coders = tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.repoId === t.repoId && x.state !== 'merged')
+          const followed = coders.find((x) => {
+            const b = parseBasis(getTaskRow(x.id)?.basis ?? '')
+            return inputs.has(specKey) && b.src[specKey] === inputs.get(specKey)!.hash && !b.pending && listMessages(x.id).some((m) => m.role === 'agent' && m.state === 'done')
+          })
+          if (followed) {
+            take(docKeys)
+            docs = []
+          } else if (tasks.some((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged')) {
+            // Being mocked up again in a newer mockup task: that one is made from the new description.
+            const again = tasks.find((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged')!
+            out.push({ taskId: again.id, title: t.title, step: stepOf(t), kind: 'updating', what: `đang mockup lại theo mô tả mới (${again.title}) — chốt mockup ở đó` })
+            docs = []
+          } else if (coders.length) {
+            out.push({ taskId: coders[0].id, title: t.title, step: stepOf(t), kind: 'updating', what: `UI đổi theo mô tả mới sẽ làm trong task code ${coders[0].jiraKey || coders[0].title} — task đó đang / sẽ cập nhật theo, bạn không cần làm gì` })
+            docs = []
+          }
+        }
+        const mockupChange = t.uiMockup && docs.length ? await mockupChangeOf(f, tasks, t, inputs, docKeys, basis).catch(() => undefined) : undefined
+        if (docs.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', mockupChange, what: t.uiMockup ? `mockup đã merge, ${docs.join(', ')} đổi sau đó, và chưa có task code nào của app này để làm phần UI đổi` : `đã merge, nhưng ${docs.join(', ')} đổi sau đó — xem có cần task bổ sung không` })
         if (syncKeys.length) take(syncKeys)
       } else {
         // Code tasks: new master code has to be in the task branch (rebase / merge by the user) before the agent checks it.
@@ -391,6 +416,43 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
     if (m?.picked && m.commits.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: `UI mockup có ${m.commits.length} commit mới sau lần lấy trước — bấm «Lấy phần mockup mới» trên trang task` })
   }
   return out
+}
+
+/**
+ * What changed in the description a merged UI mockup was made from: the parts changed / added / removed
+ * (by title), the screens of the description named in them, and the changed lines.
+ */
+async function mockupChangeOf(f: FeatureRow, tasks: TaskView[], t: TaskView, inputs: Map<string, Input>, keys: string[], basis: Basis): Promise<ChainItem['mockupChange']> {
+  const sections: string[] = []
+  const diffs: string[] = []
+  let changedText = ''
+  for (const k of keys) {
+    const inp = inputs.get(k)!
+    const old = basis.src[k] ? await earlier(f, inp, basis.src[k]) : null
+    if (old === null || !inp.text) continue
+    const [a, b] = [splitSections(withoutImages(old)), splitSections(withoutImages(inp.text))]
+    const before = new Map(a.map((p) => [p.title, p.hash]))
+    const now = new Set(b.map((p) => p.title))
+    for (const p of b) if (before.get(p.title) !== p.hash) sections.push(before.has(p.title) ? p.title : `${p.title} (mới)`)
+    for (const p of a) if (!now.has(p.title)) sections.push(`${p.title} (đã bỏ)`)
+    const d = lineDiff(withoutImages(old), withoutImages(inp.text), 6000)
+    if (d) diffs.push(d)
+    // Only the lines that changed (not the context around them), and the titles of the parts that changed.
+    changedText += `\n${d
+      .split('\n')
+      .filter((l) => l.startsWith('+') || l.startsWith('-'))
+      .join('\n')}\n${sections.join('\n')}`
+  }
+  const spec = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === t.repoId)
+  const lowText = changedText.toLowerCase().replace(/[*_]/g, '')
+  // A screen's name is long ("Thư mục phòng / Chỉnh sửa thư mục — mục Bao gồm và Ngoại trừ"): its pieces of two
+  // words or more are looked for, except pieces several screens share (they say nothing about which one).
+  const names = (spec?.result?.screens ?? []).map((s) => s.name).filter(Boolean)
+  const piecesOf = (n: string) => n.split(/\s+—\s+|\s+\/\s+|[()]/).map((x) => x.trim().toLowerCase()).filter((x) => x.split(/\s+/).length >= 2)
+  const count = new Map<string, number>()
+  for (const n of names) for (const pc of new Set(piecesOf(n))) count.set(pc, (count.get(pc) ?? 0) + 1)
+  const screens = names.filter((n) => piecesOf(n).some((pc) => count.get(pc) === 1 && lowText.includes(pc)))
+  return { screens, sections: [...new Set(sections)], diff: diffs.join('\n'), app: getRepo(t.repoId)?.name ?? '', repoId: t.repoId, featureId: f.id }
 }
 
 /** "Đã xem — không cần task bổ sung": a merged task takes the inputs as they are now. */
