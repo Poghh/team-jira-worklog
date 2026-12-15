@@ -12,7 +12,7 @@ import { getRepo, getReviewConfig, getTemplates } from '@/lib/modules/code-revie
 import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
-import { getBatch } from '@/lib/batch/store'
+import { getBatch, saveBatch } from '@/lib/batch/store'
 import { findByJql } from '@/lib/jira/find'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
@@ -3290,7 +3290,17 @@ export interface JiraRow {
 }
 
 /** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
-export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean }> {
+export interface PlanEdit {
+  itemId: string
+  key: string
+  url: string | null
+  repo: string
+  now: { title: string; description: string; dod: string; points: number | null }
+  next: { title: string; description: string; dod: string; points: number | null }
+  why: string
+}
+
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[] }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3302,6 +3312,10 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
     message: '',
     batchId: b.id,
     hasWaits: plan.waitByItem !== undefined,
+    edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
+      const i = b.items.find((x) => x.id === id)
+      return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why }] : []
+    }),
     rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
   }
 }
@@ -4283,4 +4297,40 @@ export async function busyBuildsAction(): Promise<Result & { jobs?: import('@/li
   if (!on()) return OFF
   const { busyBuilds } = await import('@/lib/modules/coding/busy')
   return { ok: true, message: '', jobs: await busyBuilds() }
+}
+
+/**
+ * A subtask already on Jira that the breakdown agent rewrote after a requirement change: `apply` writes the new
+ * title (keeping the issue's [TAG] prefix), description and DoD to the Jira issue and to the batch row; otherwise
+ * the proposal is dropped. Either way it leaves the list.
+ */
+export async function planEditAction(featureId: number, itemId: string, apply: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const plan = steps.jiraPlan
+  const e = plan?.edits?.[itemId]
+  const b = plan ? getBatch(plan.batchId) : null
+  const item = b?.items.find((i) => i.id === itemId)
+  if (!plan || !e || !b || !item) return { ok: false, message: 'Không còn đề xuất này.' }
+  if (apply) {
+    if (!item.key) return { ok: false, message: 'Subtask chưa có trên Jira.' }
+    try {
+      const { jiraFetch } = await import('@/lib/jira/client')
+      const { updateSummary, updateDescription } = await import('@/lib/jira/issues')
+      const cur = await jiraFetch<{ fields: { summary?: string } }>(`/rest/api/3/issue/${encodeURIComponent(item.key)}?fields=summary`)
+      const tags = (cur.fields.summary ?? '').match(/^(\s*\[[^\]]*\])+\s*/)?.[0] ?? ''
+      await updateSummary(item.key, `${tags}${e.title}`)
+      await updateDescription(item.key, e.description, e.dod)
+    } catch (err) {
+      return { ok: false, message: `Không cập nhật được ${item.key} trên Jira: ${err instanceof Error ? err.message : String(err)}` }
+    }
+    saveBatch({ id: b.id, name: b.name, source: b.source, settings: b.settings, items: b.items.map((i) => (i.id === itemId ? { ...i, title: e.title, description: e.description, dod: e.dod, points: e.points ?? i.points } : i)) })
+  }
+  const edits = { ...plan.edits }
+  delete edits[itemId]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, jiraPlan: { ...plan, edits } }) })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: apply ? `Đã cập nhật ${item.key} trên Jira.` : '' }
 }
