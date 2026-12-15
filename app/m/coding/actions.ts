@@ -33,6 +33,7 @@ import { attachFile, attachmentHashes, createPage, pageState, updatePage } from 
 import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
+import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
@@ -2353,12 +2354,14 @@ export async function collectMockupsAction(taskId: number): Promise<Result> {
 }
 
 /** Illustrations of the work's documents: docs/mockups/. */
-export async function mockupsAction(featureId: number): Promise<Result & { files?: string[] }> {
+export async function mockupsAction(featureId: number): Promise<Result & { files?: string[]; versions?: Record<string, number> }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
-  if (!f?.folder) return { ok: true, message: '', files: [] }
-  const names = await fs.readdir(path.join(f.folder, 'docs', 'mockups')).catch(() => [] as string[])
-  return { ok: true, message: '', files: names.filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort() }
+  if (!f?.folder) return { ok: true, message: '', files: [], versions: {} }
+  const dir = path.join(f.folder, 'docs', 'mockups')
+  const files = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g|svg)$/i.test(n)).sort()
+  // Each file's last change, for `&v=` in its URL: a re-shot image under the same name shows anew.
+  return { ok: true, message: '', files, versions: await fileVersions(dir, files) }
 }
 
 /** The screen the booted iOS simulator shows now, saved as docs/mockups/<name>.png. */
