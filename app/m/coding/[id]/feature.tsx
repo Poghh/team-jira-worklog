@@ -62,7 +62,10 @@ export function FeatureView({
   mockupActivity = {},
   steps,
   status,
+  reached,
 }: {
+  /** Step statuses before documents changed: a step reached once is not locked again by a change upstream. */
+  reached?: Record<StepId, StepStatus>
   feature: FeatureInfo
   tasks: TaskView[]
   teamTasks?: TeamTaskView[]
@@ -120,7 +123,9 @@ export function FeatureView({
     return () => clearInterval(t)
   }, [running, router])
 
-  const blockers = blockersOf(f.kind, step, status)
+  const blockers = blockersOf(f.kind, step, status, reached)
+  // Steps before this one done once and changed since: this step stays open, with a warning.
+  const changedBefore = blockersOf(f.kind, step, status).filter((x) => !blockers.includes(x))
   const idx = order.indexOf(step)
   const next = order[idx + 1]
 
@@ -205,7 +210,7 @@ export function FeatureView({
         <nav aria-label="Các bước" className="flex w-full flex-col gap-1 sm:w-[220px] sm:shrink-0">
           {order.map((x, i) => {
             const st = status[x]
-            const locked = blockersOf(f.kind, x, status).length > 0
+            const locked = blockersOf(f.kind, x, status, reached).length > 0
             // Something inside to look at again: a changed document, a task following a change, a change request not applied.
             const crs = x === 'analyze' && changesPending > 0
             const flag =
@@ -266,6 +271,18 @@ export function FeatureView({
             <SkippedBanner featureId={f.id} step={step} info={steps.skipped?.[step]} />
           )}
 
+          {blockers.length === 0 && changedBefore.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-2.5 text-[13px]">
+              <span>
+                <b className="text-warn">⚠ Bước trước có thay đổi:</b> {changedBefore.map((b) => STEP_LABEL[b]).join(', ')} cần duyệt lại. Vẫn làm tiếp ở đây được — khi tài liệu duyệt xong, app tự gửi thay đổi cho các task bị ảnh hưởng (task code: agent kiểm tra, sửa code và case test; PR chờ tới khi task cập nhật xong).
+              </span>
+              {changedBefore.map((b) => (
+                <button key={b} type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => setStep(b)}>
+                  Xem {STEP_LABEL[b]}
+                </button>
+              ))}
+            </div>
+          )}
           {blockers.length > 0 ? (
             <div className="flex flex-col gap-2 rounded-[9px] border border-warn/40 bg-warn-soft px-4 py-3 text-[13px]">
               <span className="font-semibold">Chưa tới bước này — các bước trước chưa xong:</span>
@@ -3064,7 +3081,9 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
       ? { text: 'đã merge', cls: 'bg-good-soft text-good' }
       : !t.coded
         ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
-        : t.prBlocked
+        : t.reqChange
+          ? { text: '⚠ yêu cầu đổi — đang cập nhật', cls: 'bg-warn-soft text-warn' }
+          : t.prBlocked
           ? { text: '🔒 chưa được tạo PR', cls: 'bg-warn-soft text-warn' }
           : { text: '✓ được tạo PR', cls: 'bg-good-soft text-good' }
   return (

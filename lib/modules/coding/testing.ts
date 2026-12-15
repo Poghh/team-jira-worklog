@@ -99,6 +99,8 @@ export interface TaskTesting {
   repoId: string
   /** The worktree folder name (to tell its own builds from others'). */
   worktreeName: string
+  /** The requirement (description / TDD / synced code) changed and the task has not followed yet: '' = up to date. */
+  reqChange: string
 }
 
 const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
@@ -351,12 +353,21 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     }
     const hasWorktree = !!t.worktree && existsSync(t.worktree)
     const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
-    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '' })
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
+  }
+  // Requirements changed upstream and the task's agent has not followed yet (updating, or waiting for the documents / the agent).
+  const f2 = getFeature(featureId)
+  const chain = f2 ? await import('./chain').then((m) => m.scanChain(f2, false)).catch(() => []) : []
+  for (const t of out) {
+    if (t.state === 'merged') continue
+    const mine = chain.filter((c) => c.taskId === t.taskId && (c.kind === 'updating' || c.kind === 'wait'))
+    t.reqChange = mine.map((c) => c.what).join('; ')
   }
   for (const t of out) {
     const keys = new Set(tasks.find((x) => x.id === t.taskId)?.keys ?? [])
     t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.needs.some((n) => keys.has(n.key))))
     t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
+    if (t.reqChange) t.prBlocked = [`Yêu cầu đã đổi, task chưa cập nhật xong (${t.reqChange}) — đợi agent cập nhật code / case rồi test lại.`, t.prBlocked].filter(Boolean).join(' ')
     if (t.state !== 'merged' && t.debugTemp.length) t.prBlocked = [t.prBlocked, `Còn ${t.debugTemp.length} dòng log debug tạm (DEBUG-TEMP) — bấm «Gỡ log debug».`].filter(Boolean).join(' ')
   }
   return out

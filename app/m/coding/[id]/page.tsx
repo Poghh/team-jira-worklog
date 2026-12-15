@@ -60,8 +60,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)
   addChain(stale, chain)
-  const status = stepStatuses({
-    stale,
+  const statusInput = {
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
     kind,
     status: f.status,
@@ -73,12 +72,16 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
       ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), approved: t.docStage === 'publish', docKind: t.docKind, uiMockup: t.uiMockup })),
       ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, approved: t.approved, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup })),
     ],
-  })
+  }
+  const status = stepStatuses({ ...statusInput, stale })
+  // As it stood before documents changed: steps reached once stay open (warned), not locked again.
+  const reached = stepStatuses(statusInput)
   return (
     <ModuleGate id="coding">
       <FeatureView
         steps={steps}
         status={status}
+        reached={reached}
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs }}
         tasks={tasks}
         teamTasks={teamTasks}
