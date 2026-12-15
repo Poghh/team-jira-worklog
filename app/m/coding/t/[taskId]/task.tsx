@@ -631,7 +631,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
     })
   const publish = () =>
     start(async () => {
-      const r = await publishAction(t.id, plan!, takeOver)
+      const r = await publishAction(t.id, plan!, takeOver, Boolean(doc?.published))
       if (!r.ok) return setPlanErr(r.message)
       setPlan(null)
       setMsg(r.message)
@@ -659,7 +659,14 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
           </h2>
           {doc.text ? (
             doc.published ? (
-              <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] text-good">Đã đăng bản này</span>
+              <span className="rounded-full bg-good-soft px-2 py-[1px] text-[12px] font-medium text-good">
+                ✓ Đã đăng lên Confluence{doc.publish?.at ? ` — bản ${doc.publish.version}, lúc ${new Date(doc.publish.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })}` : ''}
+                {doc.publish?.url && (
+                  <a href={doc.publish.url} target="_blank" rel="noreferrer" className="ml-1 underline">
+                    mở trang ↗
+                  </a>
+                )}
+              </span>
             ) : doc.external ? (
               <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Đã sửa sau lần đăng — đăng lại để Code review xem</span>
             ) : doc.reviewed ? (
@@ -691,7 +698,7 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
         </div>
         <div className="font-mono text-[11.5px] text-ink-3">{doc.file}</div>
         {doc.text && !doc.published && doc.publish?.at && <SincePublishBox taskId={t.id} version={doc.hash} />}
-        {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} activity={activity} onChange={setLeft} onAgentDone={() => void onChanged()} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={doc.hash} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
+        {doc.text ? <DocSections target={{ kind: 'doc', taskId: t.id }} agentBusy={t.state === 'running' || t.state === 'reviewing'} activity={activity} onChange={setLeft} onAgentDone={() => void onChanged()} imageBase={`/api/coding/file?featureId=${t.featureId}&rel=docs/`} version={`${doc.hash}:${doc.publish?.at ?? ""}`} /> : <span className="text-[12.5px] text-ink-3">Bấm “Cho agent viết” — agent đọc mẫu TDD, bản phân tích, tài liệu tham khảo và code rồi viết bản nháp.</span>}
       </section>
 
       {doc.imported && t.state !== 'running' && t.state !== 'reviewing' && (
@@ -768,13 +775,13 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
             <input value={rename} onChange={(e) => setRename(e.target.value)} placeholder="Giữ tiêu đề hiện tại của trang (điền nếu muốn đổi tên)" className={INPUT} aria-label="Đổi tên trang" />
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || doc.published || left !== 0} onClick={check}>
-              Kiểm tra trang &amp; đăng…
+            <button type="button" className={doc.published ? BTN : BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || left !== 0} onClick={check}>
+              {doc.published ? 'Đăng lại bản này…' : <>Kiểm tra trang &amp; đăng…</>}
             </button>
             <Help align="left" text="Đọc trang Confluence (chưa ghi gì) rồi hiện bảng xác nhận; bấm xác nhận mới tạo / cập nhật trang và đính kèm ảnh. Trang có người sửa sau lần đăng trước thì không ghi đè. Cần review sạch và đã duyệt đủ từng phần." />
             {!doc.reviewed && <span className="text-[12px] text-warn">Cần review sạch bản hiện tại trước.</span>}
             {doc.reviewed && left ? <span className="text-[12px] text-warn">Còn {left} phần bạn chưa duyệt.</span> : null}
-            {doc.published && <span className="text-[12px] text-ink-3">Không có gì mới để đăng.</span>}
+            {doc.published && <span className="text-[12px] font-medium text-good">✓ Bản hiện tại đã đăng{doc.publish?.at ? ` (bản ${doc.publish.version}, lúc ${new Date(doc.publish.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })})` : ""} — không có gì mới. Trang hiện sai (vd chữ đậm lỗi) thì «Đăng lại bản này».</span>}
             {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
           </div>
         </section>
@@ -2782,6 +2789,10 @@ function SincePublishBox({ taskId, version }: { taskId: number; version: string 
           {title}
         </button>
       ))}
+      {/* The parts are approved per text: the way on is to publish again, in the section further down. */}
+      <button type="button" className={BTN + ' ml-auto !py-0.5 text-[12px]'} onClick={() => document.getElementById('pub-h')?.scrollIntoView({ behavior: 'smooth', block: 'start' })}>
+        Tới «Đăng lên Confluence» ↓
+      </button>
     </div>
   )
 }

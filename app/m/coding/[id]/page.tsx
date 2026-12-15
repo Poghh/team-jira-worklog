@@ -70,7 +70,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
       ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), approved: t.docStage === 'publish', docKind: t.docKind, uiMockup: t.uiMockup })),
-      ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, approved: t.approved, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup })),
+      ...teamTasks.map((t) => ({ mode: t.mode as (typeof tasks)[number]['mode'], state: t.state as (typeof tasks)[number]['state'], repoId: t.repoId, published: t.published, approved: t.approved, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup , mine: false })),
     ],
   }
   const status = stepStatuses({ ...statusInput, stale })

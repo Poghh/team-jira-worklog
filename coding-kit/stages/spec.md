@@ -97,6 +97,10 @@ Tài liệu này đăng lên Confluence cho khách hàng, PO, QC đọc như **b
 - **Tiêu chí hoàn thành:** mỗi dòng một phép thử ngắn QC chạy được và thấy được kết quả; kịch bản chi tiết (các bước, lý do, biến thể) thuộc AC. Ý đã có ở AC thì rút gọn, không chép lại.
 - **User Story + AC:** mỗi AC một hành vi quan sát được, kiểm được.
 - **Business Rules:** quy tắc code phải tuân, không phải cách code tuân. Số BR ổn định vì TDD trace ngược về số BR: bỏ một BR thì không đánh số lại các BR còn lại.
+- **Câu hỏi cần xác nhận:** là nhật ký hỏi – đáp, để sau này có khúc mắc thì lật lại xem ai đã trả lời gì.
+  - Câu đã có trả lời **giữ nguyên dòng**, không xoá, không gộp; chỉ điền câu trả lời vào cột cuối.
+  - Cột cuối ghi `<người làm tài liệu>: <câu trả lời>` — người trả lời là **người làm tài liệu** (tên ở dòng "Người làm tài liệu" bên dưới), không ghi vai trò hay người khác ("PO", "PO + …") dù nội dung là PO đã chốt; nội dung chốt từ ai thì nói trong câu trả lời ("PO đã chốt: …").
+  - Câu chưa có trả lời: cột cuối chỉ ghi ai cần trả lời (vd "PO").
 - **Translation:** chỉ bảng `EN | VN` gồm các chuỗi user nhìn thấy mà tính năng này **thêm mới hoặc đổi chữ**, cả hai ngôn ngữ. Chuỗi app đã có sẵn và dùng lại nguyên văn (OK, Retry / Thử lại, Sign in, Đóng, Huỷ…) thì KHÔNG liệt kê — tra Localizable của repo trước khi ghi. Không placeholder, không ô trống, không ghi chú hay giải thích trong phần này.
 
 ## Trước khi giao

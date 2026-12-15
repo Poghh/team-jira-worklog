@@ -1,5 +1,7 @@
 'use client'
 
+import { createContext, useContext } from 'react'
+
 import { Inline, Markdown } from '../code-review/ui'
 import { type DiffMark, type DiffRow, lineDiff, wordDiff } from '@/lib/modules/coding/line-diff'
 
@@ -169,18 +171,47 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
   return <div className="flex flex-col gap-1">{out}</div>
 }
 
-/** An image redrawn under the same name (its old copy kept): before and after side by side, as changes are marked here (blue). */
+/**
+ * The pictures images showed before, for a file redrawn under the same name (its markdown alone cannot tell): the
+ * part whose diff this is knows the drawing it was approved with.
+ */
+export const OldImages = createContext<(src: string) => string | undefined>(() => undefined)
+
+/** An image line changed: before and after side by side, as changes are marked here (blue) — with what its caption became. */
 export function ImageChange({ old, now, imageBase }: { old: string; now: string; imageBase?: string }) {
-  return (
-    <div data-change className="grid grid-cols-1 gap-3 rounded-md border border-blue/50 bg-blue-soft/40 p-2 md:grid-cols-2">
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-[11.5px] font-semibold text-ink-3">Trước</span>
-        <Markdown text={old} doc imageBase={imageBase} />
-      </div>
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-[11.5px] font-semibold text-blue-ink">Sau</span>
+  const oldOf = useContext(OldImages)
+  const ref = (l: string) => /!\[([^\]]*)\]\(([^)\s]+)\)/.exec(l)
+  const a = ref(old)
+  const b = ref(now)
+  const caption = a && b && a[1] !== b[1] ? (
+    <span className="text-[11.5px] text-ink-3">
+      Chú thích đổi: <s>{a[1]}</s> → <span className="text-blue-ink">{b[1]}</span>
+    </span>
+  ) : null
+  const same = Boolean(a && b && a[2] === b[2])
+  // Same file: its old picture only if the part kept it (a redrawn drawing); else the image once, the caption change under it.
+  const was = same ? oldOf(b![2]) : undefined
+  if (same && !was)
+    return (
+      <div data-change className="flex flex-col gap-1 rounded-md border border-blue/50 bg-blue-soft/40 p-2">
         <Markdown text={now} doc imageBase={imageBase} />
+        {caption}
       </div>
+    )
+  return (
+    <div data-change className="flex flex-col gap-1.5 rounded-md border border-blue/50 bg-blue-soft/40 p-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11.5px] font-semibold text-ink-3">Trước</span>
+          {/* eslint-disable-next-line @next/next/no-img-element -- the drawing as it was, kept by the part */}
+          {was ? <img src={was} alt={`${a![1]} — trước`} className="w-full bg-white" /> : <Markdown text={old} doc imageBase={imageBase} />}
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11.5px] font-semibold text-blue-ink">Sau</span>
+          <Markdown text={now} doc imageBase={imageBase} />
+        </div>
+      </div>
+      {caption}
     </div>
   )
 }

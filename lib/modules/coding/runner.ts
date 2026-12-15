@@ -1117,6 +1117,7 @@ async function writingRules(task: { docKind?: string }): Promise<string> {
     .split(/^(?=## )/m)
     .filter((b) => want.some((w) => b.startsWith(`## ${w}`)))
     .map((b) => b.trim().replace(/^## /, '### '))
+    .concat(isSpec(task) && getCodingConfig().member ? [`Người làm tài liệu: ${memberSlug(getCodingConfig().member)}`] : [])
     .join('\n\n')
 }
 
@@ -3237,7 +3238,17 @@ export async function placeScreenMockups(featureId: number, repoId: string, scre
   })
   const { placeMockupImages } = await import('./mockup-place')
   const r = placeMockupImages(body, screen, slug, images)
-  if (!r.placed) return ask()
+  // Shots not in the document yet (a new state of a screen already pictured): its agent puts them where they belong.
+  const askRest = (rest: typeof images) =>
+    talkToAgent(
+      spec.id,
+      `[Mockup chốt] Màn «${screen}» có thêm ảnh UI thật đã chốt (docs/mockups/): ${rest.map((x) => `mockups/${x.file}`).join(', ')}\n\nChèn mỗi ảnh vào đúng chỗ của trạng thái đó trong tài liệu (\`![${screen} — <trạng thái>](mockups/<file>)\`), cạnh tiêu chí / quy tắc nói về trạng thái đó. Giữ nguyên các ảnh khác của màn và mọi nội dung khác.`,
+    ).catch(() => null)
+  if (!r.placed) {
+    if (r.how !== 'kept') return ask()
+    if (r.rest?.length) await askRest(r.rest)
+    return { ok: true, byApp: !r.rest?.length, message: r.rest?.length ? 'Đã nhờ agent mô tả chức năng chèn ảnh trạng thái mới.' : 'Ảnh của màn đã có sẵn trong mô tả chức năng.' }
+  }
   const before = await docFingerprint(feature.folder, body)
   const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim() ?? ''
   await saveDoc(feature, row, r.text, title)
@@ -3245,7 +3256,9 @@ export async function placeScreenMockups(featureId: number, repoId: string, scre
   // Reviewed clean before: still is — the app only put the chosen images in.
   const pub = parsePublish(row.publish)
   if (pub && pub.reviewedHash === before) patchTask(spec.id, { publish: JSON.stringify({ ...pub, reviewedHash: after }) })
-  insertMessage({ taskId: spec.id, role: 'app', body: `App đã tự chèn ${files.length} ảnh mockup đã chốt của màn «${screen}» vào tài liệu (${r.how === 'replaced' ? 'thay ảnh cũ của màn' : 'vào chỗ ghi chú hình'}) — không cần agent, không phải review lại.`, state: 'done' })
+  insertMessage({ taskId: spec.id, role: 'app', body: `App đã tự chèn ${files.length} ảnh mockup đã chốt của màn «${screen}» vào tài liệu (${r.how === 'replaced' ? 'thay ảnh cũ của màn' : r.how === 'kept' ? 'bỏ phác thảo / ảnh phương án, giữ ảnh đã có' : 'vào chỗ ghi chú hình'}) — không cần agent, không phải review lại.`, state: 'done' })
+  // After the save: the agent reads the document as the app left it.
+  if (r.rest?.length) await askRest(r.rest)
   await refreshStatus(featureId)
   return { ok: true, byApp: true, message: `Đã chèn ${files.length} ảnh vào mô tả chức năng.` }
 }

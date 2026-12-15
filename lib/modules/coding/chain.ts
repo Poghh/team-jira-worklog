@@ -273,8 +273,19 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           r = JSON.parse(reply.result || '{}')
         } catch {}
         const said = `${r.reply || r.summary || reply.body || ''}`.trim()
-        const clean = /\[Không ảnh hưởng\]/i.test(said) && !(Array.isArray(r.commits) && r.commits.length)
-        const updated = /\[Đã cập nhật\]/i.test(said) || (Array.isArray(r.commits) && r.commits.length > 0)
+        // A turn lists every commit still waiting in the worktree: only ones the earlier turn did not list are this check's.
+        const commitsOf = (result?: string | null) => {
+          try {
+            const c = JSON.parse(result || '{}').commits
+            return Array.isArray(c) ? c.map((x: { message?: string }) => String(x?.message ?? '')) : []
+          } catch {
+            return []
+          }
+        }
+        const before = new Set(commitsOf(listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done' && m.id < reply.id).at(-1)?.result))
+        const made = commitsOf(reply.result).filter((c) => !before.has(c)).length > 0
+        const clean = /\[Không ảnh hưởng\]/i.test(said) && !made
+        const updated = /\[Đã cập nhật\]/i.test(said) || made
         basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: clean ? 'clean' : updated ? 'changed' : 'unknown', summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật)\]\s*/gi, '').slice(0, 300) }
         delete basis.pending
         dirty = true

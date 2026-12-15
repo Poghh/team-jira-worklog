@@ -303,7 +303,7 @@ export function FeatureView({
             </div>
           ) : (
             <>
-              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} />
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} team={teamTasks} />
               <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
             </>
           )}
@@ -493,7 +493,7 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
   )
 }
 
-function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {} }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> }) {
+function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {}, team = [] }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> ; team?: TeamTaskView[]}) {
   const router = useRouter()
   const unmerged = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
   switch (step) {
@@ -510,7 +510,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
     case 'spec':
-      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} />
+      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
     case 'jira':
       return (
         <>
@@ -519,7 +519,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
         </>
       )
     case 'tdd':
-      return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} />
+      return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} team={team.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')} />
     case 'tasks':
       return (
         <>
@@ -2157,7 +2157,7 @@ function SpecTemplateBox() {
   )
 }
 
-function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity> }) {
+function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, team = [] }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; team?: TeamTaskView[] }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2187,6 +2187,8 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {} 
                   Mở tài liệu
                 </Link>
               </>
+            ) : team.some((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase()) ? (
+              <MateDoc task={team.find((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase())!} />
             ) : (
               <span className="inline-flex items-center gap-1.5">
               <button
@@ -2452,7 +2454,21 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
   )
 }
 
-function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+/**
+ * A document of this repo a teammate is writing (their status file): theirs, not one more to start here — who and
+ * where it stands; taking it over is in «Member khác đang làm» below.
+ */
+function MateDoc({ task: x }: { task: TeamTaskView }) {
+  return (
+    <span className="inline-flex flex-wrap items-center gap-2">
+      <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{x.member}</span>
+      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} />
+      <span className="text-[12px] text-ink-3">{x.member} đang làm — xem hoặc nhận làm tiếp ở «Member khác đang làm» bên dưới</span>
+    </span>
+  )
+}
+
+function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tasks: TaskView[]; team?: TeamTaskView[] }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2479,6 +2495,8 @@ function DocsPanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                   Mở
                 </Link>
               </>
+            ) : team.some((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase()) ? (
+              <MateDoc task={team.find((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase())!} />
             ) : (
               <span className="inline-flex items-center gap-1.5">
               <button
