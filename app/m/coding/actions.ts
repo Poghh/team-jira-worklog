@@ -40,7 +40,7 @@ import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeA
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
-import { type ServerHealth, serverHealth } from '@/lib/server-health'
+import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
 
 const run = promisify(execFile)
 
@@ -3909,4 +3909,20 @@ export async function busyBuildsAction(): Promise<Result & { jobs?: import('@/li
   if (!on()) return OFF
   const { busyBuilds } = await import('@/lib/modules/coding/busy')
   return { ok: true, message: '', jobs: await busyBuilds() }
+}
+
+/** Disk the dev server's caches take (Turbopack's cache grows without end while `next dev` runs). */
+export async function devCacheAction(): Promise<{ bytes: number; dev: boolean }> {
+  return { bytes: await devCacheBytes(), dev: process.env.NODE_ENV !== 'production' }
+}
+
+/** "Xoá cache": the dev caches go; Next makes what it needs again. */
+export async function clearDevCacheAction(): Promise<Result & { freed?: number }> {
+  if (process.env.NODE_ENV === 'production') return { ok: false, message: 'Server đang chạy bản build — không có cache dev để xoá.' }
+  try {
+    const freed = await clearDevCache()
+    return { ok: true, message: 'Đã xoá cache.', freed }
+  } catch (err) {
+    return { ok: false, message: `Không xoá được: ${(err as Error).message}` }
+  }
 }
