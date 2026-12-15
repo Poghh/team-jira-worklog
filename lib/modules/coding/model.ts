@@ -1312,12 +1312,17 @@ export function currentStep(kind: ItemKind, status: Record<StepId, StepStatus>):
   return order.find((x) => status[x] !== 'done' && status[x] !== 'skipped') ?? order[order.length - 1]
 }
 
-/** What still blocks a step: the earlier steps neither done nor skipped. */
-export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, StepStatus>): StepId[] {
+/**
+ * What still blocks a step: the earlier steps neither done nor skipped.
+ * `reached`: the statuses before documents changed (stepStatuses without `stale`) — a step done once and
+ * changed since (a change request) does not lock the steps after it again: they are warned, not locked.
+ */
+export function blockersOf(kind: ItemKind, step: StepId, status: Record<StepId, StepStatus>, reached?: Record<StepId, StepStatus>): StepId[] {
   const order = STEPS_OF[kind]
   // Environments and release only need the code: the steps before "tasks" do not hold them back again.
   const need = order.slice(0, order.indexOf(step)).filter((s) => !(step === 'release' && s === 'env'))
-  return need.filter((s) => status[s] !== 'done' && status[s] !== 'skipped')
+  const ok = (st: StepStatus | undefined) => st === 'done' || st === 'skipped'
+  return need.filter((s) => !ok(status[s]) && !ok(reached?.[s]))
 }
 
 /**

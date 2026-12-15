@@ -52,7 +52,7 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
     unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',
     manual ? 'sửa tay chưa nhờ agent check' : '',
     republish ? 'chưa đăng lại Confluence' : '',
-    wait ? 'chờ bước trước xong' : '',
+    wait ? 'chờ tài liệu bước trước duyệt lại' : '',
     updating ? 'agent đang cập nhật' : '',
   ].filter(Boolean)
   return { label: parts.slice(0, 2).join(' · ') || 'cần xem lại', loud: Boolean(act || review || missing || unplaced || manual || republish) }
