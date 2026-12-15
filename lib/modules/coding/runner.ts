@@ -616,10 +616,22 @@ async function autoEmbedSdk(taskId: number, workdir: string): Promise<void> {
   if (!sdk) return
   const { embedSdk, embedState } = await import('./sdk-embed')
   const st = await embedState(workdir)
-  if (!st.supported || st.embedded) return
+  if (!st.supported) return
+  const label = sdk.keys[0] ?? '#' + sdk.id
+  // The build the app uses must hold the SDK code as it is now: a change after it is not in the app.
+  const sdkRow = getTaskRow(sdk.id)
+  if (sdkRow) {
+    const { sdkLocalView } = await import('./sdk-local')
+    const v = await sdkLocalView(sdk.id, sdk.worktree, sdkRow.baseRef).catch(() => null)
+    const built = v?.jobs.build
+    if (v?.packageReady && built && v.codeChangedAt > built.startedAt)
+      insertMessage({ taskId, role: 'app', body: `⚠ Code SDK của task đi cùng ${label} đã sửa sau bản build local (${new Date(built.startedAt * 1000).toLocaleString('vi-VN')}) — app đang chạy với SDK cũ. Build lại ở tab Test & build SDK của ${label}, rồi build lại app.`, state: 'done' })
+    if (v && built?.state === 'failed') insertMessage({ taskId, role: 'app', body: `⚠ Lần build SDK local gần nhất của ${label} bị lỗi — bản SDK app dùng là bản build trước đó (nếu có). Xem tab Test & build SDK của ${label}.`, state: 'done' })
+  }
+  if (st.embedded) return
   const dir = path.join(sdk.worktree, 'matrix-rust-sdk')
   if (!existsSync(path.join(dir, 'Package.swift'))) {
-    insertMessage({ taskId, role: 'app', body: `Task đi cùng ${sdk.keys[0] ?? '#' + sdk.id} (SDK) chưa có bản build local — chưa nhúng SDK local được. Build ở tab Test & build SDK của task đó rồi bấm «Nhúng SDK local».`, state: 'done' })
+    insertMessage({ taskId, role: 'app', body: `⚠ Task đi cùng ${label} (SDK) chưa có bản build local — chưa nhúng SDK local được. Build ở tab Test & build SDK của task đó rồi bấm «Nhúng SDK local».`, state: 'done' })
     return
   }
   const r = await embedSdk(workdir, dir)

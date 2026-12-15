@@ -1,6 +1,7 @@
 'use client'
 
-import type { AppRunView, RunDest } from '@/lib/modules/coding/ios-run'
+import type { AppRunView, EmbeddedSdk, RunDest } from '@/lib/modules/coding/ios-run'
+import Link from 'next/link'
 import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
@@ -34,6 +35,7 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
   const [busyAsk, setBusyAsk] = useState(false)
   const [dests, setDests] = useState<RunDest[] | null>(null)
   const [xcode, setXcode] = useState('')
+  const [sdk, setSdk] = useState<EmbeddedSdk | null>(null)
   const [schemes, setSchemes] = useState<string[] | null>(null)
   const [dest, setDest] = useState('')
   const [scheme, setScheme] = useState('')
@@ -44,14 +46,15 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
 
   const scan = useCallback(() => {
     setMsg('')
-    void runDestinationsAction(repoId).then((r) => {
+    void runDestinationsAction(repoId, taskId).then((r) => {
       const ds = r.dests ?? []
+      setSdk(r.sdk ?? null)
       setDests(ds)
       setXcode(r.xcode ?? '')
       const saved = read(KEY_DEST)
       setDest((cur) => (ds.some((d) => d.id === cur && d.usable) ? cur : ds.some((d) => d.id === saved && d.usable) ? saved : (ds.find((d) => d.usable && d.on) ?? ds.find((d) => d.usable))?.id ?? ''))
     })
-  }, [repoId])
+  }, [repoId, taskId])
   const poll = useCallback(async (withSchemes = false) => {
     const r = await appRunAction(taskId, withSchemes)
     setRun(r.run ?? null)
@@ -150,6 +153,30 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
           </button>
         )}
       </div>
+      {sdk && (
+        <div className={'rounded-md border px-3 py-1.5 ' + (sdk.target === 'both' ? 'border-line text-ink-2' : 'border-warn/50 bg-warn-soft/40 text-ink')}>
+          {sdk.target === 'sim' ? (
+            <>
+              <b className="text-warn">⚠ SDK local của {sdk.label} chỉ build cho simulator</b> — app này chỉ build / test được trên máy ảo; máy thật bị khoá trong danh sách.{' '}
+            </>
+          ) : sdk.target === 'device' ? (
+            <>
+              <b className="text-warn">⚠ SDK local của {sdk.label} chỉ build cho máy thật</b> — simulator bị khoá trong danh sách.{' '}
+            </>
+          ) : sdk.target === 'both' ? (
+            <>Đang dùng SDK local của {sdk.label} (build cho cả máy thật và simulator). </>
+          ) : (
+            <>
+              <b className="text-warn">⚠ Không rõ bản build SDK local của {sdk.label}</b> (chưa build hoặc lần build gần nhất lỗi) — app có thể không build được.{' '}
+            </>
+          )}
+          {sdk.target !== 'both' && (
+            <Link href={`/m/coding/t/${sdk.sdkTaskId}?tab=test`} className="text-accent-ink hover:underline">
+              Build lại SDK «iPhone thật + simulator» ở {sdk.label} →
+            </Link>
+          )}
+        </div>
+      )}
       {pick?.note && pick.usable && <div className="text-warn">{pick.note}</div>}
       <BusyNote own={worktreeName} />
       {busyAsk && (

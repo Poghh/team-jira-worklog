@@ -104,6 +104,8 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
                   )}
                   {em.embedded && em.sdkStale ? <span className="text-warn"> · SDK đã sửa sau bản build — build lại ở task {em.sdkLabel}</span> : ''}
                   {!em.sdkBuilt ? <span className="text-warn"> · task {em.sdkLabel} chưa có bản build local</span> : ''}
+                  {em.sdkBuilt && em.sdkTarget === 'sim' ? <span className="text-warn"> · ⚠ SDK chỉ build cho simulator — {em.appLabel} chỉ build / test được trên máy ảo</span> : ''}
+                  {em.sdkBuilt && em.sdkTarget === 'device' ? <span className="text-warn"> · ⚠ SDK chỉ build cho máy thật — {em.appLabel} không chạy được trên simulator</span> : ''}
                 </span>
                 {em.supported && !em.embedded && (
                   <>
