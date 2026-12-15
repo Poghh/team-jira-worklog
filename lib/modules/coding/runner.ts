@@ -30,6 +30,7 @@ import { type Stage, stagePick } from './stages'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
+import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
@@ -2166,7 +2167,7 @@ export async function startReview(taskId: number, o: { part?: string } = {}): Pr
       '',
       `Mục tiêu task: ${task.note || task.title}`,
       result?.summary ? `Agent code báo: ${result.summary}` : '',
-      result?.tests ? `Agent báo test: ${result.tests.passed} qua, ${result.tests.failed} lỗi (${result.tests.command})` : '',
+      result?.tests ? `Agent báo test: ${result.tests.passed} qua, ${result.tests.failed} lỗi (${result.tests.command})${result.tests.failed && (await rerunSettled(task.id, task.worktree, scope.base)) ? ' — sau đó app đã chạy lại full test trên code hiện tại, pass hết (lỗi lúc agent chạy do môi trường); không coi là lỗi' : ''}` : '',
       '',
       await notesLine([scope.repo?.name ?? '']),
       peer.text ? `${peer.text}\n- Reviewer: lệch logic dùng chung giữa hai app là lỗi \`major\` trở lên.` : '',
@@ -2768,4 +2769,11 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
       }
     }),
   )
+}
+
+/** The agent's failing tests were settled by a later full run of the app on the current code (SDK worktrees). */
+async function rerunSettled(taskId: number, worktree: string | null | undefined, base: string): Promise<boolean> {
+  const { isRustSdk, sdkLocalView } = await import('./sdk-local')
+  if (!worktree || !isRustSdk(worktree)) return false
+  return fullSuitePassed(await sdkLocalView(taskId, worktree, base).catch(() => null))
 }

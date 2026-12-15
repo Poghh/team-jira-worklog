@@ -16,6 +16,7 @@ import { sdkCompat } from './sdk-compat'
 import { isIosApp } from './ios-run'
 import { type CaseLog, caseLogs } from './test-logs'
 import { codeChangedAt, isRustSdk, sdkLocalView } from './sdk-local'
+import { fullSuitePassed, rerunNote } from './test-rerun'
 import { type TaskView, getFeature, getTaskRow, listMessages, listTasks, patchTask, toTask } from './store'
 
 /*
@@ -255,6 +256,9 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const logs = caseLogs(row?.basis)
     const base = { taskId: t.id, ownerLabel: labelOf(t), result: null, link: null, log: null, setup: '', steps: '', expect: '', verify: '', logCheck: '', logRead: null, command: '', detail: [] as string[] }
     const reads = logReadsOf(row?.basis)
+    // SDK work: the app's own runs in the worktree (read once; also settles failures the agent saw from its environment).
+    const sdkView = coded && t.state !== 'merged' && t.worktree && isRustSdk(t.worktree) ? await sdkLocalView(t.id, t.worktree, taskScope(t, f).base) : null
+    const rerunOk = fullSuitePassed(sdkView)
     for (const c of agentCases) {
       cases.push({
         ...base,
@@ -270,8 +274,8 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         logRead: readOf(reads[`a:${hash(c.title)}`], logs[`a:${hash(c.title)}`]),
         command: c.command,
         needs: [...new Set([...c.needs, ...keysIn(`${c.title} ${c.steps}`)])].filter((k) => !own.has(k)).map((k) => needOf(k, t)),
-        state: c.kind === 'auto' ? (c.result === 'fail' ? 'fail' : c.result === 'pass' ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo') : 'todo',
-        detail: c.kind === 'auto' ? [c.result ? `Agent chạy ${c.result === 'pass' ? 'pass' : 'fail'}${turnEnd ? ` lúc ${clock(turnEnd)}` : ''}${c.result === 'pass' && codeAt > turnEnd + 60 ? ' — code đã sửa sau đó, cần chạy lại' : ''}.` : 'Agent chưa báo kết quả.'] : [],
+        state: c.kind === 'auto' ? (c.result === 'fail' ? (rerunOk ? 'pass' : 'fail') : c.result === 'pass' ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo') : 'todo',
+        detail: c.kind === 'auto' && c.result === 'fail' && rerunOk ? [`Agent chạy fail — ${rerunNote(sdkView, 1).replace(/^agent chạy 1 lỗi — /, '')}.`] : c.kind === 'auto' ? [c.result ? `Agent chạy ${c.result === 'pass' ? 'pass' : 'fail'}${turnEnd ? ` lúc ${clock(turnEnd)}` : ''}${c.result === 'pass' && codeAt > turnEnd + 60 ? ' — code đã sửa sau đó, cần chạy lại' : ''}.` : 'Agent chưa báo kết quả.'] : [],
       })
     }
     if (!t.result?.cases?.length && t.result?.tests) {
@@ -284,13 +288,13 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         title: 'Unit test (agent chạy)',
         command: r.command,
         needs: [],
-        state: r.failed > 0 ? 'fail' : r.passed > 0 ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo',
-        detail: [`${r.passed} pass · ${r.failed} fail${r.note ? ` — ${r.note}` : ''}`],
+        state: r.failed > 0 ? (rerunOk ? 'pass' : 'fail') : r.passed > 0 ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo',
+        detail: r.failed > 0 && rerunOk ? [rerunNote(sdkView, r.failed) + '.'] : [`${r.passed} pass · ${r.failed} fail${r.note ? ` — ${r.note}` : ''}`],
       })
     }
     // SDK work: the app's own test run in the worktree, and the apps that consume the SDK.
-    if (coded && t.state !== 'merged' && t.worktree && isRustSdk(t.worktree)) {
-      const v = await sdkLocalView(t.id, t.worktree, taskScope(t, f).base)
+    if (sdkView) {
+      const v = sdkView
       const jobs = [v.jobs.test, v.jobs.testAll].filter((j) => !!j).sort((a, b) => b!.startedAt - a!.startedAt)
       const j = jobs[0]
       const ports = j?.skipped.filter((x) => x.reason === 'port') ?? []
@@ -312,6 +316,15 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
             ],
         link: { label: 'Mở tab Test & build SDK', href: `/m/coding/t/${t.id}?tab=test` },
       })
+      // A case of the agent that only (re)runs the SDK's tests — e.g. after a port was taken on the Mac — is what
+      // the app runs itself (Test & build SDK): it follows that run instead of waiting on the user's hands.
+      for (const c of cases)
+        if (c.source === 'agent' && c.taskId === t.id && /\bcargo (nextest|test)\b/.test(`${c.steps}\n${c.command}`)) {
+          c.kind = 'auto'
+          c.state = state === 'todo' && !j ? 'todo' : state
+          c.detail = [`App tự chạy thay cho case này (tab Test & build SDK).`, ...(j ? [`${j.kind === 'testAll' ? 'Test toàn bộ' : 'Test crate đã đổi'} lúc ${clock(j.startedAt)}: ${j.tests ? `${j.tests.passed} pass · ${j.tests.failed} lỗi` : j.state}.`] : [])]
+          c.link = { label: 'Mở tab Test & build SDK', href: `/m/coding/t/${t.id}?tab=test` }
+        }
       const compat = await sdkCompat(t.id).catch(() => null)
       for (const r of compat?.repos.filter((x) => x.uses) ?? []) {
         const places = r.places

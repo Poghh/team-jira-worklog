@@ -24,6 +24,7 @@ import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
 import { SdkLocalPanel } from './sdk-local'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
 import { Help } from '../../help'
@@ -344,7 +345,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               ) : result && investigating ? (
                 <ReportCard result={result} feature={feature} task={t} />
               ) : result ? (
-                <ResultCard result={result} />
+                <ResultCard result={result} sdk={sdk} />
               ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
                 <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
               ) : (
@@ -401,7 +402,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
                 {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
+                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
               </div>
             </>
@@ -439,7 +440,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               ) : result && investigating ? (
                 <ReportCard result={result} feature={feature} task={t} />
               ) : result ? (
-                <ResultCard result={result} />
+                <ResultCard result={result} sdk={sdk} />
               ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
                 <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
               ) : (
@@ -472,7 +473,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
 
               {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
+                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
             </>
           )}
@@ -545,7 +546,8 @@ function Activity({ turn }: { turn: TurnView }) {
   )
 }
 
-function ResultCard({ result: r }: { result: AgentResult }) {
+function ResultCard({ result: r, sdk }: { result: AgentResult; sdk: SdkLocalView | null }) {
+  const settled = !!r.tests?.failed && fullSuitePassed(sdk)
   return (
     <section aria-labelledby="res-h" className={CARD + ' flex flex-col gap-2.5'}>
       <div className="flex flex-wrap items-center gap-2">
@@ -553,8 +555,8 @@ function ResultCard({ result: r }: { result: AgentResult }) {
           Agent báo lại
         </h2>
         {r.tests && (
-          <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (r.tests.failed ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good')}>
-            test {r.tests.passed}/{r.tests.passed + r.tests.failed} qua
+          <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (r.tests.failed && !settled ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good')}>
+            {settled ? rerunNote(sdk, r.tests.failed) : `test ${r.tests.passed}/${r.tests.passed + r.tests.failed} qua`}
           </span>
         )}
       </div>
@@ -2254,7 +2256,7 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
 
 /* ── approve commit & push ──────────────────────────────────────────────── */
 
-function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
+function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; sdk: SdkLocalView | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
   const [c, setC] = useState<ChangesView | null>(null)
   const [err, setErr] = useState('')
   const [groups, setGroups] = useState<Array<{ message: string; files: string[] }>>([])
@@ -2292,7 +2294,9 @@ function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { 
   // Step «Testing»: push and a draft PR wait for the auto cases (code review comes before the hand tests);
   // «Ready for review» waits for every case.
   const held = !mock && testing ? testing.pushBlocked : null
-  const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
+  // The agent's failures are settled when the app ran the whole suite again afterwards and it all passed (a port taken…).
+  const rerunOk = fullSuitePassed(sdk)
+  const testsOk = t.result?.tests ? t.result.tests.failed === 0 || rerunOk : null
 
   const moveFile = (file: string, to: number) =>
     setGroups((gs) => {
@@ -2331,7 +2335,7 @@ function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { 
 
       <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
-        <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
+        <Check ok={testsOk} title="Test" note={t.result?.tests ? (t.result.tests.failed && rerunOk ? rerunNote(sdk, t.result.tests.failed) : `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)`) : 'agent chưa báo kết quả test'} />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
         {!mock && <Check ok={testing ? !held : null} title="Testing" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
         {!mock && (

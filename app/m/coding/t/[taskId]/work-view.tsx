@@ -6,6 +6,7 @@ import type { BranchDiff } from '@/lib/modules/coding/branch-diff'
 import { type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
+import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { CARD } from '../../../code-review/ui'
@@ -51,11 +52,10 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
   )
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
-  const full = sdk?.supported ? sdk.jobs.testAll : undefined
-  const fullOk = !!full && full.state === 'ok' && !!full.tests && full.tests.failed === 0 && !full.skipped.some((x) => x.reason === 'port') && sdk!.codeChangedAt <= full.startedAt
+  const fullOk = fullSuitePassed(sdk)
   steps.push(
     r?.tests && r.tests.failed && fullOk
-      ? { title: 'Test (agent chạy)', status: `${r.tests.failed} lỗi lúc agent chạy — app chạy lại full đã pass`, tone: 'good', tab: 'test' }
+      ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
       : r?.tests
       ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
