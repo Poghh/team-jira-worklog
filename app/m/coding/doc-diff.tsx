@@ -1,5 +1,7 @@
 'use client'
 
+import { createContext, useContext } from 'react'
+
 import { Inline, Markdown } from '../code-review/ui'
 import { type DiffMark, type DiffRow, lineDiff, wordDiff } from '@/lib/modules/coding/line-diff'
 
@@ -46,6 +48,7 @@ function Words({ parts }: { parts: Word[] }) {
 }
 
 const BLOCK = /^(\s*)(#{1,6}\s+|[-*]\s+|\d+[.)]\s+|>\s?)?/
+export const IMAGE = /^\s*!\[[^\]]*\]\([^)\s]+\)\s*$/
 
 /** One line edited: drawn as its kind of line (heading, bullet, quote, text) with the changed words marked. */
 function EditedLine({ old, now }: { old: string; now: string }) {
@@ -98,7 +101,7 @@ function DiffTable({ rows }: { rows: Line[] }) {
     })
   }
   return (
-    <div className="my-1 overflow-x-auto">
+    <div data-change className="my-1 overflow-x-auto">
       <table className="w-full border-collapse text-[13px]">
         <thead>
           <tr className={tone(head.k)}>{cells(head, 'th')}</tr>
@@ -144,15 +147,21 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
       continue
     }
     flush()
+    // An image line pointing at another file (an image redrawn under the same name, its old copy kept): the two
+    // images, old struck and new — not their markdown compared word by word.
+    if (l.k === '~' && IMAGE.test(l.old) && IMAGE.test(l.now)) {
+      out.push(<ImageChange key={out.length} old={l.old} now={l.now} imageBase={imageBase} />)
+      continue
+    }
     if (l.k === '~') {
       out.push(
-        <div key={out.length} className="rounded-sm bg-warn-soft/40 text-[13.5px] leading-relaxed">
+        <div key={out.length} data-change className="rounded-sm bg-warn-soft/40 text-[13.5px] leading-relaxed">
           <EditedLine old={l.old} now={l.now} />
         </div>,
       )
     } else if (l.t.trim()) {
       out.push(
-        <div key={out.length} className={'rounded-sm border-l-2 pl-2 ' + (l.k === '+' ? 'border-good bg-good-soft' : 'border-crit bg-crit-soft text-ink-2 line-through')}>
+        <div key={out.length} data-change className={'rounded-sm border-l-2 pl-2 ' + (l.k === '+' ? 'border-good bg-good-soft' : 'border-crit bg-crit-soft text-ink-2 line-through')}>
           <Markdown text={l.t} doc imageBase={imageBase} />
         </div>,
       )
@@ -160,4 +169,49 @@ export function DocDiff({ before, after, imageBase }: { before: string; after: s
   }
   flush()
   return <div className="flex flex-col gap-1">{out}</div>
+}
+
+/**
+ * The pictures images showed before, for a file redrawn under the same name (its markdown alone cannot tell): the
+ * part whose diff this is knows the drawing it was approved with.
+ */
+export const OldImages = createContext<(src: string) => string | undefined>(() => undefined)
+
+/** An image line changed: before and after side by side, as changes are marked here (blue) — with what its caption became. */
+export function ImageChange({ old, now, imageBase }: { old: string; now: string; imageBase?: string }) {
+  const oldOf = useContext(OldImages)
+  const ref = (l: string) => /!\[([^\]]*)\]\(([^)\s]+)\)/.exec(l)
+  const a = ref(old)
+  const b = ref(now)
+  const caption = a && b && a[1] !== b[1] ? (
+    <span className="text-[11.5px] text-ink-3">
+      Chú thích đổi: <s>{a[1]}</s> → <span className="text-blue-ink">{b[1]}</span>
+    </span>
+  ) : null
+  const same = Boolean(a && b && a[2] === b[2])
+  // Same file: its old picture only if the part kept it (a redrawn drawing); else the image once, the caption change under it.
+  const was = same ? oldOf(b![2]) : undefined
+  if (same && !was)
+    return (
+      <div data-change className="flex flex-col gap-1 rounded-md border border-blue/50 bg-blue-soft/40 p-2">
+        <Markdown text={now} doc imageBase={imageBase} />
+        {caption}
+      </div>
+    )
+  return (
+    <div data-change className="flex flex-col gap-1.5 rounded-md border border-blue/50 bg-blue-soft/40 p-2">
+      <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11.5px] font-semibold text-ink-3">Trước</span>
+          {/* eslint-disable-next-line @next/next/no-img-element -- the drawing as it was, kept by the part */}
+          {was ? <img src={was} alt={`${a![1]} — trước`} className="w-full bg-white" /> : <Markdown text={old} doc imageBase={imageBase} />}
+        </div>
+        <div className="flex min-w-0 flex-col gap-1">
+          <span className="text-[11.5px] font-semibold text-blue-ink">Sau</span>
+          <Markdown text={now} doc imageBase={imageBase} />
+        </div>
+      </div>
+      {caption}
+    </div>
+  )
 }

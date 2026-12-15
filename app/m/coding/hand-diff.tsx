@@ -3,7 +3,7 @@
 import { useState } from 'react'
 
 import { Markdown } from '../code-review/ui'
-import { DocDiff } from './doc-diff'
+import { DocDiff, IMAGE, ImageChange } from './doc-diff'
 import { Help } from './help'
 import { segments } from '@/lib/modules/coding/line-diff'
 
@@ -25,7 +25,8 @@ export function HandDiff({
   after: string
   imageBase?: string
   disabled?: boolean
-  onRevert: (ids: number[]) => void
+  /** Absent: changes shown to read only (no ↶). */
+  onRevert?: (ids: number[]) => void
   /** Who made the changes, as the marks name them ("bạn sửa tay", "AI đổi theo yêu cầu"). */
   who?: string
   /** Asked before undoing a place: shown inside that place's box (not elsewhere on the page). */
@@ -60,7 +61,10 @@ export function HandDiff({
                 className={'absolute inset-y-0 left-0 w-2 cursor-pointer border-l-[3px] hover:w-2.5 hover:bg-surface-2 ' + bar}
                 onClick={() => setOpen(i)}
               />
-              {removed ? (
+              {/* Only an image changed (same name, new picture): the line reads the same, so both pictures show. */}
+              {imageOnly(s.old, s.now) ? (
+                <ImageChange old={s.old.find((l) => l.trim())!} now={s.now.find((l) => l.trim())!} imageBase={imageBase} />
+              ) : removed ? (
                 <button type="button" className="text-[11.5px] text-crit hover:underline" onClick={() => setOpen(i)}>
                   ▸ đã xoá {s.old.filter((l) => l.trim()).length} dòng
                 </button>
@@ -75,20 +79,24 @@ export function HandDiff({
               <span className="min-w-0 flex-1 font-semibold">
                 Chỗ {who} {at + 1} / {changes.length}
               </span>
-              <button
-                type="button"
-                className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
-                disabled={disabled}
-                title="Hoàn tác chỗ này — các chỗ khác giữ nguyên"
-                onClick={() => {
-                  if (confirm) return setAsking(i)
-                  setOpen(null)
-                  onRevert(s.ids)
-                }}
-              >
-                ↶ Hoàn tác
-              </button>
-              <Help text="Đưa riêng chỗ này về như trước khi sửa và ghi lại vào tài liệu — các chỗ khác giữ nguyên. Không chạy agent." />
+              {onRevert && (
+                <>
+                <button
+                  type="button"
+                  className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-50"
+                  disabled={disabled}
+                  title="Hoàn tác chỗ này — các chỗ khác giữ nguyên"
+                  onClick={() => {
+                    if (confirm) return setAsking(i)
+                    setOpen(null)
+                    onRevert(s.ids)
+                  }}
+                >
+                  ↶ Hoàn tác
+                </button>
+                <Help text="Đưa riêng chỗ này về như trước khi sửa và ghi lại vào tài liệu — các chỗ khác giữ nguyên. Không chạy agent." />
+                </>
+              )}
               <button type="button" className="rounded px-1.5 py-0.5 hover:bg-surface disabled:opacity-40" disabled={at <= 0} aria-label="Chỗ sửa trước" onClick={() => setOpen(changes[at - 1])}>
                 ↑
               </button>
@@ -108,4 +116,11 @@ export function HandDiff({
       })}
     </div>
   )
+}
+
+/** A place where one image line became another (the same image redrawn, its old copy kept), and nothing else. */
+function imageOnly(old: string[], now: string[]): boolean {
+  const a = old.filter((l) => l.trim())
+  const b = now.filter((l) => l.trim())
+  return a.length === 1 && b.length === 1 && IMAGE.test(a[0]) && IMAGE.test(b[0])
 }
