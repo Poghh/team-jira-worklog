@@ -8,7 +8,7 @@ import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPr } from '@/lib/modules/coding/pr'
-import { featureCost, getFeature, listTasks } from '@/lib/modules/coding/store'
+import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { openTeamTasks } from '@/lib/modules/coding/team-model'
@@ -75,7 +75,13 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   }
   const status = stepStatuses({ ...statusInput, stale })
   // As it stood before documents changed: steps reached once stay open (warned), not locked again.
-  const reached = stepStatuses(statusInput)
+  const now = stepStatuses(statusInput)
+  // Done once stays reached: a task going back to work (a requirement change, a cases rewrite, a review) or a
+  // Jira row added does not lock the steps after it again — they only warn.
+  const once = new Set(own.reached ?? [])
+  const fresh = (Object.keys(now) as Array<keyof typeof now>).filter((s) => now[s] === 'done' && !once.has(s))
+  if (fresh.length) patchFeature(f.id, { steps: JSON.stringify({ ...own, reached: [...once, ...fresh] }) })
+  const reached = Object.fromEntries((Object.keys(now) as Array<keyof typeof now>).map((s) => [s, once.has(s) || fresh.includes(s) ? 'done' : now[s]])) as typeof now
   return (
     <ModuleGate id="coding">
       <FeatureView

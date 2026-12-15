@@ -80,6 +80,12 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
     }, 3000)
     return () => clearInterval(id)
   }, [run?.state, poll])
+  // The app opened on a simulator: follow whether it is still up (closed / crashed → the Stop button goes away).
+  useEffect(() => {
+    if (run?.state !== 'ok' || run.appAlive !== true) return
+    const id = setInterval(() => void poll(), 5000)
+    return () => clearInterval(id)
+  }, [run?.state, run?.appAlive, poll])
 
   const go = (force = false) =>
     start(async () => {
@@ -105,6 +111,7 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
       ].filter(([, l]) => l.length > 0) as Array<[string, RunDest[]]>
     : []
   const running = run?.state === 'running'
+  const appUp = run?.state === 'ok' && run.appAlive !== false
   return (
     <section aria-label="Chạy app trên máy" className="flex flex-col gap-2 rounded-md border border-line bg-surface-2/40 px-3 py-2 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -144,13 +151,20 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
           ))}
         </select>
         {running ? (
-          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={stop} disabled={busy}>
-            Dừng
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={stop} disabled={busy} title="Dừng build / cài app đang chạy">
+            ■ Dừng build
           </button>
         ) : (
-          <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} onClick={() => go()} disabled={busy || !pick?.usable || !scheme}>
-            {pick?.kind === 'device' ? 'Build & chạy trên máy thật' : 'Build & chạy'}
-          </button>
+          <>
+            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} onClick={() => go()} disabled={busy || !pick?.usable || !scheme} title={appUp ? 'Build lại, cài và mở lại app (app đang chạy sẽ bị tắt trước — như Run của Xcode)' : undefined}>
+              {appUp ? '▶ Build & chạy lại' : pick?.kind === 'device' ? '▶ Build & chạy trên máy thật' : '▶ Build & chạy'}
+            </button>
+            {appUp && (
+              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={stop} disabled={busy} title={`Tắt app ${run?.bundleId} trên ${run?.dest.name} (như Stop của Xcode)`}>
+                ■ Dừng app
+              </button>
+            )}
+          </>
         )}
       </div>
       {sdk && (
@@ -196,7 +210,9 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
             {run.state === 'running'
               ? `● ${run.step || 'Bắt đầu'}… (${run.scheme} → ${run.dest.name})`
               : run.state === 'ok'
-                ? `✓ Đã mở ${run.bundleId || run.scheme} trên ${run.dest.name}`
+                ? run.appAlive === false
+                  ? `○ ${run.bundleId || run.scheme} đã tắt trên ${run.dest.name} (bị dừng / crash — crash thì xem log thiết bị)`
+                  : `● ${run.bundleId || run.scheme} đang chạy trên ${run.dest.name}${run.appAlive === null ? ' (máy thật — không theo dõi được khi app tự tắt)' : ''}`
                 : run.state === 'lost'
                   ? 'Lần chạy bị ngắt (máy Mac khởi động lại / tiến trình mất).'
                   : `✗ Lỗi ở bước «${run.step || 'Build'}» — ${run.dest.name}`}

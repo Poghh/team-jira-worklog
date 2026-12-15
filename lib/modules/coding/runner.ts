@@ -33,6 +33,7 @@ import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, pa
 import { hunks } from './line-diff'
 import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
+import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
 import { notesFile } from './repo-notes'
 import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
@@ -107,6 +108,9 @@ export async function codingTick() {
     // Confluence pages the work reads (BE TDD, contracts…) edited since they were saved: taken in, a change request opened.
     const { tickRefWatch } = await import('./ref-watch')
     tickRefWatch()
+    // An SDK task's branch released (Release SDK): the app tasks going with it are told to pin that version.
+    const { tickSdkReleases } = await import('./sdk-pin')
+    await tickSdkReleases()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -118,6 +122,8 @@ type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: b
 
 /** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
 const REVIEW_MARK = '[[tự review]]'
+/** A turn that only rewrites the test cases (no code change): no self-review after it. */
+export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 
 /**
  * The user's message to the task's agent (or none: start / continue). While
@@ -629,6 +635,10 @@ async function autoEmbedSdk(taskId: number, workdir: string): Promise<void> {
     if (v && built?.state === 'failed') insertMessage({ taskId, role: 'app', body: `⚠ Lần build SDK local gần nhất của ${label} bị lỗi — bản SDK app dùng là bản build trước đó (nếu có). Xem tab Test & build SDK của ${label}.`, state: 'done' })
   }
   if (st.embedded) return
+  // The released SDK was pinned on purpose (Release SDK): the local build is not put back.
+  try {
+    if ((JSON.parse(task.basis || '{}') as { sdkPinned?: string }).sdkPinned) return
+  } catch {}
   const dir = path.join(sdk.worktree, 'matrix-rust-sdk')
   if (!existsSync(path.join(dir, 'Package.swift'))) {
     insertMessage({ taskId, role: 'app', body: `⚠ Task đi cùng ${label} (SDK) chưa có bản build local — chưa nhúng SDK local được. Build ở tab Test & build SDK của task đó rồi bấm «Nhúng SDK local».`, state: 'done' })
@@ -821,8 +831,15 @@ async function finalize(m: MessageRow) {
   }
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
+  // The turn only rewrote the test cases (asked from the Testing step): the code did not change, nothing to review.
+  const asked = (() => {
+    const msgs = listMessages(task.id)
+    const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
+    return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
+  })()
+  const casesOnly = mode === 'code' && asked.length > 0 && asked.every((x) => x.body.startsWith(CASES_ONLY_TAG))
   // A document the user is editing waits for them to ask (userEditing).
-  if (state === 'ready' && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external && !userEditing(task.id, m.id))) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+  if (state === 'ready' && !casesOnly && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external && !userEditing(task.id, m.id))) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
 
 /** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */
@@ -2680,7 +2697,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       '',
       `Mục tiêu task: ${task.note || task.title}`,
       result?.summary ? `Agent code báo: ${result.summary}` : '',
-      result?.tests ? `Agent báo test: ${result.tests.passed} qua, ${result.tests.failed} lỗi (${result.tests.command})` : '',
+      result?.tests ? `Agent báo test: ${result.tests.passed} qua, ${result.tests.failed} lỗi (${result.tests.command})${result.tests.failed && (await rerunSettled(task.id, task.worktree, scope.base)) ? ' — sau đó app đã chạy lại full test trên code hiện tại, pass hết (lỗi lúc agent chạy do môi trường); không coi là lỗi' : ''}` : '',
       '',
       await notesLine([scope.repo?.name ?? '']),
       peer.text ? `${peer.text}\n- Reviewer: lệch logic dùng chung giữa hai app là lỗi \`major\` trở lên.` : '',
@@ -3339,4 +3356,11 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
       }
     }),
   )
+}
+
+/** The agent's failing tests were settled by a later full run of the app on the current code (SDK worktrees). */
+async function rerunSettled(taskId: number, worktree: string | null | undefined, base: string): Promise<boolean> {
+  const { isRustSdk, sdkLocalView } = await import('./sdk-local')
+  if (!worktree || !isRustSdk(worktree)) return false
+  return fullSuitePassed(await sdkLocalView(taskId, worktree, base).catch(() => null))
 }

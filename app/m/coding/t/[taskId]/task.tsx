@@ -24,11 +24,12 @@ import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
 import { SdkLocalPanel } from './sdk-local'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
 import { DOC_ROUND_LIMIT } from '@/lib/modules/coding/doc-findings'
 import { Help } from '../../help'
-import { TaskCases, caseCounts } from '../../testing-view'
+import { PrQuick, TaskCases, caseCounts } from '../../testing-view'
 import { DepsPanel, RequestsPanel } from '../../deps-view'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
@@ -358,7 +359,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               ) : result && investigating ? (
                 <ReportCard result={result} feature={feature} task={t} />
               ) : result ? (
-                <ResultCard result={result} />
+                <ResultCard result={result} sdk={sdk} />
               ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
                 <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
               ) : (
@@ -413,9 +414,9 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
                 </div>
               )}
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
-                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
+                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
               </div>
             </>
@@ -455,7 +456,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               ) : result && investigating ? (
                 <ReportCard result={result} feature={feature} task={t} />
               ) : result ? (
-                <ResultCard result={result} />
+                <ResultCard result={result} sdk={sdk} />
               ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
                 <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
               ) : (
@@ -486,9 +487,9 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
-              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} testing={testing} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
+                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
             </>
           )}
@@ -561,7 +562,8 @@ function Activity({ turn }: { turn: TurnView }) {
   )
 }
 
-function ResultCard({ result: r }: { result: AgentResult }) {
+function ResultCard({ result: r, sdk }: { result: AgentResult; sdk: SdkLocalView | null }) {
+  const settled = !!r.tests?.failed && fullSuitePassed(sdk)
   return (
     <section aria-labelledby="res-h" className={CARD + ' flex flex-col gap-2.5'}>
       <div className="flex flex-wrap items-center gap-2">
@@ -569,8 +571,8 @@ function ResultCard({ result: r }: { result: AgentResult }) {
           Agent báo lại
         </h2>
         {r.tests && (
-          <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (r.tests.failed ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good')}>
-            test {r.tests.passed}/{r.tests.passed + r.tests.failed} qua
+          <span className={'rounded-full px-2 py-[1px] text-[12px] ' + (r.tests.failed && !settled ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good')}>
+            {settled ? rerunNote(sdk, r.tests.failed) : `test ${r.tests.passed}/${r.tests.passed + r.tests.failed} qua`}
           </span>
         )}
       </div>
@@ -1901,7 +1903,7 @@ function TaskLinks({ task: t, onChanged }: { task: TaskView; onChanged: () => Pr
 
 /* ── the PR into the feature branch ─────────────────────────────────────── */
 
-function PrPanel({ taskId, state, base, uiMockup, held = null, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; held?: string | null; onChanged: () => Promise<void> }) {
+function PrPanel({ taskId, state, base, uiMockup, held = null, readyHeld = null, onChanged }: { taskId: number; state: string; base: string; uiMockup?: boolean; held?: string | null; readyHeld?: string | null; onChanged: () => Promise<void> }) {
   const [info, setInfo] = useState<Awaited<ReturnType<typeof prAction>> | null>(null)
   const [busy, start] = useTransition()
   const check = useCallback(
@@ -1940,9 +1942,17 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, onChanged }: { ta
           )}
         </span>
       ) : pr && pr.state === 'open' ? (
-        <span className="text-[12.5px]">
-          PR <a href={pr.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink underline">#{pr.number}</a> đang mở — chờ review đủ và merge. Task sau chỉ tách nhánh được khi PR này merge xong.
-        </span>
+        <div className="flex flex-col gap-1 text-[12.5px]">
+          <span>
+            PR <a href={pr.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink underline">#{pr.number}</a> {pr.draft ? <b>(Draft)</b> : ''} đang mở
+            {pr.draft ? ' — Copilot / Code review xem code; sửa theo review (nhắn agent), push tiếp, rồi test manual.' : ' — chờ review đủ và merge.'} Task sau chỉ tách nhánh được khi PR này merge xong.
+          </span>
+          {pr.draft && !readyHeld && <span className="text-good">✓ Đủ test — chuyển PR sang «Ready for review» trên GitHub được rồi.</span>}
+          {pr.draft && readyHeld && <span className="text-warn">Giữ Draft tới khi test xong: {readyHeld}</span>}
+          {!pr.draft && readyHeld && (
+            <span className="text-warn">⚠ PR đang Ready for review nhưng còn case chưa pass: {readyHeld} — chuyển về Draft trên GitHub hoặc test xong trước khi xin review / merge.</span>
+          )}
+        </div>
       ) : (
         <>
           <span className="text-[12.5px]">
@@ -1953,11 +1963,17 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, onChanged }: { ta
               <span>🔒 Chưa tạo PR được: {held}</span>
             </div>
           ) : (
+          <>
+          {readyHeld && (
+            <div className="rounded-md border border-accent/40 bg-accent-soft px-3 py-1.5 text-[12.5px]">
+              Tạo PR dạng <b>Draft</b> (trên GitHub chọn «Create draft pull request») để Copilot / Code review xem code trước khi test manual. Còn: {readyHeld}
+            </div>
+          )}
           <div className="flex flex-wrap gap-2">
             {info.compose && (
               <span className="inline-flex items-center gap-1.5">
-              <a href={info.compose} className={BTN_PRI}>
-                Soạn PR (Code review)
+              <a href={readyHeld ? `${info.compose}&draft=1` : info.compose} className={BTN_PRI}>
+                {readyHeld ? 'Soạn PR Draft (Code review)' : 'Soạn PR (Code review)'}
               </a>
               <Help align="left" text="Mở trang Soạn PR bên Code review: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo PR. App không tự tạo PR — bạn bấm tạo trên GitHub." />
               </span>
@@ -1971,6 +1987,7 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, onChanged }: { ta
               </span>
             )}
           </div>
+          </>
           )}
         </>
       )}
@@ -2235,7 +2252,7 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
 
 /* ── approve commit & push ──────────────────────────────────────────────── */
 
-function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
+function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; sdk: SdkLocalView | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
   const [c, setC] = useState<ChangesView | null>(null)
   const [err, setErr] = useState('')
   const [groups, setGroups] = useState<Array<{ message: string; files: string[] }>>([])
@@ -2272,9 +2289,12 @@ function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { 
   const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
   // A UI mockup is only looked at and chosen: no test on the device, no self-review before commit.
   const mock = Boolean(t.uiMockup)
-  // Step «Testing»: push and PR wait until every case of the task passed (or was skipped with a reason).
-  const held = !mock && testing ? testing.prBlocked : null
-  const testsOk = t.result?.tests ? t.result.tests.failed === 0 : null
+  // Step «Testing»: push and a draft PR wait for the auto cases (code review comes before the hand tests);
+  // «Ready for review» waits for every case.
+  const held = !mock && testing ? testing.pushBlocked : null
+  // The agent's failures are settled when the app ran the whole suite again afterwards and it all passed (a port taken…).
+  const rerunOk = fullSuitePassed(sdk)
+  const testsOk = t.result?.tests ? t.result.tests.failed === 0 || rerunOk : null
 
   const moveFile = (file: string, to: number) =>
     setGroups((gs) => {
@@ -2313,7 +2333,7 @@ function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { 
 
       <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
-        <Check ok={testsOk} title="Test" note={t.result?.tests ? `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)` : 'agent chưa báo kết quả test'} />
+        <Check ok={testsOk} title="Test" note={t.result?.tests ? (t.result.tests.failed && rerunOk ? rerunNote(sdk, t.result.tests.failed) : `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)`) : 'agent chưa báo kết quả test'} />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
         {!mock && <Check ok={testing ? !held : null} title="Testing" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
         {!mock && (
@@ -2438,7 +2458,18 @@ function Approve({ task: t, review, testing, onDone, onAskFix, onGoTesting }: { 
         <div className={CARD + ' flex flex-wrap items-center gap-2 text-[12.5px]'}>
           <h3 className="text-[13.5px] font-semibold">Testing</h3>
           <span className="text-ink-2">{caseCounts([...testing.cases, ...testing.foreign])}</span>
-          {testing.prBlocked ? <span className="w-full text-warn">🔒 Chưa push / tạo PR được: {testing.prBlocked}</span> : <span className="text-good">✓ đủ test — được push &amp; tạo PR</span>}
+          {testing.pushBlocked ? (
+            <span className="w-full text-warn">🔒 Chưa push / tạo PR draft được: {testing.pushBlocked}</span>
+          ) : testing.prBlocked ? (
+            <span className="flex w-full flex-wrap items-center gap-2 text-ink-2">
+              <span>✓ Được push và tạo PR <b>Draft</b> (để Copilot / Code review xem code trước). Test manual xong mới chuyển PR sang Ready for review.</span>
+              <PrQuick t={testing} />
+            </span>
+          ) : (
+            <span className="flex flex-wrap items-center gap-2 text-good">
+              ✓ đủ test — được push, tạo PR và chuyển Ready for review <PrQuick t={testing} />
+            </span>
+          )}
           <button type="button" className={BTN + ' ml-auto !py-0.5 text-[12px]'} onClick={onGoTesting}>
             Mở tab Testing
           </button>

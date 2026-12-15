@@ -40,7 +40,16 @@ const open = (c: CaseView) => c.state !== 'pass' && c.state !== 'skip'
 /** The cases of one code task (its own, and the ones of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
 export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean }) {
   const all = [...t.cases, ...t.foreign]
-  const manual = all.filter((c) => c.kind === 'manual')
+  // An SDK task's manual cases run on the app that goes with it: tested (and shown) on that app task's page.
+  // The app's own manual cases that need this SDK are tested there too (they show on the app task's page).
+  const onApp = t.library ? [...t.cases.filter((c) => c.kind === 'manual' && c.needs.some((n) => n.taskId && n.taskId !== t.taskId)), ...t.foreign.filter((c) => c.kind === 'manual')] : []
+  const apps = [
+    ...new Map([
+      ...onApp.filter((c) => c.taskId === t.taskId).flatMap((c) => c.needs.filter((n) => n.taskId && n.taskId !== t.taskId).map((n) => [n.taskId!, { taskId: n.taskId!, key: n.key }] as const)),
+      ...onApp.filter((c) => c.taskId !== t.taskId).map((c) => [c.taskId, { taskId: c.taskId, key: c.ownerLabel.split(',')[0] }] as const),
+    ]).values(),
+  ]
+  const manual = all.filter((c) => c.kind === 'manual' && !onApp.includes(c))
   const auto = all.filter((c) => c.kind === 'auto')
   const [tab, setTab] = useState<'manual' | 'auto'>(manual.some(open) || !auto.some(open) ? 'manual' : 'auto')
   const shown = tab === 'manual' ? manual : auto
@@ -91,12 +100,24 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: T
             ))}
             {tab === 'manual' && thin > 0 && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
           </div>
+          {tab === 'manual' && onApp.length > 0 && (
+            <div className="flex flex-wrap items-center gap-2 rounded-md border border-line bg-surface-2/40 px-3 py-2 text-[12.5px]">
+              <span>
+                <b>{onApp.length} case manual test trên app</b> ({onApp.filter(open).length} chưa xong; {onApp.filter((c) => c.taskId === t.taskId).length} của SDK, {onApp.filter((c) => c.taskId !== t.taskId).length} của app cần SDK này) — SDK không tự chạy được, làm hết ở trang task app (đã nhúng SDK này). Kết quả ở đó tính cho cả hai task:
+              </span>
+              {apps.map((n) => (
+                <Link key={n.key} href={`/m/coding/t/${n.taskId}?tab=testing`} className={BTN + ' !py-0.5 text-[12px]'}>
+                  Test ở {n.key} →
+                </Link>
+              ))}
+            </div>
+          )}
           {!shown.length ? (
-            <div className="text-[12.5px] text-ink-3">Không có case {tab === 'manual' ? 'manual' : 'auto'}.</div>
+            <div className="text-[12.5px] text-ink-3">{tab === 'manual' && onApp.length ? 'Không còn case manual nào test riêng ở SDK.' : `Không có case ${tab === 'manual' ? 'manual' : 'auto'}.`}</div>
           ) : (
             <ul className="flex flex-col gap-2">
               {shown.map((c) => (
-                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} onChanged={onChanged} />
+                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
               ))}
             </ul>
           )}
@@ -172,18 +193,55 @@ function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void })
   )
 }
 
+/** The next step to a PR, one click away: push first (task page), else the PR composer (Code review) on this branch. */
+export function PrQuick({ t }: { t: TaskTesting }) {
+  if (t.state === 'merged' || t.state === 'pr' || !t.coded || t.pushBlocked) return null
+  const draft = Boolean(t.prBlocked)
+  // Read live from git: the PR is made from what is on origin, so everything must be committed and pushed first.
+  const g = t.git
+  const why = !g
+    ? 'không đọc được trạng thái nhánh'
+    : [g.dirty ? `${g.dirty} file chưa commit` : '', !g.pushed ? 'nhánh chưa push lên GitHub' : g.ahead ? `${g.ahead} commit chưa push` : ''].filter(Boolean).join(', ')
+  if (why)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5">
+        <span className="text-[12px] text-warn">Chưa soạn PR được: {why}.</span>
+        <Link href={`/m/coding/t/${t.taskId}?tab=approve`} className={BTN + ' !py-0.5 text-[12px]'} title="Duyệt commit rồi push nhánh ở tab «Duyệt & commit» — PR tạo từ code đã có trên GitHub">
+          Duyệt commit & push →
+        </Link>
+      </span>
+    )
+  const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: t.prBase, ...(draft ? { draft: '1' } : {}) })
+  return (
+    <Link href={`/m/code-review?${q}`} className={BTN_PRI + ' !py-0.5 text-[12px]'} title={`Mở Soạn PR (Code review) với nhánh ${t.branch} → ${t.prBase}: tiêu đề, mô tả, label theo quy tắc; rồi bấm tạo trên GitHub${draft ? ' dạng Draft' : ''}. App không tự tạo PR.`}>
+      {draft ? 'Soạn PR Draft →' : 'Soạn PR →'}
+    </Link>
+  )
+}
+
 function Gate({ t }: { t: TaskTesting }) {
   if (t.state === 'merged') return <div className="text-[12.5px] text-good">✓ Đã merge vào nhánh cha.</div>
   if (!t.coded) return null
-  return t.prBlocked ? (
+  return t.pushBlocked ? (
     <div className="flex items-start gap-2 rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-2 text-[12.5px]">
       <span>
-        🔒 <b>Chưa được push / tạo PR.</b> {t.prBlocked}
+        🔒 <b>Chưa được push / tạo PR draft.</b> {t.pushBlocked}
       </span>
-      <Help text="Task chỉ push và soạn PR được khi mọi case của nó — và các case của task khác cần code của nó — đã Pass hoặc được bỏ qua có lý do, và không còn log debug tạm. Case chờ task khác: làm task đó trước (cùng nhúng SDK local / cùng nhánh ở máy) rồi test chung." />
+      <Help text="Push và PR Draft cần: mọi case AUTO (của task này và của task khác cần code của nó) đã Pass / bỏ qua có lý do, không còn log debug tạm, yêu cầu đổi đã cập nhật. Case manual không chặn bước này: tạo PR Draft để Copilot / Code review xem code trước, sửa xong rồi mới test manual." />
+    </div>
+  ) : t.prBlocked ? (
+    <div className="flex items-start gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">
+      <span>
+        ✓ <b>Được push và tạo PR Draft</b> — để Copilot / Code review xem code và sửa trước. <b>Chưa chuyển Ready for review</b>: {t.prBlocked}
+      </span>
+      <PrQuick t={t} />
+      <Help text="Thứ tự: case auto pass → push, tạo PR Draft → Copilot review, agent sửa → test manual (code đã ổn định, đỡ phải test lại) → chuyển PR sang Ready for review. Code đổi sau khi đã test thì case bị ảnh hưởng chuyển «cần test lại»." />
     </div>
   ) : (
-    <div className="text-[12.5px] text-good">✓ Đủ test — được push và tạo PR vào nhánh cha (tab «Duyệt & commit» của task).</div>
+    <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-good">
+      <span>✓ Đủ test — được push, tạo PR vào nhánh cha và chuyển Ready for review.</span>
+      <PrQuick t={t} />
+    </div>
   )
 }
 
@@ -197,7 +255,7 @@ function Section({ label, text }: { label: string; text: string }) {
   )
 }
 
-function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId: number; foreign: boolean; onChanged: () => void }) {
+function CaseRow({ c, featureId, foreign, ownKeys = [], onChanged }: { c: CaseView; featureId: number; foreign: boolean; ownKeys?: string[]; onChanged: () => void }) {
   const manual = c.kind === 'manual'
   const [expanded, setExpanded] = useState(manual ? open(c) : c.state === 'fail' || c.state === 'blocked')
   const [ask, setAsk] = useState<'' | 'fail' | 'skip'>('')
@@ -225,7 +283,8 @@ function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId:
   const logStep: 'record' | 'send' | 'reading' | 'done' = !c.log?.file ? 'record' : !c.logRead || c.logRead.state === 'failed' ? 'send' : c.logRead.state === 'running' ? 'reading' : 'done'
   const canMark = c.source === 'agent' && manual
   // Who can be asked: this case's task, and the tasks it needs that have code (the fault may be on either side).
-  const agents = [{ id: c.taskId, label: c.ownerLabel.split(',')[0] }, ...c.needs.filter((n) => n.ready && n.taskId).map((n) => ({ id: n.taskId!, label: n.key }))]
+  // One per task: a needed key that is another subtask of the same task (VT-7447 inside VT-7446's task) is that task.
+  const agents = [{ id: c.taskId, label: c.ownerLabel.split(',')[0] }, ...c.needs.filter((n) => n.ready && n.taskId).map((n) => ({ id: n.taskId!, label: n.key }))].filter((a, i, all) => all.findIndex((x) => x.id === a.id) === i)
   return (
     <li className="flex flex-col gap-2 rounded-md border border-line px-3 py-2">
       <div className="flex flex-wrap items-center gap-2">
@@ -233,12 +292,24 @@ function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId:
           <span className="mr-1.5 text-ink-3">{expanded ? '▾' : '▸'}</span>
           {c.title}
         </button>
-        {foreign && <span className="text-[11.5px] text-ink-3">case của {c.ownerLabel}</span>}
-        {c.needs.map((n) => (
-          <span key={n.key} className={'shrink-0 rounded-full border px-1.5 py-[1px] font-mono text-[11px] ' + (n.ready ? 'border-good/40 text-good' : 'border-warn/50 text-warn')} title={`${n.key} · ${n.title || 'chưa có task'}${n.repoName ? ` (${n.repoName})` : ''}`}>
-            cần {n.key}
+        {foreign && (
+          <span className="text-[11.5px] text-ink-3" title={`Case do task ${c.ownerLabel} ghi; cần code của task đang xem nên test ở đây`}>
+            case của {c.ownerLabel.split(',')[0]}
           </span>
-        ))}
+        )}
+        {/* What else the case rests on — the task being looked at is not listed (it is here). */}
+        {c.needs
+          .filter((n) => !ownKeys.includes(n.key))
+          .filter((n, i, l) => !n.taskId || l.findIndex((x) => x.taskId === n.taskId) === i)
+          .map((n) => (
+            <span
+              key={n.key}
+              className={'shrink-0 rounded-full border px-1.5 py-[1px] font-mono text-[11px] ' + (n.ready ? 'border-good/40 text-good' : 'border-warn/50 text-warn')}
+              title={`${n.key} · ${n.title || 'chưa có task'}${n.repoName ? ` (${n.repoName})` : ''}${n.via === 'local' ? ' — SDK local của task này đã nhúng vào app, build app là có code của nó' : n.via === 'release' ? ' — app đã ghim bản SDK phát hành của task này' : n.ready ? ' — task đã code xong; build cùng code của nó để test' : ' — task chưa code xong: chưa test được'}`}
+            >
+              {n.via === 'local' ? `✓ SDK local ${n.key}` : n.via === 'release' ? `✓ SDK ${n.key} (bản phát hành)` : n.ready ? `+ code ${n.key}` : `chờ ${n.key}`}
+            </span>
+          ))}
         {logNeeded && c.state !== 'pass' && c.state !== 'skip' && (
           <span className="shrink-0 rounded-full bg-warn-soft px-2 py-[1px] text-[11.5px] text-warn" title="Phải ghi log khi test và gửi agent đọc trước khi Pass">
             {logStep === 'record' ? '● cần ghi log' : logStep === 'send' ? '● gửi agent đọc log' : logStep === 'reading' ? 'agent đang đọc log' : 'agent đã đọc log'}
@@ -396,6 +467,16 @@ function CaseRow({ c, featureId, foreign, onChanged }: { c: CaseView; featureId:
   )
 }
 
+/**
+ * The devices / apps to record from, scanned once for every log box of the page (a task has many cases; each
+ * scan runs simctl + devicectl). Kept 30 s; «Quét lại» forces a new scan.
+ */
+let targetScan: { featureId: number; at: number; p: Promise<Awaited<ReturnType<typeof logTargetsAction>>> } | null = null
+function scanTargets(featureId: number, fresh = false) {
+  if (fresh || !targetScan || targetScan.featureId !== featureId || Date.now() - targetScan.at > 30_000) targetScan = { featureId, at: Date.now(), p: logTargetsAction(featureId) }
+  return targetScan.p
+}
+
 /** Record the app's logs while testing a case by hand: pick the device and the app, start, test, stop. */
 function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; onChanged: () => void }) {
   const [targets, setTargets] = useState<LogTarget[] | null>(null)
@@ -405,9 +486,9 @@ function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; o
   const [text, setText] = useState<string | null>(null)
   const log = c.log
   const recording = !!log && log.end === null
-  const scan = () =>
+  const scan = (fresh = false) =>
     start(async () => {
-      const r = await logTargetsAction(featureId)
+      const r = await scanTargets(featureId, fresh)
       const ts = r.targets ?? []
       setTargets(ts)
       let saved = ''
@@ -479,7 +560,7 @@ function LogBox({ c, featureId, onChanged }: { c: CaseView; featureId: number; o
             <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || !pick} onClick={begin}>
               {log?.file ? 'Ghi log lại' : 'Bắt đầu ghi log'}
             </button>
-            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={scan}>
+            <button type="button" className="text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => scan(true)}>
               Tìm lại máy
             </button>
           </>

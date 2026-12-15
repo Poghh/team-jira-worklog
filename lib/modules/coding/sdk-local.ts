@@ -347,17 +347,21 @@ const skipArgs = (names: string[]) => (names.length ? ` -- --exact ${names.map((
 async function scriptOf(kind: SdkJobKind, worktree: string, baseRef: string, withTrybuild = false, target: IosTarget = 'sim'): Promise<{ script: string; command: string; skipped?: SkippedTest[] } | { error: string }> {
   const lines: string[] = ['set -o pipefail', 'status=0', 'step() { echo; echo "\\$ $*"; "$@" || status=$?; }']
   if (kind === 'build') {
+    // Not `dev`: unoptimised Rust overflows the stack on iOS (the app crashes in the timeline code) — xtask itself
+    // defaults to reldbg for that reason. reldev = optimised with small symbols; reldbg where the repo lacks it.
+    const cargo = await fs.readFile(path.join(worktree, 'matrix-rust-sdk', 'Cargo.toml'), 'utf8').catch(() => '')
+    const profile = /^\[profile\.reldev\]/m.test(cargo) ? 'reldev' : 'reldbg'
     lines.push(
       'set -e',
       'cd matrix-rust-sdk',
       'echo "$ cargo build -p xtask"',
       'cargo build -p xtask',
-      `echo "$ target/debug/xtask swift build-framework ${IOS_TARGETS[target].map((t) => `--target=${t}`).join(' ')} --profile=dev --ios-deployment-target=${IOS_DEPLOYMENT}"`,
-      `target/debug/xtask swift build-framework ${IOS_TARGETS[target].map((t) => `--target=${t}`).join(' ')} --profile=dev --ios-deployment-target=${IOS_DEPLOYMENT}`,
+      `echo "$ target/debug/xtask swift build-framework ${IOS_TARGETS[target].map((t) => `--target=${t}`).join(' ')} --profile=${profile} --ios-deployment-target=${IOS_DEPLOYMENT}"`,
+      `target/debug/xtask swift build-framework ${IOS_TARGETS[target].map((t) => `--target=${t}`).join(' ')} --profile=${profile} --ios-deployment-target=${IOS_DEPLOYMENT}`,
       'echo',
       'echo "Xong: Package.swift + bindings/apple/generated/MatrixSDKFFI.xcframework ở $(pwd)"',
     )
-    return { script: lines.join('\n'), command: `xtask swift build-framework — ${TARGET_LABEL[target]} (${IOS_TARGETS[target].join(', ')}), dev, iOS ${IOS_DEPLOYMENT}` }
+    return { script: lines.join('\n'), command: `xtask swift build-framework — ${TARGET_LABEL[target]} (${IOS_TARGETS[target].join(', ')}), ${profile}, iOS ${IOS_DEPLOYMENT}` }
   }
   const crates = await changedCrates(worktree, baseRef)
   const busy = await busyPortTests(worktree)

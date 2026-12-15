@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import { BTN, BTN_PRI, CARD } from '../code-review/ui'
-import { type EmbedView, depsAction, embedSdkAction, forwardRequestAction, sentRequestsAction } from './actions'
+import { type EmbedView, depsAction, embedSdkAction, forwardRequestAction, pinSdkReleaseAction, sentRequestsAction } from './actions'
 import { StatePill } from './home'
 import { Help } from './help'
 
@@ -64,6 +64,14 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
     start(async () => {
       setMsg(op === 'embed' ? 'Đang nhúng SDK local và chạy xcodegen…' : 'Đang trả gói SDK và chạy xcodegen…')
       const r = await embedSdkAction(e.appTaskId, e.sdkTaskId, op)
+      setMsg(r.message)
+      await load()
+    })
+  const pin = (e: EmbedView, agent: boolean) =>
+    start(async () => {
+      if (!e.release) return
+      setMsg(`Đang bỏ SDK local, ghim ${e.release.version} và chạy xcodegen…`)
+      const r = await pinSdkReleaseAction(e.appTaskId, e.sdkTaskId, e.release.version, agent)
       setMsg(r.message)
       await load()
     })
@@ -129,10 +137,33 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
                   </>
                 )}
               </div>
-            ) : (
-              byKey.get(e.a)?.taskId &&
-              byKey.get(e.b)?.taskId && <div className="text-[12px] text-ink-3">SDK local: nhúng được khi cả hai task đã có worktree (cho agent chạy lần đầu).</div>
+            ) : null}
+            {em?.supported && em.release && (
+              <div className={'flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5 ' + (em.pinned === em.release.version ? 'bg-good-soft/50' : 'bg-accent-soft')}>
+                <span>
+                  📦 {em.sdkLabel} đã phát hành <b className="font-mono">{em.release.version}</b> <span className="text-ink-3">({new Date(em.release.at * 1000).toLocaleString('vi-VN')})</span> · {em.appLabel} đang ghim{' '}
+                  <b className="font-mono">{em.pinned || '?'}</b>
+                  {em.pinned === em.release.version && !em.embedded ? <span className="text-good"> — đã dùng bản này ✓</span> : ''}
+                  {!em.release.current && <span className="text-warn"> · ⚠ code SDK đã đổi sau commit được phát hành — bản này thiếu phần mới, phát hành lại nếu cần</span>}
+                </span>
+                {(em.pinned !== em.release.version || em.embedded) && (
+                  <>
+                    <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, true)}>
+                      Ghim {em.release.version} + nhờ agent build / test
+                    </button>
+                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, false)}>
+                      Chỉ ghim
+                    </button>
+                    <Help
+                      text={`Bỏ SDK local (nếu đang nhúng), ghi exactVersion: ${em.release.version} cho gói SDK trong project.yml của ${em.appLabel}, chạy xcodegen. «+ nhờ agent» thì agent ${em.appLabel} chạy một lượt (tốn chi phí): resolve package để Package.resolved trỏ bản mới, build, chạy unit test, sửa nếu API khác bản local, và thêm commit riêng cho đổi version. «Chỉ ghim» thì không gọi agent — bạn build / commit sau.`}
+                    />
+                  </>
+                )}
+              </div>
             )}
+            {!em &&
+              byKey.get(e.a)?.taskId &&
+              byKey.get(e.b)?.taskId && <div className="text-[12px] text-ink-3">SDK local: nhúng được khi cả hai task đã có worktree (cho agent chạy lần đầu).</div>}
           </div>
         )
       })}
