@@ -301,7 +301,7 @@ export function FeatureView({
             </div>
           ) : (
             <>
-              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} team={teamTasks} />
+              <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} team={teamTasks} remock={chain.flatMap((c) => (c.kind === 'act' && c.mockupChange ? c.mockupChange.screens.map((s) => ({ repoId: c.mockupChange!.repoId, screen: s })) : []))} />
               <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
             </>
           )}
@@ -493,7 +493,10 @@ function SkippedBanner({ featureId, step, info }: { featureId: number; step: Ste
   )
 }
 
-function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {}, team = [] }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> ; team?: TeamTaskView[]}) {
+/** Screens of a merged mockup whose description changed since: to look at again (mock up again or not). */
+type Remock = Array<{ repoId: string; screen: string }>
+
+function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = {}, team = [], remock = [] }: { step: StepId; feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps; goTo: (s: StepId) => void; gaps?: MockupGap[]; activity?: Record<string, MockupActivity> ; team?: TeamTaskView[]; remock?: Remock }) {
   const router = useRouter()
   const unmerged = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && (UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)))
   switch (step) {
@@ -512,7 +515,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'answer':
       return <RequestStep feature={f} tasks={tasks} steps={steps} />
     case 'spec':
-      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
+      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} remock={remock} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
     case 'jira':
       return (
         <>
@@ -2315,7 +2318,7 @@ function SpecTemplateBox() {
   )
 }
 
-function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, team = [] }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; team?: TeamTaskView[] }) {
+function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, team = [], remock = [] }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; team?: TeamTaskView[]; remock?: Remock }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2388,7 +2391,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
           </span>
         </div>
       )}
-      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} activity={activity} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} activity={activity} remock={remock} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
       <UiMockupForm feature={f} tasks={tasks} preset={preset} />
     </section>
   )
@@ -2400,7 +2403,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
  * analysis. Each one: ask the description's agent for design options, or
  * code a UI mockup for it.
  */
-function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; onMockup: (repoId: string, note: string) => void }) {
+function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, remock = [], onMockup }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; remock?: Remock; onMockup: (repoId: string, note: string) => void }) {
   const router = useRouter()
   // An agent at work on a screen: the list follows it.
   const live = Object.values(activity).some((a) => a.state === 'sketching' || a.state === 'coding' || a.state === 'queued')
@@ -2473,6 +2476,11 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                         </span>
                       )
                     })()}
+                    {remock.some((r) => r.repoId === app.repoId && same(r.screen, sc.name)) && (
+                      <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title="Mô tả chức năng đổi chỗ có màn này sau khi mockup đã merge — mở màn xem UI có phải chỉnh không; phải chỉnh thì mockup lại.">
+                        ⚠ mô tả đổi — xem cần mockup lại
+                      </span>
+                    )}
                     {source === 'spec' &&
                       (gaps.some((g) => g.repoId === app.repoId && same(g.screen, sc.name) && g.unplaced.length) ? (
                         <span className="shrink-0 rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn">có ảnh — chưa chèn vào tài liệu</span>
@@ -3058,15 +3066,18 @@ function ChainAct({ item }: { item: ChainItem }) {
       <div className="flex flex-col gap-1.5 rounded-md border border-crit/30 bg-surface/40 px-3 py-2 text-[13px]">
         <div>
           <span aria-hidden className="mr-1.5 text-crit">⚠</span>
-          <b>Mockup {mc.app}</b> <span className="text-ink-2">— mô tả chức năng {mc.app} đổi sau khi mockup đã merge, và chưa có task code {mc.app} nào để làm phần UI đổi.</span>
+          <b>Mockup {mc.app}</b>{' '}
+          <span className="text-ink-2">
+            — mô tả chức năng {mc.app} đổi sau khi mockup đã merge, nên mockup có thể không còn khớp. Xem các màn dưới: màn nào UI phải chỉnh thì mockup lại{mc.coder ? ` (task code ${mc.coder} code theo mô tả mới, mockup là hình để đối chiếu)` : ''}.
+          </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-[12.5px]">
           {mc.screens.length > 0 ? (
             <span>
-              <span className="text-ink-3">Màn có thể đổi UI:</span> <b>{mc.screens.join(' · ')}</b>
+              <span className="text-ink-3">Màn có trong chỗ đổi (cần xem lại mockup):</span> <b>{mc.screens.join(' · ')}</b>
             </span>
           ) : (
-            <span className="text-ink-3">Không thấy tên màn nào trong chỗ đổi — có thể chỉ đổi chữ / logic.</span>
+            <span className="text-ink-3">Không thấy tên màn nào trong chỗ đổi — có thể chỉ đổi chữ / logic. Xem chỗ đổi để chắc.</span>
           )}
           {mc.diff && (
             <button type="button" className="text-[12px] text-accent-ink hover:underline" onClick={() => setShowDiff((x) => !x)}>
@@ -3079,9 +3090,9 @@ function ChainAct({ item }: { item: ChainItem }) {
           <div className="font-semibold">Bạn chọn một trong hai:</div>
           <div className="flex flex-wrap items-center gap-2">
             <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={ack}>
-              Không cần mockup lại — để task code làm
+              Mockup vẫn đúng — không cần làm lại
             </button>
-            <span className="text-ink-3">Thường chọn cái này: task code {mc.app} tạo sau sẽ code theo mô tả mới (cả phần UI đổi). Cảnh báo tắt, không tạo gì.</span>
+            <span className="text-ink-3">Chọn khi chỗ đổi không làm khác UI (chỉ logic / chữ). Cảnh báo tắt, không tạo gì.</span>
           </div>
           <div className="flex flex-wrap items-center gap-2">
             {mc.screens.length > 0 ? (
@@ -3095,7 +3106,7 @@ function ChainAct({ item }: { item: ChainItem }) {
                 Chọn màn để mockup lại
               </a>
             )}
-            <span className="text-ink-3">Khi cần ảnh UI mới (gửi PO / dán vào tài liệu) trước khi code: mở trang mockup của màn, gửi agent phác thảo / code mockup theo mô tả mới rồi chốt. Trong lúc đó cảnh báo này chuyển thành «đang mockup lại».</span>
+            <span className="text-ink-3">UI phải chỉnh: mở trang mockup của màn, gửi agent phác thảo / code mockup theo mô tả mới rồi chốt — ảnh mới thay vào tài liệu. Trong lúc đó cảnh báo chuyển thành «đang mockup lại».</span>
           </div>
         </div>
       </div>

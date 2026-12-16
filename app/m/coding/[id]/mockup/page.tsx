@@ -92,10 +92,18 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const mySlugs = [sketchSlug(app, screen.name), ...(slug ? [slug] : [])]
   const flagged = [...new Set(mySlugs.flatMap((s) => rr.review[s] ?? []))]
   const rules = { taskId: mockTask?.id ?? 0, all: rr.rules, pending: rr.rules.filter((r) => flagged.includes(r.id)), slugs: mySlugs }
+  // The description changed after this app's mockup was merged, in a part naming this screen: what changed, and what to do.
+  const { scanChain } = await import('@/lib/modules/coding/chain')
+  const item = (await scanChain(f, false).catch(() => [])).find((c) => c.kind === 'act' && c.mockupChange?.repoId === repoId && c.mockupChange.screens.some((s) => low(s) === low(screen.name)))
+  const mc = item?.mockupChange
+  const descChange = mc
+    ? { taskId: item.taskId, diff: mc.byScreen[mc.screens.find((s) => low(s) === low(screen.name))!] || mc.diff, sections: mc.sections, screens: mc.screens, coder: mc.coder }
+    : null
   return (
     <ModuleGate id="coding">
       <MockupScreen
-        changed={q.why === 'changed'}
+        changed={q.why === 'changed' || Boolean(descChange)}
+        descChange={descChange}
         feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title }}
         app={{ repoId, name: app }}
         screen={screen}

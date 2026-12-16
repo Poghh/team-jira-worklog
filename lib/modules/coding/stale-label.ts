@@ -13,6 +13,9 @@ export const MARK = {
   wait: '[chờ bước khác]',
 } as const
 
+/** A merged mockup being drawn again after its description changed (in the chain's `what`). */
+export const MOCKUP_AGAIN = 'đang mockup lại'
+
 export interface StaleStep {
   count: number
   what: string[]
@@ -42,15 +45,17 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   const act = n((w) => w.startsWith(MARK.act))
   // A merged UI mockup whose description changed after: the user says whether the code tasks cover it.
   const mockupAct = n((w) => w.startsWith(MARK.act) && w.includes('mockup đã merge'))
-  const updating = n((w) => w.startsWith(MARK.updating))
+  const remock = n((w) => w.startsWith(MARK.updating) && w.includes(MOCKUP_AGAIN))
+  const updating = n((w) => w.startsWith(MARK.updating)) - remock
   const wait = n((w) => w.startsWith(MARK.wait))
   const manual = n((w) => w.includes('sửa tay chưa nhờ agent check'))
   const republish = n((w) => w.includes('chưa đăng lại Confluence') && !w.includes('phần chưa duyệt lại'))
-  const review = what.length - missing - unplaced - act - updating - wait - manual - republish
+  const review = what.length - missing - unplaced - act - updating - remock - wait - manual - republish
   // «Mô tả chức năng iOS Lite: 3 phần chưa duyệt lại»: the parts to approve again, summed over the documents.
   const toApprove = what.reduce((s, w) => s + Number(/(\d+) phần chưa duyệt lại/.exec(w)?.[1] ?? 0), 0)
   const parts = [
-    act ? (mockupAct === act ? 'mockup đã merge — cần bạn xác nhận' : 'cần bạn xử lý') : '',
+    act ? (mockupAct === act ? 'mô tả đổi sau mockup — xem màn nào cần mockup lại' : mockupAct ? `cần bạn xử lý (có ${mockupAct} mockup cần xem lại)` : 'cần bạn xử lý') : '',
+    remock ? 'đang mockup lại theo mô tả mới' : '',
     review ? (toApprove ? `${toApprove} phần đã sửa chờ duyệt lại` : 'cần duyệt lại') : '',
     missing ? `thiếu mockup ${missing} màn` : '',
     unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',

@@ -3478,7 +3478,8 @@ export async function branchPlanAction(taskId: number): Promise<Result & { plan?
         worktree: path.join(getCodingConfig().worktreeRoot, t.branch.replace(/[^A-Za-z0-9._-]+/g, '_')),
         ruleNote: planPr(t.branch, scope.target).warnings.join(' '),
         repo: repo.name,
-        blockers: await unmergedTasks(f.id, t.id),
+        // A UI mockup branch never goes into the feature branch's chain of chunks: nothing holds it (as talkToAgent).
+        blockers: t.uiMockup ? [] : await unmergedTasks(f.id, t.id),
       },
     }
   } catch (err) {

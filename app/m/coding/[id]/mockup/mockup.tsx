@@ -10,7 +10,7 @@ import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
-import { placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
+import { acknowledgeChainAction, placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange, HeldChanges } from '../../doc-change'
 import { MockupAsk } from '../feature'
 import { Help } from '../../help'
@@ -46,11 +46,14 @@ export function MockupScreen({
   placing = null,
   codedSince = false,
   changed = false,
+  descChange = null,
   imagesBehind = '',
   versions = {},
 }: {
   /** Came from the warning «description changed after the mockup was merged»: guide to redo it. */
   changed?: boolean
+  /** The description changed after the app's mockup was merged, in a part naming this screen: the changed lines; taskId = the merged mockup task. */
+  descChange?: { taskId: number; diff: string; sections: string[]; screens: string[]; coder: string } | null
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
   screen: Screen
@@ -132,22 +135,69 @@ export function MockupScreen({
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-4 py-6">
       {changed && (
-        <div className="flex flex-col gap-1.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
-          <b className="text-warn">Mockup lại màn này theo mô tả chức năng mới</b>
-          <ol className="flex list-decimal flex-col gap-0.5 pl-5 text-ink">
-            <li>
-              Kéo xuống <b>«2. Code mockup thật»</b>, ghi chú thêm nếu muốn, bấm nút <b>«Code mockup…»</b>. Agent code lại UI đúng mô tả hiện tại (app đã dặn agent đây là mockup lại vì mô tả đổi) trên một task mockup mới, rồi chụp ảnh.
-            </li>
-            <li>Mở task mockup, xem ảnh và chốt — ảnh chốt tự chèn vào mô tả chức năng, cảnh báo trên trang việc tự tắt.</li>
-            <li>Muốn chọn bố cục khác trước khi code thì dùng «1. Phác thảo bố cục» (rẻ, nhanh) rồi mới code.</li>
-          </ol>
+        <div className="flex flex-col gap-2.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+          <b className="text-warn">⚠ Mô tả chức năng đổi sau khi mockup màn này đã merge — mockup có thể không còn đúng</b>
+          {descChange && (
+            <div className="flex flex-col gap-1.5">
+              <span className="font-semibold">Mô tả đã sửa gì (chỗ liên quan tới màn này):</span>
+              {descChange.sections.length > 0 && (
+                <span className="text-[12.5px] text-ink-2">
+                  Phần đổi trong tài liệu: {descChange.sections.join(' · ')}
+                </span>
+              )}
+              {descChange.diff ? (
+                <div className="max-h-[360px] overflow-auto rounded-md border border-line bg-surface font-mono text-[11.5px] leading-[1.55]">
+                  {descChange.diff.split('\n').map((l, i) => (
+                    <div key={i} className={'whitespace-pre-wrap px-2 ' + (l.startsWith('+') ? 'bg-good-soft/60 text-ink' : l.startsWith('-') ? 'bg-crit-soft/60 text-ink-2 line-through decoration-crit/40' : l === '…' ? 'text-center text-ink-3' : 'text-ink-3')}>
+                      {l.startsWith('+') || l.startsWith('-') ? <span className={'mr-1 select-none font-semibold ' + (l.startsWith('+') ? 'text-good' : 'text-crit')}>{l.startsWith('+') ? '+' : '−'}</span> : null}
+                      {l.replace(/^[+\- ] ?/, '')}
+                    </div>
+                  ))}
+                </div>
+              ) : (
+                <span className="text-[12.5px] text-ink-3">Không lấy được chỗ đổi (bản cũ của tài liệu không còn) — mở tài liệu để xem.</span>
+              )}
+              <span className="text-[12px] text-ink-3">Dòng xanh (+) là nội dung mới, dòng đỏ gạch (−) là nội dung cũ đã bỏ.</span>
+            </div>
+          )}
+          <div className="flex flex-col gap-1">
+            <span className="font-semibold">Bạn cần làm:</span>
+            <ol className="flex list-decimal flex-col gap-1 pl-5 text-ink">
+              <li>So chỗ đổi ở trên với ảnh mockup hiện có của màn (kéo xuống phần ảnh). Câu hỏi cần trả lời: màn có phải <b>hiện khác đi</b> không — thêm / bớt / đổi chỗ phần tử, đổi chữ trên màn, thêm trạng thái (rỗng, lỗi, mờ / ẩn…).</li>
+              <li>
+                <b>Có, UI phải khác:</b> tới <b>«2. Code mockup thật»</b>, ghi chú thêm nếu muốn, bấm <b>«Code mockup…»</b> — app gửi kèm chỗ đổi này cho agent để code lại đúng mô tả mới và chụp ảnh. Muốn chọn bố cục khác trước thì dùng «1. Phác thảo bố cục» (rẻ, nhanh) rồi mới code.
+              </li>
+              <li>Mở task mockup, xem ảnh và chốt — ảnh chốt tự thay vào mô tả chức năng; cảnh báo trên trang việc chuyển thành «đang mockup lại», chốt xong thì tắt.</li>
+              <li>
+                <b>Không, chỉ đổi logic / dữ liệu:</b> bấm <b>«Mockup vẫn đúng»</b> bên dưới.
+                {descChange && descChange.screens.length > 1 ? ` Lưu ý: nút này tắt cảnh báo cho cả mockup ${app.name} (${descChange.screens.length} màn trong chỗ đổi: ${descChange.screens.join(' · ')}) — xem hết các màn đó trước.` : ''}
+              </li>
+            </ol>
+            {descChange?.coder && <span className="text-[12px] text-ink-3">Task code {descChange.coder} vẫn code theo mô tả mới; mockup là hình để bạn / PO đối chiếu và để dán vào tài liệu.</span>}
+          </div>
           <div className="flex flex-wrap items-center gap-2">
             <a href="#code-mockup" className={BTN_PRI + ' !py-1 text-[12px]'}>
               Tới «2. Code mockup thật» ↓
             </a>
-            <Link href={`/m/coding/${f.id}?step=spec`} className={BTN + ' !py-1 text-[12px]'}>
-              Thôi — không cần mockup lại
-            </Link>
+            {descChange ? (
+              <button
+                type="button"
+                className={BTN + ' !py-1 text-[12px]'}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    await acknowledgeChainAction(descChange.taskId)
+                    router.push(`/m/coding/${f.id}?step=spec`)
+                  })
+                }
+              >
+                Mockup vẫn đúng — không cần làm lại
+              </button>
+            ) : (
+              <Link href={`/m/coding/${f.id}?step=spec`} className={BTN + ' !py-1 text-[12px]'}>
+                Thôi — không cần mockup lại
+              </Link>
+            )}
           </div>
         </div>
       )}
@@ -617,7 +667,9 @@ export function MockupScreen({
                     states?.frames.length ? `\nCác trạng thái đã phác thảo theo phương án này (chụp đủ từng trạng thái, đúng như khung):\n${states.frames.map((x) => `- ${x.state}: \`${x.file}\``).join('\n')}` : ''
                   }`
                 : ''
-              const redo = changed ? '\nMô tả chức năng của màn này đã đổi sau lần mockup trước (thay đổi yêu cầu): làm lại mockup đúng mô tả HIỆN TẠI (đọc kỹ các quy tắc / trạng thái đã đổi), chụp lại các ảnh bị ảnh hưởng.' : ''
+              const redo = changed
+                ? `\nMô tả chức năng của màn này đã đổi sau lần mockup trước (thay đổi yêu cầu): làm lại mockup đúng mô tả HIỆN TẠI (đọc kỹ các quy tắc / trạng thái đã đổi), chụp lại các ảnh bị ảnh hưởng.${descChange?.diff ? `\nChỗ mô tả đã đổi liên quan tới màn này (+ mới, - cũ):\n\`\`\`diff\n${descChange.diff.slice(0, 6000)}\n\`\`\`` : ''}`
+                : ''
               const r = await mockupScreenAction(f.id, app.repoId, `${brief}${follow}${redo}${extra}`)
               if (!r.taskId) return setMsg(r.message)
               router.push(taskHref(r.taskId, r.needsStart ? 'start=1' : ''))
