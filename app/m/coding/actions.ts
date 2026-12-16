@@ -36,7 +36,7 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
-import { subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
 import { planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
@@ -3242,15 +3242,7 @@ export interface JiraRow {
 }
 
 /** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
-export interface PlanEdit {
-  itemId: string
-  key: string
-  url: string | null
-  repo: string
-  now: { title: string; description: string; dod: string; points: number | null }
-  next: { title: string; description: string; dod: string; points: number | null }
-  why: string
-}
+export type { PlanEdit }
 
 /** Who each created subtask is assigned to on Jira now (one search for all keys); {} when Jira cannot be read. */
 async function jiraAssignees(rows: JiraRow[]): Promise<Record<string, string>> {
@@ -3278,11 +3270,12 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
   if (!plan || !b) {
     // No breakdown here: the one a teammate made (their status file), read only.
     const p = teamPlan(team)
-    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: [], holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
+    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: p?.edits ?? [], holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
   }
   // Keys created on the Task board since: teammates read them from this member's file.
   void refreshStatus(f.id).catch(() => {})
-  const rows = planRows(steps)?.rows ?? []
+  const own = planRows(steps)
+  const rows = own?.rows ?? []
   return {
     ok: true,
     message: '',
@@ -3291,10 +3284,7 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
     holders,
     mine,
     assignees: await jiraAssignees(rows),
-    edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
-      const i = b.items.find((x) => x.id === id)
-      return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why }] : []
-    }),
+    edits: own?.edits ?? [],
     rows,
   }
 }

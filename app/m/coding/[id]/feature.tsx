@@ -1742,7 +1742,8 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
 }
 
 /** Subtasks already on Jira whose content the breakdown agent rewrote after a requirement change: apply or drop each. */
-function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: PlanEdit[]; onDone: () => Promise<void> }) {
+/** `from`: the breakdown is a teammate's (their status file) — shown read only, they apply it on their machine. */
+function PlanEdits({ featureId, edits, from, onDone }: { featureId: number; edits: PlanEdit[]; from?: string; onDone: () => Promise<void> }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -1770,8 +1771,9 @@ function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: Pla
   return (
     <section className="flex flex-col gap-2 rounded-[9px] border border-warn/50 bg-warn-soft/40 px-3 py-2.5 text-[12.5px]">
       <div className="flex items-center gap-2">
-        <b className="text-warn">⚠ Yêu cầu đổi — agent đề xuất sửa {edits.length} subtask đã tạo trên Jira</b>
-        <Help text="Sau khi tài liệu đổi, agent chia task xem lại và thấy các subtask này cần đổi nội dung (không cần tạo task mới). Bấm «Cập nhật lên Jira» để ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào đúng issue; «Bỏ qua» nếu không muốn đổi. Không bấm thì Jira giữ nguyên — task code vẫn làm theo tài liệu mới." />
+        <b className="text-warn">⚠ Yêu cầu đổi — agent{from ? ` của ${from}` : ''} đề xuất sửa {edits.length} subtask đã tạo trên Jira</b>
+        {from && <span className="text-ink-3">chờ {from} cập nhật lên Jira — ở đây chỉ xem</span>}
+        <Help text={from ? `Bản chia task nằm trên máy ${from}: agent ở đó thấy các subtask này cần đổi nội dung sau khi tài liệu đổi. ${from} bấm «Cập nhật lên Jira» hoặc «Bỏ qua» trên máy họ; xong thì đề xuất tự mất ở đây. Bấm «Xem khác gì» để so nội dung trên Jira với đề xuất.` : "Sau khi tài liệu đổi, agent chia task xem lại và thấy các subtask này cần đổi nội dung (không cần tạo task mới). Bấm «Cập nhật lên Jira» để ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào đúng issue; «Bỏ qua» nếu không muốn đổi. Không bấm thì Jira giữ nguyên — task code vẫn làm theo tài liệu mới."} />
       </div>
       {edits.map((e) => (
         <div key={e.itemId} className="flex flex-col gap-1.5 rounded-md border border-line bg-surface px-3 py-2">
@@ -1788,12 +1790,16 @@ function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: Pla
             <button type="button" className={BTN_GHOST + ' !py-1 text-[12px]'} onClick={() => setOpen(open === e.itemId ? '' : e.itemId)}>
               {open === e.itemId ? 'Ẩn so sánh' : 'Xem khác gì'}
             </button>
-            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, true)}>
-              Cập nhật lên Jira
-            </button>
-            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, false)}>
-              Bỏ qua
-            </button>
+            {!from && (
+              <>
+                <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, true)}>
+                  Cập nhật lên Jira
+                </button>
+                <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, false)}>
+                  Bỏ qua
+                </button>
+              </>
+            )}
           </div>
           {open === e.itemId && (
             <div className="flex flex-col gap-1.5">
@@ -1951,7 +1957,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
         </div>
       )}
       {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
-      {data && data.edits.length > 0 && <PlanEdits featureId={f.id} edits={data.edits} onDone={load} />}
+      {data && data.edits.length > 0 && <PlanEdits featureId={f.id} edits={data.edits} from={plan ? undefined : data.from} onDone={load} />}
       {pick.size > 0 && (
         // Ticked subtasks: one code task for all of them — said where the ticks are, not under the table.
         <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">

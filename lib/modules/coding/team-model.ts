@@ -62,7 +62,7 @@ export interface TeamFile {
   noMockup?: Record<string, string[]>
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** The Jira breakdown of the work as it stands on this member's machine (who split it), keys once created. */
-  jiraPlan?: { rows: PlanRow[] }
+  jiraPlan?: { rows: PlanRow[]; /** Created subtasks the breakdown agent proposes to rewrite, not applied / dropped yet (older files: absent). */ edits?: PlanEdit[] }
   /** Subtasks this member picked to do: Jira key → when. */
   picks?: Record<string, { at: string }>
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
@@ -87,7 +87,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
       noTdd: v.noTdd && typeof v.noTdd === 'object' ? v.noTdd : undefined,
-      jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string') } : undefined,
+      jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string'), edits: Array.isArray(v.jiraPlan.edits) ? v.jiraPlan.edits.filter((e) => e && typeof e.itemId === 'string' && e.now && e.next) : [] } : undefined,
       picks: v.picks && typeof v.picks === 'object' ? v.picks : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
@@ -148,6 +148,17 @@ export interface PlanRow {
   after: string[]
 }
 
+/** A created subtask the breakdown agent proposes to rewrite after a requirement change: Jira now vs proposed. */
+export interface PlanEdit {
+  itemId: string
+  key: string
+  url: string | null
+  repo: string
+  now: { title: string; description: string; dod: string; points: number | null }
+  next: { title: string; description: string; dod: string; points: number | null }
+  why: string
+}
+
 /** Rows that count for the step: included, and not a parent that already exists on Jira. Created: those with a key. */
 export function planCounts(rows: PlanRow[]): { total: number; created: number } {
   const live = rows.filter((r) => r.include && !(r.parent && r.existingKey))
@@ -155,9 +166,9 @@ export function planCounts(rows: PlanRow[]): { total: number; created: number } 
 }
 
 /** The breakdown a teammate made, when this machine has none: the first file that carries one. */
-export function teamPlan(team: TeamFile[]): { member: string; rows: PlanRow[] } | null {
+export function teamPlan(team: TeamFile[]): { member: string; rows: PlanRow[]; edits: PlanEdit[] } | null {
   const m = team.find((x) => x.jiraPlan?.rows.length)
-  return m ? { member: m.member, rows: m.jiraPlan!.rows } : null
+  return m ? { member: m.member, rows: m.jiraPlan!.rows, edits: m.jiraPlan!.edits ?? [] } : null
 }
 
 /**

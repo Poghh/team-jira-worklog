@@ -56,7 +56,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     skipped: steps.skipped as TeamFile['skipped'],
     noMockup: steps.noMockup,
     noTdd: steps.noTdd,
-    ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows } } : {}),
+    ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
     reviews,
     tasks: tasks
