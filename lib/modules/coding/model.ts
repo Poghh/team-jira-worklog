@@ -1112,6 +1112,21 @@ export function suggestBranch(base: string, key: string, title: string, parentKe
 
 /* ── The shared folder: one writer per file ─────────────────────────────── */
 
+/**
+ * Files the user may attach to a work (docs/refs/). Text and images the agent reads as they are; office files
+ * (Word, Excel, PowerPoint, RTF…) get a text copy beside them (`<file>.txt`) the agent reads instead.
+ */
+export const REF_TEXT_EXT = ['md', 'txt', 'json', 'csv', 'tsv', 'yaml', 'yml', 'xml', 'html', 'htm', 'log', 'sql', 'plist', 'strings', 'har', 'ini', 'toml', 'diff', 'patch']
+export const REF_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp']
+export const REF_OFFICE_EXT = ['docx', 'doc', 'rtf', 'odt', 'xlsx', 'pptx']
+export const REF_EXT = ['pdf', ...REF_TEXT_EXT, ...REF_IMAGE_EXT, ...REF_OFFICE_EXT]
+export const REF_FILE = new RegExp(`\\.(${REF_EXT.join('|')})$`, 'i')
+/** For <input accept>. */
+export const REF_ACCEPT = REF_EXT.map((e) => `.${e}`).join(',')
+export const REF_FORMATS = 'PDF, Word, Excel, PowerPoint, Markdown / text, JSON, CSV, YAML, XML, HTML, log, ảnh PNG / JPG / GIF / WebP'
+/** The text copy made for an office file. */
+export const isRefTextCopy = (name: string) => new RegExp(`\\.(${REF_OFFICE_EXT.join('|')})\\.txt$`, 'i').test(name)
+
 export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'docs/history', 'changes', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations', 'requests'] as const
 
 const NAME_RULES: Array<[RegExp, string]> = [
@@ -1119,7 +1134,7 @@ const NAME_RULES: Array<[RegExp, string]> = [
   [/^README\.md$/, ''],
   [/^docs\/(spec|tdd|analysis)\.md$/, ''],
   [/^docs\/(tdd|spec)-[a-z0-9-]+\.md$/, ''],
-  [/^docs\/refs\/[^/]+\.(md|pdf|png|jpe?g|txt)$/i, ''],
+  [new RegExp(`^docs/refs/[^/]+\\.(${REF_EXT.join('|')})$`, 'i'), ''],
   [/^docs\/mockups\/[^/]+\.(png|jpe?g|svg)$/i, ''],
   [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
   [/^status\/[a-z0-9-]+\.md$/, ''],

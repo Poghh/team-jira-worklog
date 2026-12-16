@@ -5,6 +5,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { ChangeAttachment } from '@/lib/modules/coding/changes'
+import { REF_ACCEPT, REF_FORMATS } from '@/lib/modules/coding/model'
 
 import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { ConfirmDialog } from '../confirm'
@@ -185,8 +186,8 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
         <button type="button" className={BTN} onClick={() => fileInput.current?.click()}>
           Đính kèm file…
         </button>
-        <span className="text-ink-3">hoặc kéo thả vào đây · PDF, Markdown, text, PNG, JPG (≤ 25 MB) — lưu vào docs/refs/</span>
-        <input ref={fileInput} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
+        <span className="text-ink-3">hoặc kéo thả vào đây · {REF_FORMATS} (≤ 25 MB) — lưu vào docs/refs/</span>
+        <input ref={fileInput} type="file" multiple accept={REF_ACCEPT} className="hidden" onChange={(e) => { addFiles(e.target.files); e.target.value = '' }} />
         {files.map((x) => (
           <span key={x.name + x.size} className="flex items-center gap-1 rounded-full bg-surface-2 px-2 py-[2px] text-[12px]">
             {x.name}

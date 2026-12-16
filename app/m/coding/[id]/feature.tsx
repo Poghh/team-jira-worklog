@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { REQUEST_STATE_LABEL, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -1187,26 +1187,29 @@ function DescribeStep({ feature: f }: { feature: FeatureInfo }) {
           File đính kèm
         </h3>
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-2">
-          <span>Kéo thả PDF, Markdown, text, ảnh PNG / JPG vào đây (tối đa 25 MB mỗi file)</span>
+          <span className="text-center">Kéo thả file vào đây — {REF_FORMATS} (tối đa 25 MB mỗi file)</span>
           <span className="inline-flex items-center gap-1.5">
             <button type="button" className={BTN} disabled={uploading} onClick={() => input.current?.click()}>
               {uploading ? 'Đang lưu…' : 'Chọn file'}
             </button>
-            <Help align="left" text="Chọn file (PDF, md, txt, ảnh PNG / JPG) để lưu ngay vào docs/refs/ trong thư mục của việc — mọi agent của việc này đọc từ lượt sau." />
+            <Help align="left" text="Chọn file để lưu ngay vào docs/refs/ trong thư mục của việc — mọi agent của việc này đọc từ lượt sau. File Word / Excel / PowerPoint được app tạo thêm bản text (cùng tên + .txt) để agent đọc." />
           </span>
-          <input ref={input} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
+          <input ref={input} type="file" multiple accept={REF_ACCEPT} className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
         </div>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
         <div className="flex flex-col gap-1">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Đã có trong docs/refs/ · {files?.length ?? 0}</span>
+          <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Đã có trong docs/refs/ · {files?.filter((x) => !isRefTextCopy(x.rel)).length ?? 0}</span>
           {files === null ? (
             <span className="text-[12.5px] text-ink-3">Đang đọc…</span>
           ) : files.length === 0 ? (
             <span className="text-[12.5px] text-ink-3">Chưa có tài liệu nào.</span>
           ) : (
-            files.map((x) => (
+            files
+              .filter((x) => !isRefTextCopy(x.rel))
+              .map((x) => (
               <span key={x.rel} className="flex items-center gap-2 text-[12.5px]">
                 <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{x.rel.slice(10)}</span>
+                {files.some((c) => c.rel === `${x.rel}.txt` && isRefTextCopy(c.rel)) && <span className="shrink-0 rounded bg-good-soft px-1.5 text-[11px] text-good" title="App đã tạo bản text (cùng tên + .txt) để agent đọc">có bản text</span>}
                 <span className="text-[11.5px] text-ink-3">{x.size > 1024 * 1024 ? `${(x.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(x.size / 1024))} KB`}</span>
               </span>
             ))
