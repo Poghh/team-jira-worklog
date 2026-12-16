@@ -20,6 +20,17 @@ export interface StaleStep {
   what: string[]
 }
 
+/** A document task's parts not approved as they stand now (0: all approved, or no text yet). */
+export async function docPartsToApprove(f: FeatureRow, taskId: number): Promise<number> {
+  const t = getTaskRow(taskId)
+  if (!t || !f.folder) return 0
+  const file = docPath(f, t as never)
+  const text = stripFrontMatter(await fs.readFile(file, 'utf8').catch(() => '')).trim()
+  if (!text) return 0
+  const reviews = await reviewsFor(f, `doc:${t.id}`, sharedDocKey(f, file))
+  return splitSections(text).filter((p) => sectionState(p, reviews[p.id]) !== 'ok').length
+}
+
 /**
  * Steps that were done but whose document changed since (a change request
  * applied, feedback, a teammate's edit): the analysis with parts no longer as

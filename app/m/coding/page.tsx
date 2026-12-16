@@ -3,7 +3,7 @@ import { connection } from 'next/server'
 import { checkClaude } from '@/lib/modules/code-review/claude'
 import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { getCodingConfig, isShared } from '@/lib/modules/coding/config'
-import { featureRepos, isItemKind } from '@/lib/modules/coding/model'
+import { featureRepos, isItemKind, parseSteps } from '@/lib/modules/coding/model'
 import { syncMockupPrs } from '@/lib/modules/coding/pr'
 import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
 import { featureProgress } from '@/lib/modules/coding/progress'
@@ -45,6 +45,7 @@ export default async function CodingPage({ searchParams }: { searchParams: Promi
           baseRef: f.baseRef,
           updatedAt: f.updatedAt,
           cost: featureCost(f.id),
+          request: f.kind === 'request' ? parseSteps(f.steps).request : undefined,
           shared: isShared(getCodingConfig(), f.folder),
           // Where it stands in its steps (released / archived ones need no reading of the shared folder).
           // Change requests still in the air: the work is back on them, whatever step it was at.

@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { docHash } from './doc-storage'
-import { FOLDER_DIRS, TASK_STATE_LABEL, type TaskState, docImages, featureTemplate, folderIssue } from './model'
+import { FOLDER_DIRS, REF_FILE, REF_IMAGE_EXT, TASK_STATE_LABEL, type TaskState, docImages, featureTemplate, folderIssue, isRefTextCopy } from './model'
 
 /**
  * The feature's shared folder (Google Drive for desktop). The app writes only
@@ -107,7 +107,8 @@ export async function writeStatus(
 export async function countRefs(dir: string): Promise<number> {
   if (!dir) return 0
   try {
-    return (await fs.readdir(path.join(dir, 'docs', 'refs'))).filter((n) => /\.(md|pdf|txt)$/i.test(n)).length
+    // Documents, not images; an office file's text copy is the same document.
+    return (await fs.readdir(path.join(dir, 'docs', 'refs'))).filter((n) => REF_FILE.test(n) && !REF_IMAGE_EXT.some((e) => n.toLowerCase().endsWith(`.${e}`)) && !isRefTextCopy(n)).length
   } catch {
     return 0
   }

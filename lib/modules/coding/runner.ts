@@ -28,7 +28,7 @@ import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
-import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -55,6 +55,8 @@ import {
   toTask,
   updateMessage,
 } from './store'
+import { releaseHeldItems } from './held-items'
+import { releaseTestSim } from './test-sim'
 
 /**
  * One agent per task, run as `claude -p` in the task's worktree under the same
@@ -97,6 +99,8 @@ export async function codingTick() {
     )
     // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
     await drainQueue()
+    // Change-request items for code tasks held until the task's documents are approved again.
+    await releaseHeldItems().catch(() => {})
     // What changed up the chain (documents approved anew, master synced) goes down to the tasks made from it.
     const { tickChains } = await import('./chain')
     await tickChains(listFeatures('active'))
@@ -256,7 +260,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
             addDirs.push(dir)
           }
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
-        if (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change') {
+        if (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' || feature.kind === 'request') {
           // Every repo of the work, and the reference clones, readable side by side.
           for (const fr of featureRepos(feature)) {
             const r = getRepo(fr.repoId)
@@ -309,7 +313,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${rules ? `\n${rules}` : ''}`
+          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${extra ? `\n\n${extra}` : ''}`
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
@@ -327,7 +331,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? INVESTIGATE_SCHEMA : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -383,7 +387,7 @@ async function drainQueue() {
 
 /** What a task does: an investigation item's tasks investigate; otherwise the task's own mode. */
 export function modeOf(task: { mode: string }, feature: { kind: string }): TaskMode {
-  if (feature.kind === 'investigate') return 'investigate'
+  if (feature.kind === 'investigate' || feature.kind === 'request') return 'investigate'
   return isTaskMode(task.mode) ? task.mode : 'code'
 }
 
@@ -460,7 +464,7 @@ async function firstPrompt(
   base: string,
   others: Array<{ name: string; dir: string; base: string }>,
 ): Promise<string> {
-  const keys = [...new Set([task.jiraKey, ...(mode === 'code' ? taskLinks(task.basis).extraKeys : []), mode === 'analyze' || mode === 'plan' ? feature.jiraKey : ''].filter(Boolean))]
+  const keys = [...new Set([task.jiraKey, ...(mode === 'code' ? taskLinks(task.basis).extraKeys : []), mode === 'analyze' || mode === 'plan' ? feature.jiraKey : ''].filter((k) => k && !isRequestKey(k)))]
   const tickets: string[] = []
   for (const k of keys) {
     try {
@@ -477,11 +481,11 @@ async function firstPrompt(
     mode === 'code'
       ? `- Bạn đang ở worktree của task (thư mục hiện tại) — repo **${repoName}**, nhánh \`${task.branch}\` tách từ \`${base}\`. Task này chỉ sửa repo này.\n- Làm theo TDD CỦA REPO NÀY: \`${docFileFor(repoName)}\` trong thư mục dùng chung (mỗi repo kiến trúc khác nhau — đừng áp cách làm của repo khác), mục "${repoName}" trong \`docs/analysis.md\`, và \`${specFileFor(repoName)}\` (mô tả chức năng của app này — hành vi người dùng thấy).`
       : `- Bạn đang ở bản sao CHỈ ĐỌC của repo **${repoName}**, nhánh \`${base}\` (origin, mới nhất). Không sửa file nào.`
-  const repos = (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change') && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
+  const repos = (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' || feature.kind === 'request') && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
   const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
-    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? 'Điều tra' : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : mode === 'impact' ? 'Quét ảnh hưởng code mới trên master' : mode === 'change' ? 'Phân tích thay đổi yêu cầu' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
+    `# ${mode === 'analyze' ? 'Phân tích yêu cầu' : mode === 'investigate' ? (feature.kind === 'request' ? 'Trả lời yêu cầu' : 'Điều tra') : mode === 'doc' ? 'Viết tài liệu' : mode === 'lessons' ? 'Rút bài học' : mode === 'plan' ? 'Chia task Jira' : mode === 'impact' ? 'Quét ảnh hưởng code mới trên master' : mode === 'change' ? 'Phân tích thay đổi yêu cầu' : task.uiMockup ? 'Code UI mockup' : task.bug ? 'Sửa bug QA' : 'Task'} ${task.jiraKey} · ${task.title}`,
     mode === 'doc' && isSpec(task)
       ? `- Tài liệu này là MÔ TẢ CHỨC NĂNG (User Story – Acceptance Criteria) cho app **${repoName}** — khách hàng và QC đọc. Bám theo UI / thiết kế của CHÍNH app này (app khác có thể khác) — chỉ đọc code và ảnh màn hình của app này. Viết bằng **${cfg.specLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'}**. Bản nháp hiện tại (nếu có) ở \`${specFileFor(repoName)}\` trong thư mục dùng chung — đọc trước, viết tiếp / sửa trên đó; mô tả chức năng của app khác (\`docs/spec-*.md\`) chỉ để giữ cùng phạm vi, không chép UI. Hình minh hoạ: \`docs/mockups/\`, tên file của app này bắt đầu bằng \`${slugify(repoName, 30)}-\` (ảnh người dùng đưa vào — xem bằng Read). Thứ tự: viết tài liệu bằng chữ và liệt kê \`screens\` trước; xin ảnh / vẽ wireframe (đặt tên cùng tiền tố) chỉ khi người dùng nhắn "Đề xuất design cho màn «…»". ${DOC_OUTPUT_RULE}`
       : mode === 'doc'
@@ -489,6 +493,7 @@ async function firstPrompt(
         : '',
     '',
     `- Việc: ${feature.jiraKey} · ${feature.title} (loại: ${isItemKind(feature.kind) ? feature.kind : 'feature'})`,
+    feature.kind === 'request' ? `- ${replyLangLine(feature)}` : '',
     `- Thư mục dùng chung: ${feature.folder || '(chưa có)'} — tài liệu tham khảo ở \`docs/refs/\` (trang Confluence đã lưu, thông tin người dùng bổ sung).`,
     `- Member (tên dùng khi ghi file vào thư mục dùng chung): ${memberSlug(cfg.member)}`,
     `- Bây giờ: ${stamp}`,
@@ -519,6 +524,7 @@ async function firstPrompt(
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
+    mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
@@ -631,9 +637,17 @@ function stageFile(mode: TaskMode, kind: string, bug = false): string {
   if (mode === 'change') return 'change.md'
   if (mode === 'doc') return 'doc.md'
   if (mode === 'analyze') return 'analyze.md'
-  if (mode === 'investigate') return 'investigate.md'
+  if (mode === 'investigate') return kind === 'request' ? 'request.md' : 'investigate.md'
   return bug || kind === 'bugfix' || kind === 'hotfix' ? 'bugfix.md' : 'code.md'
 }
+
+/** A request's reply language, as a prompt line (the user picks it per request). */
+function replyLangLine(feature: { steps: string }): string {
+  return `Ngôn ngữ phản hồi (\`answer_draft\`): **${parseSteps(feature.steps).request?.lang === 'en' ? 'English' : 'Tiếng Việt'}** — báo cáo (\`report\`) vẫn viết tiếng Việt.`
+}
+
+/** Agents test on their own simulator only (test-sim.ts shuts it down after the turn). */
+const SIM_RULE = 'Simulator: chỉ chạy test trên đúng simulator trong lệnh test (máy riêng cho agent). Không đổi `-destination`, không boot / mở / cài app lên simulator khác (simulator khác là máy người dùng đang dùng), không chạy nhiều lệnh xcodebuild song song — chạy lần lượt, lọc bằng `-only-testing` khi chỉ cần vài bộ test. App tự tắt simulator này khi lượt của bạn xong.'
 
 /** A document turn returns only the parts it changed once a draft exists: the whole document in one answer
  *  is slow, costly and can run past the CLI's output limit. */
@@ -668,6 +682,7 @@ async function reap() {
     }
     if (pidAlive(m.pid)) continue
     await finalize(m)
+    await releaseTestSim(m.taskId)
   }
 }
 
@@ -738,7 +753,7 @@ async function finalize(m: MessageRow) {
   }
   const feature = getFeature(task.featureId)
   const mode = feature ? modeOf(task, feature) : 'code'
-  if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report).catch((err) => console.error('[coding] report', err))
+  if (mode === 'investigate' && out.report) await saveReport(feature!, task, out.report, out.answerDraft).catch((err) => console.error('[coding] report', err))
   if (mode === 'analyze' && out.analysis) await saveAnalysis(feature!, out.analysis).catch((err) => console.error('[coding] analysis', err))
   if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out, m.id).catch((err) => console.error('[coding] change', err))
   if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
@@ -931,8 +946,8 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     for (const id of about) {
       const t = threads.find((x) => x.id === id)
       const n = out?.threadNotes.find((x) => x.thread === id)
-      // Its own note when the agent read several threads at once; its reply when it read just this one.
-      const note = n?.note || (about.length === 1 ? said : '')
+      // Just this thread (the user asked about it): the full reply goes in; several at once: each thread's own note.
+      const note = about.length === 1 ? said || n?.note || '' : n?.note || ''
       if (t && note) t.messages.push({ from: 'agent', text: note, at })
       // Hands-off: a thread the agent finds settled is agreed with its proposed outcome (the user can reopen it).
       if (t && hands && n?.agreed && n.outcome && t.status !== 'agreed' && !out?.drafts.some((d) => d.thread === id)) {
@@ -1617,7 +1632,7 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     '- Sửa vài câu / AC / dòng bảng: trả `edits` — `find` chép NGUYÊN VĂN đoạn cũ (đủ dài để chỉ khớp một chỗ trong phần), `replace` là đoạn mới. KHÔNG chép lại cả phần chỉ để đổi vài dòng.',
     '- `parts[].markdown` (chỉ khi viết lại phần lớn) là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có. Giữ ngôn ngữ, văn phong, định dạng. Viết theo trạng thái hiện tại, không ghi lịch sử thay đổi.',
     chain
-      ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]` hoặc `[Đã cập nhật]`, rồi nói ngắn đã sửa phần nào, vì sao.'
+      ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]`, `[Đã cập nhật]` hoặc `[Cần bạn quyết]` (chưa sửa vì cần người dùng quyết), rồi nói ngắn đã sửa phần nào, vì sao / điểm cần quyết.'
       : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
     '',
     '## Tài liệu hiện tại',
@@ -2382,7 +2397,7 @@ export async function fixFromReview(taskId: number): Promise<Started> {
 }
 
 /** The investigation report, as this member's own file in the shared folder. */
-async function saveReport(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, report: string) {
+async function saveReport(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, report: string, draft = '') {
   const cfg = getCodingConfig()
   if (!feature.folder || !cfg.member || !(await folderExists(feature.folder))) return
   const d = new Date()
@@ -2390,9 +2405,11 @@ async function saveReport(feature: NonNullable<ReturnType<typeof getFeature>>, t
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
   const member = memberSlug(cfg.member)
   const key = task.jiraKey || feature.jiraKey
-  const head = ['---', `owner: ${member}`, 'type: investigation', `feature: ${feature.jiraKey}`, `ticket: ${key}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, `branch: ${task.baseRef || feature.baseRef}`, '---', ''].join('\n')
-  await fs.mkdir(path.join(feature.folder, 'investigations'), { recursive: true })
-  await fs.writeFile(path.join(feature.folder, 'investigations', `${stamp}-${member}-${key}.md`), `${head}${report}\n`)
+  const request = feature.kind === 'request'
+  const head = ['---', `owner: ${member}`, `type: ${request ? 'request' : 'investigation'}`, `feature: ${feature.jiraKey}`, `ticket: ${key}`, `created: ${d.toISOString().slice(0, 16).replace('T', ' ')}`, `branch: ${task.baseRef || feature.baseRef}`, '---', ''].join('\n')
+  const dir = path.join(feature.folder, request ? 'requests' : 'investigations')
+  await fs.mkdir(dir, { recursive: true })
+  await fs.writeFile(path.join(dir, `${stamp}-${member}-${key}.md`), `${head}${report}\n${request && draft ? `\n## Tin phản hồi (bản nháp)\n\n${draft}\n` : ''}`)
 }
 
 /** The document's path on this machine (shared folder), for the task's repo. */

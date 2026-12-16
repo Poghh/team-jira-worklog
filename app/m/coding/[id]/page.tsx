@@ -99,7 +99,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         chain={chain}
         mockupGaps={gaps}
         mockupActivity={mockupActivity(tasks)}
-        changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo').length, 0)}
+        changesPending={(await listChanges(f.folder)).reduce((n, c) => n + c.items.filter((i) => i.state === 'todo' && !i.waitDocs?.length).length, 0)}
       />
     </ModuleGate>
   )

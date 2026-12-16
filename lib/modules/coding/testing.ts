@@ -136,6 +136,12 @@ function results(basis: string | null | undefined): Record<string, CaseResult> {
   }
 }
 
+/** A task's cases as shared with the team: the user's result, else the agent's own run (auto), else todo. Light — no git. */
+export function sharedCases(task: { result: { cases?: AgentCase[] } | null }, basis: string | null | undefined): Array<{ title: string; kind: string; status: string }> {
+  const stored = results(basis)
+  return (task.result?.cases ?? []).map((c) => ({ title: c.title, kind: c.kind, status: stored[`a:${hash(c.title)}`]?.status ?? (c.kind === 'auto' && c.result ? c.result : 'todo') }))
+}
+
 /** Records (or clears, status null) the user's result for a case of a task. */
 export async function setCaseResult(taskId: number, caseId: string, status: CaseResult['status'] | null, note: string): Promise<{ ok: boolean; message: string }> {
   const row = getTaskRow(taskId)

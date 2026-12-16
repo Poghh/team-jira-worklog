@@ -9,7 +9,7 @@ import { folderExists } from './drive'
 import { featureRepos, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
-import { getFeature, listMessages, listTasks } from './store'
+import { getFeature, getTaskRow, listMessages, listTasks } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -41,6 +41,8 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     const t = m ? tasks.find((x) => x.id === Number(m[1])) : undefined
     if (t) reviews[sharedDocKey(f, docPathOf(f, t))] = set
   }
+  // testing.ts reads git and the runner: loaded here only, not at module load.
+  const { sharedCases } = await import('./testing')
   const body: TeamFile = {
     version: TEAM_VERSION,
     member: me,
@@ -84,6 +86,8 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
             .slice(-6)
             .map((m) => ({ role: m.role, text: (m.body || m.message).replace(/\s+/g, ' ').slice(0, 600), at: m.createdAt })),
+          ...(t.mode === 'code' && !t.uiMockup ? { cases: sharedCases(t, getTaskRow(t.id)?.basis) } : {}),
+          ...(t.mode === 'investigate' && t.result?.report ? { report: t.result.report.slice(0, 20_000) } : {}),
         }),
       ),
   }

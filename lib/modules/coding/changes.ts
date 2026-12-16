@@ -20,6 +20,8 @@ export interface ChangeItem extends ChangeItemOut {
   state: 'todo' | 'done' | 'skipped'
   why: string
   at: string
+  /** update: held until these document tasks (the code task's own spec / TDD, changed by the same request) are approved again (held-items.ts). */
+  waitDocs?: number[]
 }
 
 /** A document attached to a change request: a file / Confluence page saved in docs/refs/, or a plain link. */

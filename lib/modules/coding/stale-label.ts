@@ -47,9 +47,11 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   const manual = n((w) => w.includes('sửa tay chưa nhờ agent check'))
   const republish = n((w) => w.includes('chưa đăng lại Confluence') && !w.includes('phần chưa duyệt lại'))
   const review = what.length - missing - unplaced - act - updating - wait - manual - republish
+  // «Mô tả chức năng iOS Lite: 3 phần chưa duyệt lại»: the parts to approve again, summed over the documents.
+  const toApprove = what.reduce((s, w) => s + Number(/(\d+) phần chưa duyệt lại/.exec(w)?.[1] ?? 0), 0)
   const parts = [
     act ? (mockupAct === act ? 'mockup đã merge — cần bạn xác nhận' : 'cần bạn xử lý') : '',
-    review ? 'cần duyệt lại' : '',
+    review ? (toApprove ? `${toApprove} phần đã sửa chờ duyệt lại` : 'cần duyệt lại') : '',
     missing ? `thiếu mockup ${missing} màn` : '',
     unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',
     manual ? 'sửa tay chưa nhờ agent check' : '',

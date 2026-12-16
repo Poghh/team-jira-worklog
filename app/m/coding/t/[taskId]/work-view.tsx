@@ -10,7 +10,7 @@ import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { CARD } from '../../../code-review/ui'
-import { branchDiffAction } from '../../actions'
+import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
 export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
 
@@ -188,19 +188,23 @@ function diffRows(diff: string) {
  * The agent's code, read file by file: the whole branch against its base
  * (its commits and what is still uncommitted), with line numbers.
  */
-export function CodeChanges({ taskId, version }: { taskId: number; version: number }) {
+export function CodeChanges({ taskId, version, team }: { taskId: number; version: number; team?: { kind: string; name: string; member: string } }) {
   const [d, setD] = useState<BranchDiff | null>(null)
   const [err, setErr] = useState('')
   const [pick, setPick] = useState('')
   const [only, setOnly] = useState(false)
+  const tk = team?.kind
+  const tn = team?.name
+  const tm = team?.member
   const load = useCallback(async () => {
-    const r = await branchDiffAction(taskId)
+    // A teammate's task: its branch as pushed to origin (their worktree is on their machine).
+    const r = tk && tn && tm ? await teamTaskDiffAction(tk, tn, tm, taskId) : await branchDiffAction(taskId)
     if (r.diff) {
       setD(r.diff)
       setErr('')
       setPick((p) => (r.diff!.files.some((f) => f.path === p) ? p : (r.diff!.files[0]?.path ?? '')))
     } else setErr(r.message)
-  }, [taskId])
+  }, [taskId, tk, tn, tm])
   useEffect(() => {
     void load()
   }, [load, version])
@@ -209,7 +213,7 @@ export function CodeChanges({ taskId, version }: { taskId: number; version: numb
   const rows = useMemo(() => (cur ? diffRows(cur.diff) : []), [cur])
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
-  if (!d) return <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang đọc thay đổi của nhánh…</div>
+  if (!d) return <div className={CARD + ' text-[12.5px] text-ink-3'}>{team ? 'Đang fetch origin và đọc nhánh của member…' : 'Đang đọc thay đổi của nhánh…'}</div>
   const add = d.files.reduce((s, f) => s + f.added, 0)
   const del = d.files.reduce((s, f) => s + f.removed, 0)
   return (
@@ -219,11 +223,15 @@ export function CodeChanges({ taskId, version }: { taskId: number; version: numb
           <span className="font-medium">
             {d.files.length} file · <span className="text-good">+{add}</span> <span className="text-crit">−{del}</span>
           </span>
-          <span className="text-ink-3">so với {d.base}</span>
-          <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
-            <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />
-            Chỉ file chưa commit
-          </label>
+          <span className="text-ink-3">so với {d.base}{team ? ' · bản đã push lên origin' : ''}</span>
+          {team ? (
+            <span className="ml-auto" />
+          ) : (
+            <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
+              <input type="checkbox" checked={only} onChange={(e) => setOnly(e.target.checked)} />
+              Chỉ file chưa commit
+            </label>
+          )}
           <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
             Tải lại
           </button>
