@@ -49,7 +49,7 @@ export interface FeatureInfo {
   refs: number
 }
 
-export type TeamTaskView = TeamTask & { member: string; repoId: string }
+export type TeamTaskView = TeamTask & { member: string; repoId: string; /** Taken over: '' by this machine, else by that member. */ takenBy?: string }
 
 export function FeatureView({
   feature: f,
@@ -575,12 +575,13 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
             </span>
             <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} />
             {t.updatedAt > 0 && <Ago epoch={t.updatedAt} />}
-            {t.state !== 'merged' && (
+            {t.takenBy !== undefined && <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-2">{t.takenBy ? `${t.takenBy} đã nhận làm tiếp` : 'bạn đã nhận làm tiếp'}</span>}
+            {t.state !== 'merged' && t.takenBy === undefined && (
               <button type="button" className={BTN} disabled={busy || !t.repoId} title={t.repoId ? '' : `Máy này chưa có repo "${t.repo}"`} onClick={() => setAsk(t)}>
                 Nhận làm tiếp
               </button>
             )}
-            {t.state !== 'merged' && <Help text="Tạo trên máy này một task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của member đó (có hỏi xác nhận), rồi mở task. Dùng khi họ vắng; báo họ dừng agent để hai máy không cùng sửa." />}
+            {t.state !== 'merged' && t.takenBy === undefined && <Help text="Tạo trên máy này một task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của member đó (có hỏi xác nhận), rồi mở task. Dùng khi họ vắng; báo họ dừng agent để hai máy không cùng sửa." />}
           </div>
           <div className="truncate font-mono text-[11.5px] text-ink-3">
             {t.repo}
@@ -2186,6 +2187,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
                 <Link href={`/m/coding/t/${t.id}`} className={BTN_PRI}>
                   Mở tài liệu
                 </Link>
+                <OwnerOf task={t} team={team} />
               </>
             ) : team.some((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase()) ? (
               <MateDoc task={team.find((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase())!} />
@@ -2467,6 +2469,19 @@ function MateDoc({ task: x }: { task: TeamTaskView }) {
   )
 }
 
+/** A task this machine took over: where its owner's own copy stands now (their status file), beside ours. */
+function OwnerOf({ task: t, team }: { task: TaskView; team: TeamTaskView[] }) {
+  const x = t.fromTeam ? team.find((m) => `${m.member}:${m.id}` === t.fromTeam) : undefined
+  if (!x) return null
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1.5" title={`Bản của ${x.member} (file trạng thái của họ) — máy này đã nhận làm tiếp`}>
+      <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{x.member}</span>
+      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} />
+      {x.updatedAt > 0 && <Ago epoch={x.updatedAt} />}
+    </span>
+  )
+}
+
 function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tasks: TaskView[]; team?: TeamTaskView[] }) {
   const router = useRouter()
   const [busy, start] = useTransition()
@@ -2493,6 +2508,7 @@ function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tas
                 <Link href={`/m/coding/t/${t.id}`} className={BTN}>
                   Mở
                 </Link>
+                <OwnerOf task={t} team={team} />
               </>
             ) : team.some((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase()) ? (
               <MateDoc task={team.find((x) => (x.repoId !== '' && x.repoId === r.repoId) || x.repo.toLowerCase() === r.name.toLowerCase())!} />
