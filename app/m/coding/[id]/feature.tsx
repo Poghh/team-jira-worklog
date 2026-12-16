@@ -8,7 +8,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitle, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -1106,10 +1106,10 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
           {tasks.map((t) => (
             <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
-                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink">
+                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, tasks, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
-                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
+                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.uiMockup ? mockupTitle(t, tasks, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
                 </Link>
                 <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
                   {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}

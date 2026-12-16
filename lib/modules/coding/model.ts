@@ -1491,3 +1491,14 @@ export function taskSyncAdvice(input: { branch: string; parent: string; parentAh
     commands: ['git fetch origin', `git checkout ${input.branch}`, `git rebase origin/${input.parent}`, 'git push --force-with-lease'].join('\n'),
   }
 }
+
+/**
+ * A UI mockup task's name as shown: its app, which round it is for that app (a mockup redone after the
+ * description changed is round 2…), and the screens of its brief («[Mockup] Màn: …» lines) — every
+ * mockup task is stored as «Code UI mockup», which tells them apart in nothing.
+ */
+export function mockupTitle(t: { id: number; repoId: string; note: string; uiMockup: boolean }, all: Array<{ id: number; repoId: string; uiMockup: boolean }>, app: string): string {
+  const round = all.filter((x) => x.uiMockup && x.repoId === t.repoId && x.id <= t.id).length
+  const screens = [...new Set([...t.note.matchAll(/^\[Mockup\] Màn:\s*(.+?)(?:\s+\((?:mới|chỉnh sửa)\))?\s*$/gm)].map((m) => m[1].trim()))]
+  return `Mockup UI ${app}${round > 1 ? ` · lần ${round}` : ''} — ${screens.length ? screens.join(' · ') : 'các màn của app'}`
+}

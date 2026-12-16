@@ -34,7 +34,7 @@ import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
-export function TaskScreen({ feature, initial, autoStart, back }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string } }) {
+export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -144,7 +144,7 @@ export function TaskScreen({ feature, initial, autoStart, back }: { feature: { i
         )}
         <div className="flex flex-wrap items-center gap-3">
           <h1 className="text-[21px] font-semibold tracking-tight">
-            <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.title}
+            <span className="font-mono font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {shownTitle || t.title}
           </h1>
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>

@@ -2,9 +2,9 @@ import { notFound } from 'next/navigation'
 import { connection } from 'next/server'
 
 import { getReviewConfig } from '@/lib/modules/code-review/config'
-import { featureRepos, isItemKind } from '@/lib/modules/coding/model'
+import { featureRepos, isItemKind, mockupTitle } from '@/lib/modules/coding/model'
 import { codingTick, ensureCodingTicker, listTurns } from '@/lib/modules/coding/runner'
-import { getFeature, getTaskRow, toTask } from '@/lib/modules/coding/store'
+import { getFeature, getTaskRow, listTasks, toTask } from '@/lib/modules/coding/store'
 import { patchBasis } from '@/lib/modules/coding/runner'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -24,7 +24,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   if (!f) notFound()
   return (
     <ModuleGate id="coding">
-      <TaskScreen feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(row), turns: await listTurns(row.id) }} autoStart={(await searchParams).start === '1'} back={backOf((await searchParams).from)} />
+      <TaskScreen feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} back={backOf((await searchParams).from)} />
     </ModuleGate>
   )
 }
