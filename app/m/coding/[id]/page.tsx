@@ -11,7 +11,7 @@ import { syncMockupPrs, syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
-import { openTeamTasks } from '@/lib/modules/coding/team-model'
+import { teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
@@ -45,7 +45,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
   }
-  const teamTasks = openTeamTasks(
+  // Teammates' tasks as their files say, taken over or not: their status keeps showing here.
+  const teamTasks = teamTaskViews(
     team,
     tasks.map((t) => t.fromTeam).filter(Boolean),
   ).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
