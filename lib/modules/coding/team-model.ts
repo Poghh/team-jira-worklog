@@ -34,6 +34,10 @@ export interface TeamTask {
   fromTeam: string
   /** Recent turns, short — enough to carry on. */
   recent: Array<{ role: string; text: string; at: number }>
+  /** Code tasks: the test cases and where each stands (pass / fail / skip / todo) — for teammates to see. */
+  cases?: Array<{ title: string; kind: string; status: string }>
+  /** Investigations / requests: the last report (markdown, cut). */
+  report?: string
 }
 
 export interface TeamFile {

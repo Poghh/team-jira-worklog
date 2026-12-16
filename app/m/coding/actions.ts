@@ -3857,6 +3857,34 @@ export async function branchDiffAction(taskId: number): Promise<Result & { diff?
   }
 }
 
+/**
+ * A teammate's code task, read-only: its branch as pushed to origin against its
+ * base, from this machine's clone of the repo (a fetch of origin, nothing else —
+ * no checkout, no worktree). Their uncommitted / unpushed work is on their
+ * machine only.
+ */
+export async function teamTaskDiffAction(kind: string, name: string, member: string, taskId: number): Promise<Result & { diff?: import('@/lib/modules/coding/branch-diff').BranchDiff }> {
+  if (!on()) return OFF
+  if (!isItemKind(kind)) return { ok: false, message: 'Loại việc không hợp lệ.' }
+  const { teamWorkDir } = await import('@/lib/modules/coding/team-works')
+  const folder = teamWorkDir(kind, name)
+  if (!folder) return { ok: false, message: 'Không thấy việc trong thư mục chung.' }
+  const file = (await readTeam(folder, true)).find((f) => f.member === member)
+  const t = file?.tasks.find((x) => x.id === taskId)
+  if (!t) return { ok: false, message: 'Không thấy task của member.' }
+  if (!t.branch) return { ok: false, message: 'Task chưa có nhánh.' }
+  const repo = getRepo(localRepoId(t.repo))
+  if (!repo?.localPath) return { ok: false, message: `Máy bạn chưa cấu hình repo ${t.repo} (Code review → Cấu hình).` }
+  try {
+    await fetchOrigin(repo.localPath)
+    const { refDiff } = await import('@/lib/modules/coding/branch-diff')
+    return { ok: true, message: '', diff: await refDiff(repo.localPath, t.baseRef || file!.repos.find((r) => r.name === t.repo)?.baseRef || 'master', t.branch) }
+  } catch (err) {
+    const msg = gitSays(err)
+    return { ok: false, message: /unknown revision|bad revision|ambiguous argument|Không tìm được điểm tách/i.test(msg) ? `Nhánh ${t.branch} chưa có trên origin — member chưa push code.` : msg }
+  }
+}
+
 /* ── Step «Testing»: test cases per code task, results, and the PR gate ── */
 
 export async function featureTestingAction(featureId: number): Promise<Result & { data?: import('@/lib/modules/coding/testing').TaskTesting[] }> {
