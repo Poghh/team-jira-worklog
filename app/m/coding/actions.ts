@@ -108,13 +108,14 @@ export async function ticketAction(key: string): Promise<Result & { summary?: st
   return t?.ok ? { ok: true, message: '', summary: t.summary, url: t.url } : { ok: false, message: t?.error ?? 'Không đọc được ticket.' }
 }
 
-export async function branchesAction(repoId: string): Promise<Result & { branches?: string[] }> {
+export async function branchesAction(repoId: string, fetch = true): Promise<Result & { branches?: string[] }> {
   if (!on()) return OFF
   const repo = getRepo(repoId)
   if (!repo) return { ok: false, message: 'Không thấy repo.' }
   try {
     // The clone only knows the branches of its last fetch: a branch the user just pushed needs a fetch first.
-    await fetchOrigin(repo.localPath)
+    // Without `fetch`: the branches as of the last fetch, at once (a fetch can wait behind another git job on the clone).
+    if (fetch) await fetchOrigin(repo.localPath)
     return { ok: true, message: '', branches: await listRemoteBranches(repo.localPath) }
   } catch (err) {
     return { ok: false, message: gitSays(err) }

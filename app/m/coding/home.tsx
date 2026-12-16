@@ -397,13 +397,13 @@ export function CodingHome({
                       </div>
                       <div className="flex flex-col gap-1.5">
                         {f.progress && (
-                          <span className="flex min-w-0 items-center gap-1.5 text-[12px]" title={f.progress.state === 'waiting' ? 'Bước này đang chờ bạn xử lý (duyệt, trả lời…)' : f.progress.state === 'active' ? 'Agent đang làm bước này' : ''}>
+                          <span className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1 text-[12px]" title={f.progress.state === 'waiting' ? 'Bước này đang chờ bạn xử lý (duyệt, trả lời…)' : f.progress.state === 'active' ? 'Agent đang làm bước này' : ''}>
                             <span className="shrink-0 text-ink-3">
                               Bước {f.progress.index}/{f.progress.total}:
                             </span>
                             <span className="truncate font-medium">{STEP_LABEL[f.progress.current]}</span>
                             {f.progress.flag ? (
-                              <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (f.progress.flag.loud ? 'bg-crit-soft text-crit' : 'bg-blue-soft text-blue-ink')} title={f.progress.flag.tip}>
+                              <span className={'max-w-full truncate rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (f.progress.flag.loud ? 'bg-crit-soft text-crit' : 'bg-blue-soft text-blue-ink')} title={`${f.progress.flag.label}\n${f.progress.flag.tip}`}>
                                 {f.progress.flag.label}
                               </span>
                             ) : (
@@ -886,13 +886,24 @@ function RepoRow({
   const [reload, setReload] = useState(0)
   /** The last fetch: when, and what went wrong if it did (a branch just pushed shows up after a fetch). */
   const [fetched, setFetched] = useState<{ at: number; error: string } | null>(null)
+  /** A fetch from origin in progress (the list shown meanwhile is the one from the clone's last fetch). */
+  const [fetching, setFetching] = useState(false)
   useEffect(() => {
     let live = true
-    setLoadedFor('')
-    void branchesAction(x.repoId).then((r) => {
-      if (!live) return
+    let fresh = false
+    setFetching(true)
+    // What the clone already knows, at once; then fetch origin and read again.
+    void branchesAction(x.repoId, false).then((r) => {
+      if (!live || fresh || !r.ok) return
       setBranches(r.branches ?? [])
       setLoadedFor(x.repoId)
+    })
+    void branchesAction(x.repoId).then((r) => {
+      if (!live) return
+      fresh = true
+      if (r.ok) setBranches(r.branches ?? [])
+      setLoadedFor(x.repoId)
+      setFetching(false)
       setFetched({ at: Date.now(), error: r.ok ? '' : r.message })
     })
     return () => {
@@ -936,11 +947,11 @@ function RepoRow({
             <button
               type="button"
               className={BTN + ' shrink-0'}
-              disabled={!loaded}
+              disabled={fetching}
               title={fetched ? `Fetch lần cuối ${new Date(fetched.at).toLocaleTimeString('vi-VN')} — bấm để lấy nhánh mới nhất trên origin` : 'Lấy nhánh mới nhất trên origin'}
               onClick={() => setReload((n) => n + 1)}
             >
-              {loaded ? '↻ Fetch' : 'Đang fetch…'}
+              {fetching ? 'Đang fetch…' : '↻ Fetch'}
             </button>
             <Help text="Chạy git fetch origin trong clone của repo rồi đọc lại danh sách nhánh — dùng khi vừa tạo / push nhánh cha mà chưa thấy trong danh sách. Không đổi nhánh hay file nào." />
           </span>
@@ -964,7 +975,9 @@ function RepoRow({
           ) : !loaded ? (
             <span className="text-ink-3">Đang kiểm tra trên origin…</span>
           ) : exists ? (
-            <span className="text-good">✓ {base} có trên origin.</span>
+            <span className="text-good">✓ {base} có trên origin.{fetching ? <span className="text-ink-3"> (đang fetch lại cho mới nhất…)</span> : null}</span>
+          ) : fetching ? (
+            <span className="text-ink-3">Chưa thấy {base} trong lần fetch trước — đang fetch origin…</span>
           ) : rule.userCreates ? (
             <>
               <span className="text-warn">Chưa có trên origin — module không tạo nhánh này. Bạn tạo và push (trong repo này) bằng lệnh dưới, rồi bấm Kiểm tra lại:</span>
