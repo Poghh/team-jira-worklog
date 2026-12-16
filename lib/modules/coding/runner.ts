@@ -116,8 +116,13 @@ export async function codingTick() {
     const sigs = (g.__planSigs ??= new Map<number, string>())
     for (const f of listFeatures('active')) {
       if (!f.folder) continue
-      const sig = planSignature(parseSteps(f.steps))
-      if (!sig || sigs.get(f.id) === sig) continue
+      // …and when a document is published (teammates who take it over compare with that version).
+      const pubs = listTasks(f.id)
+        .filter((t) => t.mode === 'doc' && t.publish?.hash)
+        .map((t) => `${t.id}:${t.publish!.hash}`)
+        .join(',')
+      const sig = `${planSignature(parseSteps(f.steps))}|${pubs}`
+      if (sig === '|' || sigs.get(f.id) === sig) continue
       sigs.set(f.id, sig)
       await refreshStatus(f.id).catch(() => {})
     }
