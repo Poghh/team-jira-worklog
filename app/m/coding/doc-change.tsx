@@ -85,7 +85,7 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
       <div className="flex flex-wrap items-start gap-2">
-        <span className="min-w-0 flex-1 text-warn">
+        <span className="min-w-0 grow basis-64 text-warn">
           <b>⚠ Tài liệu cần sửa theo trao đổi này:</b> <span className="whitespace-pre-wrap text-ink">{suggestion}</span>
         </span>
         {!open && (
@@ -176,7 +176,7 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
     <section id="held-changes" aria-label="Thay đổi chờ gửi" className="flex scroll-mt-4 flex-col gap-2 rounded-lg border-2 border-blue/50 bg-blue-soft px-4 py-3 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[13.5px] text-blue-ink">⏸ {held.length} thay đổi tài liệu chờ gửi</b>
-        <span className="min-w-0 flex-1 text-ink-2">
+        <span className="min-w-0 grow basis-64 text-ink-2">
           Chốt trong lúc làm mockup, agent mockup đã làm theo. Tài liệu chưa sửa: chưa xuất bản Confluence / chia task Jira được cho tới khi gửi. Xong mockup thì gửi gộp — chỉ một lượt sửa tài liệu, một lượt duyệt.
         </span>
         {mine.length > 0 && (
@@ -204,7 +204,7 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
           {held.map((h) => (
             <li key={h.id} className="py-1">
               <div className="flex flex-wrap items-start gap-2">
-                <span className="min-w-0 flex-1">
+                <span className="min-w-0 grow basis-48">
                   <b>{h.app}</b>
                   {h.screen ? ` · màn «${h.screen}»` : ''}
                   {h.member !== me ? <span className="text-ink-3"> · của {h.member}</span> : ''}

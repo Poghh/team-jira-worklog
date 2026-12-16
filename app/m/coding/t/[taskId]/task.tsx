@@ -1722,7 +1722,7 @@ function Chat({
       onKeyDown={(e) => e.key === 'Escape' && onFold()}
       className="fixed right-5 bottom-5 z-40 flex h-[min(680px,calc(100vh-2.5rem))] w-[min(440px,calc(100vw-2.5rem))] flex-col overflow-hidden rounded-[14px] border border-line-strong bg-surface shadow-2xl"
     >
-      <div className="flex items-start gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
+      <div className="flex shrink-0 items-start gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
         <div className="min-w-0 flex-1">
           <h2 id="chat-h" className="flex items-center gap-2 text-[14px] font-semibold">
             <span aria-hidden>💬</span> Trao đổi với agent
@@ -1734,7 +1734,7 @@ function Chat({
           ⌄
         </button>
       </div>
-      <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto px-4 py-3 break-words [&_code]:break-all [&_pre]:whitespace-pre-wrap">
+      <div className="flex min-h-[35%] flex-1 flex-col gap-2 overflow-x-hidden overflow-y-auto px-4 py-3 break-words [&_code]:break-all [&_pre]:whitespace-pre-wrap">
         {turns.length === 0 && <span className="text-[12.5px] text-ink-3">Chưa có trao đổi.</span>}
         {turns.map((m) =>
           m.role === 'user' ? (
@@ -1797,16 +1797,17 @@ function Chat({
         )}
         <div ref={end} />
       </div>
-      <div className="flex flex-col gap-2 border-t border-line px-4 py-3">
+      {/* The reply area never takes the whole window: long quick answers scroll inside it, the messages above stay scrollable. */}
+      <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto border-t [&>*]:shrink-0 border-line px-4 py-3">
       {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" />}
 
       {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
       {question && question.options.length > 0 && (
         <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
           <span className="text-[12px] font-semibold text-warn">Chọn nhanh câu trả lời</span>
-          <div className="flex flex-wrap gap-1.5">
+          <div className="flex max-h-[30vh] flex-wrap gap-1.5 overflow-y-auto">
             {question.options.map((o) => (
-              <button key={o} type="button" className={BTN} disabled={busy} onClick={() => send(o)}>
+              <button key={o} type="button" className={BTN + ' text-left'} disabled={busy} onClick={() => send(o)}>
                 {o}
               </button>
             ))}
