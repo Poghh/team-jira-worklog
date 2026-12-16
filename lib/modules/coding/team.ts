@@ -78,7 +78,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           summary: t.result?.summary ?? '',
           doc: t.mode === 'doc' ? sharedDocKey(f, docPathOf(f, t)) : '',
           published: Boolean(t.publish?.pageId && t.publish.hash),
-          ...(t.publish?.pageId && t.publish.hash ? { publishHash: t.publish.hash } : {}),
+          ...(t.publish?.pageId && t.publish.hash ? { publishHash: t.publish.hash, publishPage: { url: t.publish.url, title: t.publish.title, version: t.publish.version } } : {}),
           costUsd: t.costUsd,
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,
@@ -100,6 +100,13 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
 }
 
 /** Teammates' files for this work (not this member's own, unless `all`). */
+/** A document taken over from a teammate (fromTeam "member:id"): the version they published, as their status file says. */
+export async function mateDoc(folder: string, fromTeam: string): Promise<{ by: string; hash: string; page?: TeamTask['publishPage'] } | undefined> {
+  const [by, id] = fromTeam.split(':')
+  const x = (await readTeam(folder).catch(() => [])).find((m) => m.member === by)?.tasks.find((t) => String(t.id) === id)
+  return x?.publishHash ? { by, hash: x.publishHash, page: x.publishPage } : undefined
+}
+
 export async function readTeam(folder: string, all = false): Promise<TeamFile[]> {
   if (!folder) return []
   const me = all ? '\u0000' : memberSlug(getCodingConfig().member)

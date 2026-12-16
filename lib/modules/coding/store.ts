@@ -53,6 +53,8 @@ export interface TaskView {
   waitFor: string[]
   /** Code tasks: Jira keys of the tasks it is built and tested with before merging (declared on either side). */
   pairWith: string[]
+  /** Taken-over documents not published from here, same text as the teammate published: their page (feature page only). */
+  mateDoc?: { by: string; url: string; title: string; version: number }
 }
 
 /**

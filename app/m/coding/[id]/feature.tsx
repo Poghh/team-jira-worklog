@@ -2155,6 +2155,16 @@ function DocTarget({ task: t }: { task: TaskView }) {
   const [title, setTitle] = useState(target?.newTitle ?? '')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  if (!pub?.pageId && t.mateDoc && !edit) {
+    return (
+      <div className="flex w-full items-center gap-2 pl-1 text-[12px] text-ink-3">
+        <span>Confluence ({t.mateDoc.by} đăng):</span>
+        <a href={t.mateDoc.url} target="_blank" rel="noreferrer" className="truncate text-accent-ink hover:underline">
+          {t.mateDoc.title} (bản {t.mateDoc.version}) ↗
+        </a>
+      </div>
+    )
+  }
   if (pub?.pageId && pub.url && !edit) {
     return (
       <div className="flex w-full items-center gap-2 pl-1 text-[12px] text-ink-3">

@@ -13,6 +13,7 @@ import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
+import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
@@ -33,6 +34,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   // PRs into the feature branch: merged ones unlock the next task branch.
   await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPr(t.id)))
   await syncMockupPrs(listTasks(f.id))
+  // Documents taken over from a teammate: on Confluence when the text is the version they published (their status file).
+  await Promise.all(listTasks(f.id).filter((t) => t.mode === 'doc' && t.fromTeam && !t.publish?.pageId).map((t) => refreshDocStage(t.id).catch(() => null)))
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
@@ -93,7 +96,12 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         status={status}
         reached={reached}
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs }}
-        tasks={tasks}
+        tasks={tasks.map((t) => {
+          if (t.mode !== 'doc' || !t.fromTeam || t.publish?.pageId || t.docStage !== 'published') return t
+          const [by, id] = t.fromTeam.split(':')
+          const page = team.find((m) => m.member === by)?.tasks.find((x) => String(x.id) === id)?.publishPage
+          return page ? { ...t, mateDoc: { by, ...page } } : t
+        })}
         teamTasks={teamTasks}
         stale={stale}
         chain={chain}

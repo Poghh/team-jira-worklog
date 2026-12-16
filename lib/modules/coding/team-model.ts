@@ -31,6 +31,8 @@ export interface TeamTask {
   /** Doc tasks on Confluence: the fingerprint of the version published — a teammate who takes the document over
    *  sees its parts changed since as waiting to be approved again (older files: absent). */
   publishHash?: string
+  /** …and the Confluence page it is on (older files: absent). */
+  publishPage?: { url: string; title: string; version: number }
   costUsd: number
   updatedAt: number
   /** "<member>:<id>" when this task was taken over from someone. */

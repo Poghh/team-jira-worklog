@@ -119,7 +119,7 @@ export async function codingTick() {
       // …and when a document is published (teammates who take it over compare with that version).
       const pubs = listTasks(f.id)
         .filter((t) => t.mode === 'doc' && t.publish?.hash)
-        .map((t) => `${t.id}:${t.publish!.hash}`)
+        .map((t) => `${t.id}:${t.publish!.hash}:${t.publish!.version}`)
         .join(',')
       const sig = `${planSignature(parseSteps(f.steps))}|${pubs}`
       if (sig === '|' || sigs.get(f.id) === sig) continue
