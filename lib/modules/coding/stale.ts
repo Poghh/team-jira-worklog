@@ -9,7 +9,7 @@ import type { StepId } from './model'
 import { docPath } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, type getFeature, getTaskRow } from './store'
-import { reviewsFor, sharedDocKey } from './team'
+import { readTeam, reviewsFor, sharedDocKey } from './team'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
 
@@ -48,16 +48,27 @@ export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnaly
       if (parts.length) out.analyze = { count: parts.length, what: parts.map((p) => p.title) }
     }
   }
-  for (const t of tasks.filter((x) => x.mode === 'doc' && x.publish?.pageId && x.publish.hash)) {
+  // A document taken over from a teammate was published by them: its version on Confluence is theirs (team file).
+  const takenOver = tasks.filter((x) => x.mode === 'doc' && x.fromTeam && !(x.publish?.pageId && x.publish.hash))
+  const team = takenOver.length ? await readTeam(f.folder).catch(() => []) : []
+  const published = [
+    ...tasks.filter((x) => x.mode === 'doc' && x.publish?.pageId && x.publish.hash).map((t) => ({ t, hash: t.publish!.hash, by: '' })),
+    ...takenOver.flatMap((t) => {
+      const [who, id] = t.fromTeam.split(':')
+      const hash = team.find((m) => m.member === who)?.tasks.find((x) => String(x.id) === id)?.publishHash
+      return hash ? [{ t, hash, by: who }] : []
+    }),
+  ]
+  for (const { t, hash, by } of published) {
     const file = docPath(f, t as never)
     const text = stripFrontMatter(await fs.readFile(file, 'utf8').catch(() => '')).trim()
     if (!text) continue
-    if ((await docFingerprint(f.folder, text)) === t.publish!.hash) continue
+    if ((await docFingerprint(f.folder, text)) === hash) continue
     const reviews = await reviewsFor(f, `doc:${t.id}`, sharedDocKey(f, file))
     const parts = splitSections(text).filter((p) => sectionState(p, reviews[p.id]) !== 'ok')
     const step: StepId = t.docKind === 'spec' ? 'spec' : 'tdd'
     const cur = out[step] ?? { count: 0, what: [] }
-    out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence`] }
+    out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence${by ? ` (bản đang trên Confluence do ${by} đăng)` : ''}`] }
   }
   // Parts the user edited by hand and has not had the agent check yet.
   for (const t of tasks.filter((x) => x.mode === 'doc' || x.mode === 'analyze')) {

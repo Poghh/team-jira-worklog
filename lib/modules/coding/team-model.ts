@@ -28,6 +28,9 @@ export interface TeamTask {
   /** Doc tasks: the document's path in the shared folder; published = this version is on Confluence. */
   doc: string
   published: boolean
+  /** Doc tasks on Confluence: the fingerprint of the version published — a teammate who takes the document over
+   *  sees its parts changed since as waiting to be approved again (older files: absent). */
+  publishHash?: string
   costUsd: number
   updatedAt: number
   /** "<member>:<id>" when this task was taken over from someone. */
