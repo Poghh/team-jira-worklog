@@ -11,7 +11,7 @@ import { syncMockupPrs, syncTaskPr } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
-import { teamTaskViews } from '@/lib/modules/coding/team-model'
+import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
@@ -44,6 +44,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     approvedAnalysis: own.approvedAnalysis ?? team.map((t) => t.approvedAnalysis).find(Boolean),
     skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
+    noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
   }
   // Teammates' tasks as their files say, taken over or not: their status keeps showing here.
   const teamTasks = teamTaskViews(
@@ -62,12 +63,14 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   addGaps(stale, gaps)
   addChain(stale, chain)
   const statusInput = {
-    jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : undefined,
+    // No breakdown here: a teammate's (their file) counts — the step is the work's, not this machine's.
+    jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : (() => { const p = teamPlan(team); return p ? planCounts(p.rows) : undefined })(),
     kind,
     status: f.status,
     refs,
     steps,
     repos: featureRepos(f).map((r) => r.repoId),
+    noTdd: Object.keys(steps.noTdd).map(localRepoId).filter(Boolean),
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
       ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),

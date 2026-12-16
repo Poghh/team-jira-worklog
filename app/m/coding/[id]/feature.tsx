@@ -12,7 +12,7 @@ import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, setNoTddAction, pickSubtasksAction, releasePickAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -519,7 +519,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
         </>
       )
     case 'tdd':
-      return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} team={team.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')} />
+      return <DocsPanel feature={f} tasks={tasks.filter((t) => t.docKind !== 'spec')} team={team.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')} noTdd={steps.noTdd ?? {}} />
     case 'tasks':
       return (
         <>
@@ -1660,7 +1660,7 @@ function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: Pla
 
 function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
-  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[] } | null>(null)
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[]; from?: string; holders: Record<string, { member: string; state?: string }>; mine: string[] } | null>(null)
   /** Subtasks ticked to be done together in one code task (one branch, one PR). */
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState('')
@@ -1668,7 +1668,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const plan = tasks.find((t) => t.mode === 'plan')
   const load = useCallback(async () => {
     const r = await jiraBatchAction(f.id)
-    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [] })
+    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [], from: r.from, holders: r.holders ?? {}, mine: r.mine ?? [] })
   }, [f.id])
   useEffect(() => {
     void load()
@@ -1684,6 +1684,29 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const subtasks = data?.rows.filter((r) => !r.parent) ?? []
   const keyOfItem = (id: string) => data?.rows.find((x) => x.id === id)?.key ?? ''
   const taskOf = (key: string | null) => (key ? tasks.find((t) => t.mode === 'code' && t.keys.includes(key)) : undefined)
+  /** A teammate holds it (their code task doing it, or their pick): not to be taken here too. */
+  const holderOf = (key: string | null) => (key && !taskOf(key) ? data?.holders[key] : undefined)
+  const minePick = (key: string | null) => Boolean(key && data?.mine.includes(key))
+  /** Take the subtasks (assigned on Jira, marked in the team file) — those not taken yet — then open the task form. */
+  const take = (rows: JiraRow[]) =>
+    start(async () => {
+      const keys = rows.map((r) => r.key!).filter((k) => k && !minePick(k))
+      if (keys.length) {
+        const r = await pickSubtasksAction(f.id, keys)
+        if (!r.ok) {
+          setMsg(r.message)
+          await load()
+          return
+        }
+      }
+      window.location.href = addHref(rows)
+    })
+  const giveBack = (key: string) =>
+    start(async () => {
+      const r = await releasePickAction(f.id, key)
+      setMsg(r.ok ? '' : r.message)
+      await load()
+    })
   /** The task form, filled from one subtask or several done together: their keys, the tasks they wait for (not among them). */
   const addHref = (rows: JiraRow[]) => {
     const keys = rows.map((r) => r.key!).filter(Boolean)
@@ -1701,7 +1724,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
     return `/m/coding/${f.id}?${q}`
   }
   const picked = subtasks.filter((r) => pick.has(r.id))
-  const pickOk = picked.length > 1 && picked.every((r) => r.key && !taskOf(r.key) && r.repo === picked[0].repo)
+  const pickOk = picked.length > 1 && picked.every((r) => r.key && !taskOf(r.key) && !holderOf(r.key) && r.repo === picked[0].repo)
   const [waitMsg, setWaitMsg] = useState('')
   const askWaits = () =>
     start(async () => {
@@ -1712,7 +1735,13 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   return (
     <>
       <div className="flex flex-wrap items-center gap-2">
-        {!plan ? (
+        {!plan && data?.from ? (
+          <span className="inline-flex items-center gap-1.5 text-[12.5px] text-ink-2">
+            <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{data.from}</span>
+            đã chia task — bản chia đọc từ file trạng thái của {data.from}. Bấm «Nhận làm» ở subtask muốn làm.
+            <Help align="left" text={`Bản chia nằm trên máy ${data.from}; ở đây chỉ xem. «Nhận làm» gán subtask cho bạn trên Jira, ghi vào file trạng thái của bạn để cả team thấy, rồi mở form task code điền sẵn. Subtask đã có người nhận thì không nhận trùng được.`} />
+          </span>
+        ) : !plan ? (
           <span className="inline-flex items-center gap-1.5">
             <button type="button" className={BTN_PRI} disabled={busy} onClick={run}>
               Nhờ agent chia task Jira
@@ -1762,15 +1791,15 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
           </span>
           {!pickOk && (
             <span className="text-warn">
-              {picked.length < 2 ? 'Chọn thêm ít nhất 1 subtask nữa.' : picked.some((r) => r.repo !== picked[0].repo) ? 'Các subtask phải cùng một repo.' : 'Có subtask đã có task code.'}
+              {picked.length < 2 ? 'Chọn thêm ít nhất 1 subtask nữa.' : picked.some((r) => r.repo !== picked[0].repo) ? 'Các subtask phải cùng một repo.' : picked.some((r) => holderOf(r.key)) ? 'Có subtask member khác đã nhận.' : 'Có subtask đã có task code.'}
             </span>
           )}
           <span className="ml-auto flex gap-2">
             <span className="inline-flex items-center gap-1.5">
-            <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + (pickOk ? '' : ' pointer-events-none opacity-50')}>
-              Tạo task code chung ({picked.length})
-            </a>
-            <Help text="Sang bước Task với form task mới điền sẵn: mã các subtask đã chọn (làm chung một nhánh, một PR), tên, repo và các task phải đợi. Chưa lưu gì cho tới khi bạn xác nhận. Các subtask phải cùng repo và chưa có task code." />
+            <button type="button" disabled={!pickOk || busy} onClick={() => take(picked)} className={BTN_PRI}>
+              Nhận &amp; tạo task chung ({picked.length})
+            </button>
+            <Help text="Nhận các subtask đã chọn (gán cho bạn trên Jira, cả team thấy bạn đã nhận) rồi sang bước Task với form task mới điền sẵn: mã các subtask (làm chung một nhánh, một PR), tên, repo và các task phải đợi. Task code chưa lưu cho tới khi bạn xác nhận. Các subtask phải cùng repo, chưa có task code và chưa ai nhận." />
             </span>
             <button type="button" className={BTN} onClick={() => setPick(new Set())}>
               Bỏ chọn
@@ -1798,11 +1827,11 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                   )}
                 </div>
               ) : (
-                <div key={r.id} className={'grid grid-cols-[18px_84px_minmax(0,1fr)_60px_110px_120px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
+                <div key={r.id} className={'grid grid-cols-[18px_84px_minmax(0,1fr)_60px_110px_170px] items-center gap-3 border-t border-line px-4 py-2 text-[12.5px] ' + (r.include ? '' : 'opacity-50')}>
                   <input
                     type="checkbox"
                     aria-label={`Chọn ${r.key ?? r.title} để làm chung một task`}
-                    disabled={!r.key || Boolean(taskOf(r.key))}
+                    disabled={!r.key || Boolean(taskOf(r.key)) || Boolean(holderOf(r.key))}
                     checked={pick.has(r.id)}
                     onChange={(e) => setPick((p) => { const n = new Set(p); if (e.target.checked) n.add(r.id); else n.delete(r.id); return n })}
                   />
@@ -1839,17 +1868,32 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                     <Link href={`/m/coding/t/${taskOf(r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
                       Mở task
                     </Link>
+                  ) : holderOf(r.key) ? (
+                    // A teammate holds it: who, and how far (their code task's state when they have one).
+                    <span className="inline-flex items-center gap-1.5 text-[12px]">
+                      <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{holderOf(r.key)!.member}</span>
+                      {holderOf(r.key)!.state ? <StatePill s={holderOf(r.key)!.state as TaskView['state']} mode="code" /> : <span className="text-ink-3">đã nhận</span>}
+                    </span>
                   ) : r.key ? (
                     // A full load: the page reads ?step= and ?add= when it opens.
                     pick.has(r.id) ? (
                       // Ticked: this row is part of the combined task.
-                      <a href={pickOk ? addHref(picked) : undefined} aria-disabled={!pickOk} className={BTN_PRI + ' text-center' + (pickOk ? '' : ' pointer-events-none opacity-50')}>
-                        Tạo chung ({picked.length})
-                      </a>
+                      <button type="button" disabled={!pickOk || busy} onClick={() => take(picked)} className={BTN_PRI + ' text-center'}>
+                        Nhận chung ({picked.length})
+                      </button>
+                    ) : minePick(r.key) ? (
+                      <span className="inline-flex items-center gap-1.5">
+                        <button type="button" disabled={busy} onClick={() => take([r])} className={BTN + ' text-center'} title="Bạn đã nhận subtask này: mở form task code điền sẵn">
+                          Tạo task code
+                        </button>
+                        <button type="button" disabled={busy} onClick={() => giveBack(r.key!)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title="Trả lại để member khác nhận (assignee trên Jira giữ nguyên)">
+                          Trả lại
+                        </button>
+                      </span>
                     ) : (
-                      <a href={addHref([r])} className={BTN + ' text-center'} title="Chỉ subtask này — muốn làm chung thì tick các subtask rồi bấm «Tạo task code chung»">
-                        Tạo task code
-                      </a>
+                      <button type="button" disabled={busy} onClick={() => take([r])} className={BTN + ' text-center'} title="Gán subtask này cho bạn trên Jira, cả team thấy bạn đã nhận, rồi mở form task code — muốn làm chung thì tick các subtask rồi bấm «Nhận & tạo task chung»">
+                        Nhận làm
+                      </button>
                     )
                   ) : (
                     <span className="text-[11.5px] text-ink-3">chưa tạo trên Jira</span>
@@ -1862,7 +1906,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
       )}
       {created && subtasks.some((r) => r.key) && (
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
-          <span>Subtask đã có mã Jira: bấm “Tạo task code” để mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo rồi bấm «Tạo task code chung» để làm chung một task (một nhánh, một PR).</span>
+          <span>Subtask đã có mã Jira: bấm «Nhận làm» để gán cho bạn trên Jira (cả team thấy bạn đã nhận) và mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo rồi bấm «Nhận &amp; tạo task chung» để làm chung một task (một nhánh, một PR). Subtask member khác đã nhận hiện tên họ.</span>
           {!data?.hasWaits && plan && plan.state !== 'running' && (
             <button type="button" className={BTN} disabled={busy} onClick={askWaits} title="Agent chia task xem subtask nào phải đợi subtask nào merge (kể cả repo khác) — bản chia giữ nguyên">
               Nhờ agent xác định phụ thuộc
@@ -2482,7 +2526,7 @@ function OwnerOf({ task: t, team }: { task: TaskView; team: TeamTaskView[] }) {
   )
 }
 
-function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tasks: TaskView[]; team?: TeamTaskView[] }) {
+function DocsPanel({ feature: f, tasks, team = [], noTdd = {} }: { feature: FeatureInfo; tasks: TaskView[]; team?: TeamTaskView[]; noTdd?: NonNullable<FeatureSteps['noTdd']> }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2494,9 +2538,42 @@ function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tas
       <p className="text-[12px] text-ink-3">Mỗi repo một TDD theo mẫu của Code review. Agent viết → tự review → bạn duyệt mới đăng Confluence.</p>
       {f.repos.map((r) => {
         const t = tasks.find((x) => x.mode === 'doc' && x.repoId === r.repoId)
+        const off = noTdd[r.name]
+        const setOff = (skip: boolean) =>
+          start(async () => {
+            const res = await setNoTddAction(f.id, r.name, skip)
+            setMsg(res.ok ? '' : res.message)
+            router.refresh()
+          })
+        if (off)
+          return (
+            <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="min-w-0 flex-1 truncate font-medium text-ink-3">{r.name}</span>
+              <span className="rounded-full bg-surface-2 px-2 py-[1px] text-[12px] text-ink-2" title={`${off.by} chọn lúc ${new Date(off.at).toLocaleString('vi-VN')}${off.reason ? ` — ${off.reason}` : ''}`}>
+                Không cần TDD
+              </span>
+              {t && (
+                <Link href={`/m/coding/t/${t.id}`} className={BTN}>
+                  Mở
+                </Link>
+              )}
+              <button type="button" className={BTN} disabled={busy} onClick={() => setOff(false)}>
+                Cần TDD lại
+              </button>
+              <Help text="Bước «Tài liệu TDD» lại chờ TDD của repo này được đăng Confluence." />
+            </div>
+          )
         return (
           <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+            {!t?.publish?.hash && (
+              <span className="inline-flex items-center gap-1.5">
+                <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy} onClick={() => setOff(true)}>
+                  Không cần TDD
+                </button>
+                <Help text={`Repo ${r.name} không cần TDD trong việc này: bước «Tài liệu TDD» không chờ repo này nữa (các repo khác vẫn phải đăng). Ghi vào quyết định của việc và chia sẻ với team; bấm «Cần TDD lại» để bỏ.`} />
+              </span>
+            )}
             {t ? (
               <>
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />

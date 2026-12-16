@@ -9,7 +9,7 @@ import { countRefs, folderExists } from './drive'
 import { type ItemKind, KIND_DIR, STEPS_OF, type StepId, type StepStatus, currentStep, isLibraryRepo, stepStatuses } from './model'
 import { listFeatures } from './store'
 import { readTeam } from './team'
-import type { TeamFile } from './team-model'
+import { type TeamFile, planCounts, teamPlan } from './team-model'
 
 /**
  * Every work in the team's shared folder, read from the members' status files
@@ -57,6 +57,8 @@ export async function teamProgress(kind: ItemKind, folder: string, files: TeamFi
       skipped: Object.assign({}, ...files.map((f) => f.skipped ?? {})),
     },
     repos: repoNames.map((r) => r.name),
+    noTdd: Object.keys(Object.assign({}, ...files.map((f) => f.noTdd ?? {}))),
+    jira: (() => { const p = teamPlan(files); return p ? planCounts(p.rows) : undefined })(),
     appRepos: repoNames.filter((r) => !isLibraryRepo(r.name)).map((r) => r.name),
     // Repos by name here: every file names them the same.
     tasks: tasks.map((t) => ({

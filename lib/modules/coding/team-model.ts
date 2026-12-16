@@ -32,6 +32,8 @@ export interface TeamTask {
   updatedAt: number
   /** "<member>:<id>" when this task was taken over from someone. */
   fromTeam: string
+  /** Code tasks: every Jira key it does (one task can do several subtasks together). */
+  keys?: string[]
   /** Recent turns, short — enough to carry on. */
   recent: Array<{ role: string; text: string; at: number }>
 }
@@ -49,6 +51,11 @@ export interface TeamFile {
   approvedAnalysis?: { at: string; by: string }
   skipped?: Record<string, { reason: string; at: string; by: string }>
   noMockup?: Record<string, string[]>
+  noTdd?: Record<string, { reason: string; at: string; by: string }>
+  /** The Jira breakdown of the work as it stands on this member's machine (who split it), keys once created. */
+  jiraPlan?: { rows: PlanRow[] }
+  /** Subtasks this member picked to do: Jira key → when. */
+  picks?: Record<string, { at: string }>
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
   reviews: Record<string, Record<string, SectionReview>>
   tasks: TeamTask[]
@@ -70,6 +77,9 @@ export function parseTeamFile(raw: string): TeamFile | null {
       approvedAnalysis: v.approvedAnalysis,
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
+      noTdd: v.noTdd && typeof v.noTdd === 'object' ? v.noTdd : undefined,
+      jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string') } : undefined,
+      picks: v.picks && typeof v.picks === 'object' ? v.picks : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
     }
@@ -111,4 +121,45 @@ export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<Team
       return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
     }),
   )
+}
+
+/** One row of a Jira breakdown (a parent task or a subtask), as the step shows it and the team file carries it. */
+export interface PlanRow {
+  id: string
+  parent: boolean
+  title: string
+  existingKey: string | null
+  points: number | null
+  key: string | null
+  url: string | null
+  repo: string
+  include: boolean
+  description: string
+  /** Item ids of the subtasks this one waits for (merged first), from the breakdown. */
+  after: string[]
+}
+
+/** Rows that count for the step: included, and not a parent that already exists on Jira. Created: those with a key. */
+export function planCounts(rows: PlanRow[]): { total: number; created: number } {
+  const live = rows.filter((r) => r.include && !(r.parent && r.existingKey))
+  return { total: live.length, created: live.filter((r) => r.key).length }
+}
+
+/** The breakdown a teammate made, when this machine has none: the first file that carries one. */
+export function teamPlan(team: TeamFile[]): { member: string; rows: PlanRow[] } | null {
+  const m = team.find((x) => x.jiraPlan?.rows.length)
+  return m ? { member: m.member, rows: m.jiraPlan!.rows } : null
+}
+
+/**
+ * Who holds each subtask among teammates: a code task doing it (their file), else their pick. Taken-over tasks
+ * count for whoever has them now.
+ */
+export function subtaskHolders(team: TeamFile[]): Record<string, { member: string; state?: string }> {
+  const out: Record<string, { member: string; state?: string }> = {}
+  for (const m of team) for (const [k] of Object.entries(m.picks ?? {})) out[k] ??= { member: m.member }
+  for (const m of team)
+    for (const t of m.tasks)
+      if (t.mode === 'code' && !t.uiMockup) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state }
+  return out
 }

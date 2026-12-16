@@ -15,7 +15,8 @@ import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch, saveBatch } from '@/lib/batch/store'
-import { findByJql } from '@/lib/jira/find'
+import { assignToMe, findByJql } from '@/lib/jira/find'
+import { getMyself } from '@/lib/jira/client'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
@@ -35,6 +36,8 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
+import { subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
@@ -405,6 +408,22 @@ export async function tieMockupScreenAction(taskId: number, slug: string, screen
   await refreshStatus(t.featureId).catch(() => {})
   revalidatePath(`/m/coding/${t.featureId}`)
   return { ok: true, message: '' }
+}
+
+/** A repo of the work needs no TDD (or needs one again): the TDD step stops (starts) waiting on it. Shared with the team. */
+export async function setNoTddAction(featureId: number, repoName: string, skip: boolean, reason = ''): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const noTdd = { ...(steps.noTdd ?? {}) }
+  if (skip) noTdd[repoName] = { reason: reason.trim(), at: new Date().toISOString(), by: memberSlug(getCodingConfig().member) }
+  else delete noTdd[repoName]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, noTdd }) })
+  if (skip) await decisionFile(f, `khong-can-tdd-${slugify(repoName, 30) || 'repo'}`, `# Không cần TDD: ${repoName}\n\n${reason.trim() || 'Repo này không cần TDD trong việc này (người dùng chọn).'}`)
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: skip ? `Đã bỏ qua TDD ${repoName}.` : `${repoName} cần TDD lại.` }
 }
 
 export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
@@ -3089,24 +3108,79 @@ export interface PlanEdit {
   why: string
 }
 
-export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[] }> {
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[]; from?: string; holders?: Record<string, { member: string; state?: string }>; mine?: string[] }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
-  const plan = parseSteps(f.steps).jiraPlan
+  const steps = parseSteps(f.steps)
+  const plan = steps.jiraPlan
   const b = plan ? getBatch(plan.batchId) : null
-  if (!plan || !b) return { ok: true, message: '', rows: [] }
+  const team = await readTeam(f.folder).catch(() => [])
+  // Subtasks teammates hold (a code task doing it, or picked) and the ones this member picked.
+  const holders = subtaskHolders(team)
+  const mine = Object.keys(steps.picks ?? {})
+  if (!plan || !b) {
+    // No breakdown here: the one a teammate made (their status file), read only.
+    const p = teamPlan(team)
+    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: [], holders, mine }
+  }
+  // Keys created on the Task board since: teammates read them from this member's file.
+  void refreshStatus(f.id).catch(() => {})
   return {
     ok: true,
     message: '',
     batchId: b.id,
     hasWaits: plan.waitByItem !== undefined,
+    holders,
+    mine,
     edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
       const i = b.items.find((x) => x.id === id)
       return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why }] : []
     }),
-    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
+    rows: planRows(steps)?.rows ?? [],
   }
+}
+
+/**
+ * This member takes subtasks of the work to do: assigned to them on Jira, and marked theirs in the team file so
+ * teammates see them taken. Refused when a teammate already holds one.
+ */
+export async function pickSubtasksAction(featureId: number, keys: string[]): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const want = [...new Set(keys.map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)))]
+  if (!want.length) return { ok: false, message: 'Chưa có mã subtask.' }
+  const holders = subtaskHolders(await readTeam(f.folder).catch(() => []))
+  const taken = want.filter((k) => holders[k])
+  if (taken.length) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
+  let accountId = ''
+  try {
+    accountId = (await getMyself()).accountId
+    for (const k of want) await assignToMe(k, accountId)
+  } catch (err) {
+    return { ok: false, message: `Chưa gán được trên Jira: ${err instanceof Error ? err.message : String(err)}` }
+  }
+  const steps = parseSteps(getFeature(f.id)!.steps)
+  const at = new Date().toISOString()
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks: { ...(steps.picks ?? {}), ...Object.fromEntries(want.map((k) => [k, { at }])) } }) })
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
+}
+
+/** Give a picked subtask back (no code task made for it yet): teammates can take it. Jira's assignee stays as it is. */
+export async function releasePickAction(featureId: number, key: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const picks = { ...(steps.picks ?? {}) }
+  delete picks[key]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks }) })
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã trả lại ${key}.` }
 }
 
 /** The requirement analysis of this work: one read-only task over every repo, started now (or again). */

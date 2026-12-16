@@ -7,6 +7,7 @@ import { getReviewConfig } from '../code-review/config'
 import { getCodingConfig, memberSlug } from './config'
 import { folderExists } from './drive'
 import { featureRepos, parseSteps } from './model'
+import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
 import { getFeature, listMessages, listTasks } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
@@ -52,6 +53,9 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     approvedAnalysis: steps.approvedAnalysis,
     skipped: steps.skipped as TeamFile['skipped'],
     noMockup: steps.noMockup,
+    noTdd: steps.noTdd,
+    ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows } } : {}),
+    ...(steps.picks ? { picks: steps.picks } : {}),
     reviews,
     tasks: tasks
       .filter((t) => t.mode !== 'impact')
@@ -75,6 +79,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           costUsd: t.costUsd,
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,
+          ...(t.mode === 'code' && t.keys.length ? { keys: t.keys } : {}),
           recent: listMessages(t.id)
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
             .slice(-6)
