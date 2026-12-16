@@ -1809,9 +1809,9 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
           <span className="ml-auto flex gap-2">
             <span className="inline-flex items-center gap-1.5">
             <button type="button" disabled={!pickOk || busy} onClick={() => take(picked)} className={BTN_PRI}>
-              Nhận &amp; tạo task chung ({picked.length})
+              Nhận {picked.length} subtask → Task &amp; code
             </button>
-            <Help text="Nhận các subtask đã chọn (gán cho bạn trên Jira, cả team thấy bạn đã nhận) rồi sang bước Task với form task mới điền sẵn: mã các subtask (làm chung một nhánh, một PR), tên, repo và các task phải đợi. Task code chưa lưu cho tới khi bạn xác nhận. Các subtask phải cùng repo, chưa có task code và chưa ai nhận." />
+            <Help text="Nhận các subtask đã chọn (gán cho bạn trên Jira, cả team thấy bạn đã nhận) rồi sang bước 6 «Task & code» với form task mới điền sẵn: mã các subtask (làm chung một nhánh, một PR), tên, repo và các task phải đợi. Task code chưa lưu cho tới khi bạn xác nhận. Các subtask phải cùng repo, chưa có task code và chưa ai nhận." />
             </span>
             <button type="button" className={BTN} onClick={() => setPick(new Set())}>
               Bỏ chọn
@@ -1897,7 +1897,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                     pick.has(r.id) ? (
                       // Ticked: this row is part of the combined task.
                       <button type="button" disabled={!pickOk || busy} onClick={() => take(picked)} className={BTN_PRI + ' text-center'}>
-                        Nhận chung ({picked.length})
+                        Nhận {picked.length} → Task &amp; code
                       </button>
                     ) : minePick(r.key) ? (
                       <span className="inline-flex items-center gap-1.5">
@@ -1909,7 +1909,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                         </button>
                       </span>
                     ) : (
-                      <button type="button" disabled={busy} onClick={() => take([r])} className={BTN + ' text-center'} title="Gán subtask này cho bạn trên Jira, cả team thấy bạn đã nhận, rồi mở form task code — muốn làm chung thì tick các subtask rồi bấm «Nhận & tạo task chung»">
+                      <button type="button" disabled={busy} onClick={() => take([r])} className={BTN + ' text-center'} title="Gán subtask này cho bạn trên Jira, cả team thấy bạn đã nhận, rồi mở form task code — muốn làm chung thì tick các subtask rồi bấm «Nhận N subtask → Task & code»">
                         Nhận làm
                       </button>
                     )
@@ -1924,7 +1924,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
       )}
       {created && subtasks.some((r) => r.key) && (
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-ink-3">
-          <span>Subtask đã có mã Jira: bấm «Nhận làm» để gán cho bạn trên Jira (cả team thấy bạn đã nhận) và mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo rồi bấm «Nhận &amp; tạo task chung» để làm chung một task (một nhánh, một PR). Subtask member khác đã nhận hiện tên họ.</span>
+          <span>Subtask đã có mã Jira: bấm «Nhận làm» để gán cho bạn trên Jira (cả team thấy bạn đã nhận) và mở form task điền sẵn mã, tên, repo và task phải đợi. Tick nhiều subtask cùng repo rồi bấm «Nhận N subtask → Task &amp; code» để làm chung một task ở bước 6 (một nhánh, một PR). Subtask member khác đã nhận hiện tên họ.</span>
           {!data?.hasWaits && plan && plan.state !== 'running' && (
             <button type="button" className={BTN} disabled={busy} onClick={askWaits} title="Agent chia task xem subtask nào phải đợi subtask nào merge (kể cả repo khác) — bản chia giữ nguyên">
               Nhờ agent xác định phụ thuộc
