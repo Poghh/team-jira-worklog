@@ -290,7 +290,7 @@ export function CodingHome({
       )}
 
       {tab === 'config' && <ConfigForm config={config} repos={repos} templates={templates} onSaved={() => router.refresh()} />}
-      {tab === 'new' && <NewFeature repos={repos} config={config} onCreated={(id) => router.push(`/m/coding/${id}`)} />}
+      {tab === 'new' && <NewFeature repos={repos} config={config} onCreated={(id) => window.location.assign(`/m/coding/${id}`)} />}
 
       {tab === 'list' && (
         <>
