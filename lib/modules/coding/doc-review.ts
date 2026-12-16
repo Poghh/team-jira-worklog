@@ -148,8 +148,9 @@ export function keptPoints(taskId: number, pub: DocPublish | null): Pick<DocRevi
   const done = [...listRounds(r.itemId)].reverse().find((x) => x.state === 'done')
   if (!done || done.id > r.handledRound) return {}
   const kept = r.kept === done.id
+  const sent = r.sentBack ?? []
   const points = listFindings(done.id)
-    .filter((x) => OPEN.includes(x.status) && MUST.includes(x.severity) && (kept || !TODO.includes(x.status)))
+    .filter((x) => OPEN.includes(x.status) && MUST.includes(x.severity) && !sent.includes(x.id) && (kept || !TODO.includes(x.status)))
     .map((x) => ({ id: x.id, severity: x.severity, title: x.title, body: x.body, location: x.location, quote: x.quote }))
   if (!points.length) return {}
   const msgs = listMessages(taskId)
@@ -160,7 +161,8 @@ export function keptPoints(taskId: number, pub: DocPublish | null): Pick<DocRevi
 
 /**
  * The user settles a point the agent kept: agreed (the point is dropped on the Code review side; with none
- * left the round counts clean) — or not: the round's mark of "kept" goes, the caller sends the point back.
+ * left the round counts clean) — or not: only this point leaves the list (the others stay to settle), the caller
+ * sends it back.
  */
 export function settleKeptPoint(taskId: number, findingId: number, agree: boolean): { ok: boolean; message: string; left: number } {
   const t = getTaskRow(taskId)
@@ -172,10 +174,31 @@ export function settleKeptPoint(taskId: number, findingId: number, agree: boolea
   if (!done || !f) return { ok: false, message: 'Không thấy điểm review này ở vòng mới nhất.', left: 0 }
   if (agree) patchFinding(f.id, { status: 'dismissed' })
   const left = listFindings(done.id).filter((x) => OPEN.includes(x.status) && MUST.includes(x.severity)).length
-  const review = { ...r, kept: agree ? r.kept : -done.id, cleanRound: agree && !left ? done.id : r.cleanRound }
+  const review = { ...r, sentBack: agree ? r.sentBack : [...(r.sentBack ?? []), f.id], cleanRound: agree && !left ? done.id : r.cleanRound }
   patchTask(t.id, { publish: JSON.stringify({ ...pub, review }) })
   syncReviewLabel(getTaskRow(t.id)!)
   return { ok: true, message: agree ? (left ? `Đã bỏ qua điểm này bên Code review — còn ${left} điểm.` : 'Đã bỏ qua điểm này bên Code review — vòng này tính là sạch.') : '', left }
+}
+
+/**
+ * The user closes the last finished round (the agent dealt with it, nothing left to do here): its blocker /
+ * major points still open are dropped on the Code review side and the round counts clean, so later publishes
+ * do not queue a round by themselves («Review lại trang» still does).
+ */
+export function closeDocRound(taskId: number): { ok: boolean; message: string } {
+  const t = getTaskRow(taskId)
+  const pub = t ? parsePublish(t.publish) : null
+  const r = pub?.review
+  if (!t || !pub || !r?.itemId || !getItem(r.itemId)) return { ok: false, message: 'Tài liệu này chưa review bên Code review.' }
+  if (hasLiveRound(r.itemId)) return { ok: false, message: 'Code review đang có vòng review chạy dở.' }
+  const done = [...listRounds(r.itemId)].reverse().find((x) => x.state === 'done')
+  if (!done) return { ok: false, message: 'Chưa có vòng review nào xong.' }
+  if (done.id > r.handledRound) return { ok: false, message: 'Vòng này chưa giao cho agent — đợi một chút.' }
+  if (r.cleanRound === done.id) return { ok: true, message: 'Vòng này đã sạch.' }
+  for (const f of listFindings(done.id)) if (OPEN.includes(f.status) && MUST.includes(f.severity)) patchFinding(f.id, { status: 'dismissed' })
+  patchTask(t.id, { publish: JSON.stringify({ ...pub, review: { ...r, cleanRound: done.id } }) })
+  syncReviewLabel(getTaskRow(t.id)!)
+  return { ok: true, message: `Đã đóng vòng ${done.round} — tính là sạch.` }
 }
 
 export function docReviewState(pub: DocPublish | null): DocReviewState | null {
@@ -186,13 +209,16 @@ export function docReviewState(pub: DocPublish | null): DocReviewState | null {
   const done = [...rounds].reverse().find((x) => x.state === 'done')
   const findings = done ? listFindings(done.id).filter((x) => OPEN.includes(x.status)) : []
   const kept = Boolean(done && r.kept === done.id)
+  const sent = r.sentBack ?? []
+  // A kept point the user sent back is the agent's to fix again: open, no longer waiting on the user.
+  const waiting = (x: { id: number; status: string }) => !sent.includes(x.id) && (kept || !TODO.includes(x.status))
   return {
     itemId: r.itemId,
     round: last?.round ?? 0,
     state: last?.state ?? '',
     // The agent answered this round's points and changed nothing: kept as they are, for the user to decide.
-    open: kept ? 0 : findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status)).length,
-    declined: findings.filter((x) => MUST.includes(x.severity) && (kept || !TODO.includes(x.status))).length,
+    open: findings.filter((x) => MUST.includes(x.severity) && TODO.includes(x.status) && !waiting(x)).length,
+    declined: findings.filter((x) => MUST.includes(x.severity) && waiting(x)).length,
     minor: findings.filter((x) => !MUST.includes(x.severity) && TODO.includes(x.status)).length,
     clean: Boolean(done && r.cleanRound === done.id),
     pending: Boolean(done && done.id > r.handledRound),

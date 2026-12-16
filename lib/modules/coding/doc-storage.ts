@@ -217,3 +217,37 @@ export function dropChangeLog(md: string): string {
   }
   return out.join('\n').replace(/\n{3,}$/, '\n').trimEnd()
 }
+
+/**
+ * A table row broken over several markdown lines (a list typed with real line breaks inside a cell) cuts the
+ * table there: the rest of the row shows under it. A row opened (`| …`, no closing `|`) and closed a few lines
+ * on (a line ending in `|`), with no blank line or heading between, is joined back with `<br>`.
+ */
+export function joinBrokenTableRows(md: string): string {
+  const lines = md.split('\n')
+  const out: string[] = []
+  let fence = false
+  let inTable = false
+  for (let i = 0; i < lines.length; i++) {
+    const l = lines[i]
+    if (/^\s*(```|~~~)/.test(l)) fence = !fence
+    const t = l.trim()
+    if (fence || !t.startsWith('|')) {
+      inTable = false
+      out.push(l)
+      continue
+    }
+    if (!inTable) inTable = i + 1 < lines.length && TABLE_SEP.test(lines[i + 1])
+    if (inTable && !t.endsWith('|') && !TABLE_SEP.test(l)) {
+      let j = i + 1
+      while (j < lines.length && j - i <= 60 && lines[j].trim() && !/^\s*(#{1,6}\s|```|~~~)/.test(lines[j]) && !lines[j].trim().endsWith('|')) j++
+      if (j < lines.length && j - i <= 60 && lines[j].trim().endsWith('|') && !lines[j].trim().startsWith('|')) {
+        out.push([t, ...lines.slice(i + 1, j + 1).map((x) => x.trim())].join('<br>'))
+        i = j
+        continue
+      }
+    }
+    out.push(l)
+  }
+  return out.join('\n')
+}

@@ -8,9 +8,15 @@ import {
   type PrGuideView,
   listBranchesAction,
   prGuideAction,
-  suggestChangesAction,
   togglePrCheckAction,
 } from "@/app/m/pr/actions";
+import {
+  type ComposedPr,
+  carryoverForAction,
+  composePrAction,
+  writePrAction,
+} from "@/app/m/code-review/actions";
+import { BTN, BTN_PRI, BranchPicker, CARD, CopyButton, INPUT, SLABEL } from "@/app/m/code-review/ui";
 import {
   type CheckItem,
   type CheckState,
@@ -19,6 +25,12 @@ import {
   checklistProgress,
 } from "@/lib/modules/pr/checklist";
 import { cleanSummary, isBugType, suggestPrBody } from "@/lib/modules/pr/suggest";
+
+/** Repo khai ở Code review: id ở đó ↔ tên GitHub — để soạn PR theo quy tắc (đọc clone dưới máy). */
+export interface RepoPresetLite {
+  id: string;
+  github: string;
+}
 
 /** Một dòng trong danh sách: một PR đã có, hoặc một PR nên tạo. */
 export interface PrEntry {
@@ -72,12 +84,13 @@ interface Form {
 }
 
 /**
- * Module "Git & PR", ba cột:
+ * Module "Git & PR", hai cột:
  *   - trái: danh sách PR đang mở / nhánh chưa có PR (đọc từ card của module
- *     Nhánh) — bấm một dòng là điền vào thanh chọn nhánh;
- *   - giữa: thanh `base ← compare` như GitHub, gợi ý PR và checklist;
- *   - phải: gợi ý tên nhánh từ ticket Jira.
- * Hai cột bên đứng yên khi cuộn. PR đang xem nằm trên URL để link từ card mở
+ *     Nhánh) — bấm một dòng là điền vào thanh chọn nhánh; dưới nó là gợi ý tên
+ *     nhánh từ ticket Jira. Đứng yên khi cuộn;
+ *   - phải: soạn PR như «Soạn PR» của Code review (repo · head · base · ngôn
+ *     ngữ, Claude viết, tiêu đề, mô tả, quy tắc, conflict) cộng gợi ý của
+ *     module này (tiêu đề theo Jira / commit, mục đã chốt, squash) và checklist. PR đang xem nằm trên URL để link từ card mở
  * thẳng đúng PR. App không tạo PR — chỉ là checklist để soát.
  */
 export function PrGuide({
@@ -86,13 +99,24 @@ export function PrGuide({
   repos,
   initial,
   freshDays,
+  presets,
 }: {
   open: PrEntry[];
   todo: PrEntry[];
   repos: string[];
   initial: PrEntry | null;
   freshDays: number;
+  presets: RepoPresetLite[];
 }) {
+  const [lang, setLang] = useState<"vi" | "en">("vi");
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem("cr:pr-lang");
+      if (v === "vi" || v === "en") setLang(v);
+    } catch {}
+  }, []);
+  /** «Soạn lại» cùng cặp nhánh: đọc lại từ đầu. */
+  const [nonce, setNonce] = useState(0);
   const [form, setForm] = useState<Form>({
     repo: initial?.repo ?? repos[0] ?? "",
     base: initial?.base ?? "ctalk/develop",
@@ -118,6 +142,7 @@ export function PrGuide({
     const head = f.head.trim();
     if (!repo || !base || !head || base === head) return;
     const card = [...open, ...todo].find((e) => e.repo === repo && e.branch === head && e.cardId);
+    if (sel && idOf(sel) === idOf({ repo, branch: head, base })) setNonce((n) => n + 1);
     select({ cardId: card?.cardId, repo, branch: head, base });
   };
 
@@ -132,28 +157,42 @@ export function PrGuide({
         </p>
       </header>
 
-      <div className="grid items-start gap-4 lg:grid-cols-[340px_minmax(0,1fr)_300px]">
-        <aside className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
+      <div className="grid items-start gap-4 lg:grid-cols-[320px_minmax(0,1fr)]">
+        <aside className="flex flex-col gap-3 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
           <PrList open={open} todo={todo} freshDays={freshDays} selected={sel} onPick={select} />
+          <BranchNameSuggest />
         </aside>
 
         <main className="flex min-w-0 flex-col gap-3">
-          <CompareBar repos={repos} form={form} onChange={setForm} onCommit={commit} />
-          <section className="rounded-[10px] border border-line bg-surface">
-            {sel ? (
-              <Guide key={idOf(sel)} target={sel} />
-            ) : (
-              <p className="px-4 py-6 text-center text-[12.5px] text-ink-3">
-                Chọn một PR ở cột trái, hoặc chọn nhánh muốn PR vào (base) và nhánh của bạn (compare) — app gợi ý
-                tiêu đề, label, mô tả và những gì cần tự soát.
-              </p>
-            )}
-          </section>
+          <PickCard
+            repos={repos}
+            form={form}
+            onChange={setForm}
+            onCommit={commit}
+            lang={lang}
+            onLang={(v) => {
+              setLang(v);
+              try {
+                localStorage.setItem("cr:pr-lang", v);
+              } catch {}
+            }}
+            composed={Boolean(sel)}
+          />
+          {sel ? (
+            <Composer
+              key={`${idOf(sel)}|${lang}|${nonce}`}
+              target={sel}
+              preset={presets.find((p) => p.github.toLowerCase() === sel.repo.toLowerCase()) ?? null}
+              lang={lang}
+            />
+          ) : (
+            <p className={CARD + " text-center text-[12.5px] text-ink-3"}>
+              Chọn một PR ở cột trái, hoặc chọn repo, nhánh nguồn và nhánh đích rồi bấm «Soạn PR» — app soạn tiêu đề,
+              label, mô tả theo quy tắc và những gì cần tự soát.
+            </p>
+          )}
         </main>
 
-        <aside className="lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)] lg:overflow-y-auto">
-          <BranchNameSuggest />
-        </aside>
       </div>
     </div>
   );
@@ -287,20 +326,26 @@ function BranchNameSuggest() {
 }
 
 /**
- * Thanh `base ← compare` như trang compare của GitHub. Danh sách nhánh đọc từ
- * GitHub (chỉ đọc), mới đẩy trước. Chọn đúng một nhánh trong danh sách là đủ,
- * gõ tay thì bấm Kiểm.
+ * Chọn cặp nhánh như màn «Soạn PR» của Code review: repo · nhánh nguồn (head)
+ * · nhánh đích (base) · ngôn ngữ mô tả. Danh sách nhánh đọc từ GitHub (chỉ
+ * đọc), mới đẩy trước. Chọn đúng một nhánh trong danh sách là soạn luôn.
  */
-function CompareBar({
+function PickCard({
   repos,
   form,
   onChange,
   onCommit,
+  lang,
+  onLang,
+  composed,
 }: {
   repos: string[];
   form: Form;
   onChange: (f: Form) => void;
   onCommit: (f: Form) => void;
+  lang: "vi" | "en";
+  onLang: (v: "vi" | "en") => void;
+  composed: boolean;
 }) {
   const [branches, setBranches] = useState<string[]>([]);
   const [listErr, setListErr] = useState("");
@@ -324,26 +369,23 @@ function CompareBar({
     const next = { ...form, ...patch };
     onChange(next);
     const v = (patch.base ?? patch.head ?? "").trim();
-    if (v && known.has(v)) onCommit(next);
+    if (v && known.has(v) && next.head.trim() && next.base.trim()) onCommit(next);
   };
   const same = form.base.trim() !== "" && form.base.trim() === form.head.trim();
-  const box = "min-w-0 flex-1 rounded-md border border-line-strong bg-ground px-2 py-1 font-mono text-[12.5px]";
 
   return (
-    <form
-      className="flex flex-col gap-1 rounded-[10px] border border-line-strong bg-surface px-3 py-2.5 shadow-sm"
-      onSubmit={(ev) => {
-        ev.preventDefault();
-        onCommit(form);
-      }}
-    >
-      {/* Một dòng, như thanh compare của GitHub: repo · base ← compare. */}
-      <div className="flex min-w-0 items-center gap-2">
+    <div className={CARD + " flex flex-col gap-2 !py-3"}>
+      {/* Một hàng như thanh compare của GitHub: repo · base ← compare · ngôn ngữ · Soạn. */}
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[16px] text-ink-3" aria-hidden title="So sánh nhánh">
+          ⇄
+        </span>
         <select
           value={form.repo}
           onChange={(ev) => set({ repo: ev.target.value })}
           title={form.repo}
-          className="w-[150px] shrink-0 truncate rounded-md border border-line-strong bg-ground px-2 py-1 font-mono text-[12.5px]"
+          aria-label="Repo"
+          className={INPUT + " !w-[150px] shrink-0 truncate font-mono text-[12.5px]"}
         >
           {repos.map((r) => (
             <option key={r} value={r}>
@@ -352,66 +394,156 @@ function CompareBar({
             </option>
           ))}
         </select>
-        <label className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="shrink-0 text-[12px] text-ink-3">base</span>
-          <input
-            value={form.base}
-            onChange={(ev) => set({ base: ev.target.value })}
-            list="pr-branches"
-            placeholder="nhánh đích"
-            className={box}
-          />
-        </label>
-        <span className="shrink-0 text-ink-3" aria-hidden>
+        <div className="min-w-[220px] flex-1">
+          <BranchPicker prefix="base:" value={form.base} onChange={(v) => set({ base: v })} options={branches} loading={loading} ariaLabel="Merge vào (base)" placeholder="ctalk/develop · develop · staging" />
+        </div>
+        <span className="shrink-0 text-[15px] text-ink-3" aria-hidden title="compare merge vào base">
           ←
         </span>
-        <label className="flex min-w-0 flex-[1.3] items-center gap-1.5">
-          <span className="shrink-0 text-[12px] text-ink-3">compare</span>
-          <input
-            value={form.head}
-            onChange={(ev) => set({ head: ev.target.value })}
-            list="pr-branches"
-            placeholder={loading ? "đang đọc nhánh…" : "nhánh của bạn"}
-            className={box}
-          />
-        </label>
-        <button
-          type="submit"
-          disabled={!form.base.trim() || !form.head.trim() || same}
-          className="shrink-0 rounded-md border border-line-strong px-2.5 py-1 text-[12.5px] hover:bg-surface-2 disabled:opacity-50"
+        <div className="min-w-[220px] flex-[1.2]">
+          <BranchPicker prefix="compare:" value={form.head} onChange={(v) => set({ head: v })} options={branches} loading={loading} ariaLabel="Nhánh nguồn (compare)" placeholder="nhánh của bạn, vd VT-245" />
+        </div>
+        <select
+          value={lang}
+          onChange={(e) => onLang(e.target.value as "vi" | "en")}
+          aria-label="Ngôn ngữ mô tả"
+          title="Ngôn ngữ mô tả PR"
+          className={INPUT + " !w-[118px] shrink-0 text-[12.5px]"}
         >
-          Kiểm
+          <option value="vi">Tiếng Việt</option>
+          <option value="en">Tiếng Anh</option>
+        </select>
+        <button type="button" className={BTN_PRI + " shrink-0"} disabled={!form.base.trim() || !form.head.trim() || same} onClick={() => onCommit(form)}>
+          {composed ? "Soạn lại" : "Soạn PR"}
         </button>
-        <datalist id="pr-branches">
-          {branches.map((b) => (
-            <option key={b} value={b} />
-          ))}
-        </datalist>
       </div>
       {listErr && <p className="text-[12px] text-crit">{listErr}</p>}
       {same && <p className="text-[12px] text-warn">Nhánh nguồn trùng nhánh đích.</p>}
-    </form>
+      <p className="text-[11.5px] text-ink-3">
+        Theo{" "}
+        <a href="https://ossworks.atlassian.net/wiki/x/FQzpGg" target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
+          Git &amp; Task Management Rules ↗
+        </a>
+        . Copilot review ngay lúc PR được tạo, nên mô tả phải đủ từ đầu. App chỉ đọc GitHub / Jira / repo — bạn tự bấm Create trên GitHub.
+      </p>
+    </div>
   );
 }
 
-/** Checklist cho đúng một PR. Gắn `key` theo PR để đổi PR là làm mới hết. */
-function Guide({ target }: { target: Target }) {
+const seg = (ref: string) => ref.split("/").map(encodeURIComponent).join("/");
+/** GitHub điền tiêu đề, mô tả, label của PR mới từ query; người dùng vẫn tự bấm Create. */
+const compareUrl = (repo: string, base: string, head: string, title: string, body: string, label = "") =>
+  `https://github.com/${repo}/compare/${seg(base)}...${seg(head)}?expand=1&title=${encodeURIComponent(title)}${body ? `&body=${encodeURIComponent(body)}` : ""}${label ? `&labels=${encodeURIComponent(label)}` : ""}`;
+/** Trình duyệt và GitHub cắt URL quá dài; dài hơn thì copy mô tả để dán. */
+const URL_MAX = 7000;
+
+const KIND_LABEL: Record<ComposedPr["plan"]["kind"], string> = {
+  work: "PR làm việc → ctalk/develop",
+  subtask: "Task con → nhánh cha",
+  hotfix: "Hotfix",
+  resolve: "Nhánh resolve conflict",
+  env: "PR môi trường",
+};
+
+/**
+ * Soạn một PR, bố cục như «Soạn PR» của Code review: khung soạn (Claude viết,
+ * tiêu đề, mô tả, mục đã chốt, mẫu PR của repo, mở trang tạo PR) bên trái,
+ * quy tắc · conflict · cần xem lại · đã chốt ở PR trước bên phải. Thêm của
+ * module này: tiêu đề theo Jira (FR / task bug) hoặc theo commit, label, mục
+ * đã chốt từ review của nhánh, commit squash, PR đã mở, checklist soát PR.
+ * Gắn `key` theo cặp nhánh + ngôn ngữ để đổi là soạn lại từ đầu.
+ */
+function Composer({ target, preset, lang }: { target: Target; preset: RepoPresetLite | null; lang: "vi" | "en" }) {
   const [view, setView] = useState<PrGuideView | null>(null);
-  /** Chọn nguồn tiêu đề — gắn với đúng view đã chọn, đọc lại thì về mặc định của view mới. */
-  const [pick, setPick] = useState<{ view: PrGuideView; commit: boolean } | null>(null);
-  const [error, setError] = useState("");
-  const [pending, start] = useTransition();
+  const [viewErr, setViewErr] = useState("");
+  const [pr, setPr] = useState<ComposedPr | null>(null);
+  const [prMsg, setPrMsg] = useState("");
+  const [ready, setReady] = useState(false);
+  const [title, setTitle] = useState("");
+  const [body, setBody] = useState("");
+  const [carry, setCarry] = useState("");
+  const [withTemplate, setWithTemplate] = useState(true);
+  /** Nguồn tiêu đề khi có cả hai: Jira hay commit. */
+  const [byCommit, setByCommit] = useState(false);
+  const [writing, setWriting] = useState(false);
+  const [writeMsg, setWriteMsg] = useState("");
+  const [undo, setUndo] = useState<{ title: string; body: string } | null>(null);
+  const [prev, setPrev] = useState("");
+  const [msg, setMsg] = useState("");
+  const [busy, start] = useTransition();
+  const [draftPr, setDraftPr] = useState(false);
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get("draft") === "1") setDraftPr(true);
+  }, []);
 
-  const load = useCallback(() => {
-    setError("");
-    start(async () => {
-      const res = await prGuideAction(target);
-      if (res.ok && res.view) setView(res.view);
-      else setError(res.message);
+  const input = { repoId: preset?.id ?? "", head: target.branch, base: target.base, lang };
+
+  // Hai nguồn đọc song song: checklist / gợi ý của module này (GitHub + Jira), và khung soạn theo quy tắc
+  // (clone dưới máy — chỉ khi repo có khai ở Code review).
+  useEffect(() => {
+    let live = true;
+    void Promise.all([
+      prGuideAction(target).catch((e: unknown) => ({ ok: false as const, message: String(e), view: undefined })),
+      preset
+        ? composePrAction(input).catch((e: unknown) => ({ ok: false as const, message: String(e), pr: undefined }))
+        : Promise.resolve({ ok: false as const, message: "Repo này chưa khai ở Code review (Cấu hình) — chưa soạn được khung mô tả theo quy tắc, chưa đo kích thước / conflict dưới máy.", pr: undefined }),
+    ]).then(([g, c]) => {
+      if (!live) return;
+      const v = g.ok && g.view ? g.view : null;
+      setView(v);
+      setViewErr(v ? "" : g.message);
+      const p = c.ok && c.pr ? c.pr : null;
+      setPr(p);
+      setPrMsg(p ? "" : c.message);
+      const commit = Boolean(v?.byCommit) && Boolean(v?.preferCommit);
+      setByCommit(commit);
+      setTitle((commit && v?.byCommit ? v.byCommit.title : v?.suggestedTitle) || p?.title || "");
+      setBody(p?.body || (v?.body ? suggestPrBody(v.body) : ""));
+      // Điểm đã trao đổi ở review của nhánh này và PR trước: dán cuối mô tả để Copilot không nêu lại.
+      setCarry(v?.body?.settled ?? "");
+      setReady(true);
     });
-  }, [target]);
+    return () => {
+      live = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
-  useEffect(load, [load]);
+  const reload = () =>
+    start(async () => {
+      const g = await prGuideAction(target);
+      if (g.ok && g.view) setView(g.view);
+      else setViewErr(g.message);
+    });
+
+  const write = async () => {
+    setWriting(true);
+    setWriteMsg("");
+    const r = await writePrAction(input);
+    setWriting(false);
+    if (!r.ok || !r.title || !r.body) {
+      setWriteMsg(r.message);
+      return;
+    }
+    setUndo({ title, body });
+    setTitle(r.title);
+    setBody(r.body);
+    setWriteMsg(`Claude đã viết lại${r.cost ? ` · ~$${r.cost.toFixed(2)}` : ""} — đọc lại và sửa nếu cần.`);
+  };
+
+  /** "Đã review ở PR trước" của một hay nhiều PR, nối dưới mô tả. */
+  const addCarry = (numbers: number[]) =>
+    start(async () => {
+      const parts: string[] = [];
+      const errors: string[] = [];
+      for (const n of numbers) {
+        const r = await carryoverForAction({ repoId: input.repoId, prevNumber: n, base: target.base, lang });
+        if (r.ok && r.markdown) parts.push(r.markdown.replace(/^## (.+)$/m, (_, h) => `## ${h} (#${n})`));
+        else errors.push(`#${n}: ${r.message}`);
+      }
+      setCarry((c) => [c, ...parts].filter(Boolean).join("\n\n"));
+      setMsg(errors.length ? `Không lấy được: ${errors.join(" · ")}` : parts.length ? `Đã thêm ${parts.length} phần "đã chốt".` : "");
+    });
 
   function toggle(item: CheckItem) {
     if (!view) return;
@@ -421,214 +553,396 @@ function Guide({ target }: { target: Target }) {
     start(async () => {
       const res = await togglePrCheckAction({ repo: view.repo, head: view.head, base: view.base, item: item.id, done });
       if (res.ok && res.ticked) setView((v) => (v ? { ...v, ticked: res.ticked! } : v));
-      else setError(res.message);
+      else setViewErr(res.message);
     });
   }
 
-  if (!view)
+  if (!ready) return <div className={CARD + " text-[13px] text-ink-3"}>Đang đọc commit, PR từ GitHub và Jira…</div>;
+  if (!view && !pr)
     return (
-      <div className="px-5 py-4 text-[13px]">
-        {error ? <p className="text-crit">{error}</p> : <p className="text-ink-3">Đang đọc PR từ GitHub và Jira…</p>}
+      <div className={CARD + " flex flex-col gap-1 text-[13px]"}>
+        <p className="text-crit">{viewErr || prMsg}</p>
+        {viewErr && prMsg && <p className="text-ink-3">{prMsg}</p>}
       </div>
     );
 
-  const byCommit = Boolean(view.byCommit) && (pick?.view === view ? pick.commit : view.preferCommit);
-  const title = byCommit && view.byCommit ? view.byCommit.title : view.suggestedTitle;
-  // PR dùng Merge commit thì không có commit squash, dù tiêu đề lấy từ đâu.
-  const squash = view.squashMessage && byCommit && view.byCommit?.squash ? view.byCommit.squash : view.squashMessage;
-  const ticked = new Set(view.ticked);
-  const prog = checklistProgress(view.items, ticked);
-  const sections = (["before", "open", "merge", "after"] as const).filter((s) =>
-    view.items.some((i) => i.section === s),
-  );
+  const label = pr?.plan.label || view?.label.label || "";
+  const full = [body, carry, withTemplate && pr?.template ? `---\n\n${pr.template}` : ""].filter(Boolean).join("\n\n");
+  const openPr = view?.pr && view.pr.state === "OPEN" ? view.pr : null;
+  const url = openPr ? "" : compareUrl(target.repo, target.base, target.branch, title, full, label);
+  // Chữ Việt dài gấp 6–9 lần sau khi mã hoá URL: mô tả dài thì mở trang với tiêu đề + label, mô tả copy sẵn để dán.
+  const short = openPr ? "" : compareUrl(target.repo, target.base, target.branch, title, "", label);
+  const fits = Boolean(url) && url.length <= URL_MAX;
+  const squash = view?.squashMessage && byCommit && view.byCommit?.squash ? view.byCommit.squash : view?.squashMessage;
+  const sizeCls =
+    pr?.size?.level === "Quá lớn" ? "text-crit" : pr?.size?.level === "Lớn" ? "text-warn" : pr?.size?.level === "Không áp dụng" ? "text-ink-2" : "text-good";
+  const ticked = new Set(view?.ticked ?? []);
+  const prog = view ? checklistProgress(view.items, ticked) : null;
+  const sections = (["before", "open", "merge", "after"] as const).filter((s) => view?.items.some((i) => i.section === s));
 
   return (
-    <div className="text-[13px]">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-3">
-        <span className="min-w-0 flex-1 text-[12.5px] text-ink-2">
-          {view.direct ? "Nhánh làm việc PR thẳng vào môi trường" : ROUTE_LABEL[view.route]}
-          {/* PR môi trường đi từ môi trường trước, không phải nhánh trên dòng. */}
-          {view.route === "env" && (
-            <>
-              : <code className="font-mono">{view.head}</code> → <code className="font-mono">{view.base}</code>
-            </>
+    <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_300px]">
+      <div className="flex min-w-0 flex-col gap-4">
+        <div className={CARD + " flex flex-col gap-3"}>
+          {/* Cặp nhánh này đang ở đâu trên GitHub. */}
+          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12.5px] text-ink-2">
+            <span className="min-w-0 flex-1">
+              {view ? (view.direct ? "Nhánh làm việc PR thẳng vào môi trường" : ROUTE_LABEL[view.route]) : pr ? KIND_LABEL[pr.plan.kind] : ""}
+            </span>
+            {view?.pr ? (
+              <a href={view.pr.url} target="_blank" rel="noreferrer" className="rounded-md border border-line-strong px-2 py-0.5 font-mono text-[12px] hover:bg-surface-2">
+                PR #{view.pr.number} · {view.pr.state.toLowerCase()} ↗
+              </a>
+            ) : (
+              <span className="rounded-md border border-dashed border-line-strong px-2 py-0.5 text-[12px] text-ink-3">
+                chưa có PR
+                {view?.earlier && (
+                  <>
+                    {" · trước: "}
+                    <a href={view.earlier.url} target="_blank" rel="noreferrer" className="font-mono underline hover:text-ink" title="PR này đã đóng / merge, nhánh có commit mới sau đó">
+                      #{view.earlier.number} {view.earlier.state.toLowerCase()} ↗
+                    </a>
+                  </>
+                )}
+              </span>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft/40 px-3 py-2.5">
+            <div className="min-w-0 flex-1 text-[12.5px]">
+              <div className="font-medium text-ink">Nhờ Claude viết tiêu đề và mô tả</div>
+              <div className="text-[11.5px] text-ink-3">
+                Đọc commit, diff và ticket rồi điền khung theo quy tắc. Các mục không suy ra được từ code (ảnh chụp, nguyên nhân lỗi…) để lại cho bạn.
+              </div>
+            </div>
+            <span className="text-[12px] text-ink-3">{lang === "en" ? "Tiếng Anh" : "Tiếng Việt"}</span>
+            <button type="button" className={BTN_PRI + " inline-flex items-center gap-1.5"} disabled={writing || busy || !preset} title={preset ? "" : "Repo chưa khai ở Code review"} onClick={() => void write()}>
+              {writing && <span className="size-3 animate-spin rounded-full border-2 border-white border-t-transparent" />}
+              {writing ? "Claude đang đọc diff và viết…" : undo ? "Viết lại" : "Claude viết"}
+            </button>
+            {undo && !writing && (
+              <button
+                type="button"
+                className={BTN}
+                onClick={() => {
+                  setTitle(undo.title);
+                  setBody(undo.body);
+                  setUndo(null);
+                  setWriteMsg("Đã trả lại bản trước.");
+                }}
+              >
+                Hoàn tác
+              </button>
+            )}
+            {writeMsg && <p className="w-full text-[12px] text-ink-2">{writeMsg}</p>}
+            {writing && <p className="w-full text-[11.5px] text-ink-3">Thường mất 30 giây – 2 phút tuỳ độ lớn của PR.</p>}
+          </div>
+
+          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+            Tiêu đề
+            <input value={title} onChange={(e) => setTitle(e.target.value)} className={INPUT + " text-[13.5px] font-medium"} />
+          </label>
+          {view && (
+            <div className="-mt-1.5 flex flex-col gap-0.5 text-[11px] text-ink-3">
+              {view.byCommit && (
+                <span className="flex items-center gap-1">
+                  <span>Lấy tiêu đề theo</span>
+                  {([false, true] as const).map((c) => (
+                    <button
+                      key={String(c)}
+                      type="button"
+                      onClick={() => {
+                        setByCommit(c);
+                        setTitle(c && view.byCommit ? view.byCommit.title : view.suggestedTitle);
+                      }}
+                      className={"rounded border px-1.5 " + (c === byCommit ? "border-line-strong bg-surface font-semibold text-ink" : "border-line text-ink-3 hover:bg-surface")}
+                    >
+                      {c ? "Commit" : "Jira"}
+                    </button>
+                  ))}
+                </span>
+              )}
+              <span title={`Mẫu: ${view.titleSample}`}>
+                {byCommit ? (
+                  "từ commit của nhánh — sửa lại cho gọn nếu cần"
+                ) : view.titleFromBug ? (
+                  <>
+                    từ task bug{" "}
+                    <a href={view.titleFromBug.url} target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
+                      {view.titleFromBug.key}
+                    </a>{" "}
+                    — PR sửa lỗi lấy tên task, không lấy FR
+                  </>
+                ) : view.feature ? (
+                  <>
+                    từ FR{" "}
+                    <a href={view.feature.url} target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
+                      {view.feature.key}
+                    </a>{" "}
+                    trên Jira
+                  </>
+                ) : (
+                  "từ summary task — không tìm thấy FR (Epic)"
+                )}
+              </span>
+              {view.issues.some((i) => i.type) && (
+                <span className="flex flex-wrap gap-x-2">
+                  {view.issues.map((i) => (
+                    <span key={i.key}>
+                      <a href={i.url} target="_blank" rel="noreferrer" className="font-mono hover:underline">
+                        {i.key}
+                      </a>
+                      {i.type && <span className={isBugType(i.type) ? "ml-1 rounded bg-crit-soft px-1 text-crit" : "ml-1"}>· {i.type}</span>}
+                    </span>
+                  ))}
+                </span>
+              )}
+            </div>
           )}
-        </span>
-        <span className={"font-mono text-[12px] " + (prog.failing ? "text-crit" : "text-good")}>
-          {prog.done}/{prog.total} xong{prog.failing ? ` · ${prog.failing} chưa đạt` : ""}
-        </span>
-        {view.pr ? (
-          <a
-            href={view.pr.url}
-            target="_blank"
-            rel="noreferrer"
-            className="rounded-md border border-line-strong px-2 py-0.5 font-mono text-[12px] hover:bg-surface-2"
-          >
-            PR #{view.pr.number} · {view.pr.state.toLowerCase()} ↗
-          </a>
-        ) : (
-          <span className="rounded-md border border-dashed border-line-strong px-2 py-0.5 text-[12px] text-ink-3">
-            chưa có PR
-            {view.earlier && (
+
+          <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+            Mô tả — điền các chỗ <code className="font-mono">{"<!-- … -->"}</code>
+            <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={Math.min(24, body.split("\n").length + 2)} className={INPUT + " font-mono text-[12px] leading-relaxed"} />
+          </label>
+          {carry && (
+            <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+              Đã chốt (review của nhánh này và PR trước) — nối cuối mô tả
+              <textarea value={carry} onChange={(e) => setCarry(e.target.value)} rows={Math.min(16, carry.split("\n").length + 2)} className={INPUT + " font-mono text-[12px] leading-relaxed"} />
+            </label>
+          )}
+          {pr?.template && (
+            <label className="flex items-center gap-2 text-[12.5px] text-ink-2">
+              <input type="checkbox" checked={withTemplate} onChange={(e) => setWithTemplate(e.target.checked)} />
+              Kèm mẫu PR của repo (checklist) ở cuối — GitHub không tự thêm mẫu khi mô tả đã điền sẵn
+            </label>
+          )}
+          {draftPr && (
+            <div className="rounded-md border border-accent/40 bg-accent-soft px-3 py-1.5 text-[12.5px]">
+              Tạo PR dạng <b>Draft</b>: trên trang GitHub bấm mũi tên cạnh nút «Create pull request» → chọn <b>«Create draft pull request»</b>.
+            </div>
+          )}
+          {squash && (
+            <details className="group rounded-md bg-surface-2 px-3 py-2">
+              <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
+                <span className="text-ink-3 group-open:rotate-90">▸</span>
+                <span className="flex-1">Commit khi Squash and merge</span>
+                <span onClick={(e) => e.preventDefault()}>
+                  <CopyBtn text={squash} what="commit message" />
+                </span>
+              </summary>
+              <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">{squash}</pre>
+              <p className="text-[11px] text-ink-3">Thay nội dung GitHub điền sẵn: dòng đầu vào ô tiêu đề, phần còn lại vào ô mô tả.</p>
+            </details>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 border-t border-line pt-3">
+            {openPr ? (
               <>
-                {" · trước: "}
+                <a href={openPr.url} target="_blank" rel="noreferrer" className={BTN_PRI}>
+                  Mở PR #{openPr.number} trên GitHub ↗
+                </a>
+                <span className="w-full text-[12px] text-ink-2 sm:w-auto">PR đã mở — copy tiêu đề / mô tả rồi sửa trên GitHub.</span>
+              </>
+            ) : fits ? (
+              <a href={url} target="_blank" rel="noreferrer" className={BTN_PRI}>
+                Mở trang tạo PR trên GitHub ↗
+              </a>
+            ) : (
+              <>
                 <a
-                  href={view.earlier.url}
+                  href={short}
                   target="_blank"
                   rel="noreferrer"
-                  className="font-mono underline hover:text-ink"
-                  title="PR này đã đóng / merge, nhánh có commit mới sau đó — checklist tính cho PR sắp mở"
+                  className={BTN_PRI}
+                  onClick={() => void navigator.clipboard?.writeText(full).catch(() => {})}
+                  title="Mô tả dài quá để điền qua link: trang GitHub mở với tiêu đề + label, mô tả được copy sẵn — dán (⌘V) vào ô mô tả"
                 >
-                  #{view.earlier.number} {view.earlier.state.toLowerCase()} ↗
+                  Mở trang tạo PR trên GitHub (mô tả đã copy) ↗
                 </a>
+                <span className="w-full text-[12px] text-ink-2">Mô tả dài quá để điền qua link: bấm nút sẽ copy sẵn mô tả — trên GitHub dán (⌘V) vào ô mô tả.</span>
               </>
             )}
-          </span>
-        )}
-        <button
-          type="button"
-          onClick={load}
-          disabled={pending}
-          title="Đọc lại từ GitHub"
-          className="rounded-md border border-line px-2 py-0.5 text-[12px] text-ink-3 hover:bg-surface-2 disabled:opacity-50"
-        >
-          {pending ? "Đang đọc…" : "↻ Đọc lại"}
-        </button>
-      </div>
-      {error && <p className="px-4 pt-2 text-crit">{error}</p>}
+            <CopyButton text={title} label="Copy tiêu đề" />
+            <CopyButton text={full} label="Copy mô tả" />
+            {carry && <CopyButton text={carry} label="Copy mục đã chốt" />}
+          </div>
+        </div>
 
-      {/* Gợi ý cho PR: tiêu đề và label luôn hiện — thứ cần copy nhiều nhất;
-          mô tả và commit squash dài, gập lại cho checklist khỏi bị đẩy xuống. */}
-      {view.conflict ? (
-        <ConflictBox view={view} conflict={view.conflict} />
-      ) : (
-        view.resolve && <ResolveHint key={view.resolve.branch} view={view} plan={view.resolve} />
-      )}
-      <div className="mx-4 mt-3 flex flex-col gap-2 rounded-md bg-surface-2 px-3 py-2.5">
-        <div className="flex items-start gap-2">
-          <span className="w-[64px] shrink-0 pt-px text-[12px] font-semibold text-ink-2">Tiêu đề</span>
-          <span className="min-w-0 flex-1">
-            <code className="break-words font-mono text-[12.5px]">{title}</code>
-            {view.byCommit && (
-              <span className="mt-1 flex items-center gap-1 text-[11px]">
-                <span className="text-ink-3">Theo</span>
-                {([false, true] as const).map((c) => (
-                  <button
-                    key={String(c)}
-                    type="button"
-                    onClick={() => setPick({ view, commit: c })}
-                    className={
-                      "rounded border px-1.5 " +
-                      (c === byCommit ? "border-line-strong bg-surface font-semibold text-ink" : "border-line text-ink-3 hover:bg-surface")
-                    }
-                  >
-                    {c ? "Commit" : "Jira"}
-                  </button>
-                ))}
+        {view && prog && (
+          <section className={CARD + " flex flex-col gap-3 text-[13px]"}>
+            <div className="flex flex-wrap items-center gap-2">
+              <h3 className={SLABEL + " flex-1"}>Checklist soát PR</h3>
+              <span className={"font-mono text-[12px] " + (prog.failing ? "text-crit" : "text-good")}>
+                {prog.done}/{prog.total} xong{prog.failing ? ` · ${prog.failing} chưa đạt` : ""}
               </span>
-            )}
-            <span
-              className="mt-0.5 block text-[11px] text-ink-3"
-              title={`Mẫu: ${view.titleSample}`}
-            >
-              {byCommit ? (
-                "từ commit của nhánh — sửa lại cho gọn nếu cần"
-              ) : view.titleFromBug ? (
+              <button type="button" onClick={reload} disabled={busy} title="Đọc lại từ GitHub" className={BTN + " !py-0.5 text-[12px]"}>
+                {busy ? "Đang đọc…" : "↻ Đọc lại"}
+              </button>
+            </div>
+            {viewErr && <p className="text-crit">{viewErr}</p>}
+            {sections.map((s) => (
+              <section key={s} className="flex flex-col gap-1">
+                <h4 className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">{SECTION_TITLES[s]}</h4>
+                {view.items
+                  .filter((i) => i.section === s)
+                  .map((i) => (
+                    <Row key={i.id} item={i} ticked={ticked.has(i.id)} onToggle={() => toggle(i)} />
+                  ))}
+              </section>
+            ))}
+            <p className="border-t border-line pt-2 text-[11.5px] text-ink-3">
+              ✓ ✗ app tự kiểm từ GitHub mỗi lần mở · ô vuông là tick tay, lưu theo PR (repo + nhánh nguồn + đích) · không kiểm số approve. App không tạo hay sửa PR.
+            </p>
+          </section>
+        )}
+      </div>
+
+      <aside className="flex flex-col gap-3">
+        <section className={CARD + " flex flex-col gap-2 !px-4 !py-3.5 text-[12.5px]"}>
+          <h3 className={SLABEL}>Theo quy tắc</h3>
+          <div className="grid grid-cols-[88px_minmax(0,1fr)] items-start gap-x-3 gap-y-1.5">
+            <span className="text-ink-3">Loại PR</span>
+            <span>{pr ? KIND_LABEL[pr.plan.kind] : view ? (view.direct ? "Nhánh làm việc → môi trường" : ROUTE_LABEL[view.route]) : "—"}</span>
+            <span className="text-ink-3">Label</span>
+            <span className="flex min-w-0 flex-wrap items-center gap-1.5">
+              {label ? (
                 <>
-                  từ task bug{" "}
-                  <a href={view.titleFromBug.url} target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
-                    {view.titleFromBug.key}
-                  </a>{" "}
-                  — PR sửa lỗi lấy tên task, không lấy FR
-                </>
-              ) : view.feature ? (
-                <>
-                  từ FR{" "}
-                  <a href={view.feature.url} target="_blank" rel="noreferrer" className="underline hover:text-ink-2">
-                    {view.feature.key}
-                  </a>{" "}
-                  trên Jira
+                  <code className="rounded bg-surface-2 px-1.5 font-mono text-[11.5px]">{label}</code>
+                  <CopyBtn text={label} what="label" />
                 </>
               ) : (
-                "từ summary task — không tìm thấy FR (Epic)"
+                "không gắn"
               )}
+              {view?.label.note && <span className="block w-full text-[11.5px] text-ink-3">{view.label.note}</span>}
             </span>
-            {view.issues.some((i) => i.type) && (
-              <span className="mt-0.5 flex flex-wrap gap-x-2 text-[11px] text-ink-3">
-                {view.issues.map((i) => (
-                  <span key={i.key}>
-                    <a href={i.url} target="_blank" rel="noreferrer" className="font-mono hover:underline">
-                      {i.key}
-                    </a>
-                    {i.type && (
-                      <span className={isBugType(i.type) ? "ml-1 rounded bg-crit-soft px-1 text-crit" : "ml-1"}>
-                        · {i.type}
-                      </span>
-                    )}
-                  </span>
-                ))}
-              </span>
+            {pr && (
+              <>
+                <span className="text-ink-3">Approve</span>
+                <span>{pr.plan.approvals}</span>
+                <span className="text-ink-3">Cách merge</span>
+                <span>{pr.plan.merge}</span>
+              </>
             )}
-          </span>
-          <CopyBtn text={title} what="tiêu đề PR" />
-        </div>
-        <div className="flex items-center gap-2">
-          <span className="w-[64px] shrink-0 text-[12px] font-semibold text-ink-2">Label</span>
-          {view.label.label ? (
-            <>
-              <code className="rounded-[4px] border border-line-strong bg-surface px-1.5 font-mono text-[12.5px]">
-                {view.label.label}
-              </code>
-              <CopyBtn text={view.label.label} what="label" />
-            </>
-          ) : (
-            <span className="text-[12.5px]">không gắn</span>
-          )}
-          <span className="min-w-0 flex-1 truncate text-[11px] text-ink-3" title={view.label.note}>
-            {view.label.note}
-          </span>
-        </div>
-        {view.body && <BodySuggestion view={view} input={view.body} />}
-        {view.body?.settled && <SettledSuggestion markdown={view.body.settled} />}
-        {squash && (
-          <details className="group border-t border-line pt-2">
-            <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
-              <span className="text-ink-3 group-open:rotate-90">▸</span>
-              <span className="flex-1">Commit khi Squash and merge</span>
-              {/* Copy không được bật/tắt khối gập. */}
-              <span onClick={(e) => e.preventDefault()}>
-                <CopyBtn text={squash} what="commit message" />
-              </span>
-            </summary>
-            <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">
-              {squash}
-            </pre>
-            <p className="text-[11px] text-ink-3">
-              Thay nội dung GitHub điền sẵn: dòng đầu vào ô tiêu đề, phần còn lại vào ô mô tả.
-            </p>
-          </details>
-        )}
-      </div>
+            {pr?.size && (
+              <>
+                <span className="text-ink-3">Kích thước</span>
+                <span>
+                  <span className={"font-medium " + sizeCls}>{pr.size.level}</span> · {pr.size.lines} dòng · {pr.size.files} file
+                  {pr.size.note && <span className="block text-[11.5px] text-ink-3">{pr.size.note}</span>}
+                </span>
+              </>
+            )}
+            {pr && (
+              <>
+                <span className="text-ink-3">Commit</span>
+                <span>{pr.commits}</span>
+              </>
+            )}
+          </div>
+          {pr && !pr.size && <p className="text-[11.5px] text-ink-3">Chưa đo được kích thước — clone dưới máy chưa có nhánh này (git fetch ở Code review).</p>}
+          {!pr && prMsg && <p className="text-[11.5px] text-ink-3">{prMsg}</p>}
+        </section>
 
-      <div className="flex flex-col gap-4 px-4 pt-3 pb-4">
-        {sections.map((s) => (
-          <section key={s} className="flex flex-col gap-1">
-            <h3 className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">{SECTION_TITLES[s]}</h3>
-            {view.items
-              .filter((i) => i.section === s)
-              .map((i) => (
-                <Row key={i.id} item={i} ticked={ticked.has(i.id)} onToggle={() => toggle(i)} />
-              ))}
+        {view?.conflict ? (
+          <section className={CARD + " !p-0 pb-3"}>
+            <ConflictBox view={view} conflict={view.conflict} />
           </section>
-        ))}
-      </div>
+        ) : pr ? (
+          <ConflictCard pr={pr} base={target.base} />
+        ) : null}
+        {!view?.conflict && view?.resolve && (
+          <section className={CARD + " !p-0 pb-3"}>
+            <ResolveHint key={view.resolve.branch} view={view} plan={view.resolve} />
+          </section>
+        )}
 
+        {pr && pr.plan.warnings.length > 0 && (
+          <section className="flex flex-col gap-1.5 rounded-[10px] border border-warn bg-warn-soft px-4 py-3 text-[12.5px] text-warn">
+            <h3 className="font-semibold">Cần xem lại</h3>
+            <ul className="flex list-disc flex-col gap-1 pl-4 text-ink-2">
+              {pr.plan.warnings.map((w) => (
+                <li key={w}>{w}</li>
+              ))}
+            </ul>
+          </section>
+        )}
 
-      <footer className="border-t border-line px-4 py-2.5 text-[11.5px] text-ink-3">
-        ✓ ✗ app tự kiểm từ GitHub mỗi lần mở · ô vuông là tick tay, lưu theo PR (repo + nhánh nguồn + đích) · Theo “Git
-        &amp; Task Management Rules”; không kiểm số approve. App không tạo hay sửa PR.
-      </footer>
+        {preset && (
+          <section className={CARD + " flex flex-col gap-2 !px-4 !py-3.5 text-[12.5px]"}>
+            <h3 className={SLABEL}>Đã chốt ở PR trước</h3>
+            <p className="text-[11.5px] text-ink-3">Thêm các thread đã trả lời / resolve của PR trước để Copilot không quét lại.</p>
+            {pr && pr.carried.length > 0 && (
+              <button type="button" className={BTN + " self-start"} disabled={busy} onClick={() => addCarry(pr.carried.slice(0, 8))}>
+                Thêm từ {Math.min(8, pr.carried.length)} PR được đưa lên
+              </button>
+            )}
+            <span className="flex items-center gap-1.5">
+              <input value={prev} onChange={(e) => setPrev(e.target.value)} placeholder="số PR, vd 2062" aria-label="Số PR trước đó" className={INPUT + " !w-[140px]"} />
+              <button type="button" className={BTN} disabled={busy || !Number(prev.replace(/^#/, ""))} onClick={() => addCarry([Number(prev.replace(/^#/, ""))])}>
+                Thêm
+              </button>
+            </span>
+            {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+          </section>
+        )}
+      </aside>
     </div>
+  );
+}
+
+/** Conflict dự đoán từ clone dưới máy (khi GitHub chưa báo gì): có thì kèm cách xử lý theo quy tắc. */
+function ConflictCard({ pr, base }: { pr: ComposedPr; base: string }) {
+  const c = pr.conflicts;
+  if (!c)
+    return (
+      <section className={CARD + " !px-4 !py-3.5 text-[12px] text-ink-3"}>
+        <h3 className={SLABEL + " mb-1"}>Conflict</h3>
+        Chưa kiểm tra được — clone dưới máy chưa có một trong hai nhánh (git fetch ở Code review).
+      </section>
+    );
+  if (!c.files.length)
+    return (
+      <section className={CARD + " flex flex-col gap-1 !px-4 !py-3.5 text-[12.5px]"}>
+        <h3 className={SLABEL}>Conflict</h3>
+        <span className="font-medium text-good">✓ Không thấy conflict với {base}</span>
+        {c.maybe.length > 0 && (
+          <span className="text-[11.5px] text-ink-3" title={c.maybe.join("\n")}>
+            {c.maybe.length} file cả hai bên cùng sửa nhưng ở chỗ khác nhau — git thường tự gộp được.
+          </span>
+        )}
+      </section>
+    );
+  const r = pr.resolve;
+  return (
+    <section className="flex flex-col gap-2 rounded-[10px] border border-crit bg-crit-soft px-4 py-3.5 text-[12.5px]">
+      <h3 className="font-semibold text-crit">
+        Có thể conflict với {base} · {c.files.length} file
+      </h3>
+      <ul className="flex max-h-[140px] flex-col gap-0.5 overflow-y-auto font-mono text-[11.5px] text-ink-2">
+        {c.files.map((f) => (
+          <li key={f} className="truncate" title={f}>
+            {f}
+          </li>
+        ))}
+      </ul>
+      {r?.kind === "branch" ? (
+        <div className="flex flex-col gap-2 border-t border-crit/30 pt-2">
+          <div className="text-ink-2">Theo quy tắc, tạo nhánh resolve riêng:</div>
+          <div className="flex items-center gap-1.5">
+            <code className="min-w-0 flex-1 truncate rounded bg-ground px-2 py-1 font-mono text-[12px] text-ink" title={r.branch}>
+              {r.branch}
+            </code>
+            <CopyButton text={r.branch} label="Copy" />
+          </div>
+          <pre className="overflow-x-auto rounded bg-ground px-2 py-1.5 font-mono text-[11px] leading-relaxed text-ink">{r.commands}</pre>
+          <CopyButton text={r.commands} label="Copy lệnh" />
+          <p className="text-[11.5px] text-ink-3">{r.note}</p>
+        </div>
+      ) : (
+        r && <p className="border-t border-crit/30 pt-2 text-ink-2">{r.note}</p>
+      )}
+      <p className="text-[11px] text-ink-3">Dự đoán từ các đoạn code cả hai nhánh cùng sửa — GitHub báo chính xác sau khi PR được tạo.</p>
+    </section>
   );
 }
 
@@ -731,92 +1045,6 @@ function ConflictBox({
         </p>
       )}
     </div>
-  );
-}
-
-/**
- * Khung mô tả PR. Thay đổi mặc định lấy từ commit; bấm nút thì Claude đọc
- * commit + diff và viết lại danh sách đó.
- */
-function BodySuggestion({ view, input }: { view: PrGuideView; input: NonNullable<PrGuideView["body"]> }) {
-  const [ai, setAi] = useState<{ changes: string[]; model: string } | null>(null);
-  const [error, setError] = useState("");
-  const [pending, start] = useTransition();
-  const fromCommits = input.changes?.length ?? 0;
-  const body = suggestPrBody({ ...input, changes: ai?.changes ?? input.changes });
-
-  function ask() {
-    setError("");
-    start(async () => {
-      const res = await suggestChangesAction({ repo: view.repo, head: view.head, base: view.base });
-      if (res.ok && res.changes) setAi({ changes: res.changes, model: res.model ?? "" });
-      else setError(res.message);
-    });
-  }
-
-  return (
-    <details className="group border-t border-line pt-2">
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
-        <span className="text-ink-3 group-open:rotate-90">▸</span>
-        <span className="flex-1">Mô tả PR</span>
-        <span onClick={(e) => e.preventDefault()}>
-          <CopyBtn text={body} what="mô tả PR" />
-        </span>
-      </summary>
-      <div className="mt-1 flex flex-wrap items-center gap-2">
-        <span className="min-w-0 flex-1 text-[11px] text-ink-3">
-          {ai
-            ? `thay đổi do Claude đọc diff${ai.model ? ` · ${ai.model}` : ""}`
-            : fromCommits
-              ? `thay đổi lấy từ commit message (${fromCommits} dòng)`
-              : "chưa có commit để lấy thay đổi"}
-        </span>
-        <button
-          type="button"
-          onClick={ask}
-          disabled={pending}
-          title="Claude Code CLI ở máy này đọc commit + diff (bỏ lock, pbxproj, asset) và viết danh sách thay đổi"
-          className="rounded-md border border-line-strong bg-surface px-2 py-0.5 text-[11.5px] hover:bg-surface-2 disabled:opacity-50"
-        >
-          {pending ? "Claude đang đọc diff…" : ai ? "✦ Viết lại" : "✦ Claude đọc diff"}
-        </button>
-        {ai && (
-          <button
-            type="button"
-            onClick={() => setAi(null)}
-            className="rounded-md border border-line px-2 py-0.5 text-[11.5px] text-ink-3 hover:bg-surface"
-          >
-            Dùng commit
-          </button>
-        )}
-      </div>
-      {error && <p className="mt-1 text-[12px] text-crit">{error}</p>}
-      <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">{body}</pre>
-      <p className="text-[11px] text-ink-3">Dán lên trên checklist của PR template, sửa lại nếu cần.</p>
-    </details>
-  );
-}
-
-/**
- * Mục "đã chốt" riêng, để dán thêm vào mô tả của PR đã mở — khung "Mô tả PR"
- * ở trên đã có nó ở cuối, nhưng PR đã có mô tả thì chỉ cần thêm phần này.
- */
-function SettledSuggestion({ markdown }: { markdown: string }) {
-  return (
-    <details className="group border-t border-line pt-2">
-      <summary className="flex cursor-pointer list-none items-center gap-2 text-[12px] font-semibold text-ink-2">
-        <span className="text-ink-3 group-open:rotate-90">▸</span>
-        <span className="flex-1">Mục đã chốt</span>
-        <span onClick={(e) => e.preventDefault()}>
-          <CopyBtn text={markdown} what="mục đã chốt" />
-        </span>
-      </summary>
-      <p className="mt-1 text-[11px] text-ink-3">
-        Điểm đã trao đổi ở review của nhánh này và ở PR trước — để Copilot và người review không nêu lại. Dán vào cuối
-        mô tả PR; sửa lại câu chốt nếu thiếu điều kiện.
-      </p>
-      <pre className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-ink-2">{markdown}</pre>
-    </details>
   );
 }
 

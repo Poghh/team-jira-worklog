@@ -350,17 +350,21 @@ function Redrawn({ items, imageBase }: { items: NonNullable<SectionView['redrawn
   )
 }
 
-/** Diff on or off for a part: two choices side by side, the one in use filled — seen at a glance, unlike a text link. */
-function DiffSwitch({ on, onChange, label = 'Chỗ đã đổi' }: { on: boolean; onChange: (on: boolean) => void; label?: string }) {
-  const opt = (active: boolean) => 'px-2.5 py-0.5 text-[12px] ' + (active ? 'bg-blue-soft font-medium text-blue-ink' : 'text-ink-3 hover:bg-surface-2 hover:text-ink')
+/** What a part shows: one of its diffs or the text as it reads now — the choices side by side, the one in use filled. */
+function DiffSwitch<K extends string>({ value, options, onChange }: { value: K; options: Array<{ key: K; label: string }>; onChange: (k: K) => void }) {
   return (
     <span role="group" aria-label="Xem diff" className="inline-flex overflow-hidden rounded-md border border-line-strong">
-      <button type="button" aria-pressed={on} className={opt(on)} onClick={() => onChange(true)}>
-        {label}
-      </button>
-      <button type="button" aria-pressed={!on} className={opt(!on) + ' border-l border-line-strong'} onClick={() => onChange(false)}>
-        Bản hiện tại
-      </button>
+      {options.map((o, i) => (
+        <button
+          key={o.key}
+          type="button"
+          aria-pressed={value === o.key}
+          className={'px-2.5 py-0.5 text-[12px] ' + (i ? 'border-l border-line-strong ' : '') + (value === o.key ? 'bg-blue-soft font-medium text-blue-ink' : 'text-ink-3 hover:bg-surface-2 hover:text-ink')}
+          onClick={() => onChange(o.key)}
+        >
+          {o.label}
+        </button>
+      ))}
     </span>
   )
 }
@@ -665,38 +669,50 @@ function Part({
               Góp ý gần nhất cho phần này: không còn gì phải sửa.
             </div>
           ) : null}
-          {p.published !== undefined && !settledView && (
-            <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              <span className="text-blue-ink">
-                Khác bản trên Confluence (đăng {p.publishedAt}){p.published ? '' : ' — phần này chưa có trên trang'}
-                {p.publishedImages?.length ? ` · ${p.publishedImages.length} ảnh vẽ / chụp lại sau lần đăng` : ''}
-              </span>
-              <DiffSwitch on={pubDiffOn} label="So với bản đã đăng" onChange={(v) => { setPubDiff(v); if (v) setShowDiff(false) }} />
-            </div>
-          )}
-          {p.before !== undefined && !settledView && (
-            <div className="flex flex-wrap items-center gap-2 text-[12px]">
-              <span className={p.state === 'ok' && p.changedBy !== 'hand' ? 'text-ink-3' : 'text-warn'}>
-                {p.state === 'ok' && p.changedBy !== 'hand'
-                  ? `Có bản trước (${p.beforeAt})`
-                  : p.beforeWhy === 'stage'
-                    ? `Đã đổi kể từ lúc bấm “Góp ý phần này” (so với bản ${p.beforeAt})`
-                    : p.beforeWhy === 'approve'
-                      ? `Đã đổi kể từ lần bạn duyệt (so với bản ${p.beforeAt})`
-                      : `Đã đổi (so với bản ${p.beforeAt})`}
-              </span>
-              {p.changedBy && (p.state !== 'ok' || p.changedBy === 'hand') && (
+          {/* One bar for what the part can be compared with (its base here, the text on Confluence): one switch picks. */}
+          {(p.before !== undefined || p.published !== undefined) && !settledView && (
+            <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px]">
+              {p.before !== undefined && (
+                <span className={p.state === 'ok' && p.changedBy !== 'hand' ? 'text-ink-3' : 'text-warn'}>
+                  {p.state === 'ok' && p.changedBy !== 'hand'
+                    ? `Có bản trước (${p.beforeAt})`
+                    : p.beforeWhy === 'stage'
+                      ? `Đã đổi kể từ lúc bấm “Góp ý phần này” (bản ${p.beforeAt})`
+                      : p.beforeWhy === 'approve'
+                        ? `Đã đổi kể từ lần bạn duyệt (bản ${p.beforeAt})`
+                        : `Đã đổi (so với bản ${p.beforeAt})`}
+                </span>
+              )}
+              {p.before !== undefined && p.changedBy && (p.state !== 'ok' || p.changedBy === 'hand') && (
                 <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-3" title="Ai đổi phần này lần gần nhất">
                   {p.changeNote ? `Đổi ${p.changeNote}` : p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
                 </span>
               )}
-              <DiffSwitch on={showDiff} onChange={(v) => { setShowDiff(v); setPubDiff(false) }} />
+              {p.published !== undefined && (
+                <span className="text-blue-ink">
+                  {p.before !== undefined ? '· ' : ''}Khác bản trên Confluence (đăng {p.publishedAt}){p.published ? '' : ' — phần này chưa có trên trang'}
+                  {p.publishedImages?.length ? ` · ${p.publishedImages.length} ảnh vẽ / chụp lại sau lần đăng` : ''}
+                </span>
+              )}
+              <DiffSwitch
+                value={pubDiffOn ? 'pub' : showDiff && p.before !== undefined ? 'before' : 'now'}
+                options={[
+                  ...(p.before !== undefined ? [{ key: 'before' as const, label: p.published !== undefined ? 'So với lần duyệt' : 'Chỗ đã đổi' }] : []),
+                  ...(p.published !== undefined ? [{ key: 'pub' as const, label: 'So với bản đã đăng' }] : []),
+                  { key: 'now' as const, label: 'Bản hiện tại' },
+                ]}
+                onChange={(k) => {
+                  setShowDiff(k === 'before')
+                  setPubDiff(k === 'pub')
+                }}
+              />
               {undoable && !scopeOnly && (
                 <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — bỏ mọi thay đổi sau bản đó`} onClick={() => setUndoAsk(true)}>
                   ↶ Hoàn tác về bản trước
                 </button>
               )}
-              {reviewBtn && <span className="ml-auto">{reviewBtn}</span>}
+              {/* Without a base here, the bar below («Bạn đã sửa tay phần này») carries it. */}
+              {p.before !== undefined && reviewBtn && <span className="ml-auto">{reviewBtn}</span>}
             </div>
           )}
           {undoAsk && undoable && undoBox}

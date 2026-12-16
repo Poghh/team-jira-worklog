@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, closeDocRoundAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -878,6 +878,26 @@ function ExternalReview({ task: t, state: r, onChanged }: { task: TaskView; stat
           <a href={`/m/code-review/${r.itemId}`} target="_blank" rel="noreferrer" className={BTN}>
             Mở bên Code review ↗
           </a>
+          {!live && !r.clean && !r.pending && (r.open > 0 || r.declined > 0) && (
+            <>
+              <button
+                type="button"
+                className={BTN}
+                disabled={busy || t.state === 'running' || t.state === 'reviewing'}
+                title="Agent đã xử lý vòng này, không còn gì để sửa: đóng vòng, tính là sạch"
+                onClick={() =>
+                  start(async () => {
+                    const res = await closeDocRoundAction(t.id)
+                    setMsg(res.message)
+                    await onChanged()
+                  })
+                }
+              >
+                Đóng vòng review
+              </button>
+              <Help text="Dùng khi agent đã xử lý xong các điểm của vòng này và bạn thấy không còn gì để sửa. Các điểm blocker/major còn mở được bỏ qua bên Code review, vòng tính là sạch; các lần đăng sau không tự xếp review nữa (cần thì bấm «Review lại trang»). Không chạy agent, tài liệu không đổi." />
+            </>
+          )}
           <button
             type="button"
             className={BTN}

@@ -36,7 +36,7 @@ import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
 import { notesFile } from './repo-notes'
-import { docHash, dropChangeLog, stripFrontMatter } from './doc-storage'
+import { docHash, dropChangeLog, joinBrokenTableRows, stripFrontMatter } from './doc-storage'
 import { addDocLessons, docLessonsText } from './doc-lessons'
 import { type DocFinding, type DocFindings, DOC_REVIEW_PREVIOUS, DOC_ROUND_LIMIT, asReview, foldRound, isBlocking, resolvePoint, roundsOf } from './doc-findings'
 import {
@@ -3277,6 +3277,8 @@ export async function saveDoc(feature: NonNullable<ReturnType<typeof getFeature>
   const cfg = getCodingConfig()
   // No change log in a document, whoever / whatever template put it there.
   doc = dropChangeLog(doc)
+  // A list typed with real line breaks inside a table cell breaks the table: joined back with <br>.
+  doc = joinBrokenTableRows(doc)
   // The app writes the front matter: any the agent sent (once or more) goes, so it is never doubled.
   while (/^\s*---\n(?:[\w-]+:.*\n)+---\n?/.test(doc)) doc = doc.replace(/^\s*---\n(?:[\w-]+:.*\n)+---\n?/, '')
   doc = doc.replace(/^\s+/, '')

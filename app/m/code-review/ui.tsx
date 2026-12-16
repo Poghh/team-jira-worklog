@@ -956,6 +956,7 @@ export function BranchPicker({
   placeholder,
   ariaLabel,
   loading,
+  prefix,
 }: {
   value: string
   onChange: (v: string) => void
@@ -963,6 +964,8 @@ export function BranchPicker({
   placeholder?: string
   ariaLabel?: string
   loading?: boolean
+  /** A word shown inside the field before the value, as GitHub's compare bar does ("base:", "compare:"). */
+  prefix?: string
 }) {
   const [open, setOpen] = useState(false)
   const [active, setActive] = useState(0)
@@ -1050,7 +1053,9 @@ export function BranchPicker({
             }
           }}
           className={INPUT + ' pr-14 font-mono text-[12.5px]'}
+          style={prefix ? { paddingLeft: `${prefix.length * 0.5 + 1.1}rem` } : undefined}
         />
+        {prefix && <span className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[12.5px] text-ink-3">{prefix}</span>}
         <span className="pointer-events-none absolute right-8 top-1/2 flex -translate-y-1/2 items-center gap-1 text-ink-3">
           {loading && <span className="size-3 animate-spin rounded-full border-2 border-accent border-t-transparent" />}
         </span>

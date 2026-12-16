@@ -112,7 +112,16 @@ export default async function PrPage({
 
   return (
     <ModuleGate id="pr">
-      <PrGuide open={open} todo={todo} repos={repos} initial={initial} freshDays={FRESH_DAYS} />
+      <PrGuide
+        open={open}
+        todo={todo}
+        repos={repos}
+        initial={initial}
+        freshDays={FRESH_DAYS}
+        presets={getReviewConfig()
+          .repos.filter((r) => r.githubRepo.trim())
+          .map((r) => ({ id: r.id, github: r.githubRepo.trim() }))}
+      />
     </ModuleGate>
   );
 }

@@ -33,7 +33,7 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
-import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
+import { type DocReviewState, closeDocRound, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, partStatesOf, refreshStatus, isPreparing, startLoop, startReview, stopAgent, talkToAgent, updatePartStates, CASES_ONLY_TAG } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
@@ -665,7 +665,8 @@ async function readDoc(taskId: number): Promise<{ t: NonNullable<ReturnType<type
   const hash = text ? await docFingerprint(f.folder, text) : ''
   const publish = parsePublish(t.publish)
   const ext = docReviewState(publish)
-  const external = ext && !ext.open && ext.declined ? { ...ext, ...keptPoints(t.id, publish) } : ext
+  // Points still waiting on the user show even while a point sent back is open with the agent.
+  const external = ext && ext.declined ? { ...ext, ...keptPoints(t.id, publish) } : ext
   // The analysis changed after this document's agent last wrote: it may need to follow.
   const analysisAt = (await fs.stat(path.join(f.folder, 'docs', 'analysis.md')).catch(() => null))?.mtimeMs ?? 0
   const wroteAt = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => (m.endedAt ?? m.createdAt) * 1000))
@@ -740,6 +741,17 @@ export async function settleKeptPointAction(taskId: number, findingId: number, a
   const res = await talkToAgent(taskId, body)
   revalidatePath(`/m/coding/t/${taskId}`)
   return { ok: res.ok, message: res.ok ? 'Đã gửi cho agent sửa — xong thì duyệt phần đã đổi rồi đăng lại.' : res.message }
+}
+
+/** Close the last Code review round of a published document: nothing left to fix, it counts clean. */
+export async function closeDocRoundAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang chạy — đợi xong rồi đóng vòng.' }
+  const r = closeDocRound(taskId)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return r
 }
 
 /** Queue a Code review round of the published page now (e.g. after editing the page on Confluence by hand). */
