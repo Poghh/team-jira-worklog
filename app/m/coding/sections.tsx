@@ -3,11 +3,9 @@
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 import { createPortal } from 'react-dom'
 
-import { lineDiff } from '@/lib/modules/coding/line-diff'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
 import { AskSelection } from './ask-selection'
-import { DocDiff } from './doc-diff'
 import { HandDiff } from './hand-diff'
 import { Help } from './help'
 import { type SectionTarget, type SectionView, applyEverywhereAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionTalkAction, sectionsAction, undoHunkAction, undoPartEditAction, undoRequestedEditAction } from './actions'
@@ -244,7 +242,6 @@ function Part({
   // The part's text: "Xem chỗ sửa" in the points panel scrolls here, to the first marked change.
   const bodyRef = useRef<HTMLDivElement>(null)
   const showFix = () => {
-    setRawDiff(false)
     if (p.before !== undefined) setShowDiff(true)
     setTimeout(() => {
       const root = bodyRef.current
@@ -264,8 +261,6 @@ function Part({
   useEffect(() => setPointsWide(localStorage.getItem('coding.points.wide') === '1'), [])
   const hasPoints = Boolean(p.partReview?.items.length) && !p.reviewing
   const sidePoints = hasPoints && Boolean(pointsOpen) && open
-  // The change drawn as the document reads; the markdown line diff on demand.
-  const [rawDiff, setRawDiff] = useState(false)
   const [text, setText] = useState('')
   const [editing, setEditing] = useState<string | null>(null)
   const [msg, setMsg] = useState('')
@@ -386,14 +381,7 @@ function Part({
                   {p.alongWith?.length ? `AI đổi kéo theo khi sửa «${p.alongWith.join('», «')}»` : p.changedBy === 'ai' ? 'AI tự review & sửa' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu của bạn' : 'Bạn tự sửa'}
                 </span>
               )}
-              <button type="button" aria-pressed={showDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setShowDiff(!showDiff)}>
-                {showDiff ? 'Xem bản hiện tại' : 'Xem chỗ đã đổi so với bản trước'}
-              </button>
-              {showDiff && (
-                <button type="button" aria-pressed={rawDiff} className={BTN_GHOST + ' text-[12px]'} onClick={() => setRawDiff(!rawDiff)}>
-                  {rawDiff ? 'Dạng tài liệu' : 'Dạng markdown'}
-                </button>
-              )}
+              <DiffSwitch on={showDiff} onChange={setShowDiff} />
               {undoable && (
                 <>
                 <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy || agentBusy} title={agentBusy ? 'Agent đang sửa tài liệu này — đợi xong rồi hoàn tác' : `Đưa cả phần về bản ${p.beforeAt} — hoặc mở “Xem chỗ đã đổi” để hoàn tác từng chỗ`} onClick={() => setUndoAsk('all')}>
@@ -495,13 +483,12 @@ function Part({
               }}
             >
               {showDiff && p.before !== undefined ? (
-                rawDiff ? (
-                  <LineDiff before={p.before} after={p.body} />
-                ) : undoable ? (
+                undoable ? (
                   // What the agent changed at the user's request: each place can be put back on its own.
                   <HandDiff before={p.before} after={p.body} imageBase={imageBase} disabled={busy || agentBusy} who={p.alongWith?.length ? "AI đổi kéo theo" : "AI đổi theo yêu cầu"} onRevert={() => undefined} confirm={(ids, close) => undoBox(ids, close)} />
                 ) : (
-                  <DocDiff before={p.before} after={p.body} imageBase={imageBase} />
+                  // One diff style for the whole app: the places marked in blue in the text as it reads (read only here).
+                  <HandDiff before={p.before} after={p.body} imageBase={imageBase} who={p.changedBy === 'hand' ? 'bạn sửa tay' : p.changedBy === 'request' ? 'AI sửa theo yêu cầu' : p.changedBy === 'ai' ? 'AI tự sửa' : 'đổi'} />
                 )
               ) : p.hand && p.hand.count > 0 ? (
                 <HandDiff
@@ -790,38 +777,18 @@ function DoneBar({ done, onClose }: { done: { at: number; kind: AgentActivity['k
   )
 }
 
-/** Lines removed (red, struck) and added (green) between two versions of a part, a line only edited shown once with the changed words marked; unchanged lines kept for context. */
-function LineDiff({ before, after }: { before: string; after: string }) {
-  const rows = lineDiff(before, after)
+/** Diff on or off for a part: two choices side by side, the one in use filled — seen at a glance, unlike a text link. */
+function DiffSwitch({ on, onChange }: { on: boolean; onChange: (on: boolean) => void }) {
+  const opt = (active: boolean) => 'px-2.5 py-0.5 text-[12px] ' + (active ? 'bg-blue-soft font-medium text-blue-ink' : 'text-ink-3 hover:bg-surface-2 hover:text-ink')
   return (
-    <div className="overflow-x-auto rounded-md border border-line font-mono text-[12px] leading-relaxed">
-      {rows.map((r, x) =>
-        r.k === '~' ? (
-          // One line edited: the line once, only the words that changed marked.
-          <div key={x} className="whitespace-pre-wrap bg-warn-soft/40 px-2 text-ink">
-            <span className="mr-2 select-none opacity-60">~</span>
-            {r.parts.map((w, y) =>
-              w.k === '-' ? (
-                <del key={y} className="rounded-sm bg-crit-soft text-ink-2">
-                  {w.t}
-                </del>
-              ) : w.k === '+' ? (
-                <ins key={y} className="rounded-sm bg-good-soft no-underline">
-                  {w.t}
-                </ins>
-              ) : (
-                <span key={y}>{w.t}</span>
-              ),
-            )}
-          </div>
-        ) : (
-          <div key={x} className={'whitespace-pre-wrap px-2 ' + (r.k === '+' ? 'bg-good-soft text-ink' : r.k === '-' ? 'bg-crit-soft text-ink-2 line-through' : 'text-ink-3')}>
-            <span className="mr-2 select-none opacity-60">{r.k}</span>
-            {r.t || ' '}
-          </div>
-        ),
-      )}
-    </div>
+    <span role="group" aria-label="Xem diff" className="inline-flex overflow-hidden rounded-md border border-line-strong">
+      <button type="button" aria-pressed={on} className={opt(on)} onClick={() => onChange(true)}>
+        Chỗ đã đổi
+      </button>
+      <button type="button" aria-pressed={!on} className={opt(!on) + ' border-l border-line-strong'} onClick={() => onChange(false)}>
+        Bản hiện tại
+      </button>
+    </span>
   )
 }
 
