@@ -3242,7 +3242,6 @@ export interface JiraRow {
 }
 
 /** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
-export type { PlanEdit }
 
 /** Who each created subtask is assigned to on Jira now (one search for all keys); {} when Jira cannot be read. */
 async function jiraAssignees(rows: JiraRow[]): Promise<Record<string, string>> {
