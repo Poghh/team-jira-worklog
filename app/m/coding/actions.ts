@@ -23,7 +23,7 @@ import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isS
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
@@ -38,8 +38,9 @@ import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/c
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
+import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
 import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, CASES_ONLY_TAG } from '@/lib/modules/coding/runner'
-import { type TaskView, getFeature, getTaskRow, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
+import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
 
@@ -152,10 +153,13 @@ export async function joinInfoAction(kind: ItemKind, folder: string): Promise<Re
   }
 }
 
-export async function createFeatureAction(input: { kind: ItemKind; key: string; title: string; repos: FeatureRepo[]; refRepos: string[]; folderName?: string; inProgress?: { note: string }; private?: boolean }): Promise<Result & { id?: number }> {
+export async function createFeatureAction(input: { kind: ItemKind; key: string; title: string; repos: FeatureRepo[]; refRepos: string[]; folderName?: string; inProgress?: { note: string }; private?: boolean; replyLang?: RequestState['lang']; fromRequest?: number }): Promise<Result & { id?: number }> {
   if (!on()) return OFF
   const cfg = getCodingConfig()
-  const key = input.key.trim().toUpperCase()
+  // A request has no Jira ticket: numbered REQ-1, REQ-2… after every one here and in the shared folder.
+  const key = input.kind === 'request' && !input.key.trim() ? await nextRequestKey() : input.key.trim().toUpperCase()
+  const from = input.fromRequest ? getFeature(input.fromRequest) : undefined
+  if (input.fromRequest && from?.kind !== 'request') return { ok: false, message: 'Không thấy yêu cầu gốc.' }
   if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
   // Private work (not joined from the shared folder) lives in this machine's own folder; everything else in the shared one.
   // A feature is the team's: it needs the shared folder configured (kept private only when asked).
@@ -185,7 +189,7 @@ export async function createFeatureAction(input: { kind: ItemKind; key: string; 
   const name = input.folderName?.trim() || featureFolderName(key, title)
   if (name.includes('/') || name.startsWith('.')) return { ok: false, message: 'Tên thư mục không hợp lệ.' }
   const folder = path.join(root, KIND_DIR[kind], name)
-  const [t] = await previewTickets([key])
+  const [t] = isRequestKey(key) ? [] : await previewTickets([key])
   const first = getRepo(repos[0].repoId)!
   try {
     await createFeatureFolder(folder, {
@@ -200,10 +204,61 @@ export async function createFeatureAction(input: { kind: ItemKind; key: string; 
   } catch (err) {
     return { ok: false, message: `Không tạo được thư mục: ${(err as Error).message}` }
   }
-  const steps = input.inProgress ? { inProgress: { note: input.inProgress.note.trim().slice(0, 4000), at: new Date().toISOString() } } : {}
+  const steps = {
+    ...(input.inProgress ? { inProgress: { note: input.inProgress.note.trim().slice(0, 4000), at: new Date().toISOString() } } : {}),
+    ...(kind === 'request' ? { request: { lang: input.replyLang === 'en' ? 'en' : 'vi', state: 'open' } satisfies RequestState } : {}),
+  }
   const id = insertFeature({ jiraKey: key, title, kind, repoId: first.id, baseRef: repos[0].baseRef, repos: JSON.stringify(repos), refRepos: JSON.stringify(refRepos), folder, steps: JSON.stringify(steps) })
+  // Made from a request: its documents and its latest answer come along, and the request says what it became.
+  if (from) {
+    const carried = await carryRequest(from, folder).catch((err) => `Chưa mang được tài liệu của ${from.jiraKey}: ${(err as Error).message}`)
+    const fs0 = parseSteps(from.steps)
+    patchFeature(from.id, { steps: JSON.stringify({ ...fs0, request: { ...(fs0.request ?? { lang: 'vi' }), state: 'now', to: key, toId: id, at: new Date().toISOString() } }) })
+    revalidatePath(`/m/coding/${from.id}`)
+    revalidatePath('/m/coding')
+    return { ok: true, message: typeof carried === 'string' ? carried : '', id }
+  }
   revalidatePath('/m/coding')
   return { ok: true, message: '', id }
+}
+
+/** The next REQ-n: after every request in this app and every Requests/REQ-n… folder in the shared / own folder. */
+async function nextRequestKey(): Promise<string> {
+  const cfg = getCodingConfig()
+  const nums = listFeatures('all').map((f) => Number(/^REQ-(\d+)$/.exec(f.jiraKey)?.[1] ?? 0))
+  for (const root of [cfg.driveRoot, cfg.localRoot].filter(Boolean)) {
+    for (const n of await fs.readdir(path.join(root, KIND_DIR.request)).catch(() => [] as string[])) nums.push(Number(/^REQ-(\d+)/.exec(n)?.[1] ?? 0))
+  }
+  return `REQ-${Math.max(0, ...nums) + 1}`
+}
+
+/** A request's documents (docs/refs/) and its latest answer into a new work's docs/refs/, for its analysis to start from. */
+async function carryRequest(req: NonNullable<ReturnType<typeof getFeature>>, folder: string): Promise<true> {
+  const refs = path.join(req.folder, 'docs', 'refs')
+  const to = path.join(folder, 'docs', 'refs')
+  await fs.mkdir(to, { recursive: true })
+  for (const n of await fs.readdir(refs).catch(() => [] as string[])) {
+    const dest = path.join(to, `${req.jiraKey}-${n}`)
+    await fs.cp(path.join(refs, n), dest, { recursive: true, errorOnExist: false, force: false })
+  }
+  const reports = (await fs.readdir(path.join(req.folder, 'requests')).catch(() => [] as string[])).filter((n) => n.endsWith('.md')).sort()
+  if (reports.length) await fs.copyFile(path.join(req.folder, 'requests', reports.at(-1)!), path.join(to, `${req.jiraKey}-tra-loi-yeu-cau.md`))
+  return true
+}
+
+/** A request: the reply's language, or what was decided (later / only answered / open again). */
+export async function setRequestAction(featureId: number, patch: { lang?: RequestState['lang']; state?: 'open' | 'later' | 'closed' }): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f || f.kind !== 'request') return { ok: false, message: 'Không phải yêu cầu.' }
+  const steps = parseSteps(f.steps)
+  const cur: RequestState = steps.request ?? { lang: 'vi', state: 'open' }
+  const next: RequestState = { ...cur, ...(patch.lang ? { lang: patch.lang } : {}), ...(patch.state ? { state: patch.state, at: new Date().toISOString() } : {}) }
+  if (patch.state === 'open') delete next.to
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, request: next }) })
+  revalidatePath(`/m/coding/${f.id}`)
+  revalidatePath('/m/coding')
+  return { ok: true, message: '' }
 }
 
 /** What moving a private work into the shared folder would do: from, to, how many files. Nothing is copied. */
@@ -1823,7 +1878,7 @@ async function askAgent(taskId: number, t: ReturnType<typeof threadsOf>[number],
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `[Trao đổi ${t.id} · ${t.to} — ${t.topic}]\n${history}\n\n${question.trim() || `${t.to} vừa phản hồi. Phản hồi này có nghĩa gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa, còn rủi ro / chỗ mâu thuẫn nào? Đủ rồi thì đề xuất câu kết luận để chốt; chưa đủ thì soạn tin hỏi tiếp.`}\n\n(Trả lời ngắn gọn trong reply và thread_notes cho cuộc này — được ghi vào cuộc trao đổi này. Tin cần gửi tiếp cho ${t.to} thì đưa vào drafts với thread: "${t.id}". Không đổi items.)`,
+    `[Trao đổi ${t.id} · ${t.to} — ${t.topic}]\n${history}\n\n${question.trim() || `${t.to} vừa phản hồi. Phản hồi này có nghĩa gì với thay đổi (yêu cầu, tài liệu, code các app), đã đủ để chốt chưa, còn rủi ro / chỗ mâu thuẫn nào? Đủ rồi thì đề xuất câu kết luận để chốt; chưa đủ thì soạn tin hỏi tiếp.`}\n\n(${question.trim() ? 'reply được ghi nguyên vào cuộc trao đổi này: trả lời đầy đủ đúng điều người dùng hỏi — hỏi cách làm thì đưa từng bước, request / lệnh / ví dụ cụ thể (markdown), không tóm tắt lại thành «đã có…». thread_notes cho cuộc này chỉ cần một câu: đủ chốt chưa' : 'Trả lời ngắn gọn trong reply và thread_notes cho cuộc này — được ghi vào cuộc trao đổi này'}. Tin cần gửi tiếp cho ${t.to} thì đưa vào drafts với thread: "${t.id}". Không đổi items.)`,
   )
 }
 
@@ -1988,10 +2043,18 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
   const why = new Map<number, string>()
   for (const i of sent) why.set(i, 'Đã gửi agent tài liệu')
   for (const it of cr.items.filter((i) => i.state === 'todo' && i.kind === 'task')) why.set(it.n, 'Sẽ chia ở bước Chia task Jira (bản phân tích đã có việc này)')
+  const held = new Map<number, number[]>()
   for (const it of cr.items.filter((i) => i.state === 'todo' && i.kind === 'update')) {
     const t = tasks.find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
     if (!t) {
       why.set(it.n, `Task ${it.task} không có trên máy này — người làm task đó xử lý`)
+      continue
+    }
+    // This request also rewrites the task's own description / TDD: the code agent gets it once those are approved again.
+    const docs = docsOfTask(f.id, t.id, cr.items.map((i) => (sent.includes(i.n) ? { ...i, state: 'done' } : i)), localRepoId)
+    const unsettled = (await Promise.all(docs.map(async (d) => ((await docUnsettled(f.id, d)) ? d : 0)))).filter(Boolean)
+    if (unsettled.length) {
+      held.set(it.n, unsettled)
       continue
     }
     const r = await talkToAgent(t.id, `[${cr.id}] ${it.title}\n${it.note}`)
@@ -2001,15 +2064,26 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       why.set(it.n, `Ghi vào mô tả task ${t.branch} (agent đọc khi bắt đầu)`)
     } else notes.push(`${t.branch}: ${r.message}`)
   }
-  if (why.size) {
+  if (why.size || held.size) {
     const at = new Date().toISOString()
-    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (why.has(i.n) ? { ...i, state: 'done' as const, why: why.get(i.n)!, at } : i)) })
+    const docName = (id: number) => tasks.find((x) => x.id === id)?.title ?? `#${id}`
+    await saveChange(f.folder, {
+      ...cr,
+      items: cr.items.map((i) =>
+        why.has(i.n)
+          ? { ...i, state: 'done' as const, why: why.get(i.n)!, at }
+          : held.has(i.n)
+            ? { ...i, waitDocs: held.get(i.n)!, why: `Chờ duyệt lại ${held.get(i.n)!.map(docName).join(', ')} — duyệt xong app tự gửi cho task`, at }
+            : i,
+      ),
+    })
   }
   return {
-    ok: why.size > 0,
+    ok: why.size > 0 || held.size > 0,
     message: [
       sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
       why.size > sent.length ? `${why.size - sent.length} mục code đã chuyển đúng chỗ (bước Chia task Jira / task đang làm).` : '',
+      held.size ? `${held.size} mục cho task code chờ bạn duyệt lại tài liệu của task đó — duyệt xong app tự gửi cho agent.` : '',
       missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
       ...notes,
     ]
@@ -3192,7 +3266,7 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
-  const investigating = f.kind === 'investigate'
+  const investigating = f.kind === 'investigate' || f.kind === 'request'
   const key = (input.key.trim() || (investigating ? f.jiraKey : '')).toUpperCase()
   if (key && !/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
   // One repo per task (SDK and app separately: the SDK is built / released before the app can use it).

@@ -8,7 +8,7 @@ import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
 import { EFFORTS, MODELS, STAGES, modelLabel } from '@/lib/modules/coding/stages'
-import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget } from '@/lib/modules/coding/model'
+import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
@@ -17,6 +17,7 @@ import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PR
 import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
+import { usePoll } from './use-poll'
 
 export interface FeatureSummary {
   id: number
@@ -34,6 +35,8 @@ export interface FeatureSummary {
   shared: boolean
   /** Change requests not settled yet (being analysed, talks open, document items not applied). */
   changes: Array<{ id: string; base: string; title: string; what: string }>
+  /** A request: what was decided about it (open / now → work / later / closed), and the work it became. */
+  request?: { state: string; to?: string; toId?: number }
   /** Where it stands in its steps; null when released. */
   progress: { current: StepId; index: number; total: number; state: StepStatus; flag?: { label: string; loud: boolean; tip: string } | null; mockupMissing?: number; mockupUnplaced?: number; scan?: 'running' | 'done' | 'wait' | 'clean' } | null
 }
@@ -45,6 +48,7 @@ export const KIND_TONE: Record<ItemKind, string> = {
   hotfix: 'bg-crit text-surface',
   improve: 'bg-blue-soft text-blue-ink',
   investigate: 'bg-warn-soft text-warn',
+  request: 'bg-good-soft text-good',
 }
 
 export const STATE_TONE: Record<TaskState, string> = {
@@ -240,11 +244,7 @@ export function CodingHome({
   }, [])
 
   const running = tasks.some((t) => t.state === 'running')
-  useEffect(() => {
-    if (!running) return
-    const t = setInterval(() => router.refresh(), 5000)
-    return () => clearInterval(t)
-  }, [running, router])
+  usePoll(running, 5000)
 
   const [show, setShow] = useState<'active' | 'released' | 'team'>('active')
   const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
@@ -372,7 +372,7 @@ export function CodingHome({
                 </div>
                 {shown.map((f) => {
                   // Only code reaches "merged"; analysis, documents, change requests are steps of their own.
-                  const ts = byFeature(f.id).filter((t) => (t.mode === 'code' && !t.uiMockup) || (f.kind === 'investigate' && t.mode === 'investigate'))
+                  const ts = byFeature(f.id).filter((t) => (t.mode === 'code' && !t.uiMockup) || ((f.kind === 'investigate' || f.kind === 'request') && t.mode === 'investigate'))
                   const done = ts.filter((t) => t.state === 'merged').length
                   const live = ts.find((t) => t.state === 'running')
                   const wait = ts.filter(waitsOnUser).length
@@ -455,7 +455,7 @@ export function CodingHome({
                         </div>
                         {ts.length > 0 && (
                           <span className="text-[12px] text-ink-2">
-                            {f.kind === 'investigate' ? `${ts.filter((t) => t.state === 'reported').length}/${ts.length} báo cáo` : `Code: ${done}/${ts.length} task đã merge`}
+                            {f.kind === 'request' ? `${REQUEST_STATE_LABEL[(f.request?.state ?? 'open') as keyof typeof REQUEST_STATE_LABEL] ?? ''}${f.request?.to ? ` · ${f.request.to}` : ''}` : f.kind === 'investigate' ? `${ts.filter((t) => t.state === 'reported').length}/${ts.length} báo cáo` : `Code: ${done}/${ts.length} task đã merge`}
                           </span>
                         )}
                       </div>
@@ -496,6 +496,10 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
   const [priv, setPriv] = useState(defaultPrivate('feature'))
   const [key, setKey] = useState('')
   const [title, setTitle] = useState('')
+  /** A request: the language its reply is written in (chosen per request). */
+  const [replyLang, setReplyLang] = useState<'vi' | 'en'>('vi')
+  /** Made from a request ("Làm luôn"): its id — its documents come along. */
+  const [fromRequest, setFromRequest] = useState<{ id: number; key: string } | null>(null)
   // Opened from an investigation ("Chuyển thành fix bug"): ?kind=bugfix&key=…&title=…
   useEffect(() => {
     const q = new URLSearchParams(window.location.search)
@@ -503,6 +507,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
     if (isItemKind(k)) setKind(k)
     if (q.get('key')) setKey(q.get('key') ?? '')
     if (q.get('title')) setTitle(q.get('title') ?? '')
+    if (Number(q.get('from'))) setFromRequest({ id: Number(q.get('from')), key: q.get('fromKey') ?? '' })
     // From a work's read-only view ("Tham gia làm chung"): ?join=<kind>/<folder>
     const j = (q.get('join') ?? '').split('/')
     if (isItemKind(j[0]) && j[1]) {
@@ -587,12 +592,15 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         private: mode === 'new' && priv,
         refRepos: [...refs],
         folderName: mode === 'join' ? folder : undefined,
+        replyLang: kind === 'request' ? replyLang : undefined,
+        fromRequest: fromRequest && kind !== 'request' ? fromRequest.id : undefined,
       })
       if (r.ok && r.id) onCreated(r.id)
       else setMsg(r.message)
     })
 
-  const folderName = mode === 'join' ? folder : key ? featureFolderName(key.toUpperCase(), title || key) : ''
+  const request = kind === 'request'
+  const folderName = mode === 'join' ? folder : request && !key ? (title ? featureFolderName('REQ-n', title) : '') : key ? featureFolderName(key.toUpperCase(), title || key) : ''
   const allOk = rows.length > 0 && rows.every((x) => x.ok)
   const step = (n: number) => (mode === 'join' ? n + 1 : n)
   const update = (id: number, patch: Partial<RepoChoice>) => setRows((rs) => rs.map((x) => (x.id === id ? { ...x, ...patch } : x)))
@@ -682,6 +690,25 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         </Step>
       )}
 
+      {fromRequest && !request && (
+        <p className="rounded-md border border-good/40 bg-good-soft px-3 py-2 text-[12.5px]">
+          Tạo từ yêu cầu <b>{fromRequest.key || `#${fromRequest.id}`}</b>: tài liệu đính kèm và bản trả lời mới nhất của yêu cầu được chép vào <span className="font-mono">docs/refs/</span> của việc mới; yêu cầu ghi «Đã chuyển thành việc».
+        </p>
+      )}
+      {request && mode === 'new' ? (
+        <Step n={step(1)} title="Yêu cầu" hint="Chưa có Jira — app tự đặt mã REQ-1, REQ-2… Nội dung, PDF, ảnh thêm ở bước «Mô tả & tài liệu» sau khi tạo.">
+          <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên ngắn: vd «Khách hỏi về gửi file lớn»" className={INPUT} aria-label="Tên yêu cầu" />
+          <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+            <span className="text-ink-2">Ngôn ngữ tin phản hồi:</span>
+            {(['vi', 'en'] as const).map((l) => (
+              <button key={l} type="button" aria-pressed={replyLang === l} onClick={() => setReplyLang(l)} className={'h-[28px] rounded-full border px-3 text-[12px] ' + (replyLang === l ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-3')}>
+                {l === 'vi' ? 'Tiếng Việt' : 'English'}
+              </button>
+            ))}
+            <Help text="Agent soạn tin phản hồi cho khách / sếp bằng ngôn ngữ này (báo cáo cho bạn vẫn tiếng Việt). Đổi lại được ở màn yêu cầu." />
+          </div>
+        </Step>
+      ) : (
       <Step n={step(1)} title="Ticket Jira">
         <div className="flex flex-wrap gap-2">
           <input value={key} onChange={(e) => setKey(e.target.value.toUpperCase())} onBlur={() => key && readTicket()} placeholder="VT-2451" className={INPUT + ' w-40 font-mono'} aria-label="Mã ticket" />
@@ -693,11 +720,12 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         </div>
         {ticketMsg && <div className="text-[12px] text-crit">{ticketMsg}</div>}
       </Step>
+      )}
 
       <Step
         n={step(2)}
-        title={kind === 'investigate' ? 'Repo và nhánh để đọc code' : kind === 'improve' ? 'Repo' : 'Repo và nhánh cha'}
-        hint={kind === 'investigate' || kind === 'improve' ? undefined : 'Mỗi repo một nhánh cha (vd iOS Lite = ios-lite + sdk, thêm ios-classic nếu Classic cũng làm). Task sau này chỉ làm trong một repo.'}
+        title={kind === 'investigate' || request ? 'Repo và nhánh để đọc code' : kind === 'improve' ? 'Repo' : 'Repo và nhánh cha'}
+        hint={kind === 'investigate' || request || kind === 'improve' ? undefined : 'Mỗi repo một nhánh cha (vd iOS Lite = ios-lite + sdk, thêm ios-classic nếu Classic cũng làm). Task sau này chỉ làm trong một repo.'}
       >
         {rows.map((x) => (
           <RepoRow
@@ -740,7 +768,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
         )}
       </Step>
 
-      {(kind === 'feature' || kind === 'investigate') && (
+      {(kind === 'feature' || kind === 'investigate' || request) && (
         <Step n={step(3)} title="Code nền tảng khác để tham khảo" optional hint="Clone web / desktop… khai báo trong Cấu hình. Chỉ bước phân tích đọc, không bao giờ sửa.">
           {config.refRepos.length === 0 ? (
             <span className="text-[12.5px] text-ink-3">Chưa khai báo repo tham khảo nào.</span>
@@ -769,7 +797,7 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
       )}
 
       <div className="flex flex-wrap items-center gap-3">
-        <button type="button" className={BTN_LG_PRI} disabled={busy || !key || !allOk || (mode === 'join' && !folder) || (mode === 'new' && featureNeedsShare)} onClick={() => (setMsg(''), setAsk(true))}>
+        <button type="button" className={BTN_LG_PRI} disabled={busy || (request && mode === 'new' ? !title.trim() : !key) || !allOk || (mode === 'join' && !folder) || (mode === 'new' && featureNeedsShare)} onClick={() => (setMsg(''), setAsk(true))}>
           {mode === 'join' ? 'Tham gia' : `Tạo ${KIND_LABEL[kind].toLowerCase()}`}
         </button>
         <Help
@@ -795,10 +823,10 @@ function NewFeature({ repos, config, onCreated }: { repos: Array<{ id: string; n
           title={mode === 'join' ? 'Xác nhận tham gia' : `Xác nhận tạo ${KIND_LABEL[kind].toLowerCase()}`}
           rows={[
             { label: 'Loại', value: KIND_LABEL[kind] },
-            { label: 'Ticket', value: `${key} · ${title || key}` },
+            request && mode === 'new' ? { label: 'Yêu cầu', value: `${title} · mã tự đặt REQ-n · phản hồi ${replyLang === 'en' ? 'English' : 'tiếng Việt'}` } : { label: 'Ticket', value: `${key} · ${title || key}` },
             ...rows.map((x) => ({
               label: repos.find((r) => r.id === x.repoId)?.name ?? x.repoId,
-              value: kind === 'improve' ? 'task tách từ master → PR vào ctalk/develop' : kind === 'investigate' ? `đọc ${x.base}` : `nhánh cha ${x.base} → PR của task vào ${prTarget(kind, x.base)}`,
+              value: kind === 'improve' ? 'task tách từ master → PR vào ctalk/develop' : kind === 'investigate' || request ? `đọc ${x.base}` : `nhánh cha ${x.base} → PR của task vào ${prTarget(kind, x.base)}`,
               mono: true,
             })),
             ...(refs.size ? [{ label: 'Tham khảo', value: config.refRepos.filter((r) => refs.has(r.id)).map((r) => r.name).join(', ') }] : []),
@@ -884,7 +912,7 @@ function RepoRow({
     if (ok !== x.ok) onChange({ ok })
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [ok])
-  const options = kind === 'investigate' ? branches : branches.filter((b) => rule.matches(b))
+  const options = kind === 'investigate' || kind === 'request' ? branches : branches.filter((b) => rule.matches(b))
 
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-line px-2.5 py-2">
@@ -926,7 +954,7 @@ function RepoRow({
         )}
       </div>
       {fetched?.error && <span className="text-[12px] text-crit">Không fetch được origin: {fetched.error}</span>}
-      {loaded && kind !== 'investigate' && !options.length && (
+      {loaded && kind !== 'investigate' && kind !== 'request' && !options.length && (
         <span className="text-[12px] text-ink-3">Chưa thấy nhánh nào dạng {rule.hint} trên origin — tạo và push rồi bấm “↻ Fetch”.</span>
       )}
       {base && (
@@ -954,7 +982,7 @@ function RepoRow({
           )}
         </div>
       )}
-      {kind !== 'investigate' && <ScopeField value={x.scope ?? ''} onChange={(v) => onChange({ scope: v })} />}
+      {kind !== 'investigate' && kind !== 'request' && <ScopeField value={x.scope ?? ''} onChange={(v) => onChange({ scope: v })} />}
     </div>
   )
 }
@@ -982,6 +1010,7 @@ const KIND_HELP: Record<ItemKind, string> = {
   hotfix: 'Bạn tạo nhánh ctalk/hotfix/<MÃ>; agent tách ctalk/task từ đó để sửa.',
   improve: 'Không cần nhánh cha: agent tạo ctalk/task/<MÃ> từ master, PR vào ctalk/develop.',
   investigate: 'Agent chỉ đọc code (không sửa, không tạo nhánh) rồi viết báo cáo vào thư mục chung + khung markdown để bạn copy lên Jira.',
+  request: 'Khách / sếp gửi yêu cầu, câu hỏi, PDF, ảnh — chưa có Jira. Agent chỉ đọc code + tài liệu: trả lời từng câu, chỗ cần hỏi lại, việc cần làm + ước lượng, và soạn sẵn tin phản hồi. Rồi bạn quyết: làm luôn (chuyển thành việc khi có Jira), để sau, hay chỉ trả lời.',
 }
 
 const KIND_BRANCH_NOTE: Record<ItemKind, string> = {
@@ -990,6 +1019,7 @@ const KIND_BRANCH_NOTE: Record<ItemKind, string> = {
   hotfix: 'Bạn tự tạo nhánh ctalk/hotfix/<MÃ> từ master. Task tách ctalk/task/* từ đây và PR vào lại đây.',
   improve: 'Mỗi task một nhánh ctalk/task/<MÃ> từ master mới nhất.',
   investigate: 'Agent đọc nhánh này như đang có trên origin (bản mới nhất), chỉ đọc.',
+  request: 'Agent đọc các nhánh này như đang có trên origin (bản mới nhất), chỉ đọc — chọn mọi app / repo yêu cầu có thể đụng tới.',
 }
 
 function RepoNotes({ repo }: { repo: { id: string; name: string } }) {
