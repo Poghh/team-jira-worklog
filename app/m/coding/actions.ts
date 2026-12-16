@@ -1989,7 +1989,19 @@ const openThreads = (cr: ChangeRequest) => threadsOf(cr).filter((t) => t.status 
  * rewriting just those parts (tagged with the CR, so the change log gets its
  * line), instead of a click and a turn per part.
  */
-export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result> {
+/** A document a change request needs that a teammate writes: taking their task over lets this machine apply it. */
+export interface TakeOverDoc {
+  member: string
+  /** The task's id on that member's machine. */
+  id: number
+  /** "TDD iOS Lite" */
+  name: string
+  /** Its file in the shared folder. */
+  doc: string
+  items: number
+}
+
+export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result & { takeOver?: TakeOverDoc[] }> {
   if (!on()) return OFF
   const r = await applyChange(featureId, base)
   revalidatePath(`/m/coding/${featureId}`)
@@ -2001,7 +2013,7 @@ export async function applyAllDocItemsAction(featureId: number, base: string): P
  * flow runs it from the ticker, which may be in the middle of rendering a page
  * (where Next refuses revalidatePath).
  */
-async function applyChange(featureId: number, base: string): Promise<Result> {
+async function applyChange(featureId: number, base: string): Promise<Result & { takeOver?: TakeOverDoc[] }> {
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const cr = await ownChange(f, base)
@@ -2012,7 +2024,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
   if (waiting.length) return { ok: false, message: `Còn ${waiting.length} cuộc trao đổi với team chưa chốt (${waiting.map((t) => `${t.id} · ${t.to}`).join(', ')}) — chốt rồi cập nhật danh sách mục trước khi áp dụng.` }
   const tasks = listTasks(f.id)
   const groups = new Map<string, { target: SectionTarget; items: typeof todo }>()
-  const missing: string[] = []
+  const missing: { title: string; doc: 'spec' | 'tdd'; repo: string }[] = []
   for (const it of todo) {
     let target: SectionTarget | null = null
     if (it.doc === 'analysis' || !it.doc) target = { kind: 'analysis', featureId: f.id }
@@ -2021,7 +2033,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       if (t) target = { kind: 'doc', taskId: t.id }
     }
     if (!target) {
-      missing.push(it.title)
+      missing.push({ title: it.title, doc: it.doc === 'spec' ? 'spec' : 'tdd', repo: it.repo })
       continue
     }
     const key = JSON.stringify(target)
@@ -2084,6 +2096,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       why.set(it.n, `Ghi vào mô tả task ${t.branch} (agent đọc khi bắt đầu)`)
     } else notes.push(`${t.branch}: ${r.message}`)
   }
+  const note = missing.length ? await missingDocNote(f.folder, missing) : { text: '', takeOver: [] }
   if (why.size || held.size) {
     const at = new Date().toISOString()
     const docName = (id: number) => tasks.find((x) => x.id === id)?.title ?? `#${id}`
@@ -2104,12 +2117,54 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
       why.size > sent.length ? `${why.size - sent.length} mục code đã chuyển đúng chỗ (bước Chia task Jira / task đang làm).` : '',
       held.size ? `${held.size} mục cho task code chờ bạn duyệt lại tài liệu của task đó — duyệt xong app tự gửi cho agent.` : '',
-      missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
+      missing.length ? note.text : '',
       ...notes,
     ]
       .filter(Boolean)
       .join(' '),
+    ...(note.takeOver.length ? { takeOver: note.takeOver } : {}),
   }
+}
+
+/**
+ * Document items this machine cannot apply: no task here writes that document.
+ * Names the teammate whose machine does (from their status file), so the user
+ * knows whom to ask or what to take over.
+ */
+async function missingDocNote(folder: string, missing: { title: string; doc: 'spec' | 'tdd'; repo: string }[]): Promise<{ text: string; takeOver: TakeOverDoc[] }> {
+  const team = await readTeam(folder)
+  const takeOver: TakeOverDoc[] = []
+  const lines = missing.map((m) => {
+    const name = `${m.doc === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${m.repo}`.trim()
+    let who: { member: string; id: number; doc: string } | undefined
+    for (const t of team) {
+      const x = t.tasks.find((y) => y.mode === 'doc' && (y.docKind === 'spec' ? 'spec' : 'tdd') === m.doc && y.repo.toLowerCase() === m.repo.toLowerCase())
+      if (x) {
+        who = { member: t.member, id: x.id, doc: x.doc }
+        break
+      }
+    }
+    if (!who) return `«${m.title}»: chưa có task viết tài liệu ${name} — tạo nó ở bước tài liệu tương ứng rồi bấm Áp dụng lại.`
+    const had = takeOver.find((d) => d.member === who.member && d.id === who.id)
+    if (had) had.items++
+    else takeOver.push({ ...who, name, items: 1 })
+    return `«${m.title}»: tài liệu ${name} do ${who.member} viết, máy này không có task viết nó. Nhờ ${who.member} sửa theo mục này, hoặc ${who.member} vắng thì nhận làm tiếp tài liệu đó rồi áp dụng.`
+  })
+  return { text: `Chưa áp dụng được ${missing.length} mục: ${lines.join(' ')}`, takeOver }
+}
+
+/**
+ * The writer of a document is away: take their document task over on this
+ * machine (as «Nhận làm tiếp» does), then apply the change request's items
+ * at once — the new task's agent edits only the parts named.
+ */
+export async function takeOverAndApplyAction(featureId: number, base: string, member: string, theirId: number): Promise<Result & { takeOver?: TakeOverDoc[] }> {
+  if (!on()) return OFF
+  const taken = await takeOverAction(featureId, member, theirId)
+  if (!taken.ok) return taken
+  const r = await applyChange(featureId, base)
+  revalidatePath(`/m/coding/${featureId}`)
+  return { ...r, message: `${taken.message} ${r.message}`.trim() }
 }
 
 /**
