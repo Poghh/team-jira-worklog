@@ -10,6 +10,8 @@ import { STEPS_OF, isItemKind } from '@/lib/modules/coding/model'
 import { stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import { listFeatures } from '@/lib/modules/coding/store'
 import { readTeam } from '@/lib/modules/coding/team'
+import { mergeReviews } from '@/lib/modules/coding/team-model'
+import { sectionState, splitSections } from '@/lib/modules/coding/sections'
 import { teamProgress, teamWorkDir } from '@/lib/modules/coding/team-works'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -38,7 +40,11 @@ export default async function TeamWorkPage({ params }: { params: Promise<{ kind:
     docNames.map(async (n) => {
       const raw = await fs.readFile(path.join(docsDir, n), 'utf8').catch(() => '')
       const title = /^title:\s*(.+)$/m.exec(raw.match(/^---\n[\s\S]*?\n---/)?.[0] ?? '')?.[1]?.trim()
-      return { file: `docs/${n}`, title: title || (n === 'analysis.md' ? 'Bản phân tích yêu cầu' : n.replace(/\.md$/, '')), text: stripFrontMatter(raw).trim() }
+      // Where each part stands: the latest review of any member (approved / feedback sent / rewritten since).
+      const key = n === 'analysis.md' ? 'analysis' : `docs/${n}`
+      const reviews = mergeReviews(...files.map((f) => f.reviews[key]))
+      const parts = splitSections(raw).map((s) => ({ id: s.id, title: s.title, state: sectionState(s, reviews[s.id]), by: reviews[s.id]?.by ?? '', at: reviews[s.id]?.at ?? '' }))
+      return { file: `docs/${n}`, title: title || (n === 'analysis.md' ? 'Bản phân tích yêu cầu' : n.replace(/\.md$/, '')), text: stripFrontMatter(raw).trim(), parts }
     }),
   )
   const decisions = (await fs.readdir(path.join(folder, 'decisions')).catch(() => [] as string[]))
@@ -77,7 +83,27 @@ export default async function TeamWorkPage({ params }: { params: Promise<{ kind:
             member: f.member,
             updatedAt: f.updatedAt,
             approvedAnalysis: f.approvedAnalysis ?? null,
-            tasks: f.tasks.map((t) => ({ id: t.id, mode: t.mode, docKind: t.docKind, repo: t.repo, jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, summary: t.summary, doc: t.doc })),
+            tasks: f.tasks.map((t) => ({
+              id: t.id,
+              mode: t.mode,
+              docKind: t.docKind,
+              uiMockup: t.uiMockup,
+              repo: t.repo,
+              jiraKey: t.jiraKey,
+              title: t.title,
+              note: t.note,
+              branch: t.branch,
+              baseRef: t.baseRef,
+              state: t.state,
+              summary: t.summary,
+              doc: t.doc,
+              published: t.published,
+              costUsd: t.costUsd,
+              updatedAt: t.updatedAt,
+              recent: t.recent ?? [],
+              cases: t.cases ?? null,
+              report: t.report ?? '',
+            })),
           })),
           docs,
           changes,

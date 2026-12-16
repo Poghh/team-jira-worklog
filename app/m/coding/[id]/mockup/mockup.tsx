@@ -16,6 +16,7 @@ import { MockupAsk } from '../feature'
 import { Help } from '../../help'
 import { ZoomImg } from '../../zoom'
 import { shotLabel } from '../../shot-label'
+import { usePoll } from '../../use-poll'
 
 const STATUS = {
   missing: { cls: 'bg-crit-soft text-crit', text: 'thiếu mockup' },
@@ -102,12 +103,7 @@ export function MockupScreen({
   const img = (n: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(`docs/mockups/${n}`)}${versions[n] ? `&v=${versions[n]}` : ''}`
   const file = (rel: string) => `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(rel)}&v=${encodeURIComponent(sketch?.at ?? '')}`
   // A sketch being drawn: the page follows it.
-  useEffect(() => {
-    const placeLive = placing?.state === 'queued' || placing?.state === 'running'
-    if (!sketching && !sent && !placeLive) return
-    const id = setInterval(() => router.refresh(), 5000)
-    return () => clearInterval(id)
-  }, [sketching, sent, placing?.state, router])
+  usePoll(Boolean(sketching || sent || placing?.state === 'queued' || placing?.state === 'running'), 5000)
   const chosen = sketch?.options.find((o) => o.option === sketch.chosen)
   const pending = sketching || sent
   /** Sends an ask to the sketch agent; the page shows it as being worked on at once. */

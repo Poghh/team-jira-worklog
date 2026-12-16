@@ -8,16 +8,17 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, stepPassed, suggestBranch } from '@/lib/modules/coding/model'
+import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, stepPassed, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction } from '../actions'
+import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
 import { HistoryPanel } from './changes'
+import { usePoll } from '../use-poll'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import type { TeamTask } from '@/lib/modules/coding/team-model'
@@ -117,11 +118,7 @@ export function FeatureView({
     window.history.replaceState(null, '', `${window.location.pathname}?${q}`)
   }
   const running = tasks.some((t) => t.state === 'running' || t.state === 'reviewing')
-  useEffect(() => {
-    if (!running) return
-    const t = setInterval(() => router.refresh(), 5000)
-    return () => clearInterval(t)
-  }, [running, router])
+  usePoll(running, 5000)
 
   const blockers = blockersOf(f.kind, step, status, reached)
   // Steps before this one done once and changed since: this step stays open, with a warning.
@@ -185,6 +182,7 @@ export function FeatureView({
 
       {Object.keys(stale).length > 0 && (
         <section aria-label="Cần xem lại" className="flex flex-col gap-1 rounded-[10px] border border-crit/40 bg-crit-soft px-3.5 py-2">
+          <div className="text-[12px] font-semibold text-crit">Việc của bạn: bước nào còn phần tài liệu đã sửa chưa duyệt lại</div>
           {order
             .filter((x) => stale[x])
             .map((x) => (
@@ -333,6 +331,7 @@ const STEP_HINT: Record<StepId, string> = {
   env: 'PR nhánh cha lên ctalk/develop (hotfix: staging) và theo dõi code đã lên từng môi trường.',
   release: 'Rút bài học cho các lần review sau, đánh dấu đã release, dọn worktree.',
   report: 'Mô tả hiện tượng ở bước 1, agent đọc code và viết báo cáo + khung markdown để bạn copy lên Jira.',
+  answer: 'Agent đọc yêu cầu, tài liệu ở bước 1 và code (chỉ đọc): trả lời từng câu, chỗ cần hỏi lại, việc cần làm + ước lượng, và soạn tin phản hồi. Bạn tự gửi, dán phản hồi của họ vào để agent đọc tiếp, rồi quyết: làm luôn, để sau hay chỉ trả lời.',
 }
 
 const STEP_TODO: Record<StepId, string> = {
@@ -347,6 +346,7 @@ const STEP_TODO: Record<StepId, string> = {
   env: 'đưa code lên các môi trường',
   release: 'đánh dấu đã release',
   report: 'có báo cáo điều tra',
+  answer: 'cho agent xem yêu cầu rồi quyết: làm luôn, để sau hay chỉ trả lời'
 }
 
 /** Master moved on past the work's branches: what the team's rules say to do (rebase / merge / wait), and a scan of what the new code means here. */
@@ -509,6 +509,8 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'investigate':
     case 'report':
       return <InvestigateStep feature={f} tasks={tasks} />
+    case 'answer':
+      return <RequestStep feature={f} tasks={tasks} steps={steps} />
     case 'spec':
       return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
     case 'jira':
@@ -541,6 +543,7 @@ const TEAM_STEP: Partial<Record<StepId, (t: TeamTaskView) => boolean>> = {
   analyze: (t) => t.mode === 'analyze',
   investigate: (t) => t.mode === 'investigate',
   report: (t) => t.mode === 'investigate',
+  answer: (t) => t.mode === 'investigate',
   spec: (t) => t.mode === 'doc' && t.docKind === 'spec',
   tdd: (t) => t.mode === 'doc' && t.docKind !== 'spec',
   jira: (t) => t.mode === 'plan',
@@ -1184,26 +1187,29 @@ function DescribeStep({ feature: f }: { feature: FeatureInfo }) {
           File đính kèm
         </h3>
         <div className="flex flex-col items-center gap-2 rounded-md border border-dashed border-line-strong px-4 py-5 text-[12.5px] text-ink-2">
-          <span>Kéo thả PDF, Markdown, text, ảnh PNG / JPG vào đây (tối đa 25 MB mỗi file)</span>
+          <span className="text-center">Kéo thả file vào đây — {REF_FORMATS} (tối đa 25 MB mỗi file)</span>
           <span className="inline-flex items-center gap-1.5">
             <button type="button" className={BTN} disabled={uploading} onClick={() => input.current?.click()}>
               {uploading ? 'Đang lưu…' : 'Chọn file'}
             </button>
-            <Help align="left" text="Chọn file (PDF, md, txt, ảnh PNG / JPG) để lưu ngay vào docs/refs/ trong thư mục của việc — mọi agent của việc này đọc từ lượt sau." />
+            <Help align="left" text="Chọn file để lưu ngay vào docs/refs/ trong thư mục của việc — mọi agent của việc này đọc từ lượt sau. File Word / Excel / PowerPoint được app tạo thêm bản text (cùng tên + .txt) để agent đọc." />
           </span>
-          <input ref={input} type="file" multiple accept=".pdf,.md,.txt,.png,.jpg,.jpeg" className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
+          <input ref={input} type="file" multiple accept={REF_ACCEPT} className="hidden" onChange={(e) => e.target.files && void upload(e.target.files)} />
         </div>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
         <div className="flex flex-col gap-1">
-          <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Đã có trong docs/refs/ · {files?.length ?? 0}</span>
+          <span className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Đã có trong docs/refs/ · {files?.filter((x) => !isRefTextCopy(x.rel)).length ?? 0}</span>
           {files === null ? (
             <span className="text-[12.5px] text-ink-3">Đang đọc…</span>
           ) : files.length === 0 ? (
             <span className="text-[12.5px] text-ink-3">Chưa có tài liệu nào.</span>
           ) : (
-            files.map((x) => (
+            files
+              .filter((x) => !isRefTextCopy(x.rel))
+              .map((x) => (
               <span key={x.rel} className="flex items-center gap-2 text-[12.5px]">
                 <span className="min-w-0 flex-1 truncate font-mono text-[12px]">{x.rel.slice(10)}</span>
+                {files.some((c) => c.rel === `${x.rel}.txt` && isRefTextCopy(c.rel)) && <span className="shrink-0 rounded bg-good-soft px-1.5 text-[11px] text-good" title="App đã tạo bản text (cùng tên + .txt) để agent đọc">có bản text</span>}
                 <span className="text-[11.5px] text-ink-3">{x.size > 1024 * 1024 ? `${(x.size / 1024 / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(x.size / 1024))} KB`}</span>
               </span>
             ))
@@ -1230,11 +1236,7 @@ function AnalyzeStep({ feature: f, tasks, approved, onApproved }: { feature: Fea
     seenLeft.current = left
   }, [left, router])
   // Follow the agent while it rewrites a part (the task list comes from the server).
-  useEffect(() => {
-    if (!agentBusy) return
-    const t = setInterval(() => router.refresh(), 6000)
-    return () => clearInterval(t)
-  }, [agentBusy, router])
+  usePoll(agentBusy, 6000)
   const run = () =>
     start(async () => {
       const r = await analyzeAction(f.id)
@@ -1356,6 +1358,161 @@ function InvestigateStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: T
           </div>
           <Markdown text={latest.result.summary} doc />
         </section>
+      )}
+      <TaskTable feature={f} tasks={list} />
+    </>
+  )
+}
+
+/**
+ * A request (customer / boss, no Jira yet): the agent's answer and the reply it
+ * drafted, the other side's answer pasted back, and what to do about it.
+ */
+function RequestStep({ feature: f, tasks, steps }: { feature: FeatureInfo; tasks: TaskView[]; steps: FeatureSteps }) {
+  const router = useRouter()
+  const [note, setNote] = useState('')
+  const [back, setBack] = useState('')
+  const [msg, setMsg] = useState('')
+  const [langChanged, setLangChanged] = useState(false)
+  const [kind, setKind] = useState<ItemKind>('feature')
+  const [busy, start] = useTransition()
+  const req = steps.request ?? { lang: 'vi' as const, state: 'open' as const }
+  const list = tasks.filter((t) => t.mode === 'investigate')
+  const task = list.at(-1)
+  const latest = [...list].reverse().find((t) => t.result?.report || t.result?.answerDraft)
+  const running = list.some((t) => t.state === 'running')
+  const ask = (text: string) =>
+    start(async () => {
+      setMsg('')
+      const r = task
+        ? await talkAction(task.id, text)
+        : await addTaskAction({ featureId: f.id, repoId: f.repos[0]?.repoId ?? '', key: f.jiraKey, title: 'Trả lời yêu cầu', note: text, branch: '' }).then(async (x) => (x.id ? talkAction(x.id, '') : x))
+      if (!r.ok) setMsg(r.message)
+      setNote('')
+      setBack('')
+      router.refresh()
+    })
+  const setReq = (patch: Parameters<typeof setRequestAction>[1]) =>
+    start(async () => {
+      const r = await setRequestAction(f.id, patch)
+      if (!r.ok) setMsg(r.message)
+      router.refresh()
+    })
+  const lang = req.lang === 'en' ? 'English' : 'tiếng Việt'
+  return (
+    <>
+      <section className={CARD + ' flex flex-col gap-2'}>
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+          <span className="text-ink-2">Ngôn ngữ tin phản hồi:</span>
+          {(['vi', 'en'] as const).map((l) => (
+            <button
+              key={l}
+              type="button"
+              aria-pressed={req.lang === l}
+              disabled={busy}
+              onClick={() => {
+                if (req.lang === l) return
+                setLangChanged(Boolean(latest))
+                setReq({ lang: l })
+              }}
+              className={'h-[28px] rounded-full border px-3 text-[12px] ' + (req.lang === l ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-3')}
+            >
+              {l === 'vi' ? 'Tiếng Việt' : 'English'}
+            </button>
+          ))}
+          <Help text="Agent soạn tin phản hồi cho khách / sếp bằng ngôn ngữ này; báo cáo cho bạn vẫn tiếng Việt. Chỉ lưu lựa chọn — không chạy agent." />
+          {langChanged && !running && (
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => (setLangChanged(false), ask(`Viết lại answer_draft bằng ${lang}, giữ nguyên nội dung.`))}>
+              Nhờ agent viết lại tin phản hồi bằng {lang}
+            </button>
+          )}
+          <span className="ml-auto rounded bg-surface-2 px-2 py-0.5 text-[12px] font-semibold">{REQUEST_STATE_LABEL[req.state]}{req.to ? ` · ${req.to}` : ''}</span>
+        </div>
+        {!latest && (
+          <>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12.5px] font-medium">Ghi chú thêm cho agent (tuỳ chọn) — nội dung yêu cầu, PDF, ảnh để ở bước 1</span>
+              <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={3} className={INPUT} placeholder="vd: khách là đối tác X, cần trả lời trước thứ 6; tập trung vào app Lite…" />
+            </label>
+            <div className="flex items-center gap-2">
+              <button type="button" className={BTN_PRI} disabled={busy || running} onClick={() => ask(note)}>
+                {running ? 'Agent đang xem…' : 'Cho agent xem yêu cầu'}
+              </button>
+              <Help align="left" text="Chạy agent (tốn chi phí), chỉ đọc: đọc yêu cầu + tài liệu bước 1 + code các repo đã chọn, trả lời từng câu, liệt kê việc cần làm kèm ước lượng và soạn tin phản hồi. Không sửa file, không tạo nhánh, không gửi gì cho ai." />
+            </div>
+          </>
+        )}
+        {running && latest && <div className="text-[12.5px] text-accent-ink">Agent đang cập nhật…</div>}
+        {msg && <span className="text-[12px] text-crit">{msg}</span>}
+      </section>
+      {latest?.result && (
+        <>
+          <section className={CARD + ' flex flex-col gap-2'}>
+            <div className="flex items-center gap-2">
+              <h3 className="text-[14px] font-semibold">Tin phản hồi ({lang})</h3>
+              <span className="text-[12px] text-ink-3">bản nháp — bạn sửa rồi tự gửi</span>
+              {latest.result.answerDraft && <CopyButton text={latest.result.answerDraft} label="Copy" className="ml-auto" />}
+            </div>
+            {latest.result.answerDraft ? <Markdown text={latest.result.answerDraft} doc /> : <p className="text-[12.5px] text-ink-3">Chưa có bản nháp.</p>}
+          </section>
+          <section className={CARD + ' flex flex-col gap-2'}>
+            <label className="flex flex-col gap-1">
+              <span className="text-[12.5px] font-medium">Khách / sếp trả lời lại — dán vào, agent đọc rồi cập nhật báo cáo và tin phản hồi</span>
+              <textarea value={back} onChange={(e) => setBack(e.target.value)} rows={4} className={INPUT} placeholder="Dán nguyên văn phản hồi (file / ảnh mới thì thêm ở bước 1)…" />
+            </label>
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={BTN_PRI} disabled={busy || running || !back.trim()} onClick={() => ask(`Khách / sếp trả lời:\n"""\n${back.trim()}\n"""\nĐọc phản hồi này: cập nhật report và soạn answer_draft mới (câu đã trả lời thì không hỏi lại).`)}>
+                Cho agent đọc phản hồi
+              </button>
+              <Help align="left" text="Gửi phản hồi bạn dán cho agent của yêu cầu (một lượt, tốn phí): cập nhật báo cáo, soạn tin phản hồi mới. Tài liệu mới thêm ở bước 1 agent cũng đọc." />
+              <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Hoặc hỏi / nhờ agent điều khác…" className={INPUT + ' min-w-[240px] flex-1'} />
+              <button type="button" className={BTN} disabled={busy || running || !note.trim()} onClick={() => ask(note.trim())}>
+                Gửi agent
+              </button>
+            </div>
+          </section>
+          <section className={CARD + ' flex flex-col gap-2'}>
+            <div className="flex items-center gap-2">
+              <h3 className="text-[14px] font-semibold">Báo cáo cho bạn</h3>
+              <Link href={`/m/coding/t/${latest.id}`} className={BTN + ' ml-auto'}>
+                Mở trang trao đổi với agent
+              </Link>
+            </div>
+            <Markdown text={latest.result.report || latest.result.summary} doc />
+          </section>
+          <section className={CARD + ' flex flex-col gap-2'}>
+            <h3 className="text-[14px] font-semibold">Quyết định</h3>
+            {req.state === 'now' && req.toId ? (
+              <div className="flex items-center gap-2 text-[12.5px]">
+                Đã chuyển thành việc{' '}
+                <Link href={`/m/coding/${req.toId}`} className="font-semibold text-accent-ink hover:underline">
+                  {req.to}
+                </Link>
+              </div>
+            ) : (
+              <div className="flex flex-wrap items-center gap-2 text-[12.5px]">
+                <select value={kind} onChange={(e) => setKind(e.target.value as ItemKind)} className={INPUT + ' w-auto'} aria-label="Loại việc">
+                  {(['feature', 'improve', 'bugfix', 'hotfix'] as ItemKind[]).map((k) => (
+                    <option key={k} value={k}>
+                      {KIND_LABEL[k]}
+                    </option>
+                  ))}
+                </select>
+                <Link href={`/m/coding?${new URLSearchParams({ view: 'new', kind, title: f.title, from: String(f.id), fromKey: f.jiraKey })}`} className={BTN_PRI}>
+                  Làm luôn — tạo việc
+                </Link>
+                <Help align="left" text="Mở form tạo việc (cần mã Jira, repo, nhánh cha như thường). Khi tạo: tài liệu bước 1 và bản trả lời mới nhất của yêu cầu chép vào docs/refs/ của việc mới để bước phân tích đọc; yêu cầu này ghi «Đã chuyển thành việc»." />
+                <button type="button" className={req.state === 'later' ? BTN_PRI : BTN} disabled={busy} onClick={() => setReq({ state: req.state === 'later' ? 'open' : 'later' })}>
+                  {req.state === 'later' ? '✓ Để làm sau' : 'Để làm sau'}
+                </button>
+                <button type="button" className={req.state === 'closed' ? BTN_PRI : BTN} disabled={busy} onClick={() => setReq({ state: req.state === 'closed' ? 'open' : 'closed' })}>
+                  {req.state === 'closed' ? '✓ Chỉ trả lời, không làm' : 'Chỉ trả lời, không làm'}
+                </button>
+                <Help text="Chỉ ghi trạng thái cho yêu cầu (bấm lại để bỏ). Không chạy agent, không xoá gì — báo cáo vẫn trong thư mục requests/." />
+              </div>
+            )}
+          </section>
+        </>
       )}
       <TaskTable feature={f} tasks={list} />
     </>
@@ -2247,11 +2404,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
   const router = useRouter()
   // An agent at work on a screen: the list follows it.
   const live = Object.values(activity).some((a) => a.state === 'sketching' || a.state === 'coding' || a.state === 'queued')
-  useEffect(() => {
-    if (!live) return
-    const id = setInterval(() => router.refresh(), 8000)
-    return () => clearInterval(id)
-  }, [live, router])
+  usePoll(live, 8000)
 
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2985,11 +3138,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
   const scans = tasks.filter((t) => t.mode === 'impact' && !t.seen && !t.impactCr && t.state !== 'stopped')
   const running = scans.some((t) => t.state === 'running')
   // The page follows the scan by itself.
-  useEffect(() => {
-    if (!running) return
-    const id = setInterval(() => router.refresh(), 8000)
-    return () => clearInterval(id)
-  }, [running, router])
+  usePoll(running, 8000)
   if (!scans.length && !wait && !checked.length) return null
   return (
     // One short line per item — what it is and its state; the long text is in the tooltip and on the task.
@@ -3033,15 +3182,20 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
           </div>
         )
       })}
+      {checked.length > 0 && (
+        <div className="text-[12px] font-semibold text-blue-ink">
+          Agent đã đối chiếu từng tài liệu với chỗ đổi ở bước trước — chỉ là kết quả đối chiếu, phần đã sửa vẫn duyệt ở từng bước
+        </div>
+      )}
       {checked.map((c) => (
         <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={c.what}>
-          <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-3'}>
-            {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : '•'}
+          <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-3'}>
+            {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : c.verdict === 'ask' ? '?' : '•'}
           </span>
           <span className="min-w-0 flex-1 truncate">
-            <b>{c.title}</b>{' '}
-            <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' ? 'text-warn' : 'text-ink-2')}>
-              — {c.verdict === 'clean' ? 'không ảnh hưởng' : c.verdict === 'changed' ? 'đã cập nhật, chờ bạn duyệt' : 'agent chưa nói rõ có đổi gì không — mở để đọc'}
+            <b>{c.title}</b> <span className="text-ink-3">theo {c.what.split(' — ')[0]}:</span>{' '}
+            <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-2')}>
+              {c.verdict === 'clean' ? 'không cần sửa thêm' : c.verdict === 'changed' ? 'đã sửa thêm, chờ bạn duyệt' : c.verdict === 'ask' ? 'chưa sửa — có điểm cần bạn quyết, mở để trả lời' : 'agent chưa nói rõ có đổi gì không — mở để đọc'}
             </span>
           </span>
           <a href={`/m/coding/t/${c.taskId}`} className={c.verdict !== 'clean' ? BTN_PRI + ' shrink-0 !py-1 text-[12px]' : BTN + ' shrink-0 !py-1 text-[12px]'}>

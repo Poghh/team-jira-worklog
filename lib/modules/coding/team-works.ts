@@ -26,7 +26,7 @@ export interface TeamWork {
   title: string
   members: Array<{ member: string; updatedAt: string; tasks: number }>
   repos: Array<{ name: string; scope?: string }>
-  progress: { current: StepId; index: number; total: number; state: StepStatus } | null
+  progress: { current: StepId; index: number; total: number; state: StepStatus; steps?: Partial<Record<StepId, StepStatus>> } | null
   code: { merged: number; total: number }
   /** Change requests not settled (scanning, talks open, items not applied). */
   changes: number
@@ -71,7 +71,7 @@ export async function teamProgress(kind: ItemKind, folder: string, files: TeamFi
   })
   const order = STEPS_OF[kind]
   const current = currentStep(kind, status)
-  return { current, index: order.indexOf(current) + 1, total: order.length, state: status[current] }
+  return { current, index: order.indexOf(current) + 1, total: order.length, state: status[current], steps: status }
 }
 
 export async function listTeamWorks(): Promise<TeamWork[]> {

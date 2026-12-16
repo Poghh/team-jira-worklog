@@ -22,7 +22,7 @@ export const TASK_STATE_LABEL: Record<TaskState, string> = {
 
 /* ── kinds of work ───────────────────────────────────────────────────────── */
 
-export type ItemKind = 'feature' | 'bugfix' | 'hotfix' | 'improve' | 'investigate'
+export type ItemKind = 'feature' | 'bugfix' | 'hotfix' | 'improve' | 'investigate' | 'request'
 
 export const KIND_LABEL: Record<ItemKind, string> = {
   feature: 'Feature',
@@ -30,6 +30,7 @@ export const KIND_LABEL: Record<ItemKind, string> = {
   hotfix: 'Hotfix',
   improve: 'Improve',
   investigate: 'Điều tra bug',
+  request: 'Yêu cầu / Hỏi đáp',
 }
 
 export const isItemKind = (v: unknown): v is ItemKind => typeof v === 'string' && v in KIND_LABEL
@@ -41,6 +42,7 @@ export const KIND_DIR: Record<ItemKind, string> = {
   hotfix: 'Hotfixes',
   improve: 'Improves',
   investigate: 'Investigations',
+  request: 'Requests',
 }
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
@@ -164,6 +166,7 @@ export function parentRule(kind: ItemKind, prefix = 'ctalk/'): { userCreates: bo
     case 'improve':
       return { userCreates: false, hint: 'master', matches: (r) => r === 'master', suggest: () => 'master' }
     case 'investigate':
+    case 'request':
       return { userCreates: false, hint: 'nhánh bất kỳ để đọc code (thường là master)', matches: (r) => Boolean(r) && !r.includes('..'), suggest: () => 'master' }
   }
 }
@@ -268,6 +271,8 @@ export interface AgentResult {
   /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
   report: string
   jira: string
+  /** Request only: the reply to the customer / boss, in the language chosen for the request. */
+  answerDraft: string
   /** Analysis only: the document, and the tasks it proposes (one repo each, in order). */
   analysis: string
   tasks: Array<{ repo: string; key: string; title: string; note: string }>
@@ -520,6 +525,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       : [],
     report: String(r.report ?? '').trim(),
     jira: String(r.jira ?? '').trim(),
+    answerDraft: String(r.answer_draft ?? '').trim(),
     analysis: String(r.analysis ?? '').trim(),
     doc: String(r.doc ?? '').trim(),
     docTitle: String(r.doc_title ?? '').trim(),
@@ -1114,6 +1120,24 @@ export const INVESTIGATE_SCHEMA = {
   additionalProperties: false,
 } as const
 
+export const REQUEST_SCHEMA = {
+  type: 'object',
+  properties: {
+    status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = đã trả lời được · question = cần người dùng cung cấp thêm trước khi trả lời · blocked = không làm tiếp được.' },
+    summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: trả lời chính / kết luận.' },
+    question: { type: 'string', description: 'Chỉ khi status = question.' },
+    options: { type: 'array', items: { type: 'string' } },
+    reply: { type: 'string', description: 'Khi người dùng nhắn thêm (vd dán phản hồi của khách): trả lời người dùng (tiếng Việt), nói đã đổi gì trong báo cáo / bản phản hồi.' },
+    report: {
+      type: 'string',
+      description: 'Báo cáo cho người dùng (markdown tiếng Việt), viết lại đầy đủ mỗi lượt: Yêu cầu tóm tắt · Trả lời từng câu hỏi (dẫn chứng code file:dòng / tài liệu) · Chỗ chưa rõ cần hỏi lại · Nếu làm: danh sách việc (mỗi việc: làm gì, repo / app nào — Lite, Classic, SDK…, ước lượng ngày công, rủi ro) · Đề xuất: làm luôn / để sau / không cần làm, vì sao.',
+    },
+    answer_draft: { type: 'string', description: 'Tin phản hồi gửi khách / sếp, viết bằng đúng ngôn ngữ phản hồi ghi trong prompt: trả lời câu hỏi, nêu điều cần họ xác nhận, (nếu làm) phạm vi + ước lượng ngắn gọn. Lịch sự, rõ ràng, không dán code, không nhắc tên file nội bộ.' },
+  },
+  required: ['status', 'summary', 'report', 'answer_draft'],
+  additionalProperties: false,
+} as const
+
 /** Text as a file / branch name part: no accents, lower case, a-z 0-9 "-". */
 export function slugify(text: string, max = 40): string {
   return text
@@ -1157,14 +1181,29 @@ export function suggestBranch(base: string, key: string, title: string, parentKe
 
 /* ── The shared folder: one writer per file ─────────────────────────────── */
 
-export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'docs/history', 'changes', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations'] as const
+/**
+ * Files the user may attach to a work (docs/refs/). Text and images the agent reads as they are; office files
+ * (Word, Excel, PowerPoint, RTF…) get a text copy beside them (`<file>.txt`) the agent reads instead.
+ */
+export const REF_TEXT_EXT = ['md', 'txt', 'json', 'csv', 'tsv', 'yaml', 'yml', 'xml', 'html', 'htm', 'log', 'sql', 'plist', 'strings', 'har', 'ini', 'toml', 'diff', 'patch']
+export const REF_IMAGE_EXT = ['png', 'jpg', 'jpeg', 'gif', 'webp']
+export const REF_OFFICE_EXT = ['docx', 'doc', 'rtf', 'odt', 'xlsx', 'pptx']
+export const REF_EXT = ['pdf', ...REF_TEXT_EXT, ...REF_IMAGE_EXT, ...REF_OFFICE_EXT]
+export const REF_FILE = new RegExp(`\\.(${REF_EXT.join('|')})$`, 'i')
+/** For <input accept>. */
+export const REF_ACCEPT = REF_EXT.map((e) => `.${e}`).join(',')
+export const REF_FORMATS = 'PDF, Word, Excel, PowerPoint, Markdown / text, JSON, CSV, YAML, XML, HTML, log, ảnh PNG / JPG / GIF / WebP'
+/** The text copy made for an office file. */
+export const isRefTextCopy = (name: string) => new RegExp(`\\.(${REF_OFFICE_EXT.join('|')})\\.txt$`, 'i').test(name)
+
+export const FOLDER_DIRS = ['docs', 'docs/refs', 'docs/mockups', 'docs/history', 'changes', 'status', 'tasks', 'decisions', 'memory', 'journal', 'handoff', 'investigations', 'requests'] as const
 
 const NAME_RULES: Array<[RegExp, string]> = [
   [/^_feature\.md$/, ''],
   [/^README\.md$/, ''],
   [/^docs\/(spec|tdd|analysis)\.md$/, ''],
   [/^docs\/(tdd|spec)-[a-z0-9-]+\.md$/, ''],
-  [/^docs\/refs\/[^/]+\.(md|pdf|png|jpe?g|txt)$/i, ''],
+  [new RegExp(`^docs/refs/[^/]+\\.(${REF_EXT.join('|')})$`, 'i'), ''],
   [/^docs\/mockups\/[^/]+\.(png|jpe?g|svg)$/i, ''],
   [/^docs\/review-(spec|tdd)-[a-z0-9-]+-\d{8}\.md$/, ''],
   [/^status\/[a-z0-9-]+\.md$/, ''],
@@ -1176,6 +1215,7 @@ const NAME_RULES: Array<[RegExp, string]> = [
   [/^journal\/\d{4}-\d{2}-\d{2}-[a-z0-9-]+(-\d+)?\.md$/, ''],
   [/^handoff\/\d{8}-[a-z0-9-]+-to-[a-z0-9-]+\.md$/, ''],
   [/^investigations\/\d{8}-\d{4}-[a-z0-9-]+-[A-Z][A-Z0-9]+-\d+\.md$/, ''],
+  [/^requests\/\d{8}-\d{4}-[a-z0-9-]+-[A-Z][A-Z0-9]+-\d+\.md$/, ''],
 ]
 
 /** Why a file in the shared folder breaks the naming rules; '' when it is fine. */
@@ -1237,7 +1277,7 @@ Mỗi file chỉ một người ghi (owner trong tên file hoặc trong phần �
 
 /* ── the guided steps of a work item ────────────────────────────────────── */
 
-export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'jira' | 'tasks' | 'testing' | 'env' | 'release' | 'report'
+export type StepId = 'describe' | 'analyze' | 'investigate' | 'spec' | 'tdd' | 'jira' | 'tasks' | 'testing' | 'env' | 'release' | 'report' | 'answer'
 
 export const STEP_LABEL: Record<StepId, string> = {
   describe: 'Mô tả & tài liệu',
@@ -1251,6 +1291,7 @@ export const STEP_LABEL: Record<StepId, string> = {
   env: 'Lên môi trường',
   release: 'Release',
   report: 'Báo cáo điều tra',
+  answer: 'Trả lời & quyết định',
 }
 
 /** Which steps each kind of work goes through, in order. */
@@ -1260,12 +1301,30 @@ export const STEPS_OF: Record<ItemKind, StepId[]> = {
   hotfix: ['describe', 'investigate', 'tasks', 'testing', 'env', 'release'],
   improve: ['describe', 'tasks', 'testing', 'env', 'release'],
   investigate: ['describe', 'report'],
+  request: ['describe', 'answer'],
 }
 
 /** Steps the user may skip (with a reason) — the soft lock. */
 export const SKIPPABLE: StepId[] = ['analyze', 'investigate', 'spec', 'tdd', 'jira', 'env']
 
+/** A request (customer / boss): the reply's language and what was decided about it. */
+export interface RequestState {
+  lang: 'vi' | 'en'
+  /** open: being answered · now: turned into work (to) · later: to do later · closed: only answered, nothing to do. */
+  state: 'open' | 'now' | 'later' | 'closed'
+  /** state now: the work it became (Jira key) and its id here. */
+  to?: string
+  toId?: number
+  at?: string
+}
+
+export const REQUEST_STATE_LABEL: Record<RequestState['state'], string> = { open: 'Đang trả lời', now: 'Đã chuyển thành việc', later: 'Để làm sau', closed: 'Chỉ trả lời, không làm' }
+
+/** Requests are numbered REQ-1, REQ-2…: no Jira ticket behind them. */
+export const isRequestKey = (key: string) => /^REQ-\d+$/.test(key)
+
 export interface FeatureSteps {
+  request?: RequestState
   approvedAnalysis?: { at: string; by: string }
   /** A work brought in half-way (documents written, part of the code done): the analysis checks what is done and what is left. */
   inProgress?: { note: string; at: string }
@@ -1350,6 +1409,13 @@ export function stepStatuses(input: {
       case 'report': {
         const inv = input.tasks.filter((t) => t.mode === 'investigate')
         out[id] = inv.some((t) => t.state === 'reported') ? 'done' : busy(inv) ? 'active' : inv.some((t) => t.state === 'question') ? 'waiting' : 'todo'
+        break
+      }
+      case 'answer': {
+        // Done once decided (do now / later / only answered); an answer alone waits for that decision.
+        const inv = input.tasks.filter((t) => t.mode === 'investigate')
+        const decided = input.steps.request && input.steps.request.state !== 'open'
+        out[id] = decided ? 'done' : busy(inv) ? 'active' : inv.some((t) => t.state === 'reported' || t.state === 'question') ? 'waiting' : 'todo'
         break
       }
       case 'spec': {
