@@ -1,6 +1,7 @@
 import 'server-only'
 
 import { getRepo } from '../code-review/config'
+import { type CheckVerdict, checkVerdict } from './chain'
 import { commitsIn } from './git'
 import { featureRepos } from './model'
 import { impactRanges } from './runner'
@@ -22,10 +23,10 @@ export interface SyncEntry {
   /** Turned into a change request ("Áp dụng vào việc"). */
   cr?: { id: string; base: string }
   /** The work's code tasks checked against that new code once rebased. */
-  checks: Array<{ taskId: number; title: string; at: number; verdict: 'clean' | 'changed' | 'unknown' | 'running'; summary: string }>
+  checks: Array<{ taskId: number; title: string; at: number; verdict: CheckVerdict | 'running'; summary: string }>
 }
 
-const verdictOf = (said: string, commits: number): 'clean' | 'changed' | 'unknown' => (/\[Không ảnh hưởng\]/i.test(said) && !commits ? 'clean' : /\[Đã cập nhật\]/i.test(said) || commits ? 'changed' : 'unknown')
+const verdictOf = (said: string, commits: number): CheckVerdict => checkVerdict(said, commits > 0)
 
 /** Every sync of a work with master (develop for iOS Classic): what came in, what it touched, what the tasks said. Newest first. */
 export async function syncHistory(f: FeatureRow): Promise<SyncEntry[]> {

@@ -43,7 +43,7 @@ interface Basis {
   /** Batches of held changes (change request ids) already taken as followed by this UI-mockup task. */
   absorbed?: string[]
   /** The agent's answer to the last follow-up: no impact / updated — shown until looked at */
-  lastCheck?: { at: number; what: string[]; verdict: 'clean' | 'changed' | 'unknown'; summary: string }
+  lastCheck?: { at: number; what: string[]; verdict: CheckVerdict; summary: string }
 }
 
 interface Input {
@@ -57,6 +57,16 @@ interface Input {
   text?: string
 }
 
+/** What an agent's check of a change came to: nothing to change, changed, a point only the user can decide, unclear. */
+export type CheckVerdict = 'clean' | 'changed' | 'ask' | 'unknown'
+
+/** The agent's label at the head of its answer; «no change» with a question for the user inside counts as asking. */
+export function checkVerdict(said: string, made: boolean): CheckVerdict {
+  if (made || /\[Đã cập nhật\]/i.test(said)) return 'changed'
+  if (/\[Cần bạn quyết\]/i.test(said) || /bạn (có )?muốn sửa không|cần bạn (duyệt|quyết|xác nhận)/i.test(said)) return 'ask'
+  return /\[Không ảnh hưởng\]/i.test(said) ? 'clean' : 'unknown'
+}
+
 export interface ChainItem {
   taskId: number
   title: string
@@ -66,8 +76,8 @@ export interface ChainItem {
   what: string
   /** The impact scan waiting for the other repos to sync. */
   scanWait?: { synced: string[]; behind: string[]; since: number }
-  /** kind 'checked': the agent looked at a change — no impact / updated / see its answer. */
-  verdict?: 'clean' | 'changed' | 'unknown'
+  /** kind 'checked': the agent looked at a change — no impact / updated / asks the user / see its answer. */
+  verdict?: CheckVerdict
   /** A merged UI mockup whose description changed: what changed, so the user knows which screens to look at. */
   mockupChange?: { screens: string[]; sections: string[]; diff: string; app: string; repoId: string; featureId: number }
 }
@@ -214,7 +224,7 @@ function messageFor(t: TaskView, labels: string, changes: string): string {
 }
 
 /** How the agent's answer is read back (the work page shows "no impact" / "updated"). */
-const VERDICT = '\n\nMở đầu câu trả lời (summary / reply) bằng đúng một nhãn: `[Không ảnh hưởng]` nếu không phải đổi gì, hoặc `[Đã cập nhật]` nếu đã sửa.'
+const VERDICT = '\n\nMở đầu câu trả lời (summary / reply) bằng đúng một nhãn: `[Không ảnh hưởng]` nếu không phải đổi gì, `[Đã cập nhật]` nếu đã sửa, hoặc `[Cần bạn quyết]` nếu chưa sửa vì còn điểm cần người dùng quyết (đề xuất sửa nằm ngoài phần bạn được sửa, hai cách đều được…) — nói rõ điểm đó và đề xuất.'
 
 const SYNC_MSG = (label: string) =>
   `[Nhánh có code mới] ${label}, và nhánh của task này đã rebase / merge theo. Build + chạy test của task; đọc code mới đụng tới phần task (API, model, màn hình, logic dùng chung) để xem có gì cần sửa theo. Cần sửa thì sửa (người dùng duyệt commit); không thì nói rõ.`
@@ -284,15 +294,13 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         }
         const before = new Set(commitsOf(listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done' && m.id < reply.id).at(-1)?.result))
         const made = commitsOf(reply.result).filter((c) => !before.has(c)).length > 0
-        const clean = /\[Không ảnh hưởng\]/i.test(said) && !made
-        const updated = /\[Đã cập nhật\]/i.test(said) || made
-        basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: clean ? 'clean' : updated ? 'changed' : 'unknown', summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật)\]\s*/gi, '').slice(0, 300) }
+        basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: checkVerdict(said, made), summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật|Cần bạn quyết)\]\s*/gi, '').slice(0, 300) }
         delete basis.pending
         dirty = true
       } else out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'updating', what: `đang cập nhật theo: ${basis.pending.what.join(', ')}` })
     }
     if (basis.lastCheck && !basis.pending)
-      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'checked', verdict: basis.lastCheck.verdict, what: `${basis.lastCheck.what.join(', ')} — ${basis.lastCheck.summary}` })
+      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'checked', verdict: basis.lastCheck.verdict === 'clean' && checkVerdict(basis.lastCheck.summary, false) === 'ask' ? 'ask' : basis.lastCheck.verdict, what: `${basis.lastCheck.what.join(', ')} — ${basis.lastCheck.summary}` })
     const changed = keys.filter((k) => inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     const unsettled = keys.filter((k) => !inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     if (unsettled.length && !changed.length && !basis.pending)

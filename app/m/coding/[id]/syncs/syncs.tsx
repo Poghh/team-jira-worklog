@@ -8,6 +8,7 @@ import type { SyncEntry } from '@/lib/modules/coding/sync-history'
 
 import { BACK_BTN, BTN, CARD, Markdown } from '../../../code-review/ui'
 import { ImpactApply } from '../../impact-apply'
+import { usePoll } from '../../use-poll'
 
 const when = (s: number) => new Date(s * 1000).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit', year: 'numeric' })
 
@@ -22,6 +23,7 @@ function verdict(e: SyncEntry): { cls: string; text: string } {
 const CHECK = {
   clean: { cls: 'text-good', text: '✓ không ảnh hưởng' },
   changed: { cls: 'text-warn', text: '✎ đã sửa theo — chờ duyệt' },
+  ask: { cls: 'text-warn', text: '? cần bạn quyết' },
   unknown: { cls: 'text-ink-2', text: '• đã trả lời' },
   running: { cls: 'text-accent-ink', text: '… đang kiểm tra' },
 } as const
@@ -33,11 +35,7 @@ export function SyncsScreen({ feature: f, entries }: { feature: { id: number; ji
   const [open, setOpen] = useState<number | null>(entries[0]?.taskId ?? null)
   // A scan in progress: the page follows it.
   const live = entries.some((e) => e.state === 'running' || e.checks.some((c) => c.verdict === 'running'))
-  useEffect(() => {
-    if (!live) return
-    const id = setInterval(() => router.refresh(), 8000)
-    return () => clearInterval(id)
-  }, [live, router])
+  usePoll(live, 8000)
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-4 py-6">
       <header className="flex flex-col gap-2 border-b border-line pb-4">
