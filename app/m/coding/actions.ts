@@ -36,8 +36,8 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
-import { type PlanEdit, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
-import { planRows } from '@/lib/modules/coding/plan-rows'
+import { type PlanEdit, planEditKey, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
@@ -3259,17 +3259,18 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
-  const steps = parseSteps(f.steps)
+  const team = await readTeam(f.folder).catch(() => [])
+  // Breakdown proposals a teammate decided: taken in here first.
+  const steps = absorbTeamPlanDone(f.id, parseSteps(f.steps), team) ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
   const plan = steps.jiraPlan
   const b = plan ? getBatch(plan.batchId) : null
-  const team = await readTeam(f.folder).catch(() => [])
   // Subtasks teammates hold (a code task doing it, or picked) and the ones this member picked.
   const holders = subtaskHolders(team)
   const mine = Object.keys(steps.picks ?? {})
   if (!plan || !b) {
     // No breakdown here: the one a teammate made (their status file), read only.
     const p = teamPlan(team)
-    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: p?.edits ?? [], holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
+    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: openPlanEdits(steps, team).edits, holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
   }
   // Keys created on the Task board since: teammates read them from this member's file.
   void refreshStatus(f.id).catch(() => {})
@@ -3283,7 +3284,7 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
     holders,
     mine,
     assignees: await jiraAssignees(rows),
-    edits: own?.edits ?? [],
+    edits: openPlanEdits(steps, team).edits,
     rows,
   }
 }
@@ -4358,6 +4359,21 @@ export async function clearDevCacheAction(): Promise<Result & { freed?: number }
  * title (keeping the issue's [TAG] prefix), description and DoD to the Jira issue and to the batch row; otherwise
  * the proposal is dropped. Either way it leaves the list.
  */
+/** A subtask's new title (its [..] prefix kept), description and DoD written to Jira; the error in words, or ''. */
+async function writePlanEdit(key: string, e: { title: string; description: string; dod: string }): Promise<string> {
+  try {
+    const { jiraFetch } = await import('@/lib/jira/client')
+    const { updateSummary, updateDescription } = await import('@/lib/jira/issues')
+    const cur = await jiraFetch<{ fields: { summary?: string } }>(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary`)
+    const tags = (cur.fields.summary ?? '').match(/^(\s*\[[^\]]*\])+\s*/)?.[0] ?? ''
+    await updateSummary(key, `${tags}${e.title}`)
+    await updateDescription(key, e.description, e.dod)
+    return ''
+  } catch (err) {
+    return `Không cập nhật được ${key} trên Jira: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
 export async function planEditAction(featureId: number, itemId: string, apply: boolean): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
@@ -4367,19 +4383,25 @@ export async function planEditAction(featureId: number, itemId: string, apply: b
   const e = plan?.edits?.[itemId]
   const b = plan ? getBatch(plan.batchId) : null
   const item = b?.items.find((i) => i.id === itemId)
-  if (!plan || !e || !b || !item) return { ok: false, message: 'Không còn đề xuất này.' }
+  if (!plan || !b) {
+    // The breakdown is a teammate's (their status file): decided here as well — Jira written from this machine,
+    // the decision kept in this member's file; their app takes it into the batch.
+    const te = openPlanEdits(steps, await readTeam(f.folder).catch(() => [])).edits.find((x) => x.itemId === itemId)
+    if (!te) return { ok: false, message: 'Không còn đề xuất này.' }
+    if (apply) {
+      const err = await writePlanEdit(te.key, te.next)
+      if (err) return { ok: false, message: err }
+    }
+    patchFeature(f.id, { steps: JSON.stringify({ ...steps, planDone: { ...steps.planDone, [planEditKey(te)]: { apply, at: new Date().toISOString(), by: getCodingConfig().member } } }) })
+    void refreshStatus(f.id).catch(() => {})
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: apply ? `Đã cập nhật ${te.key} trên Jira.` : '' }
+  }
+  if (!e || !item) return { ok: false, message: 'Không còn đề xuất này.' }
   if (apply) {
     if (!item.key) return { ok: false, message: 'Subtask chưa có trên Jira.' }
-    try {
-      const { jiraFetch } = await import('@/lib/jira/client')
-      const { updateSummary, updateDescription } = await import('@/lib/jira/issues')
-      const cur = await jiraFetch<{ fields: { summary?: string } }>(`/rest/api/3/issue/${encodeURIComponent(item.key)}?fields=summary`)
-      const tags = (cur.fields.summary ?? '').match(/^(\s*\[[^\]]*\])+\s*/)?.[0] ?? ''
-      await updateSummary(item.key, `${tags}${e.title}`)
-      await updateDescription(item.key, e.description, e.dod)
-    } catch (err) {
-      return { ok: false, message: `Không cập nhật được ${item.key} trên Jira: ${err instanceof Error ? err.message : String(err)}` }
-    }
+    const err = await writePlanEdit(item.key, e)
+    if (err) return { ok: false, message: err }
     saveBatch({ id: b.id, name: b.name, source: b.source, settings: b.settings, items: b.items.map((i) => (i.id === itemId ? { ...i, title: e.title, description: e.description, dod: e.dod, points: e.points ?? i.points } : i)) })
   }
   const edits = { ...plan.edits }

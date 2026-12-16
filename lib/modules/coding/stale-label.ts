@@ -25,6 +25,13 @@ export function addGaps(stale: Partial<Record<string, StaleStep>>, gaps: Array<{
   stale.spec = { count: cur.count + gaps.length, what: [...cur.what, ...gaps.map((g) => (g.unplaced.length ? `${MARK.unplaced}: «${g.screen}» (${g.app}) — ${g.unplaced.length} ảnh, chưa chèn vào mô tả chức năng` : `${MARK.missing}: «${g.screen}» (${g.app})`))] }
 }
 
+/** Subtasks on Jira the breakdown agent proposes to rewrite, not decided yet: the Jira step waits on the user. */
+export function addPlanEdits(stale: Partial<Record<string, StaleStep>>, n: number, from?: string) {
+  if (!n) return
+  const cur = stale.jira ?? { count: 0, what: [] }
+  stale.jira = { count: cur.count + n, what: [...cur.what, `${MARK.act} ${n} subtask có đề xuất sửa — cập nhật lên Jira hoặc bỏ qua${from ? ` (bản chia của ${from})` : ''}`] }
+}
+
 /** Tasks following a change up the chain into their steps' flags, with what kind of thing each is. */
 export function addChain(stale: Partial<Record<string, StaleStep>>, chain: Array<{ step: string; kind: string; title: string; what: string; scanWait?: unknown }>) {
   for (const c of chain.filter((x) => !x.scanWait && x.kind !== 'checked')) {

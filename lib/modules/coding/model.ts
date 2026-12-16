@@ -1277,6 +1277,9 @@ export interface FeatureSteps {
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
   picks?: Record<string, { at: string }>
+  /** Breakdown proposals (subtask rewrites) decided on this machine, applied on Jira or dropped: "<item id>@<proposed at>" → what / when / who.
+   *  Teammates' apps drop them too; the one holding the breakdown takes the change into its batch. */
+  planDone?: Record<string, { apply: boolean; at: string; by: string }>
   /** Steps that were done once: they stay open (warned, not locked) when an earlier step changes or runs again. */
   reached?: StepId[]
 }

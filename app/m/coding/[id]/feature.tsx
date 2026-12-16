@@ -1742,7 +1742,7 @@ function ReleasePanel({ feature: f, tasks }: { feature: FeatureInfo; tasks: Task
 }
 
 /** Subtasks already on Jira whose content the breakdown agent rewrote after a requirement change: apply or drop each. */
-/** `from`: the breakdown is a teammate's (their status file) — shown read only, they apply it on their machine. */
+/** `from`: the breakdown is a teammate's (their status file) — decided here all the same; their app takes it in. */
 function PlanEdits({ featureId, edits, from, onDone }: { featureId: number; edits: PlanEdit[]; from?: string; onDone: () => Promise<void> }) {
   const router = useRouter()
   const [busy, start] = useTransition()
@@ -1772,8 +1772,7 @@ function PlanEdits({ featureId, edits, from, onDone }: { featureId: number; edit
     <section className="flex flex-col gap-2 rounded-[9px] border border-warn/50 bg-warn-soft/40 px-3 py-2.5 text-[12.5px]">
       <div className="flex items-center gap-2">
         <b className="text-warn">⚠ Yêu cầu đổi — agent{from ? ` của ${from}` : ''} đề xuất sửa {edits.length} subtask đã tạo trên Jira</b>
-        {from && <span className="text-ink-3">chờ {from} cập nhật lên Jira — ở đây chỉ xem</span>}
-        <Help text={from ? `Bản chia task nằm trên máy ${from}: agent ở đó thấy các subtask này cần đổi nội dung sau khi tài liệu đổi. ${from} bấm «Cập nhật lên Jira» hoặc «Bỏ qua» trên máy họ; xong thì đề xuất tự mất ở đây. Bấm «Xem khác gì» để so nội dung trên Jira với đề xuất.` : "Sau khi tài liệu đổi, agent chia task xem lại và thấy các subtask này cần đổi nội dung (không cần tạo task mới). Bấm «Cập nhật lên Jira» để ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào đúng issue; «Bỏ qua» nếu không muốn đổi. Không bấm thì Jira giữ nguyên — task code vẫn làm theo tài liệu mới."} />
+        <Help text={from ? `Bản chia task nằm trên máy ${from}: agent ở đó thấy các subtask này cần đổi nội dung sau khi tài liệu đổi. Bạn quyết như ${from}: «Cập nhật lên Jira» ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào issue từ máy này; «Bỏ qua» nếu không đổi. Quyết định ghi vào file trạng thái của bạn — máy ${from} tự nhận và cập nhật lô của họ, đề xuất mất ở mọi máy.` : "Sau khi tài liệu đổi, agent chia task xem lại và thấy các subtask này cần đổi nội dung (không cần tạo task mới). Bấm «Cập nhật lên Jira» để ghi tiêu đề (giữ tiền tố [..]), mô tả và DoD mới vào đúng issue; «Bỏ qua» nếu không muốn đổi. Không bấm thì Jira giữ nguyên — task code vẫn làm theo tài liệu mới."} />
       </div>
       {edits.map((e) => (
         <div key={e.itemId} className="flex flex-col gap-1.5 rounded-md border border-line bg-surface px-3 py-2">
@@ -1790,16 +1789,12 @@ function PlanEdits({ featureId, edits, from, onDone }: { featureId: number; edit
             <button type="button" className={BTN_GHOST + ' !py-1 text-[12px]'} onClick={() => setOpen(open === e.itemId ? '' : e.itemId)}>
               {open === e.itemId ? 'Ẩn so sánh' : 'Xem khác gì'}
             </button>
-            {!from && (
-              <>
-                <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, true)}>
-                  Cập nhật lên Jira
-                </button>
-                <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, false)}>
-                  Bỏ qua
-                </button>
-              </>
-            )}
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, true)}>
+              Cập nhật lên Jira
+            </button>
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => act(e, false)}>
+              Bỏ qua
+            </button>
           </div>
           {open === e.itemId && (
             <div className="flex flex-col gap-1.5">

@@ -65,6 +65,8 @@ export interface TeamFile {
   jiraPlan?: { rows: PlanRow[]; /** Created subtasks the breakdown agent proposes to rewrite, not applied / dropped yet (older files: absent). */ edits?: PlanEdit[] }
   /** Subtasks this member picked to do: Jira key → when. */
   picks?: Record<string, { at: string }>
+  /** Breakdown proposals this member decided (FeatureSteps.planDone). */
+  planDone?: Record<string, { apply: boolean; at: string; by: string }>
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
   reviews: Record<string, Record<string, SectionReview>>
   tasks: TeamTask[]
@@ -87,8 +89,9 @@ export function parseTeamFile(raw: string): TeamFile | null {
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
       noTdd: v.noTdd && typeof v.noTdd === 'object' ? v.noTdd : undefined,
-      jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string'), edits: Array.isArray(v.jiraPlan.edits) ? v.jiraPlan.edits.filter((e) => e && typeof e.itemId === 'string' && e.now && e.next) : [] } : undefined,
+      jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string'), edits: Array.isArray(v.jiraPlan.edits) ? v.jiraPlan.edits.filter((e) => e && typeof e.itemId === 'string' && e.now && e.next).map((e) => ({ ...e, at: Number(e.at) || 0 })) : [] } : undefined,
       picks: v.picks && typeof v.picks === 'object' ? v.picks : undefined,
+      planDone: v.planDone && typeof v.planDone === 'object' ? v.planDone : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
     }
@@ -157,7 +160,12 @@ export interface PlanEdit {
   now: { title: string; description: string; dod: string; points: number | null }
   next: { title: string; description: string; dod: string; points: number | null }
   why: string
+  /** When the agent proposed it (epoch ms): a later proposal for the same subtask is a new one. */
+  at: number
 }
+
+/** A proposal's id across machines (planDone). */
+export const planEditKey = (e: { itemId: string; at: number }) => `${e.itemId}@${e.at}`
 
 /** Rows that count for the step: included, and not a parent that already exists on Jira. Created: those with a key. */
 export function planCounts(rows: PlanRow[]): { total: number; created: number } {

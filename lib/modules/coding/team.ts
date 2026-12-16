@@ -58,6 +58,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     noTdd: steps.noTdd,
     ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
+    ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,
     tasks: tasks
       .filter((t) => t.mode !== 'impact')

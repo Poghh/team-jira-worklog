@@ -17,7 +17,8 @@ import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { scanChain } from '@/lib/modules/coding/chain'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
-import { addChain, addGaps } from '@/lib/modules/coding/stale-label'
+import { addChain, addGaps, addPlanEdits } from '@/lib/modules/coding/stale-label'
+import { absorbTeamPlanDone, openPlanEdits } from '@/lib/modules/coding/plan-rows'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -39,9 +40,10 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
-  const own = parseSteps(f.steps)
   // Teammates' status files: their approvals and skipped steps count here too, their tasks show beside ours.
   const team = await readTeam(f.folder)
+  // Breakdown proposals a teammate decided: taken in here first.
+  const own = absorbTeamPlanDone(f.id, parseSteps(f.steps), team) ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
   const steps = {
     ...own,
     approvedAnalysis: own.approvedAnalysis ?? team.map((t) => t.approvedAnalysis).find(Boolean),
@@ -65,6 +67,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)
   addChain(stale, chain)
+  const planEdits = openPlanEdits(own, team)
+  addPlanEdits(stale, planEdits.edits.length, planEdits.from)
   const statusInput = {
     // No breakdown here: a teammate's (their file) counts — the step is the work's, not this machine's.
     jira: batch ? { total: rows.length, created: rows.filter((i) => i.key).length } : (() => { const p = teamPlan(team); return p ? planCounts(p.rows) : undefined })(),
