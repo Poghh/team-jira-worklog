@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
-export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
+export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'review' | 'approve'
 
 type Tone = 'good' | 'warn' | 'crit' | 'run' | 'idle'
 const TONE: Record<Tone, string> = {
@@ -29,14 +29,18 @@ interface Step {
   status: string
   tone: Tone
   tab: WorkTab
+  /** A view, not a step of the work: no number. */
+  view?: boolean
 }
 
 /**
- * Where the task is, at a glance: what the agent did, what was tested (by the
- * agent, by the app), the review, the local build, the user's own checks, and
- * how far toward the feature branch it has gone. Each step opens its tab.
+ * Where the task is, at a glance, and the page's one tab bar: what the agent did, what was tested (by the
+ * agent, by the app), the review, the local build, the user's own checks, and how far toward the feature
+ * branch it has gone. Each step opens its tab; the open one is outlined.
  */
-export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, running, review, sdk, testing, tab, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; tab: WorkTab; onGo: (tab: WorkTab) => void }) {
+  // Several steps open one tab (review and commit): the one clicked is the one outlined.
+  const [picked, setPicked] = useState('')
   const r = t.result
   const steps: Step[] = []
   steps.push(
@@ -49,11 +53,13 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
           : t.state === 'failed'
             ? { title: 'Agent', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
             : { title: 'Agent', status: 'đã code xong', tone: 'good', tab: 'result' },
+    { title: 'Thay đổi code', status: 'xem diff của nhánh', tone: 'idle', tab: 'diff', view: true },
   )
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
   const fullOk = fullSuitePassed(sdk)
-  steps.push(
+  // A UI mockup is only looked at and chosen: no test — no step for it.
+  if (!t.uiMockup) steps.push(
     r?.tests && r.tests.failed && fullOk
       ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
       : r?.tests
@@ -78,12 +84,13 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
                 : { title: 'Test (app chạy)', status: 'không chạy được — xem log', tone: 'crit', tab: 'test' },
     )
   }
+  // A UI mockup is not reviewed after each round (it is redrawn many times): only when the user asks.
   steps.push(
     review
       ? mustFix(review).length
-        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'approve' }
-        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'approve' }
-      : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
+        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'review' }
+        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'review' }
+      : { title: 'Tự review', status: t.uiMockup ? 'chưa review · bấm để review' : 'chưa review', tone: 'idle', tab: 'review' },
   )
   if (sdk?.supported) {
     const b = sdk.jobs.build
@@ -99,6 +106,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
             : { title: 'Build SDK local', status: 'chưa build', tone: 'idle', tab: 'test' },
     )
   }
+  if (!t.uiMockup && !testing) steps.push({ title: 'Testing', status: 'đang đọc…', tone: 'idle', tab: 'testing' })
   if (!t.uiMockup && testing) {
     const all = [...testing.cases, ...testing.foreign]
     const n = (...s: string[]) => all.filter((c) => s.includes(c.state)).length
@@ -124,38 +132,33 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
   const g = git[t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
+  const active = steps.find((s) => s.tab === tab && s.title === picked) ?? steps.find((s) => s.tab === tab)
+  let n = 0
   return (
-    <nav aria-label="Tiến độ task" className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
-      {steps.map((s, i) => (
-        <button key={s.title} type="button" onClick={() => onGo(s.tab)} className={'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1.5 text-left hover:border-accent ' + TONE[s.tone]}>
-          <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
-            <span className={'size-1.5 rounded-full ' + DOT[s.tone]} />
-            {i + 1} · {s.title}
-          </span>
-          <span className="text-[12.5px] font-medium">{s.status}</span>
-        </button>
-      ))}
+    <nav aria-label="Tiến độ task" role="tablist" className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
+      {steps.map((s) => {
+        const on = s === active
+        return (
+          <button
+            key={s.title}
+            type="button"
+            role="tab"
+            aria-selected={on}
+            onClick={() => {
+              setPicked(s.title)
+              onGo(s.tab)
+            }}
+            className={'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1.5 text-left hover:border-accent ' + TONE[s.tone] + (on ? ' !border-accent ring-2 ring-accent/40' : '')}
+          >
+            <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
+              {s.view ? <span className="text-[11px] leading-none">⇄</span> : <span className={'size-1.5 rounded-full ' + DOT[s.tone]} />}
+              {s.view ? s.title : `${++n} · ${s.title}`}
+            </span>
+            <span className={'text-[12.5px] ' + (s.view ? 'text-ink-2' : 'font-medium')}>{s.status}</span>
+          </button>
+        )
+      })}
     </nav>
-  )
-}
-
-export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; badge?: string }> }) {
-  return (
-    <div role="tablist" className="flex flex-wrap gap-1 border-b border-line">
-      {tabs.map((x) => (
-        <button
-          key={x.id}
-          type="button"
-          role="tab"
-          aria-selected={tab === x.id}
-          onClick={() => onTab(x.id)}
-          className={'-mb-px border-b-2 px-3 py-2 text-[13px] ' + (tab === x.id ? 'border-accent font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink')}
-        >
-          {x.label}
-          {x.badge && <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 text-[11px] text-ink-3">{x.badge}</span>}
-        </button>
-      ))}
-    </div>
   )
 }
 

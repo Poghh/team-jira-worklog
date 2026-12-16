@@ -2559,7 +2559,7 @@ export async function fixCommentsAction(taskId: number, commentIds: number[]): P
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\n${JUDGE_RULE(lang)}`,
+    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\n${JUDGE_RULE(lang)}${getTaskRow(taskId)?.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
@@ -2607,6 +2607,20 @@ export async function decideQuestionsAction(taskId: number, decisions: Array<{ c
   )
 }
 
+/**
+ * A UI mockup PR: already self-reviewed against the FRD, the PR only shows screens. A comment about the real flow
+ * (wiring, server data, production paths) is the later code task's — checked and answered, not coded here.
+ */
+const MOCKUP_PR_RULE = (lang: string) =>
+  [
+    '',
+    '## PR này là Code UI mockup',
+    'Màn chỉ dựng để chọn phương án UI, đã tự review khớp mô tả chức năng (FRD) và ảnh mockup; logic thật (nối luồng, lấy dữ liệu server / tài khoản thật, đường production) làm ở task code SAU. Người dùng chỉ cần bạn KIỂM TRA từng comment và soạn câu trả lời để họ gửi.',
+    '- Comment đòi logic thật / nối luồng / dữ liệu thật / đường production → KHÔNG sửa code → action `wontfix`; `reply` (' + lang + ') nói rõ: PR này là UI mockup, phần đó làm ở task code nối luồng sau; nếu đúng là rủi ro (vd màn cũ không còn dùng được nếu merge) thì ghi nhận và nói cách đang giữ an toàn hoặc nhánh sẽ chưa đi production.',
+    '- Chỉ sửa khi lỗi nằm trong phạm vi mockup: UI lệch FRD / ảnh mockup, build hay preview lỗi, chữ sai → action `fixed`.',
+    '- Không chắc comment thuộc phạm vi nào → action `question`.',
+  ].join('\n')
+
 /** How the agent weighs each review point (PR comment or Code review finding) before touching code. */
 const JUDGE_RULE = (lang: string) =>
   [
@@ -2643,7 +2657,7 @@ export async function fixFindingsAction(taskId: number): Promise<Result> {
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).`,
+    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
