@@ -97,3 +97,20 @@ export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<Team
   const taken = new Set([...takenHere, ...team.flatMap((m) => m.tasks.map((t) => t.fromTeam).filter(Boolean))])
   return team.flatMap((m) => m.tasks.filter((t) => !taken.has(`${m.member}:${t.id}`)).map((t) => ({ ...t, member: m.member })))
 }
+
+/**
+ * Every teammate's task with its latest state from their file, taken over or not: the owner's status keeps
+ * showing on the machine that took it (or saw someone else take it). `takenBy`: who took it over — `''` for
+ * this machine, the member's name for someone else; absent when nobody did.
+ */
+export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; takenBy?: string }> {
+  const here = new Set(takenHere)
+  const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam).map((t) => [t.fromTeam, m.member] as const)))
+  return team.flatMap((m) =>
+    m.tasks.map((t) => {
+      const key = `${m.member}:${t.id}`
+      const takenBy = here.has(key) ? '' : by.get(key)
+      return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
+    }),
+  )
+}
