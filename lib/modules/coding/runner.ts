@@ -68,7 +68,7 @@ const LOG_DIR = path.join(process.cwd(), 'data', 'coding', 'logs')
 const SUPERVISOR = path.join(process.cwd(), 'lib/modules/code-review/supervise.mjs')
 const KIT = path.join(process.cwd(), 'coding-kit')
 
-const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number> }
+const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number>; __planSigs?: Map<number, string> }
 const preparing = (g.__codingPreparing ??= new Set())
 /** This copy of the module: after a hot reload the timer must call the new code, not the old closure. */
 const OWNER = Symbol('coding-runner')
@@ -106,6 +106,17 @@ export async function codingTick() {
     // An SDK task's branch released (Release SDK): the app tasks going with it are told to pin that version.
     const { tickSdkReleases } = await import('./sdk-pin')
     await tickSdkReleases()
+    // The Jira breakdown changed outside this module (issues created / edited on the Task board): teammates read it
+    // from this member's team file, written again now.
+    const { planSignature } = await import('./plan-rows')
+    const sigs = (g.__planSigs ??= new Map<number, string>())
+    for (const f of listFeatures('active')) {
+      if (!f.folder) continue
+      const sig = planSignature(parseSteps(f.steps))
+      if (!sig || sigs.get(f.id) === sig) continue
+      sigs.set(f.id, sig)
+      await refreshStatus(f.id).catch(() => {})
+    }
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {

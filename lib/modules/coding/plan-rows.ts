@@ -15,3 +15,9 @@ export function planRows(steps: FeatureSteps): { batchId: number; rows: PlanRow[
     rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
   }
 }
+
+/** What of the breakdown teammates read (rows, keys): rewriting the team file when this changes. */
+export function planSignature(steps: FeatureSteps): string {
+  const p = planRows(steps)
+  return p ? JSON.stringify(p.rows.map((r) => [r.id, r.key, r.title, r.include, r.repo, r.after])) : ''
+}

@@ -155,11 +155,11 @@ export function teamPlan(team: TeamFile[]): { member: string; rows: PlanRow[] } 
  * Who holds each subtask among teammates: a code task doing it (their file), else their pick. Taken-over tasks
  * count for whoever has them now.
  */
-export function subtaskHolders(team: TeamFile[]): Record<string, { member: string; state?: string }> {
-  const out: Record<string, { member: string; state?: string }> = {}
+export function subtaskHolders(team: TeamFile[]): Record<string, { member: string; state?: string; taskId?: number }> {
+  const out: Record<string, { member: string; state?: string; taskId?: number }> = {}
   for (const m of team) for (const [k] of Object.entries(m.picks ?? {})) out[k] ??= { member: m.member }
   for (const m of team)
     for (const t of m.tasks)
-      if (t.mode === 'code' && !t.uiMockup) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state }
+      if (t.mode === 'code' && !t.uiMockup) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state, taskId: t.id }
   return out
 }

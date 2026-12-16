@@ -1660,7 +1660,7 @@ function PlanEdits({ featureId, edits, onDone }: { featureId: number; edits: Pla
 
 function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
-  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[]; from?: string; holders: Record<string, { member: string; state?: string }>; mine: string[] } | null>(null)
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[]; from?: string; holders: Record<string, { member: string; state?: string; taskId?: number }>; mine: string[]; assignees: Record<string, string> } | null>(null)
   /** Subtasks ticked to be done together in one code task (one branch, one PR). */
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState('')
@@ -1668,7 +1668,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const plan = tasks.find((t) => t.mode === 'plan')
   const load = useCallback(async () => {
     const r = await jiraBatchAction(f.id)
-    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [], from: r.from, holders: r.holders ?? {}, mine: r.mine ?? [] })
+    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [], from: r.from, holders: r.holders ?? {}, mine: r.mine ?? [], assignees: r.assignees ?? {} })
   }, [f.id])
   useEffect(() => {
     void load()
@@ -1688,19 +1688,31 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const holderOf = (key: string | null) => (key && !taskOf(key) ? data?.holders[key] : undefined)
   const minePick = (key: string | null) => Boolean(key && data?.mine.includes(key))
   /** Take the subtasks (assigned on Jira, marked in the team file) — those not taken yet — then open the task form. */
-  const take = (rows: JiraRow[]) =>
+  const take = (rows: JiraRow[], takeOver = false) =>
     start(async () => {
-      const keys = rows.map((r) => r.key!).filter((k) => k && !minePick(k))
+      const keys = rows.map((r) => r.key!).filter((k) => k && (takeOver || !minePick(k)))
       if (keys.length) {
-        const r = await pickSubtasksAction(f.id, keys)
+        const r = await pickSubtasksAction(f.id, keys, takeOver)
         if (!r.ok) {
           setMsg(r.message)
           await load()
           return
         }
+        // Taken over with the teammate's code task: carry on in that task (same branch).
+        if (r.taskId) {
+          router.push(`/m/coding/t/${r.taskId}`)
+          return
+        }
       }
       window.location.href = addHref(rows)
     })
+  /** A subtask a teammate holds, taken over while they are away: asked first (it moves their work here). */
+  const takeOverRow = (r: JiraRow) => {
+    const h = holderOf(r.key)
+    if (!h) return
+    const what = h.taskId ? `task code của ${h.member} (cùng nhánh, kèm tóm tắt và trao đổi gần nhất)` : `subtask ${h.member} đã nhận`
+    if (window.confirm(`Nhận thay ${r.key} từ ${h.member}?\n\nApp gán ${r.key} cho bạn trên Jira và nhận làm tiếp ${what}. Báo ${h.member} dừng agent của task này để hai máy không cùng sửa.`)) take([r], true)
+  }
   const giveBack = (key: string) =>
     start(async () => {
       const r = await releasePickAction(f.id, key)
@@ -1846,6 +1858,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                     <span className="truncate" title={r.description}>
                       {r.title}
                     </span>
+                    {r.key && data?.assignees[r.key] !== undefined && <span className="truncate text-[11.5px] text-ink-3">Jira: {data.assignees[r.key] || 'chưa gán'}</span>}
                     {r.after.length > 0 && (
                       <span className="truncate text-[11.5px] text-ink-3">
                         đợi{' '}
@@ -1873,6 +1886,11 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                     <span className="inline-flex items-center gap-1.5 text-[12px]">
                       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{holderOf(r.key)!.member}</span>
                       {holderOf(r.key)!.state ? <StatePill s={holderOf(r.key)!.state as TaskView['state']} mode="code" /> : <span className="text-ink-3">đã nhận</span>}
+                      {holderOf(r.key)!.state !== 'merged' && (
+                        <button type="button" disabled={busy} onClick={() => takeOverRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Nhận thay ${holderOf(r.key)!.member} (vd khi họ vắng): gán cho bạn trên Jira và làm tiếp`}>
+                          Nhận thay
+                        </button>
+                      )}
                     </span>
                   ) : r.key ? (
                     // A full load: the page reads ?step= and ?add= when it opens.

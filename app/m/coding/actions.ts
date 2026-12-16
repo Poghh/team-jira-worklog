@@ -3108,7 +3108,19 @@ export interface PlanEdit {
   why: string
 }
 
-export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[]; from?: string; holders?: Record<string, { member: string; state?: string }>; mine?: string[] }> {
+/** Who each created subtask is assigned to on Jira now (one search for all keys); {} when Jira cannot be read. */
+async function jiraAssignees(rows: JiraRow[]): Promise<Record<string, string>> {
+  const keys = rows.map((r) => r.key).filter((k): k is string => Boolean(k))
+  if (!keys.length) return {}
+  try {
+    const found = await findByJql(`key in (${keys.join(',')})`)
+    return Object.fromEntries(found.map((i) => [i.key, i.assigneeName ?? '']))
+  } catch {
+    return {}
+  }
+}
+
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[]; from?: string; holders?: Record<string, { member: string; state?: string; taskId?: number }>; mine?: string[]; assignees?: Record<string, string> }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3122,10 +3134,11 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
   if (!plan || !b) {
     // No breakdown here: the one a teammate made (their status file), read only.
     const p = teamPlan(team)
-    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: [], holders, mine }
+    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: [], holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
   }
   // Keys created on the Task board since: teammates read them from this member's file.
   void refreshStatus(f.id).catch(() => {})
+  const rows = planRows(steps)?.rows ?? []
   return {
     ok: true,
     message: '',
@@ -3133,11 +3146,12 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
     hasWaits: plan.waitByItem !== undefined,
     holders,
     mine,
+    assignees: await jiraAssignees(rows),
     edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
       const i = b.items.find((x) => x.id === id)
       return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why }] : []
     }),
-    rows: planRows(steps)?.rows ?? [],
+    rows,
   }
 }
 
@@ -3145,7 +3159,7 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
  * This member takes subtasks of the work to do: assigned to them on Jira, and marked theirs in the team file so
  * teammates see them taken. Refused when a teammate already holds one.
  */
-export async function pickSubtasksAction(featureId: number, keys: string[]): Promise<Result> {
+export async function pickSubtasksAction(featureId: number, keys: string[], takeOver = false): Promise<Result & { taskId?: number }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3153,7 +3167,8 @@ export async function pickSubtasksAction(featureId: number, keys: string[]): Pro
   if (!want.length) return { ok: false, message: 'Chưa có mã subtask.' }
   const holders = subtaskHolders(await readTeam(f.folder).catch(() => []))
   const taken = want.filter((k) => holders[k])
-  if (taken.length) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
+  // Held by a teammate: only when the user chose to take it over (e.g. its owner is away).
+  if (taken.length && !takeOver) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
   let accountId = ''
   try {
     accountId = (await getMyself()).accountId
@@ -3164,6 +3179,15 @@ export async function pickSubtasksAction(featureId: number, keys: string[]): Pro
   const steps = parseSteps(getFeature(f.id)!.steps)
   const at = new Date().toISOString()
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks: { ...(steps.picks ?? {}), ...Object.fromEntries(want.map((k) => [k, { at }])) } }) })
+  // A teammate's code task doing it: carried on here (same branch, their summary and talk), as «Nhận làm tiếp».
+  const theirs = taken.map((k) => holders[k]).find((h) => h.taskId)
+  if (takeOver && theirs?.taskId) {
+    const r = await takeOverAction(f.id, theirs.member, theirs.taskId)
+    if (!r.ok && !r.message.includes('rồi')) return { ok: false, message: `Đã gán trên Jira, nhưng chưa nhận được task code của ${theirs.member}: ${r.message}` }
+    await refreshStatus(f.id).catch(() => {})
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: `Đã nhận thay ${want.join(', ')} từ ${theirs.member}.`, taskId: r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id }
+  }
   await refreshStatus(f.id).catch(() => {})
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
