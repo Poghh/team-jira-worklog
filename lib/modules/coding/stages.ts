@@ -6,7 +6,7 @@
  * Pure — the settings form shows the same table.
  */
 
-export type Stage = 'analyze' | 'docWrite' | 'docEdit' | 'docReview' | 'sketch' | 'mockup' | 'code' | 'codeReview' | 'investigate' | 'scan' | 'plan' | 'lessons'
+export type Stage = 'chat' | 'analyze' | 'docWrite' | 'docEdit' | 'docReview' | 'sketch' | 'mockup' | 'code' | 'codeReview' | 'investigate' | 'scan' | 'plan' | 'lessons'
 
 export const MODELS = [
   { id: 'claude-opus-5-5', label: 'Opus 5.5', price: '$4 / $20' },
@@ -33,6 +33,7 @@ export const STAGES: Array<{ id: Stage; label: string; why: string } & StagePick
   { id: 'investigate', label: 'Điều tra lỗi', model: 'claude-opus-5-5', effort: 'high', why: 'Tìm nguyên nhân gốc cần suy luận sâu.' },
   { id: 'scan', label: 'Quét thay đổi / ảnh hưởng code mới', model: 'claude-sonnet-5-5', effort: 'high', why: 'Đọc diff, đối chiếu tài liệu: đọc nhiều, kết luận gọn.' },
   { id: 'plan', label: 'Chia task Jira', model: 'claude-sonnet-5-5', effort: 'medium', why: 'Dựa trên tài liệu đã duyệt, việc có khuôn.' },
+  { id: 'chat', label: 'Trao đổi (chat chỉ đọc)', model: 'claude-sonnet-5-5', effort: 'medium', why: 'Hỏi đáp, giải thích, bàn hướng làm — đọc là chính, nhiều lượt. Câu khó thì bật «Hỏi kỹ» cho lượt đó.' },
   { id: 'lessons', label: 'Rút bài học', model: 'claude-haiku-5-5', effort: 'medium', why: 'Tóm tắt ngắn.' },
 ]
 

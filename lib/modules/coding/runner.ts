@@ -88,6 +88,9 @@ export async function codingTick() {
   g.__codingTicking = true
   try {
     await reap()
+    // «Trao đổi» turns finished.
+    const { reapDiscuss } = await import('./discuss')
+    await reapDiscuss().catch(() => {})
     // Documents reviewed by the Code review module: a finished round's findings go to the document's agent.
     await pollDocReviews(
       (taskId, text) => talkToAgent(taskId, text),

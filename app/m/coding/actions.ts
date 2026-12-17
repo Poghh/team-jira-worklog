@@ -4430,3 +4430,73 @@ export async function queuePrReviewAction(taskId: number): Promise<Result> {
     jira: keys.length ? { keys, auto: false } : undefined,
   })
 }
+
+/* ── «Trao đổi»: a read-only talk with Claude on a task, actions proposed from it ── */
+
+export async function discussAction(taskId: number): Promise<import('@/lib/modules/coding/discuss').DiscussView[]> {
+  if (!on()) return []
+  ensureCodingTicker()
+  const { listDiscuss } = await import('@/lib/modules/coding/discuss')
+  return listDiscuss(taskId)
+}
+
+export async function discussStopAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const { cancelDiscuss } = await import('@/lib/modules/coding/discuss')
+  return (await cancelDiscuss(taskId)) ? { ok: true, message: 'Đã dừng.' } : { ok: false, message: 'Không có lượt nào đang chạy.' }
+}
+
+export async function discussNewAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const { cancelDiscuss, newDiscuss } = await import('@/lib/modules/coding/discuss')
+  await cancelDiscuss(taskId)
+  await newDiscuss(taskId)
+  return { ok: true, message: '' }
+}
+
+/** One action Claude proposed in the talk, run through the module's own action (its checks and confirmations stay). */
+export async function discussRunAction(messageId: number, index: number): Promise<Result & { needsBranch?: boolean; text?: string }> {
+  if (!on()) return OFF
+  const { getDiscussRow, markActionDone } = await import('@/lib/modules/coding/discuss')
+  const m = getDiscussRow(messageId)
+  let actions: import('@/lib/modules/coding/discuss').DiscussAction[] = []
+  try {
+    actions = JSON.parse(m?.actions || '[]')
+  } catch {}
+  const a = actions[index]
+  const t = m ? getTaskRow(m.taskId) : undefined
+  if (!m || !a || !t) return { ok: false, message: 'Không thấy đề xuất này — tải lại.' }
+  let r: Result & { needsBranch?: boolean }
+  switch (a.kind) {
+    case 'assign':
+      r = await talkAction(t.id, a.text ?? '')
+      if (r.needsBranch) return { ...r, text: a.text ?? '' }
+      break
+    case 'doc_part': {
+      const target: SectionTarget = t.mode === 'analyze' ? { kind: 'analysis', featureId: t.featureId } : { kind: 'doc', taskId: t.id }
+      const s = await sectionsAction(target)
+      const want = (a.part ?? '').trim().toLowerCase()
+      const part = s.parts?.find((p) => p.title.trim().toLowerCase() === want) ?? s.parts?.find((p) => p.title.toLowerCase().includes(want) || want.includes(p.title.trim().toLowerCase()))
+      if (!part) return { ok: false, message: `Không thấy phần «${a.part}» trong tài liệu — nhắn lại cho Claude tên phần đúng.` }
+      r = await sectionTalkAction(target, part.id, a.text ?? '')
+      break
+    }
+    case 'pick_mockup':
+      r = await pickMockupAction(t.id)
+      break
+    case 'sdk_test':
+      r = await sdkJobAction(t.id, a.all ? 'testAll' : 'test')
+      break
+    case 'self_review':
+      r = await reviewAction(t.id)
+      break
+    case 'stop':
+      r = await stopAction(t.id)
+      break
+    default:
+      return { ok: false, message: 'Hành động này chạy trên trang.' }
+  }
+  if (r.ok) markActionDone(messageId, index, r.message || 'Đã chạy.')
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return r
+}

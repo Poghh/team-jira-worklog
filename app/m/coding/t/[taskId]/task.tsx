@@ -23,6 +23,7 @@ import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
 import { SdkLocalPanel } from './sdk-local'
+import { Discuss } from './discuss'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
@@ -62,6 +63,23 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
       if (v) setChatOpen(v === 'open')
     } catch {}
   }, [chatPref])
+  // «Trao đổi» (talk with Claude, read-only) or «Giao việc» (messages to the task's agent); the agent asking switches to the latter.
+  const [chatMode, setChatMode] = useState<ChatMode>('discuss')
+  useEffect(() => {
+    try {
+      const v = localStorage.getItem('coding.chatmode')
+      if (v === 'work' || v === 'discuss') setChatMode(v)
+    } catch {}
+  }, [])
+  useEffect(() => {
+    if (initial.task?.state === 'question') setChatMode('work')
+  }, [initial.task?.state])
+  const pickChatMode = (m: ChatMode) => {
+    setChatMode(m)
+    try {
+      localStorage.setItem('coding.chatmode', m)
+    } catch {}
+  }
   const toggleChat = (open: boolean) => {
     setChatOpen(open)
     try {
@@ -485,15 +503,24 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
           )}
         </div>
 
-        {chatOpen ? (
-          <Chat task={t} turns={data.turns} running={running} box={chatBox} onSent={load} onNeedsBranch={(text) => setBranchAsk({ text })} onFold={() => toggleChat(false)} />
+        {chatOpen && chatMode === 'discuss' ? (
+          <Discuss
+            taskId={t.id}
+            switcher={<ChatSwitch mode={chatMode} onMode={pickChatMode} />}
+            onFold={() => toggleChat(false)}
+            onTab={(x) => setTab(x as WorkTab)}
+            onNeedsBranch={(text) => setBranchAsk({ text })}
+            onRan={load}
+          />
+        ) : chatOpen ? (
+          <Chat task={t} turns={data.turns} running={running} box={chatBox} onSent={load} onNeedsBranch={(text) => setBranchAsk({ text })} onFold={() => toggleChat(false)} switcher={<ChatSwitch mode={chatMode} onMode={pickChatMode} />} />
         ) : (
           // Folded: a tab at the bottom right — louder when the agent is asking something.
           <button
             type="button"
             onClick={() => toggleChat(true)}
-            title="Trao đổi với agent"
-            aria-label="Mở khung trao đổi với agent"
+            title="Trao đổi với Claude / giao việc cho agent"
+            aria-label="Mở khung trao đổi"
             className={
               'fixed right-5 bottom-5 z-40 flex h-[52px] items-center justify-center gap-2 rounded-full border text-[13px] font-medium shadow-lg ' +
               (t.state === 'question' ? 'border-warn bg-warn-soft px-4 text-ink' : 'w-[52px] border-line-strong bg-surface text-ink hover:border-accent')
@@ -1741,6 +1768,30 @@ function QuestionShots({ task: t, turns }: { task: TaskView; turns: number }) {
   )
 }
 
+type ChatMode = 'discuss' | 'work'
+
+/** The two tabs of the floating chat: talk (read-only) and work (the agent acts). */
+function ChatSwitch({ mode, onMode }: { mode: ChatMode; onMode: (m: ChatMode) => void }) {
+  const tab = (m: ChatMode, label: string, help: string) => (
+    <button
+      type="button"
+      role="tab"
+      aria-selected={mode === m}
+      title={help}
+      onClick={() => onMode(m)}
+      className={'rounded-md px-2.5 py-1 text-[13px] font-semibold ' + (mode === m ? 'bg-surface text-ink shadow-sm' : 'text-ink-3 hover:text-ink')}
+    >
+      {label}
+    </button>
+  )
+  return (
+    <div role="tablist" aria-label="Kiểu trò chuyện" className="flex w-fit gap-0.5 rounded-lg border border-line bg-ground p-0.5">
+      {tab('discuss', '💬 Trao đổi', 'Hỏi, bàn với Claude — chỉ đọc, không sửa gì; có nút hành động khi đã chốt')}
+      {tab('work', '🛠 Giao việc', 'Nhắn việc cho agent của task — agent làm thật')}
+    </div>
+  )
+}
+
 function Chat({
   task: t,
   turns,
@@ -1749,6 +1800,7 @@ function Chat({
   onSent,
   onNeedsBranch,
   onFold,
+  switcher,
 }: {
   task: TaskView
   turns: TurnView[]
@@ -1757,6 +1809,7 @@ function Chat({
   onSent: () => Promise<void>
   onNeedsBranch: (text: string) => void
   onFold: () => void
+  switcher: React.ReactNode
 }) {
   const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
@@ -1790,11 +1843,14 @@ function Chat({
     >
       <div className="flex items-start gap-2 border-b border-line bg-surface-2 px-4 py-2.5">
         <div className="min-w-0 flex-1">
-          <h2 id="chat-h" className="flex items-center gap-2 text-[14px] font-semibold">
-            <span aria-hidden>💬</span> Trao đổi với agent
-            {running && <span className="size-2 animate-pulse rounded-full bg-accent" aria-label="agent đang chạy" />}
+          <h2 id="chat-h" className="sr-only">
+            Giao việc cho agent
           </h2>
-          <p className="text-[11.5px] text-ink-3">Agent đọc tin nhắn khi xong bước đang làm. Cần nói ngay thì bấm Dừng rồi nhắn.</p>
+          <div className="flex items-center gap-2">
+            {switcher}
+            {running && <span className="size-2 animate-pulse rounded-full bg-accent" aria-label="agent đang chạy" />}
+          </div>
+          <p className="mt-1 text-[11.5px] text-ink-3">Tin nhắn ở đây là việc cho agent của task — nó làm (sửa code / tài liệu) khi xong bước đang làm. Cần nói ngay thì bấm Dừng rồi nhắn.</p>
         </div>
         <button type="button" onClick={onFold} className={BTN_GHOST + ' !px-2 text-[16px] leading-none'} title="Thu nhỏ (Esc)" aria-label="Thu nhỏ khung chat">
           ⌄
