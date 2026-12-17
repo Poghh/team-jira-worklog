@@ -13,7 +13,7 @@ export function planRows(steps: FeatureSteps): { batchId: number; rows: PlanRow[
   if (!plan || !b) return null
   return {
     batchId: b.id,
-    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
+    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [], parentOf: i.parentId })),
     edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
       const i = b.items.find((x) => x.id === id)
       return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why, at: e.at }] : []

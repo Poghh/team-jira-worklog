@@ -149,6 +149,25 @@ export interface PlanRow {
   description: string
   /** Item ids of the subtasks this one waits for (merged first), from the breakdown. */
   after: string[]
+  /** A subtask's parent task (item id); absent in files written before it — then the parent row above it. */
+  parentOf?: string | null
+}
+
+/**
+ * Per Jira key of the breakdown: its parent task (item id) and the keys it waits for. Rows from older team files have
+ * no `parentOf`: a subtask hangs off the last parent row above it (the batch lists each task, then its subtasks).
+ */
+export function planGraph(rows: PlanRow[]): Map<string, { parent: string; after: string[] }> {
+  const out = new Map<string, { parent: string; after: string[] }>()
+  const keyOf = new Map(rows.map((r) => [r.id, r.key ?? r.existingKey ?? '']))
+  let last = ''
+  for (const r of rows) {
+    if (r.parent) last = r.id
+    const key = r.key ?? r.existingKey
+    if (!key) continue
+    out.set(key, { parent: r.parent ? r.id : (r.parentOf ?? last), after: r.after.map((id) => keyOf.get(id) ?? '').filter(Boolean) })
+  }
+  return out
 }
 
 /** A created subtask the breakdown agent proposes to rewrite after a requirement change: Jira now vs proposed. */

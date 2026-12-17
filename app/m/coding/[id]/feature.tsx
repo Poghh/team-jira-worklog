@@ -3118,8 +3118,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
         )}
       </div>
       {unmerged.length > 0 && f.kind !== 'improve' && !investigating && (
-        <div className="truncate rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]" title={`${unmerged.map((t) => t.jiraKey || t.title).join(', ')} — vẫn thêm task để lên kế hoạch được; chỉ tách nhánh và cho agent làm khi các task đó đã PR, review ok và merge.`}>
-          ⚠ Còn {unmerged.length} task {f.repos.find((r) => r.repoId === repoId)?.name ?? ''} chưa merge vào <span className="font-mono">{base}</span> — task mới của repo này chỉ tách nhánh sau khi chúng merge
+        <div className="truncate rounded-md border border-warn/40 bg-warn-soft px-2.5 py-1.5 text-[12.5px]" title={`${unmerged.map((t) => t.jiraKey || t.title).join(', ')} — task cùng task cha (hoặc đợi nhau trong bản chia task) thì tách nhánh sau khi chúng merge. Task thuộc task cha khác, không đợi nhau trong bản chia task thì code song song được ngay.`}>
+          ⚠ Còn {unmerged.length} task {f.repos.find((r) => r.repoId === repoId)?.name ?? ''} chưa merge vào <span className="font-mono">{base}</span> — task cùng task cha phải đợi chúng merge; task cha khác, không phụ thuộc thì làm song song
         </div>
       )}
       {!investigating && (

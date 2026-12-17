@@ -4,9 +4,12 @@ import { getRepo } from '../code-review/config'
 import { pullsForHead } from '../code-review/github'
 import { splitCommittable } from './commit-rules'
 import { changes, refExists, unpushed } from './git'
-import { UNMERGED } from './model'
+import { UNMERGED, parseSteps } from './model'
+import { planRows } from './plan-rows'
 import { taskScope } from './scope'
 import { getFeature, getTaskRow, listTasks, patchTask, taskLinks } from './store'
+import { readTeam } from './team'
+import { planGraph, teamPlan } from './team-model'
 
 /**
  * Where a task's PR into its feature branch stands, read from GitHub (GET
@@ -55,10 +58,33 @@ export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; err
 }
 
 /**
+ * Two tasks of one repo that do not touch each other's chunk: by the Jira breakdown (this machine's or a
+ * teammate's), their subtasks hang off different parent tasks and neither waits for the other. Unknown (a key
+ * not in the breakdown, no breakdown) → not independent: the one-chunk-at-a-time rule holds.
+ */
+async function independence(featureId: number): Promise<(a: string[], b: string[]) => boolean> {
+  const f = getFeature(featureId)
+  if (!f) return () => false
+  const steps = parseSteps(f.steps)
+  const rows = planRows(steps)?.rows ?? teamPlan(await readTeam(f.folder).catch(() => []))?.rows ?? []
+  const g = planGraph(rows)
+  return (a, b) => {
+    const pa = a.map((k) => g.get(k))
+    const pb = b.map((k) => g.get(k))
+    if (!a.length || !b.length || pa.some((x) => !x) || pb.some((x) => !x)) return false
+    const parents = new Set(pa.map((x) => x!.parent))
+    if (pb.some((x) => parents.has(x!.parent))) return false
+    return !pa.some((x) => x!.after.some((k) => b.includes(k))) && !pb.some((x) => x!.after.some((k) => a.includes(k)))
+  }
+}
+
+/**
  * What a task waits on before its branch is cut: the tasks of the SAME repo
  * whose branch was cut and is not merged (one chunk at a time into the
  * feature branch — other repos go on in parallel), and the tasks it was told
- * to wait for (any repo: iOS Lite after the SDK task), until merged.
+ * to wait for (any repo: iOS Lite after the SDK task), until merged. A task of
+ * the same repo under another parent task, with no wait between the two in the
+ * breakdown, is independent: coded in parallel, not waited for.
  */
 export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }>> {
   const out: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }> = []
@@ -79,9 +105,13 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   // Only work that stacks on a parent branch waits on the previous task; improve tasks split from master independently.
   const kind = getFeature(featureId)?.kind
   if (self && kind !== 'improve' && kind !== 'investigate') {
+    const mine = [self.jiraKey, ...taskLinks(self.basis).extraKeys].filter(Boolean)
+    const declared = taskLinks(self.basis).waitFor
+    const apart = await independence(featureId)
     for (const t of code.filter((x) => x.repoId === self.repoId)) {
       const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
       if (!cut) continue
+      if (!t.keys.some((k) => declared.includes(k)) && apart(mine, t.keys)) continue
       const label = await open(t)
       if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label })
       seen.add(t.id)

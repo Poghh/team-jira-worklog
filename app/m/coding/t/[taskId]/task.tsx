@@ -2936,7 +2936,7 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
         title="Chưa tách nhánh mới được"
         intro={
           sameRepo
-            ? `Quy tắc: làm xong từng cụm thì PR vào ${plan.base}, review ok và merge rồi mới tách nhánh task tiếp. Các task sau chưa merge:`
+            ? `Quy tắc: làm xong từng cụm thì PR vào ${plan.base}, review ok và merge rồi mới tách nhánh task tiếp (task thuộc task cha khác, không đợi nhau trong bản chia task thì không bị chặn). Các task sau chưa merge:`
             : 'Task này khai «Đợi task» các task ở repo khác — đợi chúng merge rồi mới tách nhánh. Các task đó chưa merge:'
         }
         rows={plan.blockers.map((b) => ({ label: b.jiraKey || `Task ${b.id}`, value: `${b.title} — ${b.label}${b.otherRepo ? ' · repo khác, đang khai «Đợi task»' : ''}` }))}
