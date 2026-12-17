@@ -196,6 +196,17 @@ function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void })
 /** The next step to a PR, one click away: push first (task page), else the PR composer (Code review) on this branch. */
 export function PrQuick({ t }: { t: TaskTesting }) {
   if (t.state === 'merged' || t.state === 'pr' || !t.coded || t.pushBlocked) return null
+  // The PR is there already (the task went back to «ready» while fixing review points): push the fix, the PR follows.
+  if (t.openPr)
+    return (
+      <span className="inline-flex flex-wrap items-center gap-1.5 text-[12px]">
+        <a href={t.openPr.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">
+          PR #{t.openPr.number}
+          {t.openPr.draft ? ' (Draft)' : ''} đã có ↗
+        </a>
+        <span className="text-ink-3">— duyệt commit & push bản sửa là PR tự cập nhật, không tạo PR mới.</span>
+      </span>
+    )
   const draft = Boolean(t.prBlocked)
   // Read live from git: the PR is made from what is on origin, so everything must be committed and pushed first.
   const g = t.git

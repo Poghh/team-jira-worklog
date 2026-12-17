@@ -110,6 +110,8 @@ export interface TaskTesting {
   prBase: string
   /** The branch as git has it (read live): a PR needs it pushed with nothing left behind. */
   git: { pushed: boolean; ahead: number; dirty: number } | null
+  /** The branch's open PR on GitHub (read live): it exists even while the task is back to «ready» after fixing review points. */
+  openPr?: { number: number; url: string; draft: boolean } | null
   /** A library (Rust SDK) task: its manual cases are tested on the app that goes with it. */
   library: boolean
   /** Keys of this task (its own subtasks): a case needing one of them needs nothing more here. */
@@ -405,6 +407,12 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
       const t = tasks.find((x) => x.id === o.taskId)
       if (!t?.worktree || !t.branch || t.state === 'merged' || !existsSync(t.worktree)) return
       o.git = await branchGit(t.worktree, t.branch).catch(() => null)
+      // Pushed: its PR may exist already (a fix after review puts the task back to «ready»; the PR stays).
+      if (o.git?.pushed && t.state !== 'pr') {
+        const { syncTaskPr } = await import('./pr')
+        const pr = (await syncTaskPr(t.id).catch(() => ({ pr: null }))).pr
+        o.openPr = pr && pr.state === 'open' ? { number: pr.number, url: pr.url, draft: pr.draft } : null
+      }
     }),
   )
   // An app task with an SDK task's local build embedded (or its release pinned): cases between them have it.

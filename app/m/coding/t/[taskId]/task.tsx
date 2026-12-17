@@ -3077,12 +3077,16 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
             <span className="w-full text-warn">🔒 Chưa push / tạo PR draft được: {testing.pushBlocked}</span>
           ) : testing.prBlocked ? (
             <span className="flex w-full flex-wrap items-center gap-2 text-ink-2">
-              <span>✓ Được push và tạo PR <b>Draft</b> (để Copilot / Code review xem code trước). Test manual xong mới chuyển PR sang Ready for review.</span>
+              {testing.openPr ? (
+                <span>✓ Được push bản sửa lên PR <b>#{testing.openPr.number}{testing.openPr.draft ? ' (Draft)' : ''}</b>. Test manual xong mới chuyển PR sang Ready for review.</span>
+              ) : (
+                <span>✓ Được push và tạo PR <b>Draft</b> (để Copilot / Code review xem code trước). Test manual xong mới chuyển PR sang Ready for review.</span>
+              )}
               <PrQuick t={testing} />
             </span>
           ) : (
             <span className="flex flex-wrap items-center gap-2 text-good">
-              ✓ đủ test — được push, tạo PR và chuyển Ready for review <PrQuick t={testing} />
+              {testing.openPr ? `✓ đủ test — được push bản sửa lên PR #${testing.openPr.number} và chuyển Ready for review` : '✓ đủ test — được push, tạo PR và chuyển Ready for review'} <PrQuick t={testing} />
             </span>
           )}
           <button type="button" className={BTN + ' ml-auto !py-0.5 text-[12px]'} onClick={onGoTesting}>
