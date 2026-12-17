@@ -26,6 +26,10 @@ export interface SdkRelease {
   at: number
   /** The release holds the SDK task's code as it is now (same commit, nothing uncommitted on top). */
   current: boolean
+  /** The released commit's title, and what came on the branch after it (not in the release). */
+  title: string
+  after: Array<{ sha: string; title: string }>
+  dirty: boolean
 }
 
 export async function sdkReleaseOf(sdkWorktree: string, branch: string): Promise<SdkRelease | null> {
@@ -44,7 +48,16 @@ export async function sdkReleaseOf(sdkWorktree: string, branch: string): Promise
   const dirty = await run('git', ['-C', sdkWorktree, 'status', '--porcelain', '--untracked-files=no'])
     .then((x) => x.stdout.trim().length > 0)
     .catch(() => true)
-  return { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, current: !!head && r.commitSha === head && !dirty }
+  const out = (args: string[]) =>
+    run('git', ['-C', sdkWorktree, ...args])
+      .then((x) => x.stdout.trim())
+      .catch(() => '')
+  const title = await out(['log', '-1', '--format=%s', r.commitSha])
+  const after = (await out(['log', '--format=%H%x09%s', `${r.commitSha}..HEAD`]))
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => ({ sha: l.split('\t')[0], title: l.split('\t').slice(1).join('\t') }))
+  return { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, current: !!head && r.commitSha === head && !dirty, title, after, dirty }
 }
 
 /** The SDK package entry in project.yml: its lines (start..end exclusive). */

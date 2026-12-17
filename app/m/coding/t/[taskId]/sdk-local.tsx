@@ -340,6 +340,12 @@ function JobRow({ job: j, open, onToggle, onStop, onRerun, codeChangedAt = 0, bu
         <span className="text-[11.5px] text-ink-3">
           · {JOB_TITLE[j.kind]} · bắt đầu {clock(j.startedAt)} ({ago(j.startedAt)}) · {j.state === 'running' ? `đã chạy ${took(j)}` : `mất ${took(j)}`}
         </span>
+        {j.commit && (
+          <span className="text-[11.5px] text-ink-3" title={j.commit.guessed ? 'Lần chạy cũ không ghi commit: đây là commit cuối của nhánh trước lúc chạy' : 'Commit của worktree lúc chạy'}>
+            · trên commit <span className="font-mono text-ink-2">{j.commit.sha.slice(0, 9)}</span> «{j.commit.title}»{j.commit.dirty ? ' + thay đổi chưa commit' : ''}
+            {j.commit.guessed ? ' (ước đoán)' : ''}
+          </span>
+        )}
         <span className="ml-auto" />
         {j.state === 'running' && (
           <button type="button" className={BTN_GHOST + ' text-[12px] text-crit'} onClick={onStop}>

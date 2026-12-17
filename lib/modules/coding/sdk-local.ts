@@ -34,6 +34,9 @@ export interface SdkJobView {
   target?: IosTarget
   /** Tests this run did not run, and why (trybuild by default, a fixed port that was busy) — a green run is not «everything ran». */
   skipped: SkippedTest[]
+  /** The commit the run was made on (`dirty`: with uncommitted changes on top). `guessed`: an older run that did not
+   * record it — the branch's last commit before the run started. */
+  commit?: { sha: string; title: string; dirty: boolean; guessed: boolean }
 }
 
 export interface SkippedTest {
@@ -171,9 +174,10 @@ async function jobView(taskId: number, kind: SdkJobKind): Promise<SdkJobView | u
   const f = files(taskId, kind)
   const meta = await fs
     .readFile(f.meta, 'utf8')
-    .then((x) => JSON.parse(x) as { pid: number; startedAt: number; command: string; skipped?: SkippedTest[]; target?: IosTarget })
+    .then((x) => JSON.parse(x) as { pid: number; startedAt: number; command: string; skipped?: SkippedTest[]; target?: IosTarget; sha?: string; dirty?: boolean; cwd?: string })
     .catch(() => null)
   if (!meta) return undefined
+  const commit = await jobCommit(meta, worktreeOf.get(taskId))
   const status = await fs
     .readFile(f.status, 'utf8')
     .then((x) => JSON.parse(x) as { exitCode?: number | null; endedAt?: number })
@@ -194,7 +198,25 @@ async function jobView(taskId: number, kind: SdkJobKind): Promise<SdkJobView | u
     target: kind === 'build' ? (meta.target ?? (Object.entries(TARGET_LABEL).find(([, l]) => meta.command.includes(l))?.[0] as IosTarget | undefined)) : undefined,
     log,
     tests: kind === 'build' ? null : parseCargoTests(full),
+    commit,
   }
+}
+
+/** The worktree of each task's jobs (set when its view is read): to name an old run's commit. */
+const worktreeOf = ((globalThis as { __sdkWorktreeOf?: Map<number, string> }).__sdkWorktreeOf ??= new Map())
+
+async function jobCommit(meta: { startedAt: number; sha?: string; dirty?: boolean }, worktree: string | undefined): Promise<SdkJobView['commit']> {
+  if (!worktree) return undefined
+  const sha = meta.sha || (await git(worktree, ['log', '-1', `--before=@${meta.startedAt}`, '--format=%H']))
+  if (!sha) return undefined
+  const title = await git(worktree, ['log', '-1', '--format=%s', sha])
+  return { sha, title, dirty: !!meta.dirty, guessed: !meta.sha }
+}
+
+async function git(dir: string, args: string[]): Promise<string> {
+  return run('git', ['-C', dir, ...args])
+    .then((x) => x.stdout.trim())
+    .catch(() => '')
 }
 
 /** The crates the branch touches (vs its base, plus uncommitted files): name and the workspace they belong to. */
@@ -253,6 +275,7 @@ async function size(p: string): Promise<number> {
 export async function sdkLocalView(taskId: number, worktree: string, baseRef: string, withSizes = false): Promise<SdkLocalView> {
   const empty: SdkLocalView = { supported: false, worktree, codeChangedAt: 0, busyPorts: [], trybuild: [], packagePath: '', packageReady: false, crates: [], jobs: {}, sizes: [] }
   if (!isRustSdk(worktree)) return empty
+  worktreeOf.set(taskId, worktree)
   const jobs: SdkLocalView['jobs'] = {}
   for (const k of ['test', 'testAll', 'build'] as const) {
     const v = await jobView(taskId, k)
@@ -417,7 +440,10 @@ export async function startSdkJob(taskId: number, kind: SdkJobKind, worktree: st
     env: { ...process.env, CARGO_TERM_COLOR: 'never' },
   })
   child.unref()
-  await fs.writeFile(f.meta, JSON.stringify({ pid: child.pid ?? 0, startedAt: Math.floor(Date.now() / 1000), command: s.command, skipped: 'skipped' in s ? (s.skipped ?? []) : [], target: kind === 'build' ? target : undefined }))
+  // The commit it runs on: which code a build / test result is for.
+  const sha = await git(worktree, ['rev-parse', 'HEAD'])
+  const dirty = (await git(worktree, ['status', '--porcelain', '--untracked-files=no'])).length > 0
+  await fs.writeFile(f.meta, JSON.stringify({ pid: child.pid ?? 0, startedAt: Math.floor(Date.now() / 1000), command: s.command, skipped: 'skipped' in s ? (s.skipped ?? []) : [], target: kind === 'build' ? target : undefined, sha, dirty }))
   return { ok: true, message: '' }
 }
 
