@@ -30,8 +30,6 @@ interface Step {
   status: string
   tone: Tone
   tab: WorkTab
-  /** A view, not a step of the work: no number. */
-  view?: boolean
 }
 
 /**
@@ -55,7 +53,6 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
           : t.state === 'failed'
             ? { title: 'Agent', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
             : { title: 'Agent', status: 'đã code xong', tone: 'good', tab: 'result' },
-    { title: 'Thay đổi code', status: 'xem diff của nhánh', tone: 'idle', tab: 'diff', view: true },
   )
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
