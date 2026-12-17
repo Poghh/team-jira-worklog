@@ -3888,14 +3888,16 @@ export async function sdkCleanAction(taskId: number, level: 'light' | 'all'): Pr
 }
 
 /** The whole branch against its base (commits + uncommitted), file by file — for reading the agent's code. */
-export async function branchDiffAction(taskId: number): Promise<Result & { diff?: import('@/lib/modules/coding/branch-diff').BranchDiff }> {
+export async function branchDiffAction(taskId: number, range?: import('@/lib/modules/coding/branch-diff').DiffRange): Promise<Result & { diff?: import('@/lib/modules/coding/branch-diff').BranchDiff }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   const f = getFeature(t.featureId)
+  // The last self-review that finished: what came after it is what still needs reading.
+  const review = listMessages(taskId).filter((m) => m.role === 'review' && m.state === 'done').at(-1)
   try {
     const { branchDiff } = await import('@/lib/modules/coding/branch-diff')
-    return { ok: true, message: '', diff: await branchDiff(t.worktree, f ? taskScope(t, f).base : t.baseRef) }
+    return { ok: true, message: '', diff: await branchDiff(t.worktree, f ? taskScope(t, f).base : t.baseRef, range, review?.createdAt ?? 0) }
   } catch (err) {
     return { ok: false, message: gitSays(err) }
   }
@@ -4376,7 +4378,9 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
   let open = 0
   try {
     const d = await getDiscussion(scope.repo.githubRepo, pr.number)
-    const live = d.threads.filter((th) => !th.isResolved && th.comments.length)
+    // Code review points posted here that were skipped («Bỏ qua») there: nothing left to do on them.
+    const skipped = await skippedPoints(taskId)
+    const live = d.threads.filter((th) => !th.isResolved && th.comments.length && !skipped.has(th.comments[0].id))
     open = live.length
     copilot = {
       reviewed: d.reviews.some((r) => bot(r.author)) || d.threads.some((th) => th.comments.some((c) => bot(c.author))),
@@ -4499,4 +4503,86 @@ export async function discussRunAction(messageId: number, index: number): Promis
   if (r.ok) markActionDone(messageId, index, r.message || 'Đã chạy.')
   revalidatePath(`/m/coding/t/${t.id}`)
   return r
+}
+
+/**
+ * For the task list: each task with an open PR (state «pr»), where it stands in the Code review module — read from
+ * this app's own data only (no GitHub call): not queued there, being reviewed, or reviewed with points still open.
+ */
+export async function prReviewFlagsAction(featureId: number): Promise<Record<number, { text: string; tone: 'warn' | 'run' | 'good' }>> {
+  if (!on()) return {}
+  const { db } = await import('@/lib/db')
+  const { reviewItems } = await import('@/lib/db/schema')
+  const { and, eq } = await import('drizzle-orm')
+  const { lastRound, lastDoneRound, openFindings } = await import('@/lib/modules/code-review/store')
+  const { LIVE_STATES } = await import('@/lib/modules/code-review/model')
+  const out: Record<number, { text: string; tone: 'warn' | 'run' | 'good' }> = {}
+  for (const t of listTasks(featureId)) {
+    if (t.mode !== 'code' || t.uiMockup || t.state !== 'pr' || !t.branch) continue
+    const item = db
+      .select()
+      .from(reviewItems)
+      .where(and(eq(reviewItems.repoId, t.repoId), eq(reviewItems.headRef, t.branch), eq(reviewItems.status, 'open')))
+      .all()
+      .at(-1)
+    if (!item) {
+      out[t.id] = { text: '⚠ PR chưa review bên Code review', tone: 'warn' }
+      continue
+    }
+    const last = lastRound(item.id)
+    if (last && (LIVE_STATES as string[]).includes(last.state)) {
+      out[t.id] = { text: `Code review vòng ${last.round} đang chạy`, tone: 'run' }
+      continue
+    }
+    const done = lastDoneRound(item.id)
+    const open = done ? openFindings(done.id).filter((x) => x.status !== 'dismissed' && x.status !== 'fixed').length : 0
+    out[t.id] = !done ? { text: '⚠ Code review chưa có vòng nào xong', tone: 'warn' } : open ? { text: `⚠ còn ${open} điểm review chưa xử lý`, tone: 'warn' } : { text: '✓ review xong, không còn điểm mở', tone: 'good' }
+  }
+  return out
+}
+
+/** Points the agent asked about that the user settled by hand (e.g. edited the PR description): no decision to send. */
+export async function selfSettledAction(taskId: number): Promise<number[]> {
+  if (!on()) return []
+  try {
+    const b = JSON.parse(getTaskRow(taskId)?.basis || '{}') as { selfSettled?: Record<string, unknown> }
+    return Object.keys(b.selfSettled ?? {}).map(Number)
+  } catch {
+    return []
+  }
+}
+
+export async function settleAskAction(taskId: number, commentId: number, note: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  let b: { selfSettled?: Record<string, { at: number; note: string }> } = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(taskId, { selfSettled: { ...(b.selfSettled ?? {}), [commentId]: { at: Math.floor(Date.now() / 1000), note: note.trim() } } })
+  const what = commentId < 0 ? `điểm Code review #${-commentId}` : `comment ${commentId}`
+  // The same point in the Code review module: «Bỏ qua» there too (a Code review point, or one it posted on the PR).
+  const dismissed = await dismissReviewPoint(taskId, commentId).catch(() => false)
+  insertMessage({ taskId, role: 'app', body: `Bạn đánh dấu đã tự xử lý ${what}${note.trim() ? `: ${note.trim()}` : ''}.${dismissed ? ' Đã chuyển điểm này sang «Bỏ qua» bên Code review.' : ''}`, state: 'done' })
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: true, message: `Đã ghi: bạn tự xử lý ${what}.${dismissed ? ' Bên Code review đã chuyển sang «Bỏ qua».' : ''}` }
+}
+
+/** A point of the task's PR in the Code review module, set to «Bỏ qua» (dismissed): by its id (< 0 here), or the PR comment it posted. */
+async function dismissReviewPoint(taskId: number, commentId: number): Promise<boolean> {
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !scope?.repo?.githubRepo) return false
+  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  if (!pr) return false
+  const { findPrItem, listItemFindings, patchFindingFull } = await import('@/lib/modules/code-review/store')
+  const item = findPrItem(scope.repo.id, pr.number)
+  const x = item ? listItemFindings(item.id).find((y) => (commentId < 0 ? y.id === -commentId : y.ghCommentId === commentId)) : undefined
+  if (!x || x.status === 'dismissed') return false
+  patchFindingFull(x.id, { status: 'dismissed' })
+  revalidatePath(`/m/code-review/${item!.id}`)
+  return true
 }

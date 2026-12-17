@@ -13,7 +13,7 @@ import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitl
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { askConflictAction, branchConflictsAction, pickMockupAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction } from '../actions'
+import { askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -1091,9 +1091,38 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
   )
 }
 
-function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
+function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: TaskView[] }) {
+  // Code tasks and UI mockups apart (a work with redone mockups grows a long list): one tab each, when both exist.
+  const mocks = all.filter((t) => t.uiMockup)
+  const codes = all.filter((t) => !t.uiMockup)
+  const split = mocks.length > 0 && codes.length > 0
+  const [view, setView] = useState<'code' | 'mockup' | 'all'>('code')
+  // Open PRs and the Code review module: not reviewed there yet / points still open — flagged on the row.
+  const [flags, setFlags] = useState<Record<number, { text: string; tone: 'warn' | 'run' | 'good' }>>({})
+  const prKey = all.filter((t) => t.state === 'pr').map((t) => `${t.id}:${t.updatedAt}`).join(',')
+  useEffect(() => {
+    if (!prKey) return
+    void prReviewFlagsAction(f.id).then(setFlags)
+  }, [f.id, prKey])
+  const tasks = !split || view === 'all' ? all : view === 'mockup' ? mocks : codes
+  const tab = (id: typeof view, label: string, list: TaskView[]) => {
+    const wait = list.filter((t) => waitsOnUser(t)).length
+    return (
+      <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)} className={'flex items-center gap-1.5 border-b-2 px-3 py-2 text-[12.5px] font-medium ' + (view === id ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink')}>
+        {label} <span className="text-ink-3">{list.length}</span>
+        {wait > 0 && <span className="rounded-full bg-warn-soft px-1.5 text-[11px] text-warn">{wait} chờ bạn</span>}
+      </button>
+    )
+  }
   return (
     <section aria-label="Task" className="overflow-x-auto rounded-[9px] border border-line bg-surface">
+      {split && (
+        <div role="tablist" aria-label="Loại task" className="flex gap-1 border-b border-line px-2">
+          {tab('code', 'Task code', codes)}
+          {tab('mockup', 'UI mockup', mocks)}
+          {tab('all', 'Tất cả', all)}
+        </div>
+      )}
       {tasks.length === 0 ? (
         <div className="p-5 text-[13px] text-ink-2">{f.kind === 'investigate' ? 'Chưa có lượt điều tra.' : 'Chưa có task.'}</div>
       ) : (
@@ -1107,10 +1136,10 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
           {tasks.map((t) => (
             <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
-                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, tasks, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
+                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
-                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.uiMockup ? mockupTitle(t, tasks, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
+                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
                 </Link>
                 <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
                   {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
@@ -1119,7 +1148,7 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                   <div className="truncate text-[11.5px] text-ink-3">
                     đợi{' '}
                     {t.waitFor.map((k) => {
-                      const done = tasks.find((x) => x.keys.includes(k))?.state === 'merged'
+                      const done = all.find((x) => x.keys.includes(k))?.state === 'merged'
                       return (
                         <span key={k} className={'mr-1 font-mono ' + (done ? 'text-good' : 'text-warn')}>
                           {k}
@@ -1133,8 +1162,9 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
               <span className="justify-self-start">
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
               </span>
-              <span className="text-[12px] text-ink-2">
-                {[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}
+              <span className="flex flex-col text-[12px] text-ink-2">
+                <span>{[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}</span>
+                {flags[t.id] && <span className={flags[t.id].tone === 'warn' ? 'text-warn' : flags[t.id].tone === 'run' ? 'text-accent-ink' : 'text-good'}>{flags[t.id].text}</span>}
               </span>
               <Link href={`/m/coding/t/${t.id}`} className={waitsOnUser(t) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
                 {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}

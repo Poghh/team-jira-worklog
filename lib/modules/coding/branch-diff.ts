@@ -18,7 +18,13 @@ export interface DiffFile {
 
 export interface BranchDiff {
   base: string
-  commits: Array<{ sha: string; subject: string }>
+  /** Newest first; `at` = commit time, epoch s. */
+  commits: Array<{ sha: string; subject: string; at?: number }>
+  /** What the files show, when not the whole branch: one commit, or from a commit to now. */
+  range?: DiffRange
+  /** The commit HEAD was at when the last self-review ran (to show what came after it). */
+  reviewSha?: string
+  reviewAt?: number
   files: DiffFile[]
   /** Some file diffs were cut (too long to show). */
   cut: boolean
@@ -37,27 +43,43 @@ async function git(dir: string, args: string[], okCodes = [0]): Promise<string> 
 }
 
 /**
- * Everything the task branch changes against its base, for reading: commits of
- * the branch and what is still uncommitted, together, file by file.
+ * Part of a branch to read: `commit` = that commit alone; `since` = from that commit (excluded) to the worktree now,
+ * uncommitted included; `uncommitted` = only what is not committed yet.
  */
-export async function branchDiff(dir: string, baseRef: string): Promise<BranchDiff> {
+export type DiffRange = { kind: 'commit'; sha: string } | { kind: 'since'; sha: string } | { kind: 'uncommitted' }
+
+const SHA = /^[0-9a-f]{4,40}$/i
+
+/**
+ * Everything the task branch changes against its base, for reading: commits of
+ * the branch and what is still uncommitted, together, file by file — or one part
+ * of it (`range`): a commit, what came after a commit, what is not committed yet.
+ */
+export async function branchDiff(dir: string, baseRef: string, range?: DiffRange, reviewAt = 0): Promise<BranchDiff> {
   const mb = (await git(dir, ['merge-base', 'HEAD', `origin/${baseRef}`]).catch(() => '')).trim() || (await git(dir, ['merge-base', 'HEAD', baseRef]).catch(() => '')).trim() || 'HEAD'
-  const commits = (await git(dir, ['log', '--format=%h%x09%s', `${mb}..HEAD`]))
+  const commits = (await git(dir, ['log', '--format=%h%x09%ct%x09%s', `${mb}..HEAD`]))
     .split('\n')
     .filter(Boolean)
     .map((l) => {
-      const [sha, ...s] = l.split('\t')
-      return { sha, subject: s.join('\t') }
+      const [sha, at, ...s] = l.split('\t')
+      return { sha, at: Number(at) || 0, subject: s.join('\t') }
     })
+  // Where HEAD was when the last self-review ran: the newest commit of the branch made before it.
+  const reviewSha = reviewAt ? (commits.find((c) => c.at && c.at <= reviewAt)?.sha ?? (commits.length ? mb.slice(0, 9) : '')) : ''
+  if (range && range.kind !== 'uncommitted' && !SHA.test(range.sha)) throw new Error('Commit không hợp lệ.')
+  // The two ends of the diff; no `to` = the worktree as it is (uncommitted and new files included).
+  const from = !range ? mb : range.kind === 'commit' ? `${range.sha}~1` : range.kind === 'since' ? range.sha : 'HEAD'
+  const to = range?.kind === 'commit' ? range.sha : ''
+  const ends = to ? [from, to] : [from]
   const dirty = new Set((await git(dir, ['diff', '--name-only', 'HEAD'])).split('\n').filter(Boolean))
-  const untracked = (await git(dir, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean)
+  const untracked = to ? [] : (await git(dir, ['ls-files', '--others', '--exclude-standard'])).split('\n').filter(Boolean)
   const status = new Map<string, string>()
-  for (const l of (await git(dir, ['diff', '--name-status', '-M', mb])).split('\n').filter(Boolean)) {
+  for (const l of (await git(dir, ['diff', '--name-status', '-M', ...ends])).split('\n').filter(Boolean)) {
     const [k, ...p] = l.split('\t')
     status.set(p[p.length - 1], k[0])
   }
   const nums = new Map<string, [number, number]>()
-  for (const l of (await git(dir, ['diff', '--numstat', '-M', mb])).split('\n').filter(Boolean)) {
+  for (const l of (await git(dir, ['diff', '--numstat', '-M', ...ends])).split('\n').filter(Boolean)) {
     const [a, r, ...p] = l.split('\t')
     const name = p.join('\t').replace(/^(.*)\{(.*) => (.*)\}(.*)$/, '$1$3$4').replace(/^.* => /, '')
     nums.set(name, [Number(a) || 0, Number(r) || 0])
@@ -65,13 +87,13 @@ export async function branchDiff(dir: string, baseRef: string): Promise<BranchDi
   let cut = false
   const files: DiffFile[] = []
   for (const [p, k] of status) {
-    let d = await git(dir, ['diff', '--no-color', '--no-ext-diff', '-M', mb, '--', p])
+    let d = await git(dir, ['diff', '--no-color', '--no-ext-diff', '-M', ...ends, '--', p])
     if (d.length > PER_FILE) {
       d = d.slice(0, PER_FILE)
       cut = true
     }
     const [added, removed] = nums.get(p) ?? [0, 0]
-    files.push({ path: p, kind: k, added, removed, uncommitted: dirty.has(p), diff: d })
+    files.push({ path: p, kind: k, added, removed, uncommitted: !to && dirty.has(p), diff: d })
   }
   for (const p of untracked) {
     let d = await git(dir, ['diff', '--no-color', '--no-index', '--', '/dev/null', p], [1])
@@ -82,7 +104,7 @@ export async function branchDiff(dir: string, baseRef: string): Promise<BranchDi
     files.push({ path: p, kind: 'A', added: d.split('\n').filter((l) => l.startsWith('+') && !l.startsWith('+++')).length, removed: 0, uncommitted: true, diff: d })
   }
   files.sort((a, b) => a.path.localeCompare(b.path))
-  return { base: baseRef, commits, files, cut }
+  return { base: baseRef, commits, files, cut, ...(range ? { range } : {}), ...(reviewSha ? { reviewSha, reviewAt } : {}) }
 }
 
 /**

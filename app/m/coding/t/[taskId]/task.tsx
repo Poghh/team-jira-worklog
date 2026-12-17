@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, settleRemockAction, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -394,7 +394,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
               {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+              {!investigating && !running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
               </div>
               <div className={tab === 'diff' ? 'flex flex-col gap-4' : 'hidden'}>
@@ -492,7 +492,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
               {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+              {!investigating && !running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
               {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
                 {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
@@ -2167,14 +2167,21 @@ function SquashHint({ squash }: { squash: { title: string; body: string; commits
 /* ── step 8: comments on the PR ─────────────────────────────────────────── */
 
 /** The open PR in review: Copilot on GitHub and a round in the Code review module, one click to queue / re-queue. */
+/**
+ * Review of the task's PR, in one card. Two separate reviewers write on the same PR: Copilot (GitHub's bot) and
+ * Code review (this app's module, Claude — review only, it posts its points as comments). One button sends what is
+ * still open from both to the task's agent; the comments themselves fold below, to pick some by hand.
+ */
 function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
   const [v, setV] = useState<PrReviewView | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  const [ver, setVer] = useState(0)
   const load = useCallback(async () => {
     const r = await prReviewAction(taskId)
     if (!r.ok) return setMsg(r.message)
     setV(r.view ?? null)
+    setVer((x) => x + 1)
   }, [taskId])
   useEffect(() => {
     void load()
@@ -2193,59 +2200,92 @@ function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () =>
       setMsg(r.message)
       await load()
     })
+  const others = Math.max(0, v.open - v.copilot.open)
+  const verdict = rv?.verdict && rv.verdict in VERDICT_VI ? VERDICT_VI[rv.verdict as keyof typeof VERDICT_VI] : rv?.verdict
+  const todo = v.open > 0 || v.findings > 0
+  const row = (who: string, what: string, status: React.ReactNode, actions?: React.ReactNode) => (
+    <div className="grid grid-cols-[150px_1fr] items-start gap-x-3 gap-y-1 border-t border-line py-2 first:border-t-0 sm:grid-cols-[150px_1fr_auto] sm:items-center">
+      <span className="flex flex-col">
+        <span className="font-medium">{who}</span>
+        <span className="text-[11.5px] text-ink-3">{what}</span>
+      </span>
+      <span>{status}</span>
+      {actions && <span className="col-span-2 flex flex-wrap items-center gap-1.5 sm:col-span-1">{actions}</span>}
+    </div>
+  )
   return (
-    <section aria-labelledby="prr-h" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+    <section aria-labelledby="prr-h" className={CARD + ' flex flex-col gap-2.5 text-[12.5px]'}>
       <div className="flex items-center gap-2">
         <h2 id="prr-h" className="text-[14px] font-semibold">
-          Review code · PR <a href={v.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">#{v.pr.number}</a>
+          Review PR{' '}
+          <a href={v.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">
+            #{v.pr.number} ↗
+          </a>
           {v.pr.draft && <span className="ml-1.5 rounded bg-surface-2 px-1.5 text-[11px] font-normal text-ink-3">Draft</span>}
         </h2>
+        <Help text="Hai nguồn review riêng, cùng viết comment lên PR này: Copilot (bot của GitHub) và Code review (module của app, Claude đọc code — chỉ review, không sửa). Xử lý thì gom chung: agent của task kiểm từng điểm, đúng thì sửa, sai thì giải thích." />
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
           Tải lại
         </button>
       </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="w-[92px] shrink-0 text-ink-3">Copilot</span>
-        {v.copilot.reviewed ? (
-          <span className={v.copilot.open ? 'text-warn' : 'text-good'}>{v.copilot.open ? `đã review · ${v.copilot.open} comment chưa xử lý` : '✓ đã review · không còn comment mở'}</span>
-        ) : (
-          <span className="text-ink-2">chưa review — đang chạy, hoặc chưa yêu cầu (trên GitHub: Reviewers → Copilot)</span>
+
+      <div className="flex flex-col rounded-md border border-line px-3">
+        {row(
+          'Copilot',
+          'bot review của GitHub',
+          v.copilot.reviewed ? (
+            <span className={v.copilot.open ? 'text-warn' : 'text-good'}>{v.copilot.open ? `${v.copilot.open} comment chưa xử lý` : '✓ không còn comment mở'}</span>
+          ) : (
+            <span className="text-ink-3">chưa review — yêu cầu trên GitHub: Reviewers → Copilot</span>
+          ),
         )}
-      </div>
-      <div className="flex flex-wrap items-center gap-2">
-        <span className="w-[92px] shrink-0 text-ink-3">Code review</span>
-        {!rv ? (
-          <>
-            <span className="text-ink-2">chưa review</span>
-            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue}>
-              Yêu cầu review code
-            </button>
-          </>
-        ) : (
-          <>
-            <span className={live ? 'text-accent-ink' : rv.state === 'done' ? 'text-good' : 'text-warn'}>
-              {live ? `vòng ${rv.round} đang review…` : rv.state === 'done' ? `vòng ${rv.round} xong${rv.verdict ? ` · ${rv.verdict}` : ''}` : `vòng ${rv.round}: ${rv.state}`}
+        {row(
+          'Code review',
+          'Claude, module Code review',
+          !rv ? (
+            <span className="text-ink-3">chưa review</span>
+          ) : live ? (
+            <span className="text-accent-ink">vòng {rv.round} đang review…</span>
+          ) : rv.state === 'done' ? (
+            <span className={v.findings ? 'text-warn' : 'text-good'}>
+              vòng {rv.round} xong{verdict ? ` · ${verdict}` : ''} · {v.findings ? `${v.findings} điểm còn mở` : '✓ không còn điểm mở'}
             </span>
-            <a href={`/m/code-review/${rv.itemId}`} target="_blank" rel="noreferrer" className={BTN + ' !py-0.5 text-[12px]'}>
-              Mở bên Code review ↗
-            </a>
+          ) : (
+            <span className="text-warn">
+              vòng {rv.round}: {rv.state}
+            </span>
+          ),
+          <>
+            {rv && (
+              <a href={`/m/code-review/${rv.itemId}`} target="_blank" rel="noreferrer" className={BTN + ' !py-0.5 text-[12px]'}>
+                Mở ↗
+              </a>
+            )}
             {!live && (
-              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue} title="Xếp một vòng review mới trên code mới nhất của PR (vd sau khi đã push bản sửa)">
-                Review lại
+              <button type="button" className={(rv ? BTN : BTN_PRI) + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue} title="Xếp một vòng review trên code mới nhất của PR (vd sau khi đã push bản sửa). Tốn token.">
+                {rv ? 'Review lại' : 'Yêu cầu review'}
               </button>
             )}
-          </>
+          </>,
         )}
-        <Help text="Xếp PR vào module Code review (chỉ review, không sửa code) — kèm mã Jira và PR của task đi cùng (SDK ⇄ app) để reviewer đọc cả hai phía. Tốn token. Điểm cần sửa: bên Code review đăng lên PR thành comment → hiện ở khung «Comment chưa resolve» bên dưới cùng comment Copilot → chọn và «Nhờ agent xử lý» → duyệt commit & push." />
+        {others > 0 && row('Người khác', 'comment trên PR', <span className="text-warn">{others} comment chưa resolve</span>)}
       </div>
-      {(v.open > 0 || v.findings > 0) && (
-        <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
-          <span className="text-ink-2">
-            Còn {[v.open ? `${v.open} comment chưa resolve trên PR` : '', v.findings ? `${v.findings} điểm Code review mở` : ''].filter(Boolean).join(' · ')}
-          </span>
+
+      {!rv && !live && (
+        <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-warn">
+          ⚠ PR này chưa được review bên Code review. Bấm «Yêu cầu review» ở dòng Code review trước khi chuyển PR sang Ready / merge.
+        </div>
+      )}
+      {rv && !live && todo && (
+        <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-warn">
+          ⚠ Đã review nhưng chưa xử lý hết: {[v.open ? `${v.open} comment chưa resolve trên PR` : '', v.findings ? `${v.findings} điểm Code review còn mở` : ''].filter(Boolean).join(' · ')}. Xử lý xong (sửa + trả lời, resolve trên GitHub) rồi mới chuyển Ready / merge.
+        </div>
+      )}
+      {todo ? (
+        <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={BTN_PRI + ' !py-0.5 text-[12px]'}
+            className={BTN_PRI}
             disabled={busy}
             onClick={() =>
               start(async () => {
@@ -2255,17 +2295,23 @@ function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () =>
               })
             }
           >
-            Nhờ agent kiểm & xử lý review
+            Nhờ agent xử lý tất cả ({[v.open ? `${v.open} comment` : '', v.findings ? `${v.findings} điểm Code review` : ''].filter(Boolean).join(' + ')})
           </button>
-          <Help text="Một lượt agent cho tất cả: comment Copilot / người chưa trả lời và điểm Code review còn mở. Agent tự kiểm từng điểm: đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết (đổi hành vi / nghiệp vụ, ngoài task, hai cách đều được) thì không sửa mà hỏi bạn. Câu trả lời cho Copilot / comment trên PR chỉ gửi khi bạn bấm. Tốn token." />
+          <Help align="left" text="Một lượt agent cho mọi thứ còn mở: comment chưa trả lời trên PR và điểm Code review còn mở. Đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết thì hỏi. Câu trả lời lên PR chỉ gửi khi bạn bấm. Tốn token." />
         </div>
+      ) : (
+        <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
       )}
+      <PrCommentsPanel key={ver} taskId={taskId} onStarted={onStarted} embedded />
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
   )
 }
 
-function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
+const VERDICT_VI = { approve: 'ổn, duyệt được', request_changes: 'cần sửa', comment: 'có góp ý' } as const
+
+/** Unresolved comments on the PR, picked one by one. `embedded`: folded inside the PR review card. */
+function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: number; onStarted: () => Promise<void>; embedded?: boolean }) {
   const [threads, setThreads] = useState<PrThread[] | null>(null)
   const [prNo, setPrNo] = useState<number | null>(null)
   const [pick, setPick] = useState<Set<number>>(new Set())
@@ -2283,16 +2329,30 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
   }, [load])
   if (threads === null) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
   if (prNo === null || threads.length === 0) return null
-  return (
-    <section aria-labelledby="prc-h" className={CARD + ' flex flex-col gap-2.5'}>
-      <div className="flex items-center gap-2">
-        <h2 id="prc-h" className="text-[14px] font-semibold">
-          Comment chưa resolve trên PR #{prNo} · {threads.length}
-        </h2>
-        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
-          Tải lại
-        </button>
-      </div>
+  // A plain function, not a component: a component made in render would remount (and fold) on every click.
+  const wrap = (children: React.ReactNode) =>
+    embedded ? (
+      <details className="rounded-md border border-line px-3 py-2">
+        <summary className="cursor-pointer text-[12.5px] text-ink-2 select-none">
+          Xem {threads.length} comment chưa resolve trên PR — chọn xử lý riêng từng cái
+        </summary>
+        <div className="mt-2 flex flex-col gap-2.5">{children}</div>
+      </details>
+    ) : (
+      <section aria-labelledby="prc-h" className={CARD + ' flex flex-col gap-2.5'}>
+        <div className="flex items-center gap-2">
+          <h2 id="prc-h" className="text-[14px] font-semibold">
+            Comment chưa resolve trên PR #{prNo} · {threads.length}
+          </h2>
+          <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+            Tải lại
+          </button>
+        </div>
+        {children}
+      </section>
+    )
+  return wrap(
+    <>
       {threads.some((th) => !th.bodyVi) && (
         <div className="flex items-center gap-2 text-[12px]">
           <button
@@ -2353,7 +2413,7 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
       <div className="flex items-center gap-2">
         <button
           type="button"
-          className={BTN_PRI}
+          className={embedded ? BTN : BTN_PRI}
           disabled={busy || pick.size === 0}
           onClick={() =>
             start(async () => {
@@ -2363,12 +2423,12 @@ function PrCommentsPanel({ taskId, onStarted }: { taskId: number; onStarted: () 
             })
           }
         >
-          Nhờ agent xử lý {pick.size} comment
+          {embedded ? `Chỉ xử lý ${pick.size} comment đã chọn` : `Nhờ agent xử lý ${pick.size} comment`}
         </button>
         <Help align="left" text="Gửi các comment đã chọn cho agent: đúng thì sửa code + chạy lại test trong worktree, sai thì không sửa; mỗi comment agent soạn sẵn câu trả lời. Chưa commit / push hay gửi gì lên GitHub. Một lượt agent, tốn token." />
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
-    </section>
+    </>,
   )
 }
 
@@ -2376,9 +2436,14 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
   const [pickQ, setPickQ] = useState<Record<number, { choice: 'agent' | 'skip' | 'other'; note: string }>>({})
   // Points skipped («Bỏ qua») in the Code review module since: shown greyed, nothing to send / decide.
   const [skipped, setSkipped] = useState<Set<number>>(new Set())
+  // Points the user settled by hand («Tôi đã tự xử lý»): off the list of decisions.
+  const [mine, setMine] = useState<Set<number>>(new Set())
+  const [selfBusy, startSelf] = useTransition()
+  const loadMine = useCallback(async () => setMine(new Set(await selfSettledAction(taskId))), [taskId])
   useEffect(() => {
     void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
-  }, [taskId, replies])
+    void loadMine()
+  }, [taskId, replies, loadMine])
   const [qMsg, setQMsg] = useState('')
   const [text, setText] = useState<Record<number, string>>(() => Object.fromEntries(replies.map((r) => [r.commentId, r.reply])))
   const [sent, setSent] = useState<Record<number, string>>({})
@@ -2386,39 +2451,18 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
   const [err, setErr] = useState('')
   const [busy, start] = useTransition()
   const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: '❓ Cần bạn quyết' } as const
-  const asks = replies.filter((r) => r.action === 'question' && !skipped.has(r.commentId)).length
+  const asks = replies.filter((r) => r.action === 'question' && !skipped.has(r.commentId) && !mine.has(r.commentId)).length
   // Questions first: they wait on the user.
   const list = [...replies].sort((a, b) => Number(b.action === 'question') - Number(a.action === 'question'))
-  return (
-    <section aria-labelledby="rep2-h" className={CARD + ' flex flex-col gap-2.5'}>
-      <h2 id="rep2-h" className="text-[14px] font-semibold">
-        Agent xử lý review · {replies.filter((r) => r.action === 'fixed').length} sửa · {replies.filter((r) => r.action === 'wontfix').length} không sửa{asks ? ` · ${asks} cần bạn quyết` : ''}
-      </h2>
-      {asks > 0 && (
-        <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-[12.5px]">
-          <b>{asks} điểm agent chưa sửa, cần bạn quyết.</b> Đọc câu hỏi ở từng điểm (tô vàng) → chọn «Làm theo đề xuất của agent» / «Không sửa» / «Ý khác» → bấm «Gửi quyết định cho agent». Agent làm theo, rồi soạn câu trả lời gửi lên PR như các điểm khác.
-          <div className="mt-1.5 flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              className={BTN_PRI + ' !py-0.5 text-[12px]'}
-              disabled={busy || running || !Object.values(pickQ).some((d) => d.choice !== 'other' || d.note.trim())}
-              onClick={() =>
-                start(async () => {
-                  const res = await decideQuestionsAction(taskId, Object.entries(pickQ).map(([id, d]) => ({ commentId: Number(id), ...d })))
-                  setQMsg(res.message)
-                  if (res.ok) await onStarted?.()
-                })
-              }
-            >
-              Gửi quyết định cho agent ({Object.values(pickQ).filter((d) => d.choice !== 'other' || d.note.trim()).length}/{asks})
-            </button>
-            {running && <span className="text-[12px] text-ink-3">Agent đang chạy — chờ xong rồi gửi.</span>}
-            {qMsg && <span className="text-[12px] text-ink-2">{qMsg}</span>}
-          </div>
-        </div>
-      )}
-      <p className="text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm. Điểm Code review chưa đăng lên PR thì không gửi — vòng «Review lại» sẽ tự kiểm đã sửa chưa.</p>
-      {list.map((r) => (
+  // Only what waits on a decision stays open; what the agent settled (fixed / not fixed with a reason) folds into one line.
+  const isAsk = (r: AgentResult['replies'][number]) => r.action === 'question' && !skipped.has(r.commentId) && !mine.has(r.commentId)
+  const rest = list.filter((r) => !isAsk(r))
+  const fixed = rest.filter((r) => r.action === 'fixed' && !skipped.has(r.commentId)).length
+  const wontfix = rest.filter((r) => r.action === 'wontfix' && !skipped.has(r.commentId)).length
+  const skippedN = rest.filter((r) => skipped.has(r.commentId)).length
+  const mineN = rest.filter((r) => mine.has(r.commentId) && !skipped.has(r.commentId)).length
+  const unsent = rest.filter((r) => r.commentId > 0 && r.action !== 'question' && !skipped.has(r.commentId) && !sent[r.commentId]).length
+  const item = (r: AgentResult['replies'][number]) => (
         skipped.has(r.commentId) ? (
           <div key={r.commentId} className="flex flex-col gap-0.5 border-t border-line pt-2 text-[12px] text-ink-3 opacity-70 first:border-t-0 first:pt-0">
             <span>
@@ -2463,6 +2507,24 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
                     {label}
                   </label>
                 ))}
+                {!mine.has(r.commentId) && (
+                  <button
+                    type="button"
+                    className={BTN + ' !py-0.5 text-[12px]'}
+                    disabled={selfBusy}
+                    title="Bạn đã tự làm việc này (vd sửa mô tả PR, báo team khác) — không cần agent: điểm này rời danh sách chờ quyết, và bên Code review chuyển sang «Bỏ qua»."
+                    onClick={() =>
+                      startSelf(async () => {
+                        const res = await settleAskAction(taskId, r.commentId, pickQ[r.commentId]?.note ?? '')
+                        setQMsg(res.message)
+                        await loadMine()
+                        setSkipped(new Set(await skippedPointsAction(taskId)))
+                      })
+                    }
+                  >
+                    ✓ Tôi đã tự xử lý
+                  </button>
+                )}
               </div>
               {pickQ[r.commentId] && (
                 <textarea
@@ -2494,7 +2556,61 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
           </div>
         </div>
         )
-      ))}
+  )
+  return (
+    <section aria-labelledby="rep2-h" className={CARD + ' flex flex-col gap-2.5'}>
+      <h2 id="rep2-h" className="text-[14px] font-semibold">
+        Agent xử lý review · {replies.filter((r) => r.action === 'fixed').length} sửa · {replies.filter((r) => r.action === 'wontfix').length} không sửa{asks ? ` · ${asks} cần bạn quyết` : ''}
+      </h2>
+      {asks > 0 && (
+        <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-[12.5px]">
+          <b>{asks} điểm agent chưa sửa, cần bạn quyết.</b> Đọc câu hỏi ở từng điểm (tô vàng) → chọn «Làm theo đề xuất của agent» / «Không sửa» / «Ý khác» → bấm «Gửi quyết định cho agent». Agent làm theo, rồi soạn câu trả lời gửi lên PR như các điểm khác.
+          <div className="mt-1.5 flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI + ' !py-0.5 text-[12px]'}
+              disabled={busy || running || !Object.values(pickQ).some((d) => d.choice !== 'other' || d.note.trim())}
+              onClick={() =>
+                start(async () => {
+                  const res = await decideQuestionsAction(taskId, Object.entries(pickQ).map(([id, d]) => ({ commentId: Number(id), ...d })))
+                  setQMsg(res.message)
+                  if (res.ok) await onStarted?.()
+                })
+              }
+            >
+              Gửi quyết định cho agent ({Object.values(pickQ).filter((d) => d.choice !== 'other' || d.note.trim()).length}/{asks})
+            </button>
+            {running && <span className="text-[12px] text-ink-3">Agent đang chạy — chờ xong rồi gửi.</span>}
+            {qMsg && <span className="text-[12px] text-ink-2">{qMsg}</span>}
+          </div>
+        </div>
+      )}
+      {list.filter(isAsk).map(item)}
+      {rest.length > 0 && (
+        <details className="rounded-md border border-line px-3 py-2 text-[12.5px]">
+          <summary className="cursor-pointer select-none">
+            <span className="font-medium text-good">✓ Agent đã xử lý {rest.length} điểm</span>
+            <span className="text-ink-2">
+              {' '}
+              — {fixed} đã sửa · {wontfix} không sửa (có lý do){mineN ? ` · ${mineN} bạn tự xử lý` : ''}{skippedN ? ` · ${skippedN} đã bỏ qua bên Code review` : ''}
+            </span>
+            {unsent > 0 && <span className="ml-1 text-ink-3">· {unsent} câu trả lời chưa gửi lên PR</span>}
+          </summary>
+          <p className="mt-2 text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm. Điểm Code review chưa đăng lên PR thì không gửi — vòng «Review lại» sẽ tự kiểm đã sửa chưa.</p>
+          <div className="mt-1 flex flex-col">
+            {rest.map((r) => (
+              <details key={r.commentId} className="border-t border-line py-1.5 first:border-t-0">
+                <summary className="flex cursor-pointer items-baseline gap-2">
+                  <span className={'shrink-0 rounded px-1.5 text-[11px] font-medium ' + (skipped.has(r.commentId) ? 'bg-surface-2 text-ink-3' : r.action === 'fixed' ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-2')}>{skipped.has(r.commentId) ? 'Bỏ qua' : mine.has(r.commentId) ? 'Bạn tự xử lý' : LABEL[r.action]}</span>
+                  <span className="min-w-0 flex-1 truncate text-ink-2">{r.pointVi || r.noteVi || (r.commentId < 0 ? `điểm Code review #${-r.commentId}` : `comment ${r.commentId}`)}</span>
+                  {sent[r.commentId] && <span className="shrink-0 text-[11px] text-good">đã gửi</span>}
+                </summary>
+                <div className="mt-1.5">{item(r)}</div>
+              </details>
+            ))}
+          </div>
+        </details>
+      )}
       {ask !== null && (
         <ConfirmDialog
           title="Gửi câu trả lời lên PR"

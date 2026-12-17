@@ -2,14 +2,14 @@
 
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
-import type { BranchDiff } from '@/lib/modules/coding/branch-diff'
+import type { BranchDiff, DiffRange } from '@/lib/modules/coding/branch-diff'
 import { type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { TaskView } from '@/lib/modules/coding/store'
 
-import { CARD } from '../../../code-review/ui'
+import { Ago, CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
 export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
@@ -201,21 +201,24 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
   const [err, setErr] = useState('')
   const [pick, setPick] = useState('')
   const [only, setOnly] = useState(false)
+  /** Which part of the branch: all of it (none), one commit, what came after a commit, what is not committed. */
+  const [range, setRange] = useState<DiffRange | null>(null)
   const tk = team?.kind
   const tn = team?.name
   const tm = team?.member
   const load = useCallback(async () => {
     // A teammate's task: its branch as pushed to origin (their worktree is on their machine).
-    const r = tk && tn && tm ? await teamTaskDiffAction(tk, tn, tm, taskId) : await branchDiffAction(taskId)
+    const r = tk && tn && tm ? await teamTaskDiffAction(tk, tn, tm, taskId) : await branchDiffAction(taskId, range ?? undefined)
     if (r.diff) {
       setD(r.diff)
       setErr('')
       setPick((p) => (r.diff!.files.some((f) => f.path === p) ? p : (r.diff!.files[0]?.path ?? '')))
     } else setErr(r.message)
-  }, [taskId, tk, tn, tm])
+  }, [taskId, tk, tn, tm, range])
   useEffect(() => {
     void load()
   }, [load, version])
+  const same = (r: DiffRange | null) => JSON.stringify(r) === JSON.stringify(range)
   const files = useMemo(() => (d?.files ?? []).filter((f) => !only || f.uncommitted), [d, only])
   const cur = d?.files.find((f) => f.path === pick)
   const rows = useMemo(() => (cur ? diffRows(cur.diff) : []), [cur])
@@ -231,8 +234,17 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
           <span className="font-medium">
             {d.files.length} file · <span className="text-good">+{add}</span> <span className="text-crit">−{del}</span>
           </span>
-          <span className="text-ink-3">so với {d.base}{team ? ' · bản đã push lên origin' : ''}</span>
-          {team ? (
+          <span className="text-ink-3">
+            {!range
+              ? `so với ${d.base}`
+              : range.kind === 'commit'
+                ? `trong commit ${range.sha}`
+                : range.kind === 'since'
+                  ? `sau commit ${range.sha} (cả phần chưa commit)`
+                  : 'chưa commit'}
+            {team ? ' · bản đã push lên origin' : ''}
+          </span>
+          {team || range ? (
             <span className="ml-auto" />
           ) : (
             <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
@@ -244,18 +256,46 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
             Tải lại
           </button>
         </div>
+        {!team && (
+          <div role="tablist" aria-label="Xem phần nào của nhánh" className="flex flex-wrap items-center gap-1 text-[12px]">
+            <span className="text-ink-3">Xem:</span>
+            {(
+              [
+                [null, 'Toàn bộ nhánh', `Mọi thay đổi so với ${d.base}`],
+                ...(d.reviewSha ? [[{ kind: 'since', sha: d.reviewSha }, 'Sau lần tự review', `Những gì đổi sau commit ${d.reviewSha} — HEAD lúc tự review gần nhất chạy (kể cả phần chưa commit)`]] : []),
+                [{ kind: 'uncommitted' }, 'Chưa commit', 'Chỉ phần agent sửa mà chưa commit'],
+              ] as Array<[DiffRange | null, string, string]>
+            ).map(([r, label, help]) => (
+              <button key={label} type="button" role="tab" aria-selected={same(r)} title={help} onClick={() => setRange(r)} className={'rounded-full border px-2.5 py-0.5 ' + (same(r) ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-2 hover:border-accent')}>
+                {label}
+              </button>
+            ))}
+            <span className="text-ink-3">· hoặc bấm một commit bên dưới</span>
+          </div>
+        )}
         {d.commits.length > 0 && (
           <div className="flex flex-col gap-0.5 text-[12px]">
-            {d.commits.map((c) => (
-              <span key={c.sha} className="truncate">
-                <span className="font-mono text-ink-3">{c.sha}</span> {c.subject}
-              </span>
-            ))}
+            {d.commits.map((c) => {
+              const on = range?.kind === 'commit' && range.sha === c.sha
+              const after = d.reviewSha && d.reviewAt && c.at && c.at > d.reviewAt
+              return team ? (
+                <span key={c.sha} className="truncate">
+                  <span className="font-mono text-ink-3">{c.sha}</span> {c.subject}
+                </span>
+              ) : (
+                <button key={c.sha} type="button" onClick={() => setRange(on ? null : { kind: 'commit', sha: c.sha })} title={on ? 'Bấm lại để xem toàn bộ nhánh' : 'Chỉ xem thay đổi của commit này'} className={'flex items-center gap-2 truncate rounded px-1.5 py-0.5 text-left ' + (on ? 'bg-accent-soft text-accent-ink' : 'hover:bg-surface-2')}>
+                  <span className="font-mono text-ink-3">{c.sha}</span>
+                  <span className="truncate">{c.subject}</span>
+                  {after && <span className="shrink-0 rounded bg-warn-soft px-1.5 text-[11px] text-warn">sau tự review</span>}
+                  {c.at ? <span className="ml-auto shrink-0 text-[11px] text-ink-3"><Ago epoch={c.at} /></span> : null}
+                </button>
+              )
+            })}
           </div>
         )}
       </div>
       {d.files.length === 0 ? (
-        <div className={CARD + ' text-[12.5px] text-ink-3'}>Nhánh chưa đổi gì so với {d.base}.</div>
+        <div className={CARD + ' text-[12.5px] text-ink-3'}>{range ? 'Phần này không có thay đổi nào.' : `Nhánh chưa đổi gì so với ${d.base}.`}</div>
       ) : (
         <div className="flex flex-wrap items-start gap-3">
           <FileTree files={files} pick={pick} onPick={setPick} />
