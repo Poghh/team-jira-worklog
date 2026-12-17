@@ -190,7 +190,7 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
           </div>
         )}
         {noticeFor(['test', 'testAll'])}
-        {(['test', 'testAll'] as const).map((k) => v.jobs[k] && <JobRow key={k} job={v.jobs[k]!} open={open === k} onToggle={() => setOpen(open === k ? null : k)} onStop={() => act(() => sdkJobAction(taskId, k, true))} onRerun={block ? undefined : () => run(k)} codeChangedAt={v.codeChangedAt} busyNow={v.busyPorts.map((b) => b.test)} />)}
+        {(['test', 'testAll'] as const).map((k) => v.jobs[k] && <JobRow key={k} job={v.jobs[k]!} open={open === k} onToggle={() => setOpen(open === k ? null : k)} onStop={() => act(() => sdkJobAction(taskId, k, true))} onRerun={block ? undefined : () => run(k)} codeChangedAt={v.codeChangedAt} busyNow={v.busyPorts.map((b) => b.test)} coveredBy={k === 'test' && fullCovers(v.jobs.testAll, v.jobs.test!, v.codeChangedAt) ? v.jobs.testAll : undefined} />)}
       </div>
 
       {/* 2 · local build for iOS */}
@@ -304,13 +304,18 @@ const ago = (sec: number) => {
 
 const TRYBUILD_NOTE = 'Test trybuild: so nguyên văn thông báo lỗi của trình biên dịch với bản mẫu — khác phiên bản Rust (rustc trên máy ≠ bản CI dùng) hoặc macOS ≠ Linux là lệch, thường không do code nhánh. Xem log (EXPECTED vs ACTUAL); xác nhận bằng ./scripts/ci-local.sh hoặc gắn label CI.'
 
-function JobRow({ job: j, open, onToggle, onStop, onRerun, codeChangedAt = 0, busyNow = [] }: { job: SdkJobView; open: boolean; onToggle: () => void; onStop: () => void; onRerun?: () => void; codeChangedAt?: number; busyNow?: string[] }) {
+/** A later full run that passed on the current code: it covers the changed-crates run, nothing to rerun there. */
+function fullCovers(full: SdkJobView | undefined, crates: SdkJobView, codeChangedAt: number): boolean {
+  return !!full && full.state === 'ok' && !!full.tests && full.tests.failed === 0 && full.startedAt > crates.startedAt && codeChangedAt <= full.startedAt
+}
+
+function JobRow({ job: j, open, onToggle, onStop, onRerun, codeChangedAt = 0, busyNow = [], coveredBy }: { job: SdkJobView; open: boolean; onToggle: () => void; onStop: () => void; onRerun?: () => void; codeChangedAt?: number; busyNow?: string[]; /** A newer full run that passed on the current code. */ coveredBy?: SdkJobView }) {
   const box = useRef<HTMLPreElement>(null)
   useEffect(() => {
     if (open && j.state === 'running' && box.current) box.current.scrollTop = box.current.scrollHeight
   }, [open, j.log, j.state])
   const t = j.tests
-  const stale = j.state !== 'running' && codeChangedAt > j.startedAt
+  const stale = j.state !== 'running' && codeChangedAt > j.startedAt && !coveredBy
   // The verdict in words: passed or not, and why — not just counts.
   const verdict: { text: string; cls: string } =
     j.state === 'running'
@@ -373,6 +378,7 @@ function JobRow({ job: j, open, onToggle, onStop, onRerun, codeChangedAt = 0, bu
           )}
         </div>
       )}
+      {coveredBy && codeChangedAt > j.startedAt && <div className="text-[12px] text-ink-3">Lần chạy cũ — đã có «Test toàn bộ» lúc {clock(coveredBy.startedAt)} chạy trên code mới nhất và pass hết, không cần chạy lại.</div>}
       {stale && (
         <div className="flex flex-wrap items-center gap-2 text-[12px] text-warn">
           <span>⚠ Code của nhánh đã sửa sau lần chạy này (lúc {clock(codeChangedAt)}) — kết quả có thể đã cũ.</span>
