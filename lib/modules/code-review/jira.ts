@@ -81,6 +81,8 @@ interface Rendered {
   updated: string
   markdown: string
   pages: LinkedPage[]
+  parentKey: string
+  parentSummary: string
 }
 
 async function render(key: string): Promise<Rendered> {
@@ -102,6 +104,8 @@ async function render(key: string): Promise<Rendered> {
     updated: issue.fields.updated ?? '',
     markdown,
     pages: confluenceLinks(links, [...remote, ...parentRemote]),
+    parentKey: parent?.key ?? '',
+    parentSummary: parent?.fields.summary ?? '',
   }
 }
 
@@ -159,6 +163,9 @@ export interface TicketPreview {
   url?: string
   /** Confluence pages linked from the ticket (or its parent) — offered to add as context. */
   pages?: LinkedPage[]
+  /** The task above a subtask (its key, its title): a branch for all its subtasks can be named after it. */
+  parentKey?: string
+  parentSummary?: string
 }
 
 /** Pasted keys, read now: proof each one exists, and the Confluence pages it links to. */
@@ -167,7 +174,7 @@ export async function previewTickets(keys: string[]): Promise<TicketPreview[]> {
   for (const key of keys.slice(0, 10)) {
     try {
       const t = await render(key)
-      out.push({ key: t.key, ok: true, summary: t.summary, status: t.status, type: t.type, url: t.url, pages: t.pages })
+      out.push({ key: t.key, ok: true, summary: t.summary, status: t.status, type: t.type, url: t.url, pages: t.pages, parentKey: t.parentKey, parentSummary: t.parentSummary })
     } catch (err) {
       out.push({ key, ok: false, error: (err as Error).message })
     }

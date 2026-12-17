@@ -100,12 +100,12 @@ export async function teamWorksAction(): Promise<Result & { works?: TeamWork[] }
 
 /* ── features ───────────────────────────────────────────────────────────── */
 
-export async function ticketAction(key: string): Promise<Result & { summary?: string; url?: string }> {
+export async function ticketAction(key: string): Promise<Result & { summary?: string; url?: string; parentKey?: string; parentSummary?: string }> {
   if (!on()) return OFF
   const k = key.trim().toUpperCase()
   if (!/^[A-Z][A-Z0-9]+-\d+$/.test(k)) return { ok: false, message: 'Mã ticket dạng VT-1234.' }
   const [t] = await previewTickets([k])
-  return t?.ok ? { ok: true, message: '', summary: t.summary, url: t.url } : { ok: false, message: t?.error ?? 'Không đọc được ticket.' }
+  return t?.ok ? { ok: true, message: '', summary: t.summary, url: t.url, parentKey: t.parentKey, parentSummary: t.parentSummary } : { ok: false, message: t?.error ?? 'Không đọc được ticket.' }
 }
 
 export async function branchesAction(repoId: string, fetch = true): Promise<Result & { branches?: string[] }> {

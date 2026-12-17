@@ -2943,6 +2943,35 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
     if (!branchTouched && (key || title)) setBranch(f.kind === 'improve' ? suggestBranch('', key || f.jiraKey, title, '', prefix) : suggestBranch(base, key, title, f.jiraKey, prefix))
   }, [key, title, base, branchTouched, f.jiraKey, f.kind])
 
+  // The ticket's parent (a subtask picked with its siblings: the branch can be named after the parent).
+  const [parent, setParent] = useState<{ key: string; summary: string } | null>(null)
+  useEffect(() => {
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return setParent(null)
+    const id = setTimeout(() => {
+      void ticketAction(key).then((r) => {
+        if (!r.ok) return
+        setParent(r.parentKey ? { key: r.parentKey, summary: r.parentSummary ?? '' } : null)
+        setTitle((cur) => cur || r.summary || '')
+      })
+    }, 500)
+    return () => clearTimeout(id)
+  }, [key])
+  // Task branches already on origin (as of the last fetch): a teammate's branch to carry on.
+  const [remote, setRemote] = useState<string[]>([])
+  useEffect(() => {
+    void branchesAction(repoId, false).then((r) => setRemote((r.branches ?? []).map((b) => b.replace(/^origin\//, ''))))
+  }, [repoId])
+  const head = `${prefix.replace(/\/$/, '') ? `${prefix.replace(/\/$/, '')}/` : ''}task/`
+  const allKeys = [...new Set([key, ...splitKeys(extraKeys)].filter(Boolean))]
+  const branchChoices = [
+    ...allKeys.map((k) => ({ name: `${head}${k}`, label: `theo ${k}`, why: 'Theo mã subtask này' })),
+    ...(parent ? [{ name: `${head}${parent.key}`, label: `theo task cha ${parent.key}`, why: `Nhận hết subtask của ${parent.key}${parent.summary ? ` (${parent.summary})` : ''}: đặt nhánh theo mã task cha` }] : []),
+    ...remote
+      .filter((b) => [...allKeys, ...(parent ? [parent.key] : [])].some((k) => new RegExp(`(^|/)task/${k}(?!\\d)`).test(b)))
+      .map((b) => ({ name: b, label: `có sẵn: ${b}`, why: 'Nhánh đã có trên origin (vd member đã tạo) — agent làm tiếp từ code trên đó' })),
+  ].filter((c, i, all) => all.findIndex((x) => x.name === c.name) === i)
+  const onOrigin = remote.includes(branch)
+
   const read = () =>
     start(async () => {
       const r = await ticketAction(key)
@@ -3043,6 +3072,26 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
             }}
             className={INPUT + ' font-mono text-[12px]'}
           />
+          {branchChoices.length > 1 && (
+            <span className="flex flex-wrap gap-1">
+              {branchChoices.map((c) => (
+                <button
+                  key={c.name}
+                  type="button"
+                  title={`${c.why}: ${c.name}`}
+                  onClick={() => {
+                    setBranch(c.name)
+                    setBranchTouched(true)
+                  }}
+                  className={'rounded-full border px-2 py-[1px] font-mono text-[11px] ' + (branch === c.name ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-2 hover:text-ink')}
+                >
+                  {c.label}
+                  {remote.includes(c.name) && !c.label.startsWith('có sẵn') ? ' · có trên origin' : ''}
+                </button>
+              ))}
+            </span>
+          )}
+          {onOrigin && <span className="text-[11.5px] text-good">✓ Nhánh này đã có trên origin — agent làm tiếp từ code đã push trên đó (không tách nhánh mới, không phải đợi task khác merge).</span>}
         </label>
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-ink-2">Tách từ (cố định) → PR vào</span>

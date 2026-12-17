@@ -24,7 +24,7 @@ import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, 
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
@@ -143,7 +143,10 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
     if (!branchConfirmed) return { ok: false, needsBranch: true, message: 'Cần xác nhận tạo nhánh và worktree trước khi agent chạy.' }
     // The user's rule: the previous chunk is PR'd into the feature branch and merged before a new task branch is cut.
-    const waiting = task.uiMockup ? [] : await unmergedTasks(task.featureId, task.id)
+    // A branch that exists already (a teammate's, pushed) is not cut here: the agent carries on from its code.
+    const repoPath = getRepo(task.repoId)?.localPath
+    const cut = !repoPath || !task.branch || (await branchWhere(repoPath, task.branch).catch(() => 'new' as const)) === 'new'
+    const waiting = task.uiMockup || !cut ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
