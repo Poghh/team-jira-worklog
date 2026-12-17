@@ -2,6 +2,7 @@ import 'server-only'
 
 import { getRepo } from '../code-review/config'
 import { pullsForHead } from '../code-review/github'
+import { ticketParents } from '../code-review/jira'
 import { splitCommittable } from './commit-rules'
 import { changes, refExists, unpushed } from './git'
 import { UNMERGED, parseSteps } from './model'
@@ -58,23 +59,40 @@ export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; err
 }
 
 /**
- * Two tasks of one repo that do not touch each other's chunk: by the Jira breakdown (this machine's or a
- * teammate's), their subtasks hang off different parent tasks and neither waits for the other. Unknown (a key
- * not in the breakdown, no breakdown) → not independent: the one-chunk-at-a-time rule holds.
+ * Two tasks of one repo that do not touch each other's chunk. By the Jira breakdown (this machine's or a
+ * teammate's): their subtasks hang off different parent tasks and neither waits for the other. Keys the breakdown
+ * does not have (a work brought in half-way, tasks made from existing tickets): their parents read from Jira — a
+ * task's group is each key's parent, or the key itself when it is a top task (no parent, or the work's own ticket).
+ * Unknown → not independent: the one-chunk-at-a-time rule holds.
  */
-async function independence(featureId: number): Promise<(a: string[], b: string[]) => boolean> {
+async function independence(featureId: number, keys: string[]): Promise<(a: string[], b: string[]) => boolean> {
   const f = getFeature(featureId)
   if (!f) return () => false
   const steps = parseSteps(f.steps)
   const rows = planRows(steps)?.rows ?? teamPlan(await readTeam(f.folder).catch(() => []))?.rows ?? []
   const g = planGraph(rows)
+  const missing = keys.filter((k) => !g.has(k))
+  const jira = missing.length ? await ticketParents(missing).catch(() => new Map<string, string>()) : new Map<string, string>()
+  const top = new Set([f.jiraKey, ...f.jiraKey.split(/[,\s]+/)].filter(Boolean))
+  const group = (k: string): string | null => {
+    const p = g.get(k)
+    if (p) return `plan:${p.parent}`
+    if (!jira.has(k)) return null
+    const parent = jira.get(k)!
+    return `jira:${!parent || top.has(parent) ? k : parent}`
+  }
+  const after = (k: string) => g.get(k)?.after ?? []
   return (a, b) => {
-    const pa = a.map((k) => g.get(k))
-    const pb = b.map((k) => g.get(k))
-    if (!a.length || !b.length || pa.some((x) => !x) || pb.some((x) => !x)) return false
-    const parents = new Set(pa.map((x) => x!.parent))
-    if (pb.some((x) => parents.has(x!.parent))) return false
-    return !pa.some((x) => x!.after.some((k) => b.includes(k))) && !pb.some((x) => x!.after.some((k) => a.includes(k)))
+    const ga = a.map(group)
+    const gb = b.map(group)
+    if (!a.length || !b.length || ga.some((x) => !x) || gb.some((x) => !x)) return false
+    // A task's own top ticket is its group too: VT-1 (task cha) with its subtasks VT-11, VT-12 is one group.
+    const own = (ks: string[], gs: (string | null)[]) => new Set([...gs, ...ks.map((k) => `jira:${k}`)])
+    const sa = own(a, ga)
+    if (gb.some((x) => sa.has(x!)) || b.some((k) => sa.has(`jira:${k}`))) return false
+    const sb = own(b, gb)
+    if (ga.some((x) => sb.has(x!))) return false
+    return !a.some((k) => after(k).some((x) => b.includes(x))) && !b.some((k) => after(k).some((x) => a.includes(x)))
   }
 }
 
@@ -86,8 +104,8 @@ async function independence(featureId: number): Promise<(a: string[], b: string[
  * the same repo under another parent task, with no wait between the two in the
  * breakdown, is independent: coded in parallel, not waited for.
  */
-export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }>> {
-  const out: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }> = []
+export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }>> {
+  const out: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }> = []
   const self = getTaskRow(exceptTaskId)
   const tasks = listTasks(featureId)
   const code = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && t.id !== exceptTaskId)
@@ -107,13 +125,15 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   if (self && kind !== 'improve' && kind !== 'investigate') {
     const mine = [self.jiraKey, ...taskLinks(self.basis).extraKeys].filter(Boolean)
     const declared = taskLinks(self.basis).waitFor
-    const apart = await independence(featureId)
-    for (const t of code.filter((x) => x.repoId === self.repoId)) {
-      const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
-      if (!cut) continue
-      if (!t.keys.some((k) => declared.includes(k)) && apart(mine, t.keys)) continue
+    const parallel = parallelOf(self.basis)
+    const held = code.filter((x) => x.repoId === self.repoId && (UNMERGED.includes(x.state) || (x.state === 'new' && x.worktree)))
+    const apart = held.length ? await independence(featureId, [...mine, ...held.flatMap((x) => x.keys)]) : () => false
+    for (const t of held) {
+      if (t.keys.some((k) => declared.includes(k))) {
+        /* declared: waits */
+      } else if (t.keys.some((k) => parallel.includes(k)) || apart(mine, t.keys)) continue
       const label = await open(t)
-      if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label })
+      if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label, sameRepo: true })
       seen.add(t.id)
     }
   }
@@ -129,6 +149,16 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
     if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}`, otherRepo: t.repoId !== self?.repoId })
   }
   return out
+}
+
+/** Same-repo tasks the user said are not tied to this one (`basis.parallel`, Jira keys): coded side by side. */
+export function parallelOf(basis: string | null | undefined): string[] {
+  try {
+    const b = JSON.parse(basis || '{}') as { parallel?: unknown }
+    return Array.isArray(b.parallel) ? b.parallel.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
 }
 
 const mockupSyncedAt = ((globalThis as { __mockupSyncedAt?: Map<number, number> }).__mockupSyncedAt ??= new Map())

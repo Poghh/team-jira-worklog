@@ -14,7 +14,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -2885,7 +2885,7 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
 
 /* ── confirm: creating the branch ───────────────────────────────────────── */
 
-type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }> }
+type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }> }
 
 function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; text: string; onClose: () => void; onStarted: (msg: string) => Promise<void> }) {
   const [plan, setPlan] = useState<BranchPlan | null>(null)
@@ -2924,6 +2924,14 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
     // A wait on another repo's task (the SDK before the app) can become «đi cùng»: coded together with the local SDK.
     const cross = plan.blockers.filter((b) => b.otherRepo && b.jiraKey)
     const sameRepo = plan.blockers.length > cross.length
+    const same = plan.blockers.filter((b) => b.sameRepo && b.jiraKey)
+    const toParallel = () =>
+      start(async () => {
+        setErr('')
+        const r = await parallelAction(taskId, same.map((b) => b.jiraKey))
+        if (!r.ok) return setErr(r.message)
+        await readPlan()
+      })
     const toPair = () =>
       start(async () => {
         setErr('')
@@ -2947,10 +2955,16 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
               ]
             : []),
           ...(sameRepo ? ['Mở từng task cùng repo để push / tạo PR; PR merge xong thì quay lại đây.'] : []),
+          ...(same.length
+            ? [`Task này không dựa vào code của ${same.map((b) => b.jiraKey).join(', ')} (vd hai task cha độc lập, sửa chỗ khác nhau)? Bấm «Làm song song» để tách nhánh ngay từ ${plan.base}. Hai nhánh cùng repo có thể đụng file — «Kiểm tra conflict giữa các nhánh» ở bước Task & code sẽ báo.`]
+            : []),
         ]}
         error={err}
         busy={busy}
-        actions={cross.length ? [{ label: `Chuyển ${cross.map((b) => b.jiraKey).join(', ')} sang «Đi cùng»`, primary: true, onClick: toPair, disabled: busy }] : []}
+        actions={[
+          ...(same.length ? [{ label: `Làm song song với ${same.map((b) => b.jiraKey).join(', ')}`, primary: !cross.length, onClick: toParallel, disabled: busy }] : []),
+          ...(cross.length ? [{ label: `Chuyển ${cross.map((b) => b.jiraKey).join(', ')} sang «Đi cùng»`, primary: true, onClick: toPair, disabled: busy }] : []),
+        ]}
         onClose={onClose}
       />
     )

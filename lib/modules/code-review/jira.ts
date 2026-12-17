@@ -85,6 +85,32 @@ interface Rendered {
   parentSummary: string
 }
 
+const parentReads = ((globalThis as { __jiraParents?: Map<string, { at: number; parent: string }> }).__jiraParents ??= new Map())
+
+/**
+ * Each ticket's parent key ('' for none), read with only the `parent` field. A parent seldom changes: kept 6 hours
+ * per key, so cutting branches does not read Jira again and again. Unreadable keys are left out.
+ */
+export async function ticketParents(keys: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  for (const key of [...new Set(keys)]) {
+    const hit = parentReads.get(key)
+    if (hit && Date.now() - hit.at < 6 * 3600_000) {
+      out.set(key, hit.parent)
+      continue
+    }
+    try {
+      const t = await get<{ fields: { parent?: { key: string } } }>(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=parent`)
+      const parent = t.fields.parent?.key ?? ''
+      parentReads.set(key, { at: Date.now(), parent })
+      out.set(key, parent)
+    } catch {
+      /* unknown: not independent */
+    }
+  }
+  return out
+}
+
 async function render(key: string): Promise<Rendered> {
   const issue = await readTicket(key)
   const remote = await remoteLinks(issue.key)

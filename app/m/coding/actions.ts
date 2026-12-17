@@ -3470,6 +3470,26 @@ export async function waitToPairAction(taskId: number, keys: string[]): Promise<
   return r.ok ? { ok: true, message: `Đã chuyển ${move.join(', ')} sang «Đi cùng».` } : r
 }
 
+/**
+ * Same-repo tasks the user says this one does not depend on: its branch is cut without waiting for their merge
+ * (coded side by side). Kept on the task (`basis.parallel`); the branch conflict check still compares the branches.
+ */
+export async function parallelAction(taskId: number, keys: string[]): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code') return { ok: false, message: 'Không thấy task code.' }
+  const add = keys.filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k))
+  if (!add.length) return { ok: false, message: 'Không có mã task.' }
+  let b: Record<string, unknown> = {}
+  try {
+    b = JSON.parse(t.basis || '{}')
+  } catch {}
+  const parallel = [...new Set([...(Array.isArray(b.parallel) ? (b.parallel as string[]) : []), ...add])]
+  patchTask(t.id, { basis: JSON.stringify({ src: {}, ...b, parallel }) })
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: `Đã ghi: task này làm song song với ${add.join(', ')}.` }
+}
+
 /** The breakdown agent, asked only for who waits for whom (the subtasks already on Jira stay as they are). */
 export async function planWaitsAction(featureId: number): Promise<Result> {
   if (!on()) return OFF
