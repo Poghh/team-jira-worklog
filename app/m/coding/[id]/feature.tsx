@@ -2971,6 +2971,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
       .map((b) => ({ name: b, label: `có sẵn: ${b}`, why: 'Nhánh đã có trên origin (vd member đã tạo) — agent làm tiếp từ code trên đó' })),
   ].filter((c, i, all) => all.findIndex((x) => x.name === c.name) === i)
   const onOrigin = remote.includes(branch)
+  // The task of this work that has the branch already: what is saved goes into it (one branch, one task).
+  const owner = tasks.find((t) => t.branch === branch && t.repoId === repoId && t.state !== 'merged')
 
   const read = () =>
     start(async () => {
@@ -2984,7 +2986,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith) })
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith), mergeInto: owner?.id })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -3091,6 +3093,11 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
               ))}
             </span>
           )}
+          {owner && (
+            <span className="text-[11.5px] text-warn">
+              Nhánh này là của task {owner.jiraKey || owner.title} ({owner.title.slice(0, 60)}) — lưu sẽ <b>gộp</b> các subtask và lời dặn vào task đó, không tạo task mới.
+            </span>
+          )}
           {onOrigin && <span className="text-[11.5px] text-good">✓ Nhánh này đã có trên origin — agent làm tiếp từ code đã push trên đó (không tách nhánh mới, không phải đợi task khác merge).</span>}
         </label>
         <div className="flex flex-col gap-1">
@@ -3125,8 +3132,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
       </div>
       {ask && (
         <ConfirmDialog
-          title={investigating ? 'Xác nhận lượt điều tra' : 'Xác nhận task và tên nhánh'}
-          intro={investigating ? 'Agent chỉ đọc code (bản mới nhất trên origin), không sửa file, không tạo nhánh.' : 'Tên nhánh được lưu cùng task; nhánh CHƯA được tạo ở bước này.'}
+          title={investigating ? 'Xác nhận lượt điều tra' : owner ? `Gộp vào task ${owner.jiraKey || owner.title}` : 'Xác nhận task và tên nhánh'}
+          intro={investigating ? 'Agent chỉ đọc code (bản mới nhất trên origin), không sửa file, không tạo nhánh.' : owner ? 'Không tạo task mới: các subtask và lời dặn dưới đây vào task đã có nhánh này.' : 'Tên nhánh được lưu cùng task; nhánh CHƯA được tạo ở bước này.'}
           rows={
             investigating
               ? [
@@ -3151,6 +3158,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
             investigating
               ? []
               : [
+                  owner ? `Nhánh ${branch} đã là của task ${owner.jiraKey || owner.title}: mã subtask (${[key, ...splitKeys(extraKeys)].filter(Boolean).join(', ')}) thêm vào «Làm chung» của task đó, lời dặn nối vào ghi chú của nó — không tạo task mới.` : '',
                   ask.run ? 'Bước sau: app hỏi xác nhận lần nữa trước khi tạo nhánh trên máy và cho agent chạy.' : 'Nhánh chỉ được tạo khi bạn cho agent chạy (có hỏi xác nhận).',
                   f.kind === 'improve' ? '' : `PR của task này vào ${base}; merge xong mới tách được task tiếp theo của repo này.`,
                 ].filter(Boolean)
@@ -3158,7 +3166,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
           warnings={[!investigating && isTaskBranch(branch, prefixes) && branch !== ruleBranch ? 'Tên nhánh khác gợi ý theo quy tắc — kiểm tra lại trước khi lưu.' : ''].filter(Boolean)}
           error={askErr}
           busy={busy}
-          actions={[{ label: investigating ? (ask.run ? 'Lưu & cho agent điều tra' : 'Lưu') : ask.run ? 'Lưu task, sang bước tạo nhánh' : 'Lưu task', primary: true, onClick: () => add(ask.run), disabled: !investigating && !isTaskBranch(branch, prefixes) }]}
+          actions={[{ label: investigating ? (ask.run ? 'Lưu & cho agent điều tra' : 'Lưu') : owner ? `Gộp vào task ${owner.jiraKey || owner.title}${ask.run ? ', mở task' : ''}` : ask.run ? 'Lưu task, sang bước tạo nhánh' : 'Lưu task', primary: true, onClick: () => add(ask.run), disabled: !investigating && !isTaskBranch(branch, prefixes) }]}
           onClose={() => setAsk(null)}
         />
       )}

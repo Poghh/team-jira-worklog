@@ -3307,7 +3307,7 @@ export async function planWaitsAction(featureId: number): Promise<Result> {
   return talkToAgent(plan.id, 'Xác định phụ thuộc giữa các subtask đã tạo trên Jira: trả lại đúng các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` và `after` theo mục «Phụ thuộc» của hướng dẫn. Không đổi bản chia.')
 }
 
-export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[] }): Promise<Result & { id?: number }> {
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[]; mergeInto?: number }): Promise<Result & { id?: number; merged?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3320,7 +3320,22 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   const branch = investigating ? '' : input.branch.trim()
   const prefixes = taskPrefixesOf(getCodingConfig(), fr.repoId)
   if (!investigating && !isTaskBranch(branch, prefixes)) return { ok: false, message: `"${branch}" không được phép: module chỉ tạo / commit / push nhánh ${prefixes.map((x) => `${x}task/<MÃ-TASK>`).join(' hoặc ')}.` }
-  if (!investigating && listTasks(f.id).some((t) => t.branch === branch && t.repoId === fr.repoId)) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này.` }
+  const same = investigating ? undefined : listTasks(f.id).find((t) => t.branch === branch && t.repoId === fr.repoId)
+  if (same && input.mergeInto === same.id && same.state !== 'merged') {
+    // One branch, one task: the subtasks picked go into the task that has the branch already, with what to tell the agent.
+    let b: { extraKeys?: string[]; waitFor?: string[]; pairWith?: string[] } = {}
+    try {
+      b = JSON.parse(getTaskRow(same.id)?.basis || '{}')
+    } catch {}
+    const links = cleanLinks(same.jiraKey, [...(b.extraKeys ?? []), key, ...(input.extraKeys ?? [])], [...(b.waitFor ?? []), ...(input.waitFor ?? [])], [...(b.pairWith ?? []), ...(input.pairWith ?? [])])
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    patchBasis(same.id, links)
+    const note = input.note.trim()
+    if (note) patchTask(same.id, { note: [same.note.trim(), note].filter(Boolean).join('\n\n') })
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, merged: true, id: same.id, message: `Đã gộp vào task ${same.jiraKey || same.title} (nhánh ${branch}).` }
+  }
+  if (same) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này (${same.jiraKey || same.title}) — gộp vào task đó, hoặc đặt tên nhánh khác.` }
   const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
   const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
   if (!investigating) {
