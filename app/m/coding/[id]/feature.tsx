@@ -2030,10 +2030,16 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
       setMsg(r.ok ? '' : r.message)
       await load()
     })
-  /** The task form, filled from one subtask or several done together: their keys, the tasks they wait for (not among them). */
+  /**
+   * The task form, filled from one subtask or several done together: their keys and what the breakdown puts before
+   * them (not among them). Before them in the same repo: wait for its merge (one chunk at a time). In another repo
+   * (the SDK before the app): coded and tested together with the local SDK — «đi cùng», not a wait for its merge.
+   */
   const addHref = (rows: JiraRow[]) => {
     const keys = rows.map((r) => r.key!).filter(Boolean)
-    const wait = [...new Set(rows.flatMap((r) => r.after.map(keyOfItem)).filter((k) => k && !keys.includes(k)))]
+    const before = rows.flatMap((r) => r.after).map((id) => data?.rows.find((x) => x.id === id)).filter((x): x is JiraRow => Boolean(x?.key && !keys.includes(x.key)))
+    const wait = [...new Set(before.filter((x) => x.repo === rows[0].repo).map((x) => x.key!))]
+    const pair = [...new Set(before.filter((x) => x.repo !== rows[0].repo).map((x) => x.key!))]
     const q = new URLSearchParams({
       step: 'tasks',
       add: '1',
@@ -2044,6 +2050,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
     })
     if (keys.length > 1) q.set('keys', keys.slice(1).join(', '))
     if (wait.length) q.set('wait', wait.join(', '))
+    if (pair.length) q.set('pair', pair.join(', '))
     return `/m/coding/${f.id}?${q}`
   }
   const picked = subtasks.filter((r) => pick.has(r.id))

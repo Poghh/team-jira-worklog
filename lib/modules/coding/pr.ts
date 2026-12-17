@@ -60,8 +60,8 @@ export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; err
  * feature branch — other repos go on in parallel), and the tasks it was told
  * to wait for (any repo: iOS Lite after the SDK task), until merged.
  */
-export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string }>> {
-  const out: Array<{ id: number; jiraKey: string; title: string; label: string }> = []
+export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }>> {
+  const out: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }> = []
   const self = getTaskRow(exceptTaskId)
   const tasks = listTasks(featureId)
   const code = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && t.id !== exceptTaskId)
@@ -95,7 +95,8 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
     }
     if (seen.has(t.id)) continue
     const label = await open(t)
-    if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}` })
+    // Declared wait on another repo's task (often the SDK before the app): can become «đi cùng» from the dialog.
+    if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}`, otherRepo: t.repoId !== self?.repoId })
   }
   return out
 }

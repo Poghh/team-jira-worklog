@@ -3454,6 +3454,22 @@ export async function setTaskLinksAction(taskId: number, extraKeys: string[], wa
   return { ok: true, message: 'Đã lưu.' }
 }
 
+/**
+ * Waits on other repos' tasks turned into «đi cùng»: the app's task is coded with the SDK task (local SDK) instead of
+ * waiting for its merge. Only waits on another repo move; the same repo's chunk order stays.
+ */
+export async function waitToPairAction(taskId: number, keys: string[]): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code') return { ok: false, message: 'Không thấy task code.' }
+  const links = taskLinks(t.basis)
+  const others = listTasks(t.featureId).filter((x) => x.mode === 'code' && x.repoId !== t.repoId)
+  const move = links.waitFor.filter((k) => keys.includes(k) && others.some((x) => x.keys.includes(k)))
+  if (!move.length) return { ok: false, message: 'Không có task repo khác nào trong «Đợi task» để chuyển.' }
+  const r = await setTaskLinksAction(t.id, links.extraKeys, links.waitFor.filter((k) => !move.includes(k)), [...links.pairWith, ...move])
+  return r.ok ? { ok: true, message: `Đã chuyển ${move.join(', ')} sang «Đi cùng».` } : r
+}
+
 /** The breakdown agent, asked only for who waits for whom (the subtasks already on Jira stay as they are). */
 export async function planWaitsAction(featureId: number): Promise<Result> {
   if (!on()) return OFF

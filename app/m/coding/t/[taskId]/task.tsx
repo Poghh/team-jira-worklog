@@ -14,7 +14,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -2885,15 +2885,16 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
 
 /* ── confirm: creating the branch ───────────────────────────────────────── */
 
-type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string }> }
+type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean }> }
 
 function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; text: string; onClose: () => void; onStarted: (msg: string) => Promise<void> }) {
   const [plan, setPlan] = useState<BranchPlan | null>(null)
   const [err, setErr] = useState('')
   const [busy, start] = useTransition()
+  const readPlan = useCallback(() => branchPlanAction(taskId).then((r) => (r.ok && r.plan ? setPlan(r.plan) : setErr(r.message))), [taskId])
   useEffect(() => {
-    void branchPlanAction(taskId).then((r) => (r.ok && r.plan ? setPlan(r.plan) : setErr(r.message)))
-  }, [taskId])
+    void readPlan()
+  }, [readPlan])
 
   const go = () =>
     start(async () => {
@@ -2919,17 +2920,41 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
       : plan.where === 'local'
         ? 'Dùng lại nhánh đã có trên máy (không tạo mới)'
         : `Nhánh đã có trên origin (có thể của member khác) — tạo nhánh trên máy theo origin/${plan.branch}`
-  if (plan.blockers.length && plan.where === 'new')
+  if (plan.blockers.length && plan.where === 'new') {
+    // A wait on another repo's task (the SDK before the app) can become «đi cùng»: coded together with the local SDK.
+    const cross = plan.blockers.filter((b) => b.otherRepo && b.jiraKey)
+    const sameRepo = plan.blockers.length > cross.length
+    const toPair = () =>
+      start(async () => {
+        setErr('')
+        const r = await waitToPairAction(taskId, cross.map((b) => b.jiraKey))
+        if (!r.ok) return setErr(r.message)
+        await readPlan()
+      })
     return (
       <ConfirmDialog
         title="Chưa tách nhánh mới được"
-        intro={`Quy tắc: làm xong từng cụm thì PR vào ${plan.base}, review ok và merge rồi mới tách nhánh task tiếp. Các task sau chưa merge:`}
-        rows={plan.blockers.map((b) => ({ label: b.jiraKey || `Task ${b.id}`, value: `${b.title} — ${b.label}` }))}
-        notes={['Mở từng task để push / tạo PR; PR merge xong thì quay lại đây.']}
-        actions={[]}
+        intro={
+          sameRepo
+            ? `Quy tắc: làm xong từng cụm thì PR vào ${plan.base}, review ok và merge rồi mới tách nhánh task tiếp. Các task sau chưa merge:`
+            : 'Task này khai «Đợi task» các task ở repo khác — đợi chúng merge rồi mới tách nhánh. Các task đó chưa merge:'
+        }
+        rows={plan.blockers.map((b) => ({ label: b.jiraKey || `Task ${b.id}`, value: `${b.title} — ${b.label}${b.otherRepo ? ' · repo khác, đang khai «Đợi task»' : ''}` }))}
+        notes={[
+          ...(cross.length
+            ? [
+                `Task repo khác (vd SDK trước app) không cần đợi merge: chuyển sang «Đi cùng» thì tách nhánh được ngay, code và test chung với nhánh bên kia (app nhúng SDK local). Chỉ giữ «Đợi task» khi thật sự cần code bên kia đã merge.`,
+              ]
+            : []),
+          ...(sameRepo ? ['Mở từng task cùng repo để push / tạo PR; PR merge xong thì quay lại đây.'] : []),
+        ]}
+        error={err}
+        busy={busy}
+        actions={cross.length ? [{ label: `Chuyển ${cross.map((b) => b.jiraKey).join(', ')} sang «Đi cùng»`, primary: true, onClick: toPair, disabled: busy }] : []}
         onClose={onClose}
       />
     )
+  }
   return (
     <ConfirmDialog
       title="Xác nhận tạo nhánh cho agent"
