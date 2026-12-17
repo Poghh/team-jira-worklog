@@ -15,7 +15,8 @@ import { listRemoteBranches } from '@/lib/modules/code-review/git'
 import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch, saveBatch } from '@/lib/batch/store'
-import { findByJql } from '@/lib/jira/find'
+import { assignToMe, findByJql } from '@/lib/jira/find'
+import { getMyself } from '@/lib/jira/client'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
@@ -35,6 +36,8 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
+import { type PlanEdit, planEditKey, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
@@ -461,6 +464,22 @@ export async function tieMockupScreenAction(taskId: number, slug: string, screen
   await refreshStatus(t.featureId).catch(() => {})
   revalidatePath(`/m/coding/${t.featureId}`)
   return { ok: true, message: '' }
+}
+
+/** A repo of the work needs no TDD (or needs one again): the TDD step stops (starts) waiting on it. Shared with the team. */
+export async function setNoTddAction(featureId: number, repoName: string, skip: boolean, reason = ''): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const noTdd = { ...(steps.noTdd ?? {}) }
+  if (skip) noTdd[repoName] = { reason: reason.trim(), at: new Date().toISOString(), by: memberSlug(getCodingConfig().member) }
+  else delete noTdd[repoName]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, noTdd }) })
+  if (skip) await decisionFile(f, `khong-can-tdd-${slugify(repoName, 30) || 'repo'}`, `# Không cần TDD: ${repoName}\n\n${reason.trim() || 'Repo này không cần TDD trong việc này (người dùng chọn).'}`)
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: skip ? `Đã bỏ qua TDD ${repoName}.` : `${repoName} cần TDD lại.` }
 }
 
 export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
@@ -1970,7 +1989,19 @@ const openThreads = (cr: ChangeRequest) => threadsOf(cr).filter((t) => t.status 
  * rewriting just those parts (tagged with the CR, so the change log gets its
  * line), instead of a click and a turn per part.
  */
-export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result> {
+/** A document a change request needs that a teammate writes: taking their task over lets this machine apply it. */
+export interface TakeOverDoc {
+  member: string
+  /** The task's id on that member's machine. */
+  id: number
+  /** "TDD iOS Lite" */
+  name: string
+  /** Its file in the shared folder. */
+  doc: string
+  items: number
+}
+
+export async function applyAllDocItemsAction(featureId: number, base: string): Promise<Result & { takeOver?: TakeOverDoc[] }> {
   if (!on()) return OFF
   const r = await applyChange(featureId, base)
   revalidatePath(`/m/coding/${featureId}`)
@@ -1982,7 +2013,7 @@ export async function applyAllDocItemsAction(featureId: number, base: string): P
  * flow runs it from the ticker, which may be in the middle of rendering a page
  * (where Next refuses revalidatePath).
  */
-async function applyChange(featureId: number, base: string): Promise<Result> {
+async function applyChange(featureId: number, base: string): Promise<Result & { takeOver?: TakeOverDoc[] }> {
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const cr = await ownChange(f, base)
@@ -1993,7 +2024,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
   if (waiting.length) return { ok: false, message: `Còn ${waiting.length} cuộc trao đổi với team chưa chốt (${waiting.map((t) => `${t.id} · ${t.to}`).join(', ')}) — chốt rồi cập nhật danh sách mục trước khi áp dụng.` }
   const tasks = listTasks(f.id)
   const groups = new Map<string, { target: SectionTarget; items: typeof todo }>()
-  const missing: string[] = []
+  const missing: { title: string; doc: 'spec' | 'tdd'; repo: string }[] = []
   for (const it of todo) {
     let target: SectionTarget | null = null
     if (it.doc === 'analysis' || !it.doc) target = { kind: 'analysis', featureId: f.id }
@@ -2002,7 +2033,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       if (t) target = { kind: 'doc', taskId: t.id }
     }
     if (!target) {
-      missing.push(it.title)
+      missing.push({ title: it.title, doc: it.doc === 'spec' ? 'spec' : 'tdd', repo: it.repo })
       continue
     }
     const key = JSON.stringify(target)
@@ -2065,6 +2096,7 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       why.set(it.n, `Ghi vào mô tả task ${t.branch} (agent đọc khi bắt đầu)`)
     } else notes.push(`${t.branch}: ${r.message}`)
   }
+  const note = missing.length ? await missingDocNote(f.folder, missing) : { text: '', takeOver: [] }
   if (why.size || held.size) {
     const at = new Date().toISOString()
     const docName = (id: number) => tasks.find((x) => x.id === id)?.title ?? `#${id}`
@@ -2085,12 +2117,54 @@ async function applyChange(featureId: number, base: string): Promise<Result> {
       sent.length ? `Đã gửi ${sent.length} mục cho ${groups.size} tài liệu — mỗi tài liệu một lượt agent sửa đúng các phần đó.` : '',
       why.size > sent.length ? `${why.size - sent.length} mục code đã chuyển đúng chỗ (bước Chia task Jira / task đang làm).` : '',
       held.size ? `${held.size} mục cho task code chờ bạn duyệt lại tài liệu của task đó — duyệt xong app tự gửi cho agent.` : '',
-      missing.length ? `Chưa có tài liệu cho: ${missing.join('; ')}.` : '',
+      missing.length ? note.text : '',
       ...notes,
     ]
       .filter(Boolean)
       .join(' '),
+    ...(note.takeOver.length ? { takeOver: note.takeOver } : {}),
   }
+}
+
+/**
+ * Document items this machine cannot apply: no task here writes that document.
+ * Names the teammate whose machine does (from their status file), so the user
+ * knows whom to ask or what to take over.
+ */
+async function missingDocNote(folder: string, missing: { title: string; doc: 'spec' | 'tdd'; repo: string }[]): Promise<{ text: string; takeOver: TakeOverDoc[] }> {
+  const team = await readTeam(folder)
+  const takeOver: TakeOverDoc[] = []
+  const lines = missing.map((m) => {
+    const name = `${m.doc === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${m.repo}`.trim()
+    let who: { member: string; id: number; doc: string } | undefined
+    for (const t of team) {
+      const x = t.tasks.find((y) => y.mode === 'doc' && (y.docKind === 'spec' ? 'spec' : 'tdd') === m.doc && y.repo.toLowerCase() === m.repo.toLowerCase())
+      if (x) {
+        who = { member: t.member, id: x.id, doc: x.doc }
+        break
+      }
+    }
+    if (!who) return `«${m.title}»: chưa có task viết tài liệu ${name} — tạo nó ở bước tài liệu tương ứng rồi bấm Áp dụng lại.`
+    const had = takeOver.find((d) => d.member === who.member && d.id === who.id)
+    if (had) had.items++
+    else takeOver.push({ ...who, name, items: 1 })
+    return `«${m.title}»: tài liệu ${name} do ${who.member} viết, máy này không có task viết nó. Nhờ ${who.member} sửa theo mục này, hoặc ${who.member} vắng thì nhận làm tiếp tài liệu đó rồi áp dụng.`
+  })
+  return { text: `Chưa áp dụng được ${missing.length} mục: ${lines.join(' ')}`, takeOver }
+}
+
+/**
+ * The writer of a document is away: take their document task over on this
+ * machine (as «Nhận làm tiếp» does), then apply the change request's items
+ * at once — the new task's agent edits only the parts named.
+ */
+export async function takeOverAndApplyAction(featureId: number, base: string, member: string, theirId: number): Promise<Result & { takeOver?: TakeOverDoc[] }> {
+  if (!on()) return OFF
+  const taken = await takeOverAction(featureId, member, theirId)
+  if (!taken.ok) return taken
+  const r = await applyChange(featureId, base)
+  revalidatePath(`/m/coding/${featureId}`)
+  return { ...r, message: `${taken.message} ${r.message}`.trim() }
 }
 
 /**
@@ -2571,7 +2645,7 @@ export async function fixCommentsAction(taskId: number, commentIds: number[]): P
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\n${JUDGE_RULE(lang)}`,
+    `Comment trên PR #${r.pr.number} cần xử lý:\n\n${list}\n\n${JUDGE_RULE(lang)}${getTaskRow(taskId)?.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
@@ -2619,6 +2693,20 @@ export async function decideQuestionsAction(taskId: number, decisions: Array<{ c
   )
 }
 
+/**
+ * A UI mockup PR: already self-reviewed against the FRD, the PR only shows screens. A comment about the real flow
+ * (wiring, server data, production paths) is the later code task's — checked and answered, not coded here.
+ */
+const MOCKUP_PR_RULE = (lang: string) =>
+  [
+    '',
+    '## PR này là Code UI mockup',
+    'Màn chỉ dựng để chọn phương án UI, đã tự review khớp mô tả chức năng (FRD) và ảnh mockup; logic thật (nối luồng, lấy dữ liệu server / tài khoản thật, đường production) làm ở task code SAU. Người dùng chỉ cần bạn KIỂM TRA từng comment và soạn câu trả lời để họ gửi.',
+    '- Comment đòi logic thật / nối luồng / dữ liệu thật / đường production → KHÔNG sửa code → action `wontfix`; `reply` (' + lang + ') nói rõ: PR này là UI mockup, phần đó làm ở task code nối luồng sau; nếu đúng là rủi ro (vd màn cũ không còn dùng được nếu merge) thì ghi nhận và nói cách đang giữ an toàn hoặc nhánh sẽ chưa đi production.',
+    '- Chỉ sửa khi lỗi nằm trong phạm vi mockup: UI lệch FRD / ảnh mockup, build hay preview lỗi, chữ sai → action `fixed`.',
+    '- Không chắc comment thuộc phạm vi nào → action `question`.',
+  ].join('\n')
+
 /** How the agent weighs each review point (PR comment or Code review finding) before touching code. */
 const JUDGE_RULE = (lang: string) =>
   [
@@ -2656,7 +2744,7 @@ export async function fixFindingsAction(taskId: number, only?: { findings: numbe
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).`,
+    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
@@ -3198,34 +3286,103 @@ export interface JiraRow {
 }
 
 /** The work's Jira batch as it stands (rows, keys once created) — for the step and for making code tasks from subtasks. */
-export interface PlanEdit {
-  itemId: string
-  key: string
-  url: string | null
-  repo: string
-  now: { title: string; description: string; dod: string; points: number | null }
-  next: { title: string; description: string; dod: string; points: number | null }
-  why: string
+
+/** Who each created subtask is assigned to on Jira now (one search for all keys); {} when Jira cannot be read. */
+async function jiraAssignees(rows: JiraRow[]): Promise<Record<string, string>> {
+  const keys = rows.map((r) => r.key).filter((k): k is string => Boolean(k))
+  if (!keys.length) return {}
+  try {
+    const found = await findByJql(`key in (${keys.join(',')})`)
+    return Object.fromEntries(found.map((i) => [i.key, i.assigneeName ?? '']))
+  } catch {
+    return {}
+  }
 }
 
-export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[] }> {
+export async function jiraBatchAction(featureId: number): Promise<Result & { batchId?: number; rows?: JiraRow[]; hasWaits?: boolean; edits?: PlanEdit[]; from?: string; holders?: Record<string, { member: string; state?: string; taskId?: number }>; mine?: string[]; assignees?: Record<string, string> }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
-  const plan = parseSteps(f.steps).jiraPlan
+  const team = await readTeam(f.folder).catch(() => [])
+  // Breakdown proposals a teammate decided: taken in here first.
+  const steps = absorbTeamPlanDone(f.id, parseSteps(f.steps), team) ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
+  const plan = steps.jiraPlan
   const b = plan ? getBatch(plan.batchId) : null
-  if (!plan || !b) return { ok: true, message: '', rows: [] }
+  // Subtasks teammates hold (a code task doing it, or picked) and the ones this member picked.
+  const holders = subtaskHolders(team)
+  const mine = Object.keys(steps.picks ?? {})
+  if (!plan || !b) {
+    // No breakdown here: the one a teammate made (their status file), read only.
+    const p = teamPlan(team)
+    return { ok: true, message: '', rows: p?.rows ?? [], ...(p ? { from: p.member, hasWaits: p.rows.some((r) => r.after.length) } : {}), edits: openPlanEdits(steps, team).edits, holders, mine, assignees: await jiraAssignees(p?.rows ?? []) }
+  }
+  // Keys created on the Task board since: teammates read them from this member's file.
+  void refreshStatus(f.id).catch(() => {})
+  const own = planRows(steps)
+  const rows = own?.rows ?? []
   return {
     ok: true,
     message: '',
     batchId: b.id,
     hasWaits: plan.waitByItem !== undefined,
-    edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
-      const i = b.items.find((x) => x.id === id)
-      return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why }] : []
-    }),
-    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [] })),
+    holders,
+    mine,
+    assignees: await jiraAssignees(rows),
+    edits: openPlanEdits(steps, team).edits,
+    rows,
   }
+}
+
+/**
+ * This member takes subtasks of the work to do: assigned to them on Jira, and marked theirs in the team file so
+ * teammates see them taken. Refused when a teammate already holds one.
+ */
+export async function pickSubtasksAction(featureId: number, keys: string[], takeOver = false): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const want = [...new Set(keys.map((k) => k.trim().toUpperCase()).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)))]
+  if (!want.length) return { ok: false, message: 'Chưa có mã subtask.' }
+  const holders = subtaskHolders(await readTeam(f.folder).catch(() => []))
+  const taken = want.filter((k) => holders[k])
+  // Held by a teammate: only when the user chose to take it over (e.g. its owner is away).
+  if (taken.length && !takeOver) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
+  let accountId = ''
+  try {
+    accountId = (await getMyself()).accountId
+    for (const k of want) await assignToMe(k, accountId)
+  } catch (err) {
+    return { ok: false, message: `Chưa gán được trên Jira: ${err instanceof Error ? err.message : String(err)}` }
+  }
+  const steps = parseSteps(getFeature(f.id)!.steps)
+  const at = new Date().toISOString()
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks: { ...(steps.picks ?? {}), ...Object.fromEntries(want.map((k) => [k, { at }])) } }) })
+  // A teammate's code task doing it: carried on here (same branch, their summary and talk), as «Nhận làm tiếp».
+  const theirs = taken.map((k) => holders[k]).find((h) => h.taskId)
+  if (takeOver && theirs?.taskId) {
+    const r = await takeOverAction(f.id, theirs.member, theirs.taskId)
+    if (!r.ok && !r.message.includes('rồi')) return { ok: false, message: `Đã gán trên Jira, nhưng chưa nhận được task code của ${theirs.member}: ${r.message}` }
+    await refreshStatus(f.id).catch(() => {})
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: `Đã nhận thay ${want.join(', ')} từ ${theirs.member}.`, taskId: r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id }
+  }
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
+}
+
+/** Give a picked subtask back (no code task made for it yet): teammates can take it. Jira's assignee stays as it is. */
+export async function releasePickAction(featureId: number, key: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const picks = { ...(steps.picks ?? {}) }
+  delete picks[key]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks }) })
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã trả lại ${key}.` }
 }
 
 /** The requirement analysis of this work: one read-only task over every repo, started now (or again). */
@@ -4294,6 +4451,21 @@ export async function clearDevCacheAction(): Promise<Result & { freed?: number }
  * title (keeping the issue's [TAG] prefix), description and DoD to the Jira issue and to the batch row; otherwise
  * the proposal is dropped. Either way it leaves the list.
  */
+/** A subtask's new title (its [..] prefix kept), description and DoD written to Jira; the error in words, or ''. */
+async function writePlanEdit(key: string, e: { title: string; description: string; dod: string }): Promise<string> {
+  try {
+    const { jiraFetch } = await import('@/lib/jira/client')
+    const { updateSummary, updateDescription } = await import('@/lib/jira/issues')
+    const cur = await jiraFetch<{ fields: { summary?: string } }>(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=summary`)
+    const tags = (cur.fields.summary ?? '').match(/^(\s*\[[^\]]*\])+\s*/)?.[0] ?? ''
+    await updateSummary(key, `${tags}${e.title}`)
+    await updateDescription(key, e.description, e.dod)
+    return ''
+  } catch (err) {
+    return `Không cập nhật được ${key} trên Jira: ${err instanceof Error ? err.message : String(err)}`
+  }
+}
+
 export async function planEditAction(featureId: number, itemId: string, apply: boolean): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
@@ -4303,19 +4475,25 @@ export async function planEditAction(featureId: number, itemId: string, apply: b
   const e = plan?.edits?.[itemId]
   const b = plan ? getBatch(plan.batchId) : null
   const item = b?.items.find((i) => i.id === itemId)
-  if (!plan || !e || !b || !item) return { ok: false, message: 'Không còn đề xuất này.' }
+  if (!plan || !b) {
+    // The breakdown is a teammate's (their status file): decided here as well — Jira written from this machine,
+    // the decision kept in this member's file; their app takes it into the batch.
+    const te = openPlanEdits(steps, await readTeam(f.folder).catch(() => [])).edits.find((x) => x.itemId === itemId)
+    if (!te) return { ok: false, message: 'Không còn đề xuất này.' }
+    if (apply) {
+      const err = await writePlanEdit(te.key, te.next)
+      if (err) return { ok: false, message: err }
+    }
+    patchFeature(f.id, { steps: JSON.stringify({ ...steps, planDone: { ...steps.planDone, [planEditKey(te)]: { apply, at: new Date().toISOString(), by: getCodingConfig().member } } }) })
+    void refreshStatus(f.id).catch(() => {})
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: apply ? `Đã cập nhật ${te.key} trên Jira.` : '' }
+  }
+  if (!e || !item) return { ok: false, message: 'Không còn đề xuất này.' }
   if (apply) {
     if (!item.key) return { ok: false, message: 'Subtask chưa có trên Jira.' }
-    try {
-      const { jiraFetch } = await import('@/lib/jira/client')
-      const { updateSummary, updateDescription } = await import('@/lib/jira/issues')
-      const cur = await jiraFetch<{ fields: { summary?: string } }>(`/rest/api/3/issue/${encodeURIComponent(item.key)}?fields=summary`)
-      const tags = (cur.fields.summary ?? '').match(/^(\s*\[[^\]]*\])+\s*/)?.[0] ?? ''
-      await updateSummary(item.key, `${tags}${e.title}`)
-      await updateDescription(item.key, e.description, e.dod)
-    } catch (err) {
-      return { ok: false, message: `Không cập nhật được ${item.key} trên Jira: ${err instanceof Error ? err.message : String(err)}` }
-    }
+    const err = await writePlanEdit(item.key, e)
+    if (err) return { ok: false, message: err }
     saveBatch({ id: b.id, name: b.name, source: b.source, settings: b.settings, items: b.items.map((i) => (i.id === itemId ? { ...i, title: e.title, description: e.description, dod: e.dod, points: e.points ?? i.points } : i)) })
   }
   const edits = { ...plan.edits }

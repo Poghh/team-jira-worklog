@@ -7,6 +7,7 @@ import { getReviewConfig } from '../code-review/config'
 import { getCodingConfig, memberSlug } from './config'
 import { folderExists } from './drive'
 import { featureRepos, parseSteps } from './model'
+import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
 import { getFeature, getTaskRow, listMessages, listTasks } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
@@ -54,6 +55,10 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     approvedAnalysis: steps.approvedAnalysis,
     skipped: steps.skipped as TeamFile['skipped'],
     noMockup: steps.noMockup,
+    noTdd: steps.noTdd,
+    ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
+    ...(steps.picks ? { picks: steps.picks } : {}),
+    ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,
     tasks: tasks
       .filter((t) => t.mode !== 'impact')
@@ -74,9 +79,11 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           summary: t.result?.summary ?? '',
           doc: t.mode === 'doc' ? sharedDocKey(f, docPathOf(f, t)) : '',
           published: Boolean(t.publish?.pageId && t.publish.hash),
+          ...(t.publish?.pageId && t.publish.hash ? { publishHash: t.publish.hash, publishPage: { url: t.publish.url, title: t.publish.title, version: t.publish.version } } : {}),
           costUsd: t.costUsd,
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,
+          ...(t.mode === 'code' && t.keys.length ? { keys: t.keys } : {}),
           recent: listMessages(t.id)
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
             .slice(-6)
@@ -94,6 +101,13 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
 }
 
 /** Teammates' files for this work (not this member's own, unless `all`). */
+/** A document taken over from a teammate (fromTeam "member:id"): the version they published, as their status file says. */
+export async function mateDoc(folder: string, fromTeam: string): Promise<{ by: string; hash: string; page?: TeamTask['publishPage'] } | undefined> {
+  const [by, id] = fromTeam.split(':')
+  const x = (await readTeam(folder).catch(() => [])).find((m) => m.member === by)?.tasks.find((t) => String(t.id) === id)
+  return x?.publishHash ? { by, hash: x.publishHash, page: x.publishPage } : undefined
+}
+
 export async function readTeam(folder: string, all = false): Promise<TeamFile[]> {
   if (!folder) return []
   const me = all ? '\u0000' : memberSlug(getCodingConfig().member)

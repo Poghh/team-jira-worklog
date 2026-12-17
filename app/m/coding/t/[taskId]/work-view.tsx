@@ -13,7 +13,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
-export type WorkTab = 'review' | 'result' | 'diff' | 'test' | 'testing' | 'approve'
+export type WorkTab = 'review' | 'self' | 'result' | 'diff' | 'test' | 'testing' | 'approve'
 
 type Tone = 'good' | 'warn' | 'crit' | 'run' | 'idle'
 const TONE: Record<Tone, string> = {
@@ -30,12 +30,14 @@ interface Step {
   status: string
   tone: Tone
   tab: WorkTab
+  /** A view, not a step of the work: no number. */
+  view?: boolean
 }
 
 /**
- * Where the task is, at a glance: what the agent did, what was tested (by the
- * agent, by the app), the review, the local build, the user's own checks, and
- * how far toward the feature branch it has gone. Each step opens its tab.
+ * Where the task is, at a glance, and the page's one tab bar: what the agent did, what was tested (by the
+ * agent, by the app), the review, the local build, the user's own checks, and how far toward the feature
+ * branch it has gone. Each step opens its tab; the open one is outlined.
  */
 export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
   // Steps whose data loads after the page: shown at once ("đang tải…") so the row does not grow and shift.
@@ -53,11 +55,13 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
           : t.state === 'failed'
             ? { title: 'Agent', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
             : { title: 'Agent', status: 'đã code xong', tone: 'good', tab: 'result' },
+    { title: 'Thay đổi code', status: 'xem diff của nhánh', tone: 'idle', tab: 'diff', view: true },
   )
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
   const fullOk = fullSuitePassed(sdk)
-  steps.push(
+  // A UI mockup is only looked at and chosen: no test — no step for it.
+  if (!t.uiMockup) steps.push(
     r?.tests && r.tests.failed && fullOk
       ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
       : r?.tests && !r.tests.failed && testing?.cases.some((c) => c.kind === 'auto' && c.source === 'agent' && c.state === 'stale')
@@ -85,14 +89,13 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
                 : { title: 'Test (app chạy)', status: 'không chạy được — xem log', tone: 'crit', tab: 'test' },
     )
   }
+  // A UI mockup is not reviewed after each round (it is redrawn many times): only when the user asks.
   steps.push(
     review
       ? mustFix(review).length
-        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'approve' }
-        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'approve' }
-      : t.uiMockup
-        ? { title: 'Tự review', status: 'không áp dụng — mockup duyệt bằng ảnh', tone: 'idle', tab: 'approve' }
-        : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
+        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'self' }
+        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'self' }
+      : { title: 'Tự review', status: t.uiMockup ? 'chưa review · bấm để review' : 'chưa review', tone: 'idle', tab: 'self' },
   )
   if (sdkWait) steps.push({ title: 'Build SDK local', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {

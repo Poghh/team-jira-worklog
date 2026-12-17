@@ -1273,6 +1273,13 @@ export interface FeatureSteps {
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>
+  /** Repos the user said need no TDD on this work: repo name → why / when / who. The TDD step does not wait on them. */
+  noTdd?: Record<string, { reason: string; at: string; by: string }>
+  /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
+  picks?: Record<string, { at: string }>
+  /** Breakdown proposals (subtask rewrites) decided on this machine, applied on Jira or dropped: "<item id>@<proposed at>" → what / when / who.
+   *  Teammates' apps drop them too; the one holding the breakdown takes the change into its batch. */
+  planDone?: Record<string, { apply: boolean; at: string; by: string }>
   /** Steps that were done once: they stay open (warned, not locked) when an earlier step changes or runs again. */
   reached?: StepId[]
 }
@@ -1310,6 +1317,8 @@ export function stepStatuses(input: {
   jira?: { total: number; created: number }
   /** Steps whose document changed since it was approved / published: no longer done. */
   stale?: Partial<Record<StepId, unknown>>
+  /** Repos (as in `repos`) that need no TDD: the TDD step leaves them out; all of them → the step is skipped. */
+  noTdd?: string[]
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
@@ -1353,7 +1362,12 @@ export function stepStatuses(input: {
       }
       case 'tdd': {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
-        const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
+        const need = input.repos.filter((r) => !(input.noTdd ?? []).includes(r))
+        if (input.repos.length > 0 && !need.length) {
+          out[id] = 'skipped'
+          break
+        }
+        const allPublished = need.length > 0 && need.every((r) => docs.some((d) => d.repoId === r && d.published))
         out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
