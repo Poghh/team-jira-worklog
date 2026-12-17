@@ -2174,6 +2174,16 @@ function SquashHint({ squash }: { squash: { title: string; body: string; commits
  * Code review (this app's module, Claude — review only, it posts its points as comments). One button sends what is
  * still open from both to the task's agent; the comments themselves fold below, to pick some by hand.
  */
+/** Review points changed on this page (skipped, settled by hand): every review panel reads them again. */
+const REVIEW_CHANGED = 'coding:review-changed'
+const reviewChanged = () => window.dispatchEvent(new Event(REVIEW_CHANGED))
+function useOnReviewChanged(fn: () => void) {
+  useEffect(() => {
+    window.addEventListener(REVIEW_CHANGED, fn)
+    return () => window.removeEventListener(REVIEW_CHANGED, fn)
+  }, [fn])
+}
+
 function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
   const [v, setV] = useState<PrReviewView | null>(null)
   const [msg, setMsg] = useState('')
@@ -2188,6 +2198,7 @@ function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () =>
   useEffect(() => {
     void load()
   }, [load])
+  useOnReviewChanged(useCallback(() => void load(), [load]))
   const live = !!v?.review?.live
   useEffect(() => {
     if (!live) return
@@ -2373,6 +2384,7 @@ function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; on
                   onClick={() =>
                     start(async () => {
                       const r = await dismissPointAction(taskId, p.id)
+                      if (r.ok) reviewChanged()
                       setMsg(r.message)
                       setSure(null)
                       await load()
@@ -2557,6 +2569,12 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
     void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
     void loadMine()
   }, [taskId, replies, loadMine])
+  useOnReviewChanged(
+    useCallback(() => {
+      void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
+      void loadMine()
+    }, [taskId, loadMine]),
+  )
   const [qMsg, setQMsg] = useState('')
   const [text, setText] = useState<Record<number, string>>(() => Object.fromEntries(replies.map((r) => [r.commentId, r.reply])))
   const [sent, setSent] = useState<Record<number, string>>({})
@@ -2602,6 +2620,7 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
       }
       setSkipped(new Set(await skippedPointsAction(taskId)))
       setKeptAsk(false)
+      reviewChanged()
     })
   const sendAll = () =>
     start(async () => {
@@ -2670,6 +2689,7 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
                         setQMsg(res.message)
                         await loadMine()
                         setSkipped(new Set(await skippedPointsAction(taskId)))
+                        reviewChanged()
                       })
                     }
                   >
