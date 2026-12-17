@@ -123,7 +123,7 @@ export interface TaskTesting {
   reqChange: string
 }
 
-const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
+const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'pr', 'merged']
 const OK: CaseState[] = ['pass', 'skip']
 
 const labelOf = (t: Pick<TaskView, 'keys' | 'id'>) => t.keys.join(', ') || `#${t.id}`

@@ -3705,7 +3705,8 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
     const left = splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep
     patchTask(taskId, { state: left.length ? 'ready' : push ? 'pushed' : 'committed' })
     await refreshStatus(t.featureId)
-    return { ok: true, message: `Đã commit ${made.length}${push ? ' và push' : ''}.${left.length ? ` Còn ${left.length} file chưa commit.` : ''}` }
+    const again = push && !t.uiMockup ? await reReviewAfterPush(taskId) : ''
+    return { ok: true, message: `Đã commit ${made.length}${push ? ' và push' : ''}.${left.length ? ` Còn ${left.length} file chưa commit.` : ''}${again}` }
   } catch (err) {
     return { ok: false, message: gitSays(err) }
   }
@@ -3726,7 +3727,8 @@ export async function pushAction(taskId: number): Promise<Result> {
     await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)
     if ((await changes(t.worktree)).length === 0) patchTask(taskId, { state: 'pushed' })
     await refreshStatus(t.featureId)
-    return { ok: true, message: 'Đã push.' }
+    const again = t.uiMockup ? '' : await reReviewAfterPush(taskId)
+    return { ok: true, message: `Đã push.${again}` }
   } catch (err) {
     return { ok: false, message: gitSays(err) }
   }
@@ -4649,4 +4651,25 @@ export async function retestCasesAction(taskId: number): Promise<Result> {
   const r = await talkToAgent(taskId, text)
   revalidatePath(`/m/coding/t/${taskId}`)
   return r.ok ? { ok: true, message: `Đã nhờ agent chạy lại ${left.length} case.` } : { ok: false, message: r.message }
+}
+
+
+/**
+ * After the fix is pushed: when the PR has a Code review round with points still open (or partly fixed), queue the
+ * next round so their status follows the new code — no trip to the Code review module to press «Review lại».
+ */
+async function reReviewAfterPush(taskId: number): Promise<string> {
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !scope?.repo?.githubRepo) return ''
+  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target).catch(() => null)
+  if (!pts?.open.length) return ''
+  const { lastRound } = await import('@/lib/modules/code-review/store')
+  const cur = lastRound(pts.itemId)
+  if (cur && (cur.state === 'queued' || cur.state === 'running')) return ''
+  const r = await queuePrReviewAction(taskId).catch(() => null)
+  if (!r?.ok) return ''
+  insertMessage({ taskId, role: 'app', body: `Đã push bản sửa — tự yêu cầu Code review chạy vòng mới cho ${pts.open.length} điểm còn mở.`, state: 'done' })
+  return ` Đã yêu cầu Code review chạy lại cho ${pts.open.length} điểm còn mở.`
 }

@@ -96,10 +96,11 @@ const mockupSyncedAt = new Map<number, number>()
  */
 export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolean; branch: string; baseRef: string; worktree: string; state: string }>): Promise<void> {
   const now = Date.now()
-  const due = tasks.filter((t) => t.uiMockup && t.branch && !['merged', 'new', 'running', 'reviewing'].includes(t.state) && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
+  // Code tasks too, while at «ready»: a turn that changed nothing (review points all declined…) leaves no commit to approve.
+  const due = tasks.filter((t) => t.branch && (t.uiMockup ? !['merged', 'new', 'running', 'reviewing'].includes(t.state) : t.state === 'ready') && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
   for (const t of due) mockupSyncedAt.set(t.id, now)
   await Promise.all(due.map(async (t) => {
-    if (t.state === 'ready') await settleMockup(t).catch(() => {})
+    if (t.state === 'ready') await (t.uiMockup ? settleMockup(t) : settleReady(t)).catch(() => {})
     await syncTaskPr(t.id).catch(() => null)
   }))
 }
@@ -109,6 +110,22 @@ export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolea
  * which never go in) on a branch already pushed: there is no commit to approve,
  * so the task stands where its branch does — pushed (then PR / merged).
  */
+/**
+ * A code task at «ready» with nothing to commit: there is no commit to approve, so it stands where its branch does —
+ * commits not pushed yet → «committed»; all on origin → «pushed» (then its open PR makes it «pr»).
+ */
+export async function settleReady(t: { id: number; branch: string; baseRef: string; worktree: string; state: string; uiMockup?: boolean }): Promise<void> {
+  if (t.uiMockup || t.state !== 'ready' || !t.worktree || !t.branch) return
+  const { keep } = splitCommittable(await changes(t.worktree), false)
+  if (keep.length) return
+  const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
+  const ahead = onOrigin ? await unpushed(t.worktree, t.branch, t.baseRef) : []
+  if (onOrigin && !ahead.length) {
+    patchTask(t.id, { state: 'pushed' })
+    await syncTaskPr(t.id).catch(() => null)
+  } else if (onOrigin) patchTask(t.id, { state: 'committed' })
+}
+
 async function settleMockup(t: { id: number; branch: string; baseRef: string; worktree: string }) {
   if (!t.worktree || !(await refExists(t.worktree, `refs/remotes/origin/${t.branch}`))) return
   const { keep } = splitCommittable(await changes(t.worktree), true)

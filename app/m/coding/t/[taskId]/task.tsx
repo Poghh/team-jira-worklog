@@ -2590,6 +2590,19 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
   // Replies for comments on the PR (Copilot / people) written and not sent yet.
   const toSend = rest.filter((r) => r.commentId > 0 && r.action !== 'question' && !skipped.has(r.commentId) && !mine.has(r.commentId) && !closed.has(r.commentId) && !sent[r.commentId] && (text[r.commentId] ?? '').trim())
   const unsent = toSend.length
+  // Code review points the agent kept as they are (with its reason): still open there until someone settles them.
+  const kept = rest.filter((r) => r.commentId < 0 && r.action === 'wontfix' && !skipped.has(r.commentId) && !mine.has(r.commentId))
+  const [keptAsk, setKeptAsk] = useState(false)
+  const dismissKept = () =>
+    start(async () => {
+      setErr('')
+      for (const r of kept) {
+        const res = await dismissPointAction(taskId, -r.commentId)
+        if (!res.ok) return setErr(`điểm #${-r.commentId}: ${res.message}`)
+      }
+      setSkipped(new Set(await skippedPointsAction(taskId)))
+      setKeptAsk(false)
+    })
   const sendAll = () =>
     start(async () => {
       setErr('')
@@ -2724,6 +2737,28 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
         </div>
       )}
       {list.filter(isAsk).map(item)}
+      {kept.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-1.5 text-[12.5px]">
+          <span>
+            <b>{kept.length} điểm Code review</b> agent giữ nguyên (có lý do) — bên Code review vẫn còn mở tới khi bạn chốt.
+          </span>
+          {keptAsk ? (
+            <>
+              <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={dismissKept}>
+                Bỏ qua {kept.length} điểm thật
+              </button>
+              <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} onClick={() => setKeptAsk(false)}>
+                Thôi
+              </button>
+            </>
+          ) : (
+            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => setKeptAsk(true)}>
+              Đồng ý không sửa — bỏ qua {kept.length} điểm bên Code review
+            </button>
+          )}
+          <Help align="left" text="Đọc lý do của agent ở dòng «Agent đã xử lý…» bên dưới. Đồng ý thì các điểm này chuyển «Bỏ qua» bên Code review (như bấm Bỏ qua ở đó), hết treo. Không đồng ý: mở «Xem điểm Code review còn mở» ở khung Review PR, chọn và nhờ agent sửa." />
+        </div>
+      )}
       {unsent > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-[12.5px]">
           <span>

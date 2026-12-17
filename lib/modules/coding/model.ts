@@ -1287,7 +1287,7 @@ export function parseSteps(raw: string): FeatureSteps {
 }
 
 /** Code task states where the agent has finished the code (to test, commit, push, merge). */
-const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
+const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'pr', 'merged']
 
 export type StepStatus = 'done' | 'skipped' | 'active' | 'waiting' | 'todo'
 
