@@ -2634,7 +2634,7 @@ const JUDGE_RULE = (lang: string) =>
  * fixes what is right, explains what is not, and asks the user (action `question`) where it is the user's call.
  * Points already posted on GitHub keep their comment id (the reply can go to that thread); the rest use -findingId.
  */
-export async function fixFindingsAction(taskId: number): Promise<Result> {
+export async function fixFindingsAction(taskId: number, only?: { findings: number[] }): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
@@ -2643,9 +2643,10 @@ export async function fixFindingsAction(taskId: number): Promise<Result> {
   const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
   // Unresolved threads on the PR not answered yet: Copilot, people, and Code review points already posted there.
   const c = await prCommentsAction(taskId)
-  const threads = c.ok ? (c.threads ?? []).filter((th) => !th.answered && !th.skipped) : []
+  // `only`: the Code review points picked on the page — those alone, no PR comment with them.
+  const threads = only ? [] : c.ok ? (c.threads ?? []).filter((th) => !th.answered && !th.skipped) : []
   const onGh = new Set(threads.map((th) => th.commentId))
-  const findings = (pts?.open ?? []).filter((x) => !x.ghCommentId || !onGh.has(x.ghCommentId))
+  const findings = (pts?.open ?? []).filter((x) => (only ? only.findings.includes(x.id) : !x.ghCommentId || !onGh.has(x.ghCommentId)))
   if (!threads.length && !findings.length) return { ok: false, message: 'Không còn comment / điểm review nào chưa xử lý.' }
   const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
   const list = [
@@ -4585,4 +4586,44 @@ async function dismissReviewPoint(taskId: number, commentId: number): Promise<bo
   patchFindingFull(x.id, { status: 'dismissed' })
   revalidatePath(`/m/code-review/${item!.id}`)
   return true
+}
+
+
+export interface ReviewPointView {
+  id: number
+  severity: string
+  status: string
+  title: string
+  body: string
+  file: string
+  line: number | null
+  /** Posted on the PR as a comment (its link), '' = only in the Code review module. */
+  ghUrl: string
+}
+
+/** The Code review points still open on the task's PR (latest finished round): to act on them from the Coding page. */
+export async function reviewPointsListAction(taskId: number): Promise<Result & { points?: ReviewPointView[]; round?: number; itemId?: number }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const scope = t && f ? taskScope(t, f) : undefined
+  if (!t || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo.' }
+  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
+  if (!pts) return { ok: true, message: '', points: [] }
+  return {
+    ok: true,
+    message: '',
+    round: pts.round,
+    itemId: pts.itemId,
+    points: pts.open.map((x) => ({ id: x.id, severity: x.severity, status: x.status, title: x.title, body: x.body, file: x.file, line: x.line, ghUrl: x.ghUrl })),
+  }
+}
+
+/** «Bỏ qua» a Code review point from the Coding page: the same as in the Code review module. */
+export async function dismissPointAction(taskId: number, findingId: number): Promise<Result> {
+  if (!on()) return OFF
+  const ok = await dismissReviewPoint(taskId, -findingId).catch(() => false)
+  if (ok) insertMessage({ taskId, role: 'app', body: `Bạn bỏ qua điểm Code review #${findingId}.`, state: 'done' })
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return ok ? { ok: true, message: `Đã bỏ qua điểm #${findingId} (cả bên Code review).` } : { ok: false, message: 'Không thấy điểm này còn mở bên Code review — tải lại.' }
 }
