@@ -53,6 +53,20 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
   useEffect(() => {
     void load()
   }, [load])
+  // Folded to one line per pair (remembered): the page's tabs come first, the versions still in sight.
+  const [fold, setFold] = useState(false)
+  useEffect(() => {
+    try {
+      setFold(localStorage.getItem('coding.deps.fold') === '1')
+    } catch {}
+  }, [])
+  const toggleFold = () =>
+    setFold((x) => {
+      try {
+        localStorage.setItem('coding.deps.fold', x ? '0' : '1')
+      } catch {}
+      return !x
+    })
   if (!data) return <LoadingPanel title="Phụ thuộc giữa các task" lines={2} note="Đang đọc phụ thuộc…" />
   const byKey = new Map(data.deps.nodes.map((n) => [n.key, n]))
   const me = focus ? data.deps.nodes.find((n) => n.taskId === focus)?.key : undefined
@@ -87,8 +101,30 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
           Tải lại
         </button>
+        <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={toggleFold} aria-expanded={!fold}>
+          {fold ? '▸ Mở' : '▾ Thu gọn'}
+        </button>
       </div>
-      {pairs.map((e) => {
+      {fold &&
+        pairs.map((e) => {
+          const em = embedOf(e.a, e.b)
+          const warn = em && (!em.release?.current || (em.release && em.pinned !== em.release.version) || (em.embedded && em.sdkStale))
+          return (
+            <button key={`f${e.a}|${e.b}`} type="button" onClick={toggleFold} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-1.5 text-left hover:border-line-strong">
+              <span className="font-mono">{e.a}</span>
+              <span className="text-accent-ink">⇄</span>
+              <span className="font-mono">{e.b}</span>
+              {em?.release && (
+                <span className="text-ink-3">
+                  · SDK phát hành <Version v={em.release.version} /> · {em.appLabel} ghim <Version v={em.pinned || '?'} dim={em.pinned !== em.release.version} />
+                </span>
+              )}
+              {em?.embedded && <Pill tone="good">đang nhúng SDK local</Pill>}
+              {warn && <Pill tone="warn">⚠ cần xem</Pill>}
+            </button>
+          )
+        })}
+      {!fold && pairs.map((e) => {
         const em = embedOf(e.a, e.b)
         return (
           <div key={`${e.a}|${e.b}`} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2">
@@ -207,7 +243,7 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
           </div>
         )
       })}
-      {waits.map((e) => (
+      {!fold && waits.map((e) => (
         <div key={`w${e.a}|${e.b}`} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
           <Node n={byKey.get(e.a)} />
           <span className="font-semibold text-ink-2" title="Đợi: task kia merge xong mới tách nhánh task này">

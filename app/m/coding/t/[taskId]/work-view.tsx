@@ -13,7 +13,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
-export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
+export type WorkTab = 'review' | 'result' | 'diff' | 'test' | 'testing' | 'approve'
 
 type Tone = 'good' | 'warn' | 'crit' | 'run' | 'idle'
 const TONE: Record<Tone, string> = {
@@ -135,24 +135,35 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   const g = git[t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
+  // One slim bar: a done step is its name with ✓ (its status on hover); a step that needs a look says why.
   return (
-    <nav aria-label="Tiến độ task" className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
+    <nav aria-label="Tiến độ task" className="flex flex-wrap items-center gap-y-1 rounded-md border border-line bg-surface px-1.5 py-1 text-[12.5px]">
       {steps.map((s, i) => (
-        <button key={s.title} type="button" onClick={() => onGo(s.tab)} className={'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1.5 text-left hover:border-accent ' + TONE[s.tone]}>
-          <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
-            <span className={'size-1.5 rounded-full ' + DOT[s.tone]} />
-            {i + 1} · {s.title}
-          </span>
-          <span className="text-[12.5px] font-medium">{s.status}</span>
-        </button>
+        <span key={s.title} className="flex items-center">
+          {i > 0 && <span className="px-0.5 text-ink-3/60" aria-hidden>›</span>}
+          <button
+            type="button"
+            onClick={() => onGo(s.tab)}
+            title={`${i + 1} · ${s.title}: ${s.status}`}
+            className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (s.tone === 'good' || s.tone === 'idle' ? '' : CHIP[s.tone])}
+          >
+            <span className={'flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none ' + MARK[s.tone]}>{s.tone === 'good' ? '✓' : s.tone === 'warn' || s.tone === 'crit' ? '!' : s.tone === 'run' ? '' : i + 1}</span>
+            <span className={s.tone === 'idle' ? 'text-ink-3' : s.tone === 'good' ? 'text-ink-2' : 'font-medium text-ink'}>{SHORT[s.title] ?? s.title}</span>
+            {s.tone !== 'good' && <span className={'text-[11.5px] ' + (s.tone === 'idle' ? 'text-ink-3' : 'text-ink-2')}>· {s.status}</span>}
+          </button>
+        </span>
       ))}
     </nav>
   )
 }
 
-export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; badge?: string }> }) {
+const SHORT: Record<string, string> = { 'Test (agent chạy)': 'Test agent', 'Test (app chạy)': 'Test app', 'Build SDK local': 'Build SDK', 'Commit → PR → merge': 'Commit · PR' }
+const CHIP: Record<Tone, string> = { good: '', idle: '', warn: 'bg-warn-soft/60', crit: 'bg-crit-soft/60', run: 'bg-accent-soft/60' }
+const MARK: Record<Tone, string> = { good: 'bg-good-soft text-good', warn: 'bg-warn text-ground', crit: 'bg-crit text-ground', run: 'bg-accent animate-pulse', idle: 'border border-line-strong text-ink-3' }
+
+export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; icon?: string; badge?: string; tone?: 'warn' | 'good' | 'idle'; quiet?: boolean }> }) {
   return (
-    <div role="tablist" className="flex flex-wrap gap-1 border-b border-line">
+    <div role="tablist" className="sticky top-0 z-[5] -mx-1 flex flex-wrap items-end gap-0.5 border-b border-line bg-ground/95 px-1 pt-1 backdrop-blur">
       {tabs.map((x) => (
         <button
           key={x.id}
@@ -160,10 +171,15 @@ export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTa
           role="tab"
           aria-selected={tab === x.id}
           onClick={() => onTab(x.id)}
-          className={'-mb-px border-b-2 px-3 py-2 text-[13px] ' + (tab === x.id ? 'border-accent font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink')}
+          className={
+            '-mb-px flex items-center gap-1.5 rounded-t-md border-b-2 px-3.5 py-2 text-[13px] transition-colors ' +
+            (tab === x.id ? 'border-accent bg-surface font-semibold text-ink' : 'border-transparent hover:bg-surface/60 hover:text-ink ' + (x.quiet ? 'text-ink-3' : 'text-ink-2')) +
+            (x.quiet ? ' ml-auto' : '')
+          }
         >
+          {x.icon && <span aria-hidden>{x.icon}</span>}
           {x.label}
-          {x.badge && <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 text-[11px] text-ink-3">{x.badge}</span>}
+          {x.badge && <span className={'rounded-full px-1.5 text-[11px] ' + (x.tone === 'warn' ? 'bg-warn-soft text-warn' : x.tone === 'good' ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-3')}>{x.badge}</span>}
         </button>
       ))}
     </div>

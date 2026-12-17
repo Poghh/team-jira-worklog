@@ -38,7 +38,9 @@ export function caseCounts(cases: CaseView[]): string {
 const open = (c: CaseView) => c.state !== 'pass' && c.state !== 'skip'
 
 /** The cases of one code task (its own, and the ones of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
-export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean }) {
+export function TaskCases({ t, featureId, onChanged, showHeader = true, compact = false }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean; compact?: boolean }) {
+  // Compact (the task page): only what needs a look — failing, not run, to run again; the passed ones folded.
+  const [all_, setAll] = useState(!compact)
   const all = [...t.cases, ...t.foreign]
   // An SDK task's manual cases run on the app that goes with it: tested (and shown) on that app task's page.
   // The app's own manual cases that need this SDK are tested there too (they show on the app task's page).
@@ -113,11 +115,22 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: T
               ))}
             </div>
           )}
+          {!all_ && shown.some((c) => !open(c)) && (
+            <button type="button" className="self-start text-[12px] text-ink-3 hover:text-ink" onClick={() => setAll(true)}>
+              ▸ Xem tất cả {shown.length} case ({shown.filter((c) => !open(c)).length} đã pass / bỏ qua đang ẩn)
+            </button>
+          )}
+          {all_ && compact && (
+            <button type="button" className="self-start text-[12px] text-ink-3 hover:text-ink" onClick={() => setAll(false)}>
+              ▾ Chỉ hiện case cần xử lý
+            </button>
+          )}
+          {!all_ && shown.length > 0 && !shown.some(open) && <div className="text-[12.5px] text-good">✓ Không còn case {tab === 'manual' ? 'manual' : 'auto'} nào cần xử lý.</div>}
           {!shown.length ? (
             <div className="text-[12.5px] text-ink-3">{tab === 'manual' && onApp.length ? 'Không còn case manual nào test riêng ở SDK.' : `Không có case ${tab === 'manual' ? 'manual' : 'auto'}.`}</div>
           ) : (
             <ul className="flex flex-col gap-2">
-              {shown.map((c) => (
+              {shown.filter((c) => all_ || open(c)).map((c) => (
                 <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
               ))}
             </ul>

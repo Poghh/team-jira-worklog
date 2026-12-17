@@ -103,10 +103,23 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     if (r.ok) setTesting(r.data ?? null)
   }, [codeTask, initial.task?.id])
   // A link can open a tab (?tab=testing, ?tab=test from the step Testing).
+  // Otherwise the tab for where the task stands: review once its branch is out, approve while a commit waits, the
+  // agent's log while it works.
   useEffect(() => {
     const q = new URLSearchParams(window.location.search).get('tab')
-    if (q === 'testing' || q === 'test' || q === 'diff' || q === 'approve') setTab(q)
+    if (q === 'testing' || q === 'test') return setTab('testing')
+    if (q === 'diff' || q === 'approve' || q === 'review' || q === 'result') return setTab(q)
+    const st = initial.task?.state
+    const reviewable = initial.task?.mode === 'code' && !initial.task?.uiMockup && !!initial.task?.branch
+    if (st === 'running' || st === 'reviewing' || st === 'question') setTab('result')
+    else if (st === 'ready') setTab('approve')
+    else if (reviewable && (st === 'pr' || st === 'pushed' || st === 'committed')) setTab('review')
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
+  const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
+  const testLeft = testing && testing.coded ? [...testing.cases, ...testing.foreign].filter((c) => c.kind === 'auto' ? c.state !== 'pass' && c.state !== 'skip' : c.state === 'fail').length : 0
+  /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
+  const goTab = (x: WorkTab) => setTab(x === 'test' ? 'testing' : x)
   useEffect(() => {
     void loadTesting()
   }, [loadTesting, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
@@ -319,17 +332,20 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
-              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={setTab} />
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} />}
+              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
               <WorkTabs
                 tab={tab}
-                onTab={setTab}
+                onTab={goTab}
                 tabs={[
-                  { id: 'result', label: running ? 'Agent đang làm' : 'Kết quả agent' },
-                  { id: 'diff', label: 'Thay đổi code' },
-                  ...(sdk?.supported || (sdkRepo && !sdk) ? [{ id: 'test' as const, label: 'Test & build SDK' }] : []),
-                  ...(!t.uiMockup ? [{ id: 'testing' as const, label: 'Testing', badge: testing?.prBlocked && testing.coded ? `${[...testing.cases, ...testing.foreign].filter((c) => c.state !== 'pass' && c.state !== 'skip').length} chưa pass` : undefined }] : []),
-                  { id: 'approve', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined },
+                  // Most used first: the PR's review, the code, the commit; tests folded; the agent's log last.
+                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR', }] : []),
+                  { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
+                  { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
+                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testLeft ? ('warn' as const) : ('good' as const) }] : []),
+                  { id: 'result', icon: running ? '●' : '≡', label: running ? 'Agent đang làm' : 'Nhật ký agent', quiet: !running },
                 ]}
               />
               <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
@@ -380,8 +396,6 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
 
               {!investigating && t.mode === 'code' && !t.uiMockup && <RequestsPanel task={t} onSent={() => void load()} />}
               {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
-              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
-              {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
               {t.uiMockup && (
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
                   <span className="min-w-0 flex-1 truncate" title="Ảnh agent chụp (.mockups/) được tự lấy vào docs/mockups/ khi xong lượt">Ảnh mockup tự lấy vào docs/mockups/ khi xong lượt</span>
@@ -394,19 +408,22 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && remock && <RemockSettle task={t} running={running} />}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
-              {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
-
               </div>
+              {reviewTab && (
+                <div className={tab === 'review' ? 'flex flex-col gap-4' : 'hidden'}>
+                  {/* The PR first (Copilot, Code review, comments), then what the agent did with the points. */}
+                  {!running && t.state === 'pr' && <PrReviewPanel taskId={t.id} onStarted={load} />}
+                  {!running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+                  {t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
+                  {running && <div className={CARD + ' text-[12.5px] text-ink-3'}>Agent đang làm — khung review PR hiện lại khi agent xong lượt (xem ở «Agent đang làm»).</div>}
+                  {!running && t.state !== 'pr' && !(t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && !t.result?.replies.length && (
+                    <div className={CARD + ' text-[12.5px] text-ink-3'}>Chưa có PR — push nhánh và tạo PR Draft ở «Duyệt & commit» để Copilot / Code review xem code.</div>
+                  )}
+                </div>
+              )}
               <div className={tab === 'diff' ? 'flex flex-col gap-4' : 'hidden'}>
                 {t.worktree ? <CodeChanges taskId={t.id} version={t.updatedAt} /> : <div className={CARD + ' text-[12.5px] text-ink-3'}>Chưa có nhánh — cho agent làm trước.</div>}
               </div>
-              {t.worktree && !t.uiMockup && t.state !== 'merged' && (
-                <div className={tab === 'test' ? 'flex flex-col gap-4' : 'hidden'}>
-                  <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />
-                </div>
-              )}
               {!t.uiMockup && (
                 <div className={tab === 'testing' ? 'flex flex-col gap-4' : 'hidden'}>
                   <section className={CARD + ' flex flex-col gap-2'}>
@@ -417,8 +434,10 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                         Testing cả việc →
                       </Link>
                     </div>
-                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
+                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} compact /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
                   </section>
+                  {/* The SDK's own test / build (app runs it in the worktree): under the cases it settles. */}
+                  {t.worktree && t.state !== 'merged' && <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />}
                 </div>
               )}
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
