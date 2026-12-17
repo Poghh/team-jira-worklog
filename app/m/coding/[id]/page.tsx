@@ -7,7 +7,7 @@ import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, st
 import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
-import { syncMockupPrs, syncTaskPr } from '@/lib/modules/coding/pr'
+import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
 import { localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
@@ -31,7 +31,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   if (!f) notFound()
   const repo = getReviewConfig().repos.find((r) => r.id === f.repoId)
   // PRs into the feature branch: merged ones unlock the next task branch.
-  await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPr(t.id)))
+  await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPrSoft(t.id)))
   await syncMockupPrs(listTasks(f.id))
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)

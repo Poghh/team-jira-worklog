@@ -50,7 +50,85 @@ export interface PullComment {
 
 export class GithubError extends Error {}
 
+/**
+ * Why GitHub refused a read (403 / 429), from what it says: out of rate limit (no token: 60 calls an hour for the
+ * whole machine, soon spent by the Coding / Code review pages), the token not authorized for the org's SSO, or an
+ * org that blocks this kind of token. Its own message is kept so the reason is never guessed.
+ */
+function refused(res: Response, detail: string, hasToken: boolean): string {
+  const left = res.headers.get('x-ratelimit-remaining')
+  const reset = Number(res.headers.get('x-ratelimit-reset') ?? 0)
+  const at = reset ? new Date(reset * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' }) : ''
+  const said = detail ? ` (GitHub: ${detail})` : ''
+  if (left === '0' || /rate limit/i.test(detail))
+    return hasToken
+      ? `GitHub: token đã hết lượt gọi API${at ? `, mở lại lúc ${at}` : ''}.${said}`
+      : `GitHub: chưa có GitHub token nên chỉ được 60 lượt gọi / giờ và đã hết${at ? ` (mở lại lúc ${at})` : ''} — thêm token trong Settings → GitHub token (quyền đọc repo, Pull requests).${said}`
+  if (/SAML|SSO/i.test(detail) || res.headers.get('x-github-sso'))
+    return `GitHub: token chưa được cấp quyền vào organization (SSO) — vào GitHub → Settings → Personal access tokens, chọn token, bấm «Configure SSO» → «Authorize» cho org.${said}`
+  if (/fine-grained|personal access token|forbids access via/i.test(detail))
+    return `GitHub: organization không cho loại token này đọc repo (chính sách token của org, hoặc token chưa được admin duyệt) — nhờ admin duyệt, hoặc dùng token loại khác.${said}`
+  return hasToken
+    ? `GitHub từ chối (403) — token chưa có quyền đọc repo / Pull requests này.${said}`
+    : `GitHub từ chối (403) — thêm GitHub token trong Settings.${said}`
+}
+
+/**
+ * Every call made to GitHub in this process (last hour): to see what spends the API quota (5000 / hour with a token).
+ * The path is kept without query values that name a branch, so calls of one kind count together.
+ */
+const ghLog = ((globalThis as { __ghCalls?: Array<{ at: number; what: string }> }).__ghCalls ??= [])
+function noteCall(what: string) {
+  const now = Date.now()
+  // Who asked: the nearest app frames outside this file (dev builds keep the source names).
+  const from = (new Error().stack ?? '')
+    .split('\n')
+    .slice(2)
+    .map((l) => l.trim().replace(/^at /, ''))
+    .filter((l) => !l.includes('github.ts') && !l.includes('node_modules') && !l.includes('node:'))
+    .slice(0, 3)
+    .map((l) => l.replace(/\(.*[/\\]([^/\\]+:\d+):\d+\)$/, '($1)').replace(/^.*[/\\]([^/\\]+:\d+):\d+$/, '$1'))
+    .join(' ← ')
+  ghLog.push({ at: now, what: what.replace(/\?.*$/, '').replace(/\/\d+(?=\/|$)/g, '/:n') + (from ? `  ⟵ ${from}` : '') })
+  while (ghLog.length && ghLog[0].at < now - 3_600_000) ghLog.shift()
+}
+export function githubCallStats(): { total: number; byKind: Array<{ what: string; n: number }>; lastMinute: number } {
+  const now = Date.now()
+  const by = new Map<string, number>()
+  for (const c of ghLog) by.set(c.what, (by.get(c.what) ?? 0) + 1)
+  return { total: ghLog.length, lastMinute: ghLog.filter((c) => c.at > now - 60_000).length, byKind: [...by].map(([what, n]) => ({ what, n })).sort((a, b) => b.n - a.n) }
+}
+
+/**
+ * Reads are kept a short while and shared while in flight: the Coding pages ask the same PR list / comments for many
+ * tasks on every refresh, which spent a token's whole 5000 calls an hour. Any write drops them all (a reply posted
+ * is seen at once). The token is part of the key — another token reads afresh.
+ */
+const READ_TTL = 45_000
+const ghCache = ((globalThis as { __ghCache?: Map<string, { at: number; p: Promise<unknown> }> }).__ghCache ??= new Map())
+function cachedRead<T>(key: string, load: () => Promise<T>): Promise<T> {
+  const now = Date.now()
+  const hit = ghCache.get(key)
+  if (hit && now - hit.at < READ_TTL) return hit.p as Promise<T>
+  const p = load()
+  ghCache.set(key, { at: now, p })
+  p.catch(() => ghCache.delete(key))
+  if (ghCache.size > 500) for (const [k, v] of ghCache) if (now - v.at >= READ_TTL) ghCache.delete(k)
+  return p
+}
+/** After a write, or when the user asks to read again («Tải lại»). */
+export function dropGithubCache() {
+  ghCache.clear()
+}
+
 async function gh<T>(pathname: string, init?: { method: 'POST'; body: unknown }): Promise<T> {
+  if (init) ghCache.clear()
+  else return cachedRead(`${getSetting(SETTING_KEYS.githubToken)?.trim() ?? ''}|GET ${pathname}`, () => ghFetch<T>(pathname))
+  return ghFetch<T>(pathname, init)
+}
+
+async function ghFetch<T>(pathname: string, init?: { method: 'POST'; body: unknown }): Promise<T> {
+  noteCall(`${init?.method ?? 'GET'} ${pathname.replace(/^\/repos\/[^/]+\/[^/]+/, '/repos/:repo')}`)
   // Before anything leaves the machine: only the comment / review endpoints
   // may be written to, whatever the token itself is allowed to do.
   assertGithubRequest(init?.method ?? 'GET', pathname, init?.body)
@@ -89,9 +167,9 @@ async function gh<T>(pathname: string, init?: { method: 'POST'; body: unknown })
           ? token
             ? 'Không thấy repo — kiểm tra owner/name, hoặc token chưa có quyền đọc repo này.'
             : 'Không thấy repo — repo private cần GitHub token trong Settings.'
-          : res.status === 403
-            ? 'GitHub từ chối (có thể hết rate limit) — thêm token trong Settings.'
-            : `GitHub trả ${res.status}.`
+          : res.status === 403 || res.status === 429
+            ? refused(res, detail, !!token)
+            : `GitHub trả ${res.status}.${detail ? ` (${detail})` : ''}`
     throw new GithubError(hint)
   }
   return (await res.json()) as T
@@ -389,7 +467,16 @@ export interface Discussion {
 }
 
 async function graphql<T>(query: string, variables: Record<string, unknown>): Promise<T> {
+  if (/^\s*mutation\b/.test(query)) {
+    ghCache.clear()
+    return graphqlFetch<T>(query, variables)
+  }
+  return cachedRead(`${getSetting(SETTING_KEYS.githubToken)?.trim() ?? ''}|GQL ${query}|${JSON.stringify(variables)}`, () => graphqlFetch<T>(query, variables))
+}
+
+async function graphqlFetch<T>(query: string, variables: Record<string, unknown>): Promise<T> {
   assertGraphql(query)
+  noteCall(`GRAPHQL ${query.match(/\b(query|mutation)\s+(\w+)/)?.[2] ?? query.replace(/\s+/g, ' ').slice(0, 40)}`)
   const token = getSetting(SETTING_KEYS.githubToken)?.trim()
   if (!token) throw new GithubError('Cần GitHub token trong Settings để xem thảo luận trên PR.')
   const res = await fetch('https://api.github.com/graphql', {

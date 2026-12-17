@@ -40,6 +40,20 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   }
 }
 
+const prSeen = ((globalThis as { __prSeen?: Map<number, { at: number; r: Promise<{ pr: TaskPr | null; error: string }> }> }).__prSeen ??= new Map())
+
+/**
+ * `syncTaskPr` at most once a minute per task: for page renders, polls and per-task loops (they would spend the
+ * user's GitHub quota). Actions the user clicks call `syncTaskPr` itself.
+ */
+export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; error: string }> {
+  const hit = prSeen.get(taskId)
+  if (hit && Date.now() - hit.at < 60_000) return hit.r
+  const r = syncTaskPr(taskId)
+  prSeen.set(taskId, { at: Date.now(), r })
+  return r
+}
+
 /**
  * What a task waits on before its branch is cut: the tasks of the SAME repo
  * whose branch was cut and is not merged (one chunk at a time into the

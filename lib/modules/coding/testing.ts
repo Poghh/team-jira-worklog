@@ -409,8 +409,8 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
       o.git = await branchGit(t.worktree, t.branch).catch(() => null)
       // Pushed: its PR may exist already (a fix after review puts the task back to «ready»; the PR stays).
       if (o.git?.pushed && t.state !== 'pr') {
-        const { syncTaskPr } = await import('./pr')
-        const pr = (await syncTaskPr(t.id).catch(() => ({ pr: null }))).pr
+        const { syncTaskPrSoft } = await import('./pr')
+        const pr = (await syncTaskPrSoft(t.id).catch(() => ({ pr: null }))).pr
         o.openPr = pr && pr.state === 'open' ? { number: pr.number, url: pr.url, draft: pr.draft } : null
       }
     }),
