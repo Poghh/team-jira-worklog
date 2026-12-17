@@ -100,7 +100,7 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   return out
 }
 
-const mockupSyncedAt = new Map<number, number>()
+const mockupSyncedAt = ((globalThis as { __mockupSyncedAt?: Map<number, number> }).__mockupSyncedAt ??= new Map())
 
 /**
  * UI-mockup tasks: the user may open and merge their PR from any state (the

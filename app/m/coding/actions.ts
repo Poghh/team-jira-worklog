@@ -32,7 +32,7 @@ import { parsePageUrl } from '@/lib/modules/code-review/confluence-md'
 import { attachFile, attachmentHashes, createPage, pageState, updatePage } from '@/lib/modules/coding/confluence'
 import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc-storage'
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
-import { type TaskPr, syncTaskPr, unmergedTasks } from '@/lib/modules/coding/pr'
+import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
@@ -2528,7 +2528,7 @@ export async function prCommentsAction(taskId: number): Promise<Result & { pr?: 
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
   if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
-  const { pr, error } = await syncTaskPr(taskId)
+  const { pr, error } = await syncTaskPrSoft(taskId)
   if (error) return { ok: false, message: error }
   if (!pr) return { ok: true, message: '', pr: null, threads: [] }
   try {
@@ -3573,7 +3573,7 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
   const scope = t && f ? taskScope(t, f) : undefined
   const repo = scope?.repo
   if (!t || !f || !scope || !repo) return { ok: false, message: 'Không thấy task.' }
-  const { pr, error } = await syncTaskPr(taskId)
+  const { pr, error } = await syncTaskPrSoft(taskId)
   const target = scope.target
   const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: t.branch, base: target })
   // Task branches go in squashed: one commit per PR, worded by the commit rule.
@@ -4369,7 +4369,7 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
   if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
-  const { pr, error } = await syncTaskPr(taskId)
+  const { pr, error } = await syncTaskPrSoft(taskId)
   if (error) return { ok: false, message: error }
   if (!pr || pr.state !== 'open') return { ok: true, message: '', view: { pr: null, review: null, copilot: { reviewed: false, open: 0 }, open: 0, findings: 0 } }
   const { findPrItem, lastRound } = await import('@/lib/modules/code-review/store')

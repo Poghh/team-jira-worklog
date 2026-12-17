@@ -99,11 +99,17 @@ interface PageJson {
   _links?: { webui?: string; base?: string }
 }
 
+/** A person's name does not change: asked once per process (ref-watch asks it for every page every 10 min). */
+const names = ((globalThis as { __cfNames?: Map<string, string> }).__cfNames ??= new Map())
 async function userName(accountId: string): Promise<string> {
   if (!accountId) return ''
+  const known = names.get(accountId)
+  if (known) return known
   try {
     const u = await call<{ displayName?: string; publicName?: string }>('GET', `/wiki/rest/api/user?accountId=${encodeURIComponent(accountId)}`)
-    return u.displayName || u.publicName || accountId
+    const name = u.displayName || u.publicName || accountId
+    names.set(accountId, name)
+    return name
   } catch {
     return accountId
   }

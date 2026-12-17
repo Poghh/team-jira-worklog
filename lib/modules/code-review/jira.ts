@@ -29,8 +29,16 @@ async function get<T>(pathname: string): Promise<T> {
   // Checked after URL normalisation, so "../" cannot walk out of the allowlist.
   if (url.origin !== new URL(c.baseUrl).origin) throw new JiraError('Chặn: không phải site Jira đã cấu hình.', 0, pathname)
   assertJiraRequest('GET', url.pathname)
-  return jiraFetch<T>(url.pathname + url.search, { fresh: true })
+  // Every agent turn's prompt reads its tickets (4 calls each): kept 2 minutes, shared while in flight.
+  const key = url.pathname + url.search
+  const hit = ticketReads.get(key)
+  if (hit && Date.now() - hit.at < 120_000) return hit.p as Promise<T>
+  const p = jiraFetch<T>(key, { fresh: true })
+  ticketReads.set(key, { at: Date.now(), p })
+  p.catch(() => ticketReads.delete(key))
+  return p
 }
+const ticketReads = ((globalThis as { __jiraTicketReads?: Map<string, { at: number; p: Promise<unknown> }> }).__jiraTicketReads ??= new Map())
 
 const browseUrl = (key: string) => `${readCreds()?.baseUrl ?? ''}/browse/${key}`
 

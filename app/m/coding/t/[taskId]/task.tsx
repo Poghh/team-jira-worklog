@@ -2316,8 +2316,8 @@ function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () =>
       ) : (
         <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
       )}
-      {v.findings > 0 && <ReviewPointsList key={`p${ver}`} taskId={taskId} onStarted={onStarted} onChanged={load} />}
-      <PrCommentsPanel key={ver} taskId={taskId} onStarted={onStarted} embedded />
+      {v.findings > 0 && <ReviewPointsList key={`p${v.findings}`} taskId={taskId} onStarted={onStarted} onChanged={load} />}
+      <PrCommentsPanel key={`c${v.open}`} taskId={taskId} onStarted={onStarted} embedded />
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
   )
@@ -2565,10 +2565,12 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
   const [mine, setMine] = useState<Set<number>>(new Set())
   const [selfBusy, startSelf] = useTransition()
   const loadMine = useCallback(async () => setMine(new Set(await selfSettledAction(taskId))), [taskId])
+  // Keyed by which points there are: the agent poll hands a new `replies` array every few seconds (GitHub quota).
+  const replyIds = replies.map((r) => r.commentId).join(',')
   useEffect(() => {
     void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
     void loadMine()
-  }, [taskId, replies, loadMine])
+  }, [taskId, replyIds, loadMine])
   useOnReviewChanged(
     useCallback(() => {
       void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
@@ -2587,9 +2589,9 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
       const done = r.threads.filter((th) => th.answered)
       if (done.length) setSent((x) => ({ ...Object.fromEntries(done.map((th) => [th.commentId, th.url])), ...x }))
       const open = new Set(r.threads.map((th) => th.commentId))
-      setClosed(new Set(replies.filter((x) => x.commentId > 0 && !open.has(x.commentId)).map((x) => x.commentId)))
+      setClosed(new Set(replyIds.split(',').map(Number).filter((x) => x > 0 && !open.has(x))))
     })
-  }, [taskId, replies])
+  }, [taskId, replyIds])
   const [bulk, setBulk] = useState(false)
   const [ask, setAsk] = useState<number | null>(null)
   const [err, setErr] = useState('')
