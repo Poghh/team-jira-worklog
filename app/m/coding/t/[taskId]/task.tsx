@@ -35,7 +35,7 @@ import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
-export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
+export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false }: { /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -317,7 +317,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
-              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} onGo={setTab} />
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={setTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} />}
               <WorkTabs
                 tab={tab}
@@ -325,7 +325,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                 tabs={[
                   { id: 'result', label: running ? 'Agent đang làm' : 'Kết quả agent' },
                   { id: 'diff', label: 'Thay đổi code' },
-                  ...(sdk?.supported ? [{ id: 'test' as const, label: 'Test & build SDK' }] : []),
+                  ...(sdk?.supported || (sdkRepo && !sdk) ? [{ id: 'test' as const, label: 'Test & build SDK' }] : []),
                   ...(!t.uiMockup ? [{ id: 'testing' as const, label: 'Testing', badge: testing?.prBlocked && testing.coded ? `${[...testing.cases, ...testing.foreign].filter((c) => c.state !== 'pass' && c.state !== 'skip').length} chưa pass` : undefined }] : []),
                   { id: 'approve', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined },
                 ]}

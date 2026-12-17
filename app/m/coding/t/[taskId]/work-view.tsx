@@ -36,7 +36,10 @@ interface Step {
  * agent, by the app), the review, the local build, the user's own checks, and
  * how far toward the feature branch it has gone. Each step opens its tab.
  */
-export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
+  // Steps whose data loads after the page: shown at once ("đang tải…") so the row does not grow and shift.
+  const sdkWait = !sdk && sdkRepo
+  const LOADING = 'đang tải…'
   const r = t.result
   const steps: Step[] = []
   steps.push(
@@ -60,6 +63,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
       ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
   )
+  if (sdkWait) steps.push({ title: 'Test (app chạy)', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {
     const j = [sdk.jobs.test, sdk.jobs.testAll].filter(Boolean).sort((a, b) => b!.startedAt - a!.startedAt)[0]
     steps.push(
@@ -87,6 +91,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
         ? { title: 'Tự review', status: 'không áp dụng — mockup duyệt bằng ảnh', tone: 'idle', tab: 'approve' }
         : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
   )
+  if (sdkWait) steps.push({ title: 'Build SDK local', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {
     const b = sdk.jobs.build
     steps.push(
@@ -101,6 +106,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
             : { title: 'Build SDK local', status: 'chưa build', tone: 'idle', tab: 'test' },
     )
   }
+  if (!t.uiMockup && !testing && t.mode === 'code') steps.push({ title: 'Testing', status: LOADING, tone: 'idle', tab: 'testing' })
   if (!t.uiMockup && testing) {
     const all = [...testing.cases, ...testing.foreign]
     const n = (...s: string[]) => all.filter((c) => s.includes(c.state)).length
