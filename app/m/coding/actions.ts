@@ -4627,3 +4627,26 @@ export async function dismissPointAction(taskId: number, findingId: number): Pro
   revalidatePath(`/m/coding/t/${taskId}`)
   return ok ? { ok: true, message: `Đã bỏ qua điểm #${findingId} (cả bên Code review).` } : { ok: false, message: 'Không thấy điểm này còn mở bên Code review — tải lại.' }
 }
+
+
+/**
+ * The task's own auto cases the agent ran, whose result is older than the code (or never reported): ask the agent to
+ * run them again on the current code and report each. One agent turn (tokens) — started only by the user's click.
+ */
+export async function retestCasesAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const { featureTesting } = await import('@/lib/modules/coding/testing')
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const tt = (await featureTesting(t.featureId)).find((x) => x.taskId === taskId)
+  const left = (tt?.cases ?? []).filter((c) => c.kind === 'auto' && c.source === 'agent' && (c.state === 'stale' || c.state === 'todo') && !c.link?.href.includes('tab=test'))
+  if (!left.length) return { ok: false, message: 'Không còn case auto nào agent cần chạy lại.' }
+  const text = [
+    'Code của task đã đổi sau lần bạn chạy test trước, các case auto sau cần chạy lại trên code hiện tại:',
+    left.map((c, i) => `${i + 1}. ${c.title}${c.command ? `\n   Lệnh: ${c.command}` : ''}`).join('\n'),
+    'Chạy lại từng case (chỉ chạy test, không sửa code nếu pass). Case nào fail thì tìm nguyên nhân: lỗi ở code task này thì sửa và chạy lại; không phải thì nói rõ. Trả kết quả với `tests` và `cases` ĐẦY ĐỦ như lần trước (giữ mọi case, cả manual), cập nhật `result` của các case vừa chạy.',
+  ].join('\n\n')
+  const r = await talkToAgent(taskId, text)
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return r.ok ? { ok: true, message: `Đã nhờ agent chạy lại ${left.length} case.` } : { ok: false, message: r.message }
+}

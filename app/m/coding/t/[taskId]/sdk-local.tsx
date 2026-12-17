@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import type { SdkJobKind, SdkJobView, SdkLocalView } from '@/lib/modules/coding/sdk-local'
@@ -82,7 +83,8 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
     return () => clearInterval(id)
   }, [anyRunning, load])
 
-  if (!v?.supported) return null
+  if (!v) return <LoadingPanel title="SDK local — test, build cho iOS" lines={4} note="Đang đọc trạng thái test / build SDK…" />
+  if (!v.supported) return null
   const act = (fn: () => Promise<{ ok: boolean; message: string }>, sizes = false) =>
     start(async () => {
       const r = await fn()

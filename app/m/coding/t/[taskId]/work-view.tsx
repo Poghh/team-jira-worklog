@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
 import type { BranchDiff, DiffRange } from '@/lib/modules/coding/branch-diff'
@@ -59,6 +60,8 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   steps.push(
     r?.tests && r.tests.failed && fullOk
       ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
+      : r?.tests && !r.tests.failed && testing?.cases.some((c) => c.kind === 'auto' && c.source === 'agent' && c.state === 'stale')
+      ? { title: 'Test (agent chạy)', status: 'code đổi sau lần chạy — chạy lại', tone: 'warn', tab: 'testing' }
       : r?.tests
       ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
@@ -224,7 +227,7 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
   const rows = useMemo(() => (cur ? diffRows(cur.diff) : []), [cur])
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
-  if (!d) return <div className={CARD + ' text-[12.5px] text-ink-3'}>{team ? 'Đang fetch origin và đọc nhánh của member…' : 'Đang đọc thay đổi của nhánh…'}</div>
+  if (!d) return <LoadingPanel title="Thay đổi code" lines={6} note={team ? 'Đang fetch origin và đọc nhánh của member…' : 'Đang đọc thay đổi của nhánh…'} />
   const add = d.files.reduce((s, f) => s + f.added, 0)
   const del = d.files.reduce((s, f) => s + f.removed, 0)
   return (

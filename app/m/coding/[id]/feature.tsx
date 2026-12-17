@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import type { MockupActivity } from '@/lib/modules/coding/mockup-activity'
 import type { MockupGap } from '@/lib/modules/coding/mockup-gaps'
 import type { ChainItem } from '@/lib/modules/coding/chain'
@@ -3514,7 +3515,7 @@ function TestingStep({ featureId }: { featureId: number }) {
     void load()
   }, [load])
   if (err) return <div className="text-[12.5px] text-crit">{err}</div>
-  if (!data) return <div className="text-[12.5px] text-ink-3">Đang đọc case test của các task…</div>
+  if (!data) return <LoadingPanel bare lines={6} note="Đang đọc case test của các task…" />
   if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
   const open = data.filter((t) => t.state !== 'merged')
   const held = open.filter((t) => t.coded && t.pushBlocked).length

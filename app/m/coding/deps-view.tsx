@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import type { DepNode, FeatureDeps } from '@/lib/modules/coding/deps'
 import type { TaskView } from '@/lib/modules/coding/store'
 import Link from 'next/link'
@@ -52,7 +53,7 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
   useEffect(() => {
     void load()
   }, [load])
-  if (!data) return null
+  if (!data) return <LoadingPanel title="Phụ thuộc giữa các task" lines={2} note="Đang đọc phụ thuộc…" />
   const byKey = new Map(data.deps.nodes.map((n) => [n.key, n]))
   const me = focus ? data.deps.nodes.find((n) => n.taskId === focus)?.key : undefined
   const edges = data.deps.edges.filter((e) => !focus || e.a === me || e.b === me)

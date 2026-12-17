@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
@@ -416,7 +417,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                         Testing cả việc →
                       </Link>
                     </div>
-                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} /> : <div className="text-[12.5px] text-ink-3">Đang đọc case test…</div>}
+                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
                   </section>
                 </div>
               )}
@@ -2193,6 +2194,7 @@ function PrReviewPanel({ taskId, onStarted }: { taskId: number; onStarted: () =>
     const id = setInterval(() => void load(), 15_000)
     return () => clearInterval(id)
   }, [live, load])
+  if (!v && !msg) return <LoadingPanel title="Review PR" lines={3} note="Đang đọc PR, Copilot và Code review…" />
   if (!v?.pr) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
   const rv = v.review
   const queue = () =>
@@ -2438,7 +2440,7 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
   useEffect(() => {
     void load()
   }, [load])
-  if (threads === null) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
+  if (threads === null) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : embedded ? null : <LoadingPanel title="Comment trên PR" lines={2} note="Đang đọc comment trên GitHub…" />
   if (prNo === null || threads.length === 0) return null
   // A plain function, not a component: a component made in render would remount (and fold) on every click.
   const wrap = (children: React.ReactNode) =>
@@ -2907,6 +2909,8 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
   // Step «Testing»: push and a draft PR wait for the auto cases (code review comes before the hand tests);
   // «Ready for review» waits for every case.
   const held = !mock && testing ? testing.pushBlocked : null
+  // Auto cases whose result is older than the code: the tests are not green any more, whatever the last run said.
+  const staleAuto = testing ? testing.cases.filter((x) => x.kind === 'auto' && x.state === 'stale').length : 0
   // The agent's failures are settled when the app ran the whole suite again afterwards and it all passed (a port taken…).
   const rerunOk = fullSuitePassed(sdk)
   const testsOk = t.result?.tests ? t.result.tests.failed === 0 || rerunOk : null
@@ -2930,7 +2934,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
     })
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
-  if (!c) return <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang đọc thay đổi trong worktree…</div>
+  if (!c) return <LoadingPanel title="Duyệt & commit" lines={4} note="Đang đọc thay đổi trong worktree…" />
 
   const hasChanges = c.files.length > 0
   const ready = groups.every((g) => !g.files.length || g.message.trim()) && groups.some((g) => g.files.length) && (!c.secrets.length || secretsOk) && c.branchOk
@@ -2948,7 +2952,11 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
 
       <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
-        <Check ok={testsOk} title="Test" note={t.result?.tests ? (t.result.tests.failed && rerunOk ? rerunNote(sdk, t.result.tests.failed) : `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)`) : 'agent chưa báo kết quả test'} />
+        <Check
+          ok={testsOk && !staleAuto ? true : testsOk ? null : testsOk}
+          title="Test"
+          note={staleAuto && testsOk ? `code đã đổi sau lần chạy — ${staleAuto} case auto cần chạy lại` : t.result?.tests ? (t.result.tests.failed && rerunOk ? rerunNote(sdk, t.result.tests.failed) : `${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed} qua (agent chạy)`) : 'agent chưa báo kết quả test'}
+        />
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
         {!mock && <Check ok={testing ? !held : null} title="Testing" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
         {!mock && (
@@ -3100,7 +3108,11 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
           Tác giả: <span className="text-ink">{c.author.name || '(chưa đặt user.name)'}</span> {c.author.email ? `<${c.author.email}>` : ''} · không co-author
           {c.unpushed.length > 0 ? ` · ${c.unpushed.length} commit chưa push` : ''}
         </span>
-        {held && <span className="text-[12px] text-warn">🔒 Push chờ Testing xong.</span>}
+        {held && (
+          <button type="button" className="text-[12px] text-warn underline" onClick={onGoTesting} title={held}>
+            🔒 Push chờ Testing xong — xem cần chạy gì →
+          </button>
+        )}
         <div className="ml-auto flex flex-wrap gap-2">
           <button type="button" className={BTN} onClick={onAskFix}>
             Yêu cầu agent sửa…

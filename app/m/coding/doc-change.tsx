@@ -84,12 +84,13 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
     )
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
-      <div className="flex flex-wrap items-start gap-2">
-        <span className="min-w-0 flex-1 text-warn">
+      {/* Text over the buttons: side by side, a narrow chat panel squeezed the text to one letter per line. */}
+      <div className="flex flex-col gap-2">
+        <span className="min-w-0 text-warn">
           <b>⚠ Tài liệu cần sửa theo trao đổi này:</b> <span className="whitespace-pre-wrap text-ink">{suggestion}</span>
         </span>
         {!open && (
-          <div className="flex shrink-0 flex-wrap gap-1.5">
+          <div className="flex flex-wrap items-center gap-1.5">
             <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => hold(suggestion)} title="Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.">
               Ghi lại, gửi sau
             </button>

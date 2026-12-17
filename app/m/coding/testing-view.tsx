@@ -6,7 +6,7 @@ import Link from 'next/link'
 import { useEffect, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { caseAgentAction, caseLogAction, caseLogTextAction, logTargetsAction, removeDebugAction, setCaseAction } from './actions'
+import { caseAgentAction, caseLogAction, caseLogTextAction, logTargetsAction, removeDebugAction, retestCasesAction, sdkJobAction, setCaseAction } from './actions'
 import { StatePill } from './home'
 import { Help } from './help'
 import { RunApp } from './run-view'
@@ -73,6 +73,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true }: { t: T
         </div>
       )}
       <Gate t={t} />
+      <RetestBar t={t} onChanged={onChanged} />
       {logLeft.length > 0 && (
         <div className="rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
           <b className="text-warn">{logLeft.length} case manual cần log</b> — test có ghi log rồi gửi agent đọc mới Pass được: {logLeft.map((c) => `«${c.title.length > 60 ? c.title.slice(0, 60) + '…' : c.title}»`).join(', ')}. Mở case (tab Manual) và làm theo khung vàng.
@@ -227,6 +228,74 @@ export function PrQuick({ t }: { t: TaskTesting }) {
     <Link href={`/m/code-review?${q}`} className={BTN_PRI + ' !py-0.5 text-[12px]'} title={`Mở Soạn PR (Code review) với nhánh ${t.branch} → ${t.prBase}: tiêu đề, mô tả, label theo quy tắc; rồi bấm tạo trên GitHub${draft ? ' dạng Draft' : ''}. App không tự tạo PR.`}>
       {draft ? 'Soạn PR Draft →' : 'Soạn PR →'}
     </Link>
+  )
+}
+
+/**
+ * The auto cases waiting on a run (code changed since, or never run), each kind with the button that runs it:
+ * the SDK's own suite the app runs (Test toàn bộ), the rest by the task's agent (a turn, tokens).
+ */
+function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) {
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  if (t.state === 'merged' || !t.coded) return null
+  const left = t.cases.filter((c) => c.kind === 'auto' && (c.state === 'stale' || c.state === 'todo'))
+  if (!left.length) return null
+  const bySdk = left.filter((c) => c.link?.href.includes('tab=test'))
+  const byAgent = left.filter((c) => c.source === 'agent' && !bySdk.includes(c))
+  const stale = left.some((c) => c.state === 'stale')
+  return (
+    <div className="flex flex-col gap-1.5 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+      <div>
+        <b className="text-warn">{left.length} case auto cần chạy{stale ? ' lại' : ''}</b>
+        {stale ? ' — code đã đổi sau lần chạy trước (commit / sửa mới), kết quả cũ không còn tính.' : ' — chưa có kết quả.'}
+      </div>
+      {bySdk.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ink-2">
+            App chạy ({bySdk.length}): {bySdk.map((c) => `«${c.title}»`).join(', ')}
+          </span>
+          <button
+            type="button"
+            className={BTN_PRI + ' !py-0.5 text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await sdkJobAction(t.taskId, 'testAll')
+                setMsg(r.message)
+                onChanged()
+              })
+            }
+          >
+            Chạy «Test toàn bộ» SDK
+          </button>
+          <Help align="left" text="App chạy toàn bộ test của SDK trong worktree trên máy bạn (không tốn token, mất vài phút). Xong mà pass thì các case này tự chuyển Pass. Theo dõi ở tab «Test & build SDK»." />
+        </div>
+      )}
+      {byAgent.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-ink-2">
+            Agent chạy ({byAgent.length}): {byAgent.map((c) => `«${c.title}»`).join(', ')}
+          </span>
+          <button
+            type="button"
+            className={BTN + ' !py-0.5 text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await retestCasesAction(t.taskId)
+                setMsg(r.message)
+                onChanged()
+              })
+            }
+          >
+            Nhờ agent chạy lại {byAgent.length} case
+          </button>
+          <Help align="left" text="Gửi agent của task chạy lại các case này trên code hiện tại và báo kết quả từng case; fail thì agent tìm nguyên nhân. Một lượt agent, tốn token." />
+        </div>
+      )}
+      {msg && <span className="text-ink-2">{msg}</span>}
+    </div>
   )
 }
 
