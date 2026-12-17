@@ -3,6 +3,7 @@
 import type { MockupActivity } from '@/lib/modules/coding/mockup-activity'
 import type { MockupGap } from '@/lib/modules/coding/mockup-gaps'
 import type { ChainItem } from '@/lib/modules/coding/chain'
+import type { BranchConflict } from '@/lib/modules/coding/branch-conflicts'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
@@ -12,7 +13,7 @@ import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitl
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction } from '../actions'
+import { askConflictAction, branchConflictsAction, pickMockupAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, type PlanEdit, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -1130,7 +1131,7 @@ function TaskTable({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskVie
                 )}
               </div>
               <span className="justify-self-start">
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
               </span>
               <span className="text-[12px] text-ink-2">
                 {[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}
@@ -1534,6 +1535,123 @@ function splitKeys(v: string): string[] {
  * folded behind a button; it opens on its own when there is no task yet or
  * when a link (Chia task Jira → «Tạo task code») brings prefilled values.
  */
+/**
+ * The work's open branches against each other and their base: files two of them change differently (a conflict
+ * when the second merges), with what to do per case and the agent to ask. Read by the app (no agent, no cost).
+ */
+function ConflictsPanel({ featureId }: { featureId: number }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [data, setData] = useState<{ list: BranchConflict[]; checked: number; at: number } | null>(null)
+  const [msg, setMsg] = useState('')
+  const load = useCallback(async (fetch = false) => {
+    const r = await branchConflictsAction(featureId, fetch)
+    if (r.ok) setData({ list: r.data ?? [], checked: r.checked ?? 0, at: Date.now() })
+    else setMsg(r.message)
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  const short = (p: string) => p.split('/').slice(-2).join('/')
+  return (
+    <section aria-label="Kiểm tra conflict" className={'flex flex-col gap-2 rounded-md border px-3 py-2.5 text-[12.5px] ' + (data?.list.some((c) => c.kind === 'conflict') ? 'border-warn/50 bg-warn-soft/40' : 'border-line')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-[13px]">Kiểm tra conflict giữa các nhánh</b>
+        {data === null ? (
+          <span className="text-ink-3">Đang so các nhánh…</span>
+        ) : data.list.length ? (
+          <span>
+            {data.list.some((c) => c.kind === 'conflict') && <span className="text-warn">⚠ {data.list.filter((c) => c.kind === 'conflict').length} chỗ sẽ conflict khi merge vào nhánh cha</span>}
+            {data.list.some((c) => c.kind === 'pick') && <span className="ml-2 text-blue-ink">{data.list.filter((c) => c.kind === 'pick').length} task code chưa lấy UI mockup</span>}
+          </span>
+        ) : (
+          <span className="text-good">✓ Không thấy conflict ({data.checked} cặp / nhánh đã so)</span>
+        )}
+        <span className="ml-auto" />
+        <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(() => load(true))}>
+          {busy ? 'Đang fetch & so…' : '↻ Fetch & kiểm tra lại'}
+        </button>
+        <Help text="App so các nhánh task chưa merge của cùng repo (cả nhánh mockup UI) với nhau và với nhánh cha hiện tại: file hai bên cùng sửa mà nội dung khác nhau thì merge cái sau sẽ conflict. Chỉ đọc git (phần đã commit; phần chưa commit trong worktree không tính), không chạy agent." />
+      </div>
+      {data?.list.map((c) => (
+        <div key={c.key} className="flex flex-col gap-1.5 rounded-md border border-line bg-surface px-3 py-2">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-ink-3">{c.repo} ·</span>
+            <Link href={`/m/coding/t/${c.a.id}`} className="font-semibold hover:text-accent-ink">
+              {c.a.label}
+            </Link>
+            <span className="text-ink-3">↔</span>
+            {c.b ? (
+              <Link href={`/m/coding/t/${c.b.id}`} className="font-semibold hover:text-accent-ink">
+                {c.b.label}
+              </Link>
+            ) : (
+              <span className="font-mono">{c.base}</span>
+            )}
+            {c.kind === 'pick' ? <span className="rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">chưa lấy UI mockup · {c.mockupLeft} commit</span> : <span className="text-warn">· {c.files.length} file khác nhau</span>}
+            {c.same.length > 0 && <span className="text-ink-3">· {c.same.length} file giống hệt (merge sạch)</span>}
+          </div>
+          <ul className="flex flex-col gap-0.5 pl-1">
+            {c.files.map((p) => (
+              <li key={p} className="truncate font-mono text-[11.5px] text-ink-2" title={p}>
+                {short(p)}
+              </li>
+            ))}
+          </ul>
+          <div className="flex flex-col gap-1">
+            <span className="font-semibold">Hướng xử lý:</span>
+            {c.advice.map((x, i) => (
+              <span key={i} className="text-ink">
+                {x}
+              </span>
+            ))}
+          </div>
+          {c.askTaskId && (
+            <div className="flex flex-wrap items-center gap-2">
+              {c.kind === 'pick' && (
+                <>
+                  <button
+                    type="button"
+                    className={BTN_PRI + ' !py-1 text-[12px]'}
+                    disabled={busy}
+                    onClick={() =>
+                      start(async () => {
+                        const r = await pickMockupAction(c.askTaskId!)
+                        setMsg(r.message)
+                        await load()
+                        router.refresh()
+                      })
+                    }
+                  >
+                    Lấy code mockup vào {c.b?.label}
+                  </button>
+                  <Help text="Cherry-pick các commit UI mockup chưa có vào nhánh task code (nhánh task phải sạch — không file chưa commit), rồi agent của task làm tiếp trên UI đó; xung đột thì app huỷ cherry-pick và nhờ agent gộp tay. Một lượt agent, tốn chi phí." />
+                </>
+              )}
+              <button
+                type="button"
+                className={BTN + ' !py-1 text-[12px]'}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const r = await askConflictAction(featureId, c.key)
+                    if (r.taskId && r.ok !== false) router.push(`/m/coding/t/${r.taskId}`)
+                    else setMsg(r.message)
+                  })
+                }
+              >
+                Nhờ agent {c.askTaskId === c.a.id ? c.a.label : (c.b?.label ?? '')} xem & đề xuất
+              </button>
+              <Help text="Gửi conflict này (file, hướng xử lý của app) cho agent của task phải thay đổi: agent so từng file, nói giữ / gộp thế nào, đề xuất thứ tự merge — chưa rebase / merge / push khi bạn chưa duyệt. Một lượt agent, tốn chi phí." />
+            </div>
+          )}
+        </div>
+      ))}
+      {msg && <span className="text-crit">{msg}</span>}
+    </section>
+  )
+}
+
 function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; tasks: TaskView[]; unmerged: TaskView[] }) {
   const router = useRouter()
   const code = tasks.filter((t) => t.mode === 'code')
@@ -1557,6 +1675,7 @@ function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; task
           </>
         )}
       </div>
+      {!investigating && code.some((t) => t.state !== 'merged' && t.branch) && <ConflictsPanel featureId={f.id} />}
       {adding && (
         <AddTask
           feature={f}
@@ -2338,7 +2457,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
@@ -2465,6 +2584,8 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                         'choose-sketch': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt phác thảo', dot: false },
                         'choose-mockup': { cls: 'bg-warn-soft text-warn', text: 'chờ bạn chốt mockup', dot: false },
                         recheck: { cls: 'bg-warn-soft text-warn', text: `⚠ cần kiểm tra lại · ${a.rules?.length ?? 0} quy ước mới`, dot: false },
+                        review: { cls: 'bg-warn-soft text-warn', text: `mockup làm lại xong — chốt ở task ${a.taskId}`, dot: false },
+                        'not-started': { cls: 'bg-warn-soft text-warn', text: 'mockup lại — chưa chạy agent', dot: false },
                       }[a.state]
                       return (
                         <span
@@ -2488,7 +2609,7 @@ function ScreensPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = 
                         <span className="shrink-0 rounded bg-crit-soft px-1.5 py-[1px] text-[11px] font-semibold text-crit">thiếu mockup</span>
                       ) : (noMockup[app.name] ?? []).some((x) => same(x, sc.name)) ? (
                         <span className="shrink-0 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2">không cần mockup</span>
-                      ) : (
+                      ) : activity[`${app.repoId}:${sc.name.trim().toLowerCase()}`] ? null : (
                         <span className="shrink-0 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good" title="Ảnh mockup đã chốt và đã chèn vào mô tả chức năng">✓ mockup đã vào tài liệu</span>
                       ))}
                   </Link>
@@ -2568,7 +2689,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
       {existing.map((t) => (
         <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
           <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
-          <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+          <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
           <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
             Mở
           </Link>
@@ -2660,7 +2781,7 @@ function DocsPanel({ feature: f, tasks, team = [] }: { feature: FeatureInfo; tas
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗

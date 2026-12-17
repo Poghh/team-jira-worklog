@@ -7,7 +7,7 @@ import { type TaskView, getTaskRow, listMessages } from './store'
 
 /** What the mockup agent is doing for one screen right now (or waits on the user for). */
 export interface MockupActivity {
-  state: 'sketching' | 'coding' | 'queued' | 'question' | 'choose-sketch' | 'choose-mockup' | 'recheck'
+  state: 'sketching' | 'coding' | 'queued' | 'question' | 'choose-sketch' | 'choose-mockup' | 'recheck' | 'review' | 'not-started'
   taskId: number
   /** recheck: the shared rules settled after this screen was, not checked against it yet. */
   rules?: string[]
@@ -66,6 +66,16 @@ export function mockupActivity(tasks: TaskView[]): Record<string, MockupActivity
       for (const o of t.result?.mockupOptions ?? []) {
         const k = `${t.repoId}:${low(o.screen)}`
         if (!out[k] && o.option) out[k] = { state: 'choose-mockup', taskId: t.id }
+      }
+    // The task's turn is over and its mockup waits on the user (review the shots, commit / merge to settle it),
+    // or it was made and never started: every screen of its brief, unless something above says more.
+    // A redo settled by the user («Chốt mockup làm lại» / an option chosen) waits on nothing — commit / merge is apart.
+    const settled = /"remockSettled"\s*:/.test(getTaskRow(t.id)?.basis ?? '')
+    const waiting = settled ? null : ['ready', 'committed', 'pushed', 'pr'].includes(t.state) ? 'review' : t.state === 'new' && !running ? 'not-started' : null
+    if (waiting)
+      for (const m of t.note.matchAll(/^\[Mockup\] Màn:\s*(.+?)(?:\s+\((?:mới|chỉnh sửa)\))?\s*$/gm)) {
+        const k = `${t.repoId}:${low(m[1])}`
+        if (!out[k]) out[k] = { state: waiting, taskId: t.id }
       }
     // Settled before a shared rule came from another screen: to be checked again (the screen's page asks the agent).
     const basis = getTaskRow(t.id)?.basis ?? ''

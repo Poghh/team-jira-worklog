@@ -2416,11 +2416,42 @@ export async function chooseMockupAction(taskId: number, screen: string, slug: s
   const f = t ? getFeature(t.featureId) : undefined
   if (!t || !f) return { ok: false, message: 'Không thấy task.' }
   await decisionFile(f, `chot-mockup-${slugify(slug, 40) || 'man'}`, `# Chốt mockup: ${screen}\n\nPhương án ${option} (ảnh docs/mockups/${slug}--${option.toLowerCase()}*.png).`)
+  // A mockup redone after the description changed: choosing settles it (the earlier merged mockups follow).
+  await settleRemock(t)
   ensureCodingTicker()
   return talkToAgent(
     t.id,
     `[Chốt mockup] Màn «${screen}» (${slug}): chốt phương án ${option}. Giữ đúng phương án này, bỏ code các phương án khác và biến chọn phương án; chụp lại bộ ảnh cuối tên ${slug}[_<trạng-thái>].png (không có --). App sẽ chèn ảnh vào mô tả chức năng.`,
   )
+}
+
+/**
+ * A mockup redone after its description changed, settled — apart from commit / push / merge of its branch,
+ * which can come any time (or never, when the code task carries the UI): the merged mockups of the app take
+ * the description as it is now, so the warning «mô tả đổi sau mockup» ends.
+ */
+async function settleRemock(t: { id: number; featureId: number; repoId: string }): Promise<number> {
+  const { acknowledgeChain } = await import('@/lib/modules/coding/chain')
+  const olds = listTasks(t.featureId).filter((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state === 'merged')
+  for (const o of olds) await acknowledgeChain(o.id)
+  // The redo itself: settled — its screens no longer wait on the user, whatever its branch's state.
+  if (olds.length) {
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    patchBasis(t.id, { remockSettled: new Date().toISOString() })
+  }
+  return olds.length
+}
+
+/** «Chốt mockup làm lại»: the shots as they are now are right for the new description (nothing new to choose). */
+export async function settleRemockAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t?.uiMockup || !f) return { ok: false, message: 'Không phải task mockup.' }
+  await decisionFile(f, `chot-mockup-lai-${t.id}`, `# Chốt mockup làm lại (task ${t.id})\n\nẢnh mockup hiện có đúng với mô tả chức năng mới — không cần ảnh mới.`)
+  const n = await settleRemock(t)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: n ? 'Đã chốt — cảnh báo «mô tả đổi sau mockup» đã tắt. Commit / push / merge nhánh mockup là việc riêng, làm lúc nào cũng được (hoặc dừng task nếu không merge).' : 'Đã ghi quyết định.' }
 }
 
 /** Screenshots a UI-mockup task left in its worktree, moved into docs/mockups/ now. */
@@ -2962,9 +2993,21 @@ export async function pickMockupAction(taskId: number): Promise<Result> {
   if (!m.commits.length) return { ok: false, message: 'Nhánh task đã có đủ code mockup.' }
   const r = await cherryPick(t.worktree, m.commits.map((c) => c.sha), taskPrefixesOf(getCodingConfig(), t.repoId))
   if (!r.ok) {
-    insertMessage({ taskId: t.id, role: 'app', body: `Lấy code mockup bị xung đột ở: ${r.files.join(', ') || '(không rõ)'} — đã huỷ, nhánh giữ nguyên.`, state: 'done' })
+    // The task already changed those files: the agent takes the mockup's UI in by hand (the pick itself was undone).
+    insertMessage({ taskId: t.id, role: 'app', body: `Lấy code mockup bị xung đột ở: ${r.files.join(', ') || '(không rõ)'} — đã huỷ cherry-pick, nhánh giữ nguyên; nhờ agent gộp tay.`, state: 'done' })
+    const list = m.commits.map((c) => `- ${c.sha.slice(0, 8)} ${c.subject}`).join('\n')
+    const sent = await talkToAgent(
+      t.id,
+      [
+        `[Code mockup] Cherry-pick ${m.commits.length} commit UI mockup đã chốt (từ ${m.branch}) bị xung đột ở: ${r.files.join(', ') || '(không rõ)'} — app đã huỷ, nhánh giữ nguyên.`,
+        list,
+        '',
+        `Gộp tay: đọc thay đổi của mockup (\`git show <sha>\` từng commit, hoặc \`git diff ${m.commits[0].sha}~1 ${m.commits[m.commits.length - 1].sha}\`) và đưa phần UI vào nhánh này, giữ logic / dữ liệu thật task đã làm. UI mockup đã được duyệt (ảnh trong docs/mockups/): giữ đúng bố cục. Báo rõ file nào lấy theo mockup, file nào giữ bản của task và vì sao. Commit để người dùng duyệt.`,
+      ].join('\n'),
+      true,
+    )
     revalidatePath(`/m/coding/t/${t.id}`)
-    return { ok: false, message: `Xung đột ở ${r.files.length ? r.files.join(', ') : 'vài file'} — đã huỷ, nhánh giữ nguyên. Nhánh task đã sửa đúng các file đó; nhờ agent đọc diff mockup và chép tay phần UI.` }
+    return { ok: sent.ok, message: `Xung đột ở ${r.files.length ? r.files.join(', ') : 'vài file'} — đã huỷ cherry-pick, nhánh giữ nguyên.${sent.ok ? ' Đã nhờ agent gộp tay phần UI mockup — xem trên trang task.' : ` Agent chưa chạy: ${sent.message}`}` }
   }
   const { patchBasis } = await import('@/lib/modules/coding/runner')
   const shas = m.commits.map((c) => c.sha)
@@ -3884,6 +3927,34 @@ export async function teamTaskDiffAction(kind: string, name: string, member: str
     const msg = gitSays(err)
     return { ok: false, message: /unknown revision|bad revision|ambiguous argument|Không tìm được điểm tách/i.test(msg) ? `Nhánh ${t.branch} chưa có trên origin — member chưa push code.` : msg }
   }
+}
+
+/* ── Step «Task & code»: where the open branches would collide when merged ── */
+
+/** Open branches of a work checked against each other and their base (reads only; `fetch` = origin first). */
+export async function branchConflictsAction(featureId: number, fetch = false): Promise<Result & { data?: import('@/lib/modules/coding/branch-conflicts').BranchConflict[]; checked?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (fetch) {
+    const { fetchWork } = await import('@/lib/modules/coding/chain')
+    await fetchWork(f)
+  }
+  const { featureConflicts } = await import('@/lib/modules/coding/branch-conflicts')
+  const r = await featureConflicts(featureId)
+  return { ok: true, message: '', data: r.conflicts, checked: r.checked }
+}
+
+/** «Nhờ agent xem conflict»: the conflict, with what is advised, to the agent of the side that has to change (one paid turn). */
+export async function askConflictAction(featureId: number, key: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const { featureConflicts, conflictBrief } = await import('@/lib/modules/coding/branch-conflicts')
+  const c = (await featureConflicts(featureId)).conflicts.find((x) => x.key === key)
+  if (!c?.askTaskId) return { ok: false, message: 'Conflict này không còn (nhánh đã đổi) — kiểm tra lại.' }
+  ensureCodingTicker()
+  const r = await talkToAgent(c.askTaskId, conflictBrief(c))
+  revalidatePath(`/m/coding/${featureId}`)
+  return { ...r, taskId: c.askTaskId }
 }
 
 /* ── Step «Testing»: test cases per code task, results, and the PR gate ── */

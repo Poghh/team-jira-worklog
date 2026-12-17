@@ -47,6 +47,7 @@ export function MockupScreen({
   codedSince = false,
   changed = false,
   descChange = null,
+  redo = null,
   imagesBehind = '',
   versions = {},
 }: {
@@ -54,6 +55,8 @@ export function MockupScreen({
   changed?: boolean
   /** The description changed after the app's mockup was merged, in a part naming this screen: the changed lines; taskId = the merged mockup task. */
   descChange?: { taskId: number; diff: string; sections: string[]; screens: string[]; coder: string } | null
+  /** A newer mockup task of this screen whose turn is over (review: shots to look at and settle) or never started. */
+  redo?: { taskId: number; state: 'review' | 'not-started' } | null
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
   screen: Screen
@@ -134,6 +137,28 @@ export function MockupScreen({
   const noDetail = sketch ? sketch.options.some((o) => !o.detail) : false
   return (
     <div className="mx-auto flex max-w-[1100px] flex-col gap-4 px-4 py-6">
+      {redo && (
+        <div className="flex flex-col gap-1.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+          <b className="text-warn">{redo.state === 'review' ? 'Mockup làm lại của màn này đã xong — chờ bạn chốt' : 'Đã tạo task mockup làm lại cho màn này nhưng chưa chạy agent'}</b>
+          {redo.state === 'review' ? (
+            <ol className="flex list-decimal flex-col gap-0.5 pl-5 text-ink">
+              <li>Mở task mockup mới (nút dưới), đọc báo cáo của agent.</li>
+              <li>
+                Agent đưa phương án mới → chốt ở mục <b>«Mockup từng màn»</b> của task (agent chụp bộ ảnh cuối, ảnh thay vào tài liệu). Agent giữ ảnh cũ (chỉ cập nhật code) → bấm <b>«Chốt mockup làm lại»</b> ở đầu task.
+              </li>
+              <li>Cần sửa → góp ý trong chat của task, agent sửa và chụp lại.</li>
+              <li>Chốt là xong mockup — cảnh báo ở bước «Mô tả chức năng» tắt. Commit / push / merge nhánh mockup là việc riêng, làm lúc nào cũng được (hoặc dừng task nếu không merge).</li>
+            </ol>
+          ) : (
+            <span className="text-ink-2">Mở task và chạy agent, hoặc dừng task nếu không cần mockup lại nữa.</span>
+          )}
+          <div>
+            <Link href={`/m/coding/t/${redo.taskId}`} className={BTN_PRI + ' !py-1 text-[12px]'}>
+              Mở task mockup mới (task {redo.taskId}) →
+            </Link>
+          </div>
+        </div>
+      )}
       {changed && (
         <div className="flex flex-col gap-2.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
           <b className="text-warn">⚠ Mô tả chức năng đổi sau khi mockup màn này đã merge — mockup có thể không còn đúng</b>
@@ -208,7 +233,13 @@ export function MockupScreen({
         <h1 className="flex flex-wrap items-center gap-2 text-[22px] font-semibold tracking-tight">
           <span className={'rounded px-1.5 py-[1px] text-[12px] font-semibold ' + (sc.change === 'new' ? 'bg-accent-soft text-accent-ink' : 'bg-warn-soft text-warn')}>{sc.change === 'new' ? 'Mới' : 'Sửa'}</span>
           {sc.name}
-          <span className={'rounded px-1.5 py-[1px] text-[12px] font-semibold ' + STATUS[status].cls}>{STATUS[status].text}</span>
+          {redo || (changed && status === 'done') ? (
+            <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[12px] font-semibold text-warn" title="Ảnh trong tài liệu là của mockup trước — mô tả đã đổi sau đó">
+              {redo?.state === 'review' ? 'ảnh trong tài liệu là bản cũ — mockup mới chờ chốt' : 'ảnh trong tài liệu là bản cũ — cần xem lại'}
+            </span>
+          ) : (
+            <span className={'rounded px-1.5 py-[1px] text-[12px] font-semibold ' + STATUS[status].cls}>{STATUS[status].text}</span>
+          )}
         </h1>
         <span className="text-[13px] text-ink-3">{app.name}</span>
       </header>

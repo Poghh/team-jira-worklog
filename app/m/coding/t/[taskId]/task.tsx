@@ -12,7 +12,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, settleRemockAction, branchPlanAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -34,7 +34,7 @@ import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
-export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string }) {
+export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false }: { feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -149,7 +149,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' 
           {documenting && t.state === 'ready' && (data.pendingFix ?? 0) > 0 ? (
             <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">Còn {data.pendingFix} điểm review chưa sửa</span>
           ) : (
-            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+            <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
           )}
           <div className="ml-auto flex flex-wrap gap-2">
             <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'terminal'))}>
@@ -371,6 +371,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' 
                   <Help text="Lấy lại ảnh agent để trong .mockups/ của worktree (HTML được dựng thành ảnh iPhone) vào docs/mockups/ của thư mục chung. Không chạy agent — dùng khi ảnh chưa tự lấy sau lượt." />
                 </div>
               )}
+              {t.uiMockup && remock && <RemockSettle task={t} running={running} />}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
@@ -401,7 +402,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' 
                 </div>
               )}
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
-                {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+                {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
+                {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
                 <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
@@ -467,13 +469,15 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '' 
                   <Help text="Lấy lại ảnh agent để trong .mockups/ của worktree (HTML được dựng thành ảnh iPhone) vào docs/mockups/ của thư mục chung. Không chạy agent — dùng khi ảnh chưa tự lấy sau lượt." />
                 </div>
               )}
+              {t.uiMockup && remock && <RemockSettle task={t} running={running} />}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
               {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
               {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
 
-              {!investigating && (t.state === 'pushed' || t.state === 'pr' || t.state === 'merged') && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+              {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
+                {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
                 <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
@@ -953,6 +957,68 @@ function KeptPoints({ task: t, points, reason, onChanged }: { task: TaskView; po
  * and shot (A, B, C — each state), to compare and choose; then the final
  * images of the chosen one. Feedback goes in the chat; the agent re-shoots.
  */
+/** A UI mockup pushed: shared on origin for the team and the code tasks — no PR, never merged. */
+function MockupShared({ task: t }: { task: TaskView }) {
+  return (
+    <section aria-label="Nhánh mockup" className={CARD + ' flex flex-col gap-1.5 text-[12.5px]'}>
+      <h2 className="text-[14px] font-semibold">Nhánh mockup — không PR, không merge</h2>
+      <span>
+        Nhánh <span className="font-mono">{t.branch}</span> đã push lên origin để team / task code dùng chung. Mockup không merge vào nhánh feature: task code cần UI này thì bấm <b>«Lấy code mockup»</b> trên trang task code (cherry-pick; xung đột thì agent
+        gộp tay), UI lên nhánh feature qua PR của task code.
+      </span>
+      <span className="text-ink-3">Mô tả chức năng đổi sau này: mockup lại (task mockup mới tách từ nhánh feature mới nhất), chụp ảnh, chốt để cập nhật tài liệu; rồi lấy lại vào task code nếu cần.</span>
+    </section>
+  )
+}
+
+/**
+ * A mockup redone after its description changed: settled here — choosing a new option (below), or, when the
+ * agent kept the shots, «Chốt mockup làm lại». Commit / push / merge of the branch is apart from it.
+ */
+function RemockSettle({ task: t, running }: { task: TaskView; running: boolean }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const options = (t.result?.mockupOptions ?? []).filter((o) => o.option)
+  return (
+    <section aria-label="Chốt mockup làm lại" className="flex flex-col gap-2 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+      <b className="text-warn">Mockup làm lại theo mô tả chức năng mới — chờ bạn chốt</b>
+      <span className="text-ink-2">Chốt mockup là việc riêng, không cần commit / push. Commit / push / merge nhánh mockup làm lúc nào cũng được — hoặc dừng task nếu không merge (vd task code đã mang UI này).</span>
+      {running ? (
+        <span className="text-ink-3">Agent đang làm — đợi xong lượt.</span>
+      ) : options.length ? (
+        <span>
+          Agent đưa <b>{new Set(options.map((o) => o.option)).size} phương án</b> mới: xem ảnh và bấm «Chốt phương án …» ở mục <b>«Mockup từng màn»</b> bên dưới — chốt là xong, cảnh báo ở trang việc tắt.
+        </span>
+      ) : (
+        <>
+          <span>
+            Agent <b>không đưa phương án / ảnh mới</b> — giữ ảnh đã chốt trong tài liệu, chỉ cập nhật code mockup (đọc báo cáo của agent). Xem ảnh ở «Mockup từng màn»: đúng với mô tả mới thì chốt; cần khác thì góp ý trong chat để agent sửa và chụp lại.
+          </span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              className={BTN_PRI}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await settleRemockAction(t.id)
+                  setMsg(r.message)
+                  router.refresh()
+                })
+              }
+            >
+              Chốt mockup làm lại — ảnh hiện có đúng mô tả mới
+            </button>
+            <Help text="Ghi quyết định vào decisions/ và cho các mockup đã merge của app này nhận mô tả hiện tại — cảnh báo «mô tả đổi sau mockup» ở bước Mô tả chức năng tắt. Không chạy agent, không commit." />
+          </div>
+        </>
+      )}
+      {msg && <span className="text-[12.5px] text-ink-2">{msg}</span>}
+    </section>
+  )
+}
+
 function MockupOptions({ task: t, running, onChanged }: { task: TaskView; running: boolean; onChanged: () => Promise<void> }) {
   const [files, setFiles] = useState<string[]>([])
   const [vers, setVers] = useState<Record<string, number>>({})
@@ -2714,7 +2780,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
               <button type="button" className={BTN_PRI} disabled={busy || !ready || !!held} title={held ?? undefined} onClick={() => (setConfirmErr(''), setConfirm('push'))}>
                 Duyệt commit &amp; push…
               </button>
-              <Help side="top" text={held ? `Chưa push được: ${held}` : 'Như «Duyệt commit…», rồi push nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha. Chỉ mở khi Testing của task đã xong.'} />
+              <Help side="top" text={held ? `Chưa push được: ${held}` : `Như «Duyệt commit…», rồi push nhánh task lên origin (không force). ${mock ? 'Mockup: push để team / task code dùng chung — không tạo PR, không merge.' : 'Push xong thì soạn và tạo PR vào nhánh cha.'} Chỉ mở khi Testing của task đã xong.`} />
             </>
           ) : (
             c.unpushed.length > 0 && (
@@ -2722,7 +2788,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
               <button type="button" className={BTN_PRI} disabled={busy || !c.branchOk || !!held} title={held ?? undefined} onClick={() => (setConfirmErr(''), setConfirm('pushOnly'))}>
                 Push {c.unpushed.length} commit…
               </button>
-              <Help side="top" text={held ? `Chưa push được: ${held}` : 'Hỏi xác nhận rồi push các commit chưa push của nhánh task lên origin (không force). Push xong thì soạn và tạo PR vào nhánh cha. Chỉ mở khi Testing của task đã xong.'} />
+              <Help side="top" text={held ? `Chưa push được: ${held}` : `Hỏi xác nhận rồi push các commit chưa push của nhánh task lên origin (không force). ${mock ? 'Mockup: push để team / task code dùng chung — không tạo PR, không merge.' : 'Push xong thì soạn và tạo PR vào nhánh cha.'} Chỉ mở khi Testing của task đã xong.`} />
               </span>
             )
           )}
@@ -2757,7 +2823,8 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting 
           warnings={[
             confirm !== 'pushOnly' && testsOk === false ? 'Agent báo còn test lỗi.' : '',
             confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
-            confirm !== 'pushOnly' && !review ? 'Thay đổi này chưa qua tự review.' : '',
+            // A UI mockup is never self-reviewed (UI on sample data, judged by its shots): nothing to warn about.
+            confirm !== 'pushOnly' && !review && !t.uiMockup ? 'Thay đổi này chưa qua tự review.' : '',
             confirm !== 'pushOnly' && c.secrets.length ? 'Có dòng nghi là token / key — bạn đã xác nhận không phải bí mật thật.' : '',
           ].filter(Boolean)}
           error={confirmErr}

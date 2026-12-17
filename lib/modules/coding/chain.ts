@@ -333,10 +333,17 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         // A merged UI mockup whose description changed: the mockup may be behind it. The user says which screens
         // need mocking up again (the mockup is the picture the code follows), or that none do.
         const coders = t.uiMockup ? tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.repoId === t.repoId && x.state !== 'merged') : []
-        if (t.uiMockup && docs.length && tasks.some((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged')) {
+        if (t.uiMockup && docs.length && tasks.some((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged' && x.state !== 'stopped')) {
           // Being mocked up again in a newer mockup task: that one is made from the new description.
-          const again = tasks.find((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged')!
-          out.push({ taskId: again.id, title: t.title, step: stepOf(t), kind: 'updating', what: `${MOCKUP_AGAIN} theo mô tả mới (${again.title}) — chốt mockup ở đó` })
+          const again = tasks.find((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged' && x.state !== 'stopped')!
+          const done = ['ready', 'committed', 'pushed', 'pr'].includes(again.state)
+          out.push({
+            taskId: again.id,
+            title: t.title,
+            step: stepOf(t),
+            kind: done ? 'act' : 'updating',
+            what: done ? `${MOCKUP_AGAIN}: agent làm xong — chờ bạn chốt mockup ở task ${again.id} (không cần commit / push)` : again.state === 'new' ? `${MOCKUP_AGAIN}: task mockup mới (task ${again.id}) đã tạo, chưa chạy agent` : `${MOCKUP_AGAIN} theo mô tả mới (task ${again.id}) — chốt mockup ở đó`,
+          })
           docs = []
         }
         const mockupChange = t.uiMockup && docs.length ? await mockupChangeOf(f, tasks, t, inputs, docKeys, basis, coders[0]).catch(() => undefined) : undefined

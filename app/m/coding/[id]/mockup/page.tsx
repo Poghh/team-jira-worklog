@@ -104,6 +104,7 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
       <MockupScreen
         changed={q.why === 'changed' || Boolean(descChange)}
         descChange={descChange}
+        redo={act && (act.state === 'review' || act.state === 'not-started') ? { taskId: act.taskId, state: act.state } : null}
         feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title }}
         app={{ repoId, name: app }}
         screen={screen}

@@ -341,3 +341,13 @@ export async function branchSubjects(repoPath: string, branch: string, base: str
   const out = await git(repoPath, ['log', '--no-merges', '--reverse', '--format=%s', `refs/remotes/origin/${base}..${head}`])
   return out.split('\n').filter(Boolean)
 }
+
+/** Files changed between two commits (renames followed), for telling where branches overlap. */
+export async function changedFiles(repoPath: string, from: string, to: string): Promise<string[]> {
+  return (await git(repoPath, ['diff', '--name-only', '-M', from, to])).split('\n').filter(Boolean)
+}
+
+/** The blob of a file at a commit ('' = not there): two branches with the same blob merge it cleanly. */
+export async function blobOf(repoPath: string, ref: string, file: string): Promise<string> {
+  return (await git(repoPath, ['rev-parse', '--verify', '--quiet', `${ref}:${file}`], { okCodes: [1] }).catch(() => '')).trim()
+}

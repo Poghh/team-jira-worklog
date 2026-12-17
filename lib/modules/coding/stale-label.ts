@@ -45,6 +45,7 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   const act = n((w) => w.startsWith(MARK.act))
   // A merged UI mockup whose description changed after: the user says whether the code tasks cover it.
   const mockupAct = n((w) => w.startsWith(MARK.act) && w.includes('mockup đã merge'))
+  const remockDone = n((w) => w.startsWith(MARK.act) && w.includes(MOCKUP_AGAIN))
   const remock = n((w) => w.startsWith(MARK.updating) && w.includes(MOCKUP_AGAIN))
   const updating = n((w) => w.startsWith(MARK.updating)) - remock
   const wait = n((w) => w.startsWith(MARK.wait))
@@ -54,7 +55,7 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   // «Mô tả chức năng iOS Lite: 3 phần chưa duyệt lại»: the parts to approve again, summed over the documents.
   const toApprove = what.reduce((s, w) => s + Number(/(\d+) phần chưa duyệt lại/.exec(w)?.[1] ?? 0), 0)
   const parts = [
-    act ? (mockupAct === act ? 'mô tả đổi sau mockup — xem màn nào cần mockup lại' : mockupAct ? `cần bạn xử lý (có ${mockupAct} mockup cần xem lại)` : 'cần bạn xử lý') : '',
+    act ? (remockDone === act ? 'mockup làm lại xong — chờ bạn chốt' : mockupAct === act ? 'mô tả đổi sau mockup — xem màn nào cần mockup lại' : mockupAct || remockDone ? `cần bạn xử lý (có ${mockupAct + remockDone} mockup)` : 'cần bạn xử lý') : '',
     remock ? 'đang mockup lại theo mô tả mới' : '',
     review ? (toApprove ? `${toApprove} phần đã sửa chờ duyệt lại` : 'cần duyệt lại') : '',
     missing ? `thiếu mockup ${missing} màn` : '',

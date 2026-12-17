@@ -24,7 +24,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   if (!f) notFound()
   return (
     <ModuleGate id="coding">
-      <TaskScreen feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} back={backOf((await searchParams).from)} />
+      <TaskScreen remock={row.uiMockup ? (await import('@/lib/modules/coding/chain').then((m) => m.scanChain(f, false)).catch(() => [])).some((c) => c.taskId === row.id && c.what.includes('đang mockup lại')) : false} feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} back={backOf((await searchParams).from)} />
     </ModuleGate>
   )
 }

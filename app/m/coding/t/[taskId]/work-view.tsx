@@ -83,7 +83,9 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
       ? mustFix(review).length
         ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'approve' }
         : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'approve' }
-      : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
+      : t.uiMockup
+        ? { title: 'Tự review', status: 'không áp dụng — mockup duyệt bằng ảnh', tone: 'idle', tab: 'approve' }
+        : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
   )
   if (sdk?.supported) {
     const b = sdk.jobs.build
