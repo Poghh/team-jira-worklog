@@ -1140,22 +1140,24 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
         <div className="p-5 text-[13px] text-ink-2">{f.kind === 'investigate' ? 'Chưa có lượt điều tra.' : 'Chưa có task.'}</div>
       ) : (
         <div className="min-w-[720px]">
-          <div className="grid grid-cols-[minmax(240px,1fr)_170px_150px_340px] gap-3.5 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
+          <div className="grid grid-cols-[minmax(260px,1fr)_150px_170px_210px] gap-3.5 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
             <span>Task · nhánh</span>
             <span>Trạng thái</span>
             <span>Kiểm tra</span>
             <span />
           </div>
           {tasks.map((t) => (
-            <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_340px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
+            <div key={t.id} className="grid grid-cols-[minmax(260px,1fr)_150px_170px_210px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
-                <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
+                {/* Title first (up to two lines), then keys · repo · branch in small: the title is what a row is read by. */}
+                <Link href={`/m/coding/t/${t.id}`} className="line-clamp-2 text-[13.5px] font-medium leading-snug hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
-                  <span className="font-mono text-[12.5px] font-normal text-ink-3">{t.keys.join(', ') || t.jiraKey}</span> {t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
+                  {t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
                 </Link>
-                <div className="truncate font-mono text-[11.5px] text-ink-3" title={t.branch}>
-                  {t.mode === 'investigate' ? 'chỉ đọc' : `${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
+                <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-3" title={`${t.keys.join(', ') || t.jiraKey}\n${t.branch}`}>
+                  {t.keys.join(', ') || t.jiraKey}
+                  {t.mode === 'investigate' ? ' · chỉ đọc' : ` · ${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
                 </div>
                 {t.state !== 'merged' && t.waitFor.length > 0 && (
                   <div className="truncate text-[11.5px] text-ink-3">
@@ -1185,8 +1187,8 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
                 )}
               </span>
               <span className="flex items-center justify-end gap-1.5">
-                {t.worktree && <OpenButtons taskId={t.id} openers={openers} compact className={BTN + ' !px-2 text-[12px]'} />}
-                <Link href={`/m/coding/t/${t.id}`} className={(waitsOnUser(t) ? BTN_PRI : BTN) + ' min-w-[96px] text-center'}>
+                {t.worktree && <OpenButtons taskId={t.id} openers={openers} single className={BTN + ' !px-2.5 text-[12px] whitespace-nowrap'} />}
+                <Link href={`/m/coding/t/${t.id}`} className={(waitsOnUser(t) ? BTN_PRI : BTN) + ' min-w-[92px] whitespace-nowrap text-center'}>
                   {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
                 </Link>
               </span>
