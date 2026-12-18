@@ -420,8 +420,10 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {reviewTab && (
                 <div className={tab === 'review' ? 'flex flex-col gap-4' : 'hidden'}>
                   {/* The PR first (Copilot, Code review, comments), then what the agent did with the points. */}
-                  {!running && t.state === 'pr' && <PrReviewPanel taskId={t.id} uiMockup={Boolean(t.uiMockup)} onStarted={load} />}
-                  {!running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+                  {/* The PR stays open while a new change waits for commit / push: its review card stays too. */}
+                  {!running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && (
+                    <PrReviewPanel taskId={t.id} uiMockup={Boolean(t.uiMockup)} unpushed={t.state === 'ready' || t.state === 'committed'} handled={t.result?.replies.length ?? 0} onStarted={load} />
+                  )}
                   {t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
                   {running && <div className={CARD + ' text-[12.5px] text-ink-3'}>Agent đang làm — khung review PR hiện lại khi agent xong lượt (xem ở «Agent đang làm»).</div>}
                   {!running && t.state !== 'pr' && !(t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && !t.result?.replies.length && (
@@ -523,8 +525,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
               {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
-              {!investigating && !running && t.state === 'pr' && t.branch && <PrReviewPanel taskId={t.id} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && <PrCommentsPanel taskId={t.id} onStarted={load} />}
+              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && (
+                <PrReviewPanel taskId={t.id} unpushed={t.state === 'ready' || t.state === 'committed'} handled={t.result?.replies.length ?? 0} onStarted={load} />
+              )}
 
               {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
                 {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
@@ -2215,7 +2218,8 @@ function useOnReviewChanged(fn: () => void) {
   }, [fn])
 }
 
-function PrReviewPanel({ taskId, uiMockup, onStarted }: { taskId: number; uiMockup?: boolean; onStarted: () => Promise<void> }) {
+/** `unpushed`: the branch has a change not on the PR yet (waits for commit / push) — what is shown is the PR as it is. */
+function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStarted }: { taskId: number; uiMockup?: boolean; unpushed?: boolean; handled?: number; onStarted: () => Promise<void> }) {
   const [v, setV] = useState<PrReviewView | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
@@ -2274,6 +2278,11 @@ function PrReviewPanel({ taskId, uiMockup, onStarted }: { taskId: number; uiMock
         </button>
       </div>
 
+      {unpushed && (
+        <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
+          Nhánh có thay đổi mới chưa lên PR (chờ duyệt commit / push) — dưới đây là PR như đang có trên GitHub. Push xong thì «Review lại» trên code mới.
+        </div>
+      )}
       <div className="flex flex-col rounded-md border border-line px-3">
         {row(
           'Copilot',
@@ -2308,7 +2317,13 @@ function PrReviewPanel({ taskId, uiMockup, onStarted }: { taskId: number; uiMock
               </a>
             )}
             {!live && (
-              <button type="button" className={(rv ? BTN : BTN_PRI) + ' !py-0.5 text-[12px]'} disabled={busy} onClick={queue} title="Xếp một vòng review trên code mới nhất của PR (vd sau khi đã push bản sửa). Tốn token.">
+              <button
+                type="button"
+                className={(rv ? BTN : BTN_PRI) + ' !py-0.5 text-[12px]'}
+                disabled={busy || unpushed}
+                onClick={queue}
+                title={unpushed ? 'Thay đổi mới chưa lên PR — push trước rồi review lại, không thì vòng review đọc code cũ.' : 'Xếp một vòng review trên code mới nhất của PR (vd sau khi đã push bản sửa). Tốn token.'}
+              >
                 {rv ? 'Review lại' : 'Yêu cầu review'}
               </button>
             )}
@@ -2327,11 +2342,18 @@ function PrReviewPanel({ taskId, uiMockup, onStarted }: { taskId: number; uiMock
           ⚠ Đã review nhưng chưa xử lý hết: {[v.open ? `${v.open} comment chưa resolve trên PR` : '', v.findings ? `${v.findings} điểm Code review còn mở` : ''].filter(Boolean).join(' · ')}. Xử lý xong (sửa + trả lời, resolve trên GitHub) rồi mới chuyển Ready / merge.
         </div>
       )}
+      {/* The points stay open on GitHub / Code review until the replies are sent and the fix pushed: the agent's last
+          turn already handled them, so what is left is the user's — not another turn. */}
+      {todo && handled > 0 && (
+        <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
+          Agent đã xử lý {handled} điểm ở lượt vừa rồi (xem «Agent xử lý review» bên dưới). Các điểm vẫn tính là mở cho tới khi bạn: quyết các điểm agent hỏi, duyệt commit + push bản sửa, gửi câu trả lời lên PR (và resolve). Không cần nhờ agent xử lý lại.
+        </div>
+      )}
       {todo ? (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={BTN_PRI}
+            className={handled > 0 ? BTN : BTN_PRI}
             disabled={busy}
             onClick={() =>
               start(async () => {
@@ -2341,7 +2363,7 @@ function PrReviewPanel({ taskId, uiMockup, onStarted }: { taskId: number; uiMock
               })
             }
           >
-            {uiMockup ? 'Nhờ agent kiểm & soạn trả lời' : 'Nhờ agent xử lý tất cả'} ({[v.open ? `${v.open} comment` : '', v.findings ? `${v.findings} điểm Code review` : ''].filter(Boolean).join(' + ')})
+            {handled > 0 ? 'Xử lý lại từ đầu' : uiMockup ? 'Nhờ agent kiểm & soạn trả lời' : 'Nhờ agent xử lý tất cả'} ({[v.open ? `${v.open} comment` : '', v.findings ? `${v.findings} điểm Code review` : ''].filter(Boolean).join(' + ')})
           </button>
           <Help align="left" text="Một lượt agent cho mọi thứ còn mở: comment chưa trả lời trên PR và điểm Code review còn mở. Đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết thì hỏi. Câu trả lời lên PR chỉ gửi khi bạn bấm. Tốn token." />
         </div>

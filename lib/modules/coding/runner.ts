@@ -17,7 +17,7 @@ import { ticketMarkdown } from '../code-review/jira'
 import { pointRulesText } from '@/lib/ai/gemini'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
-import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
+import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
@@ -670,6 +670,30 @@ const SIM_RULE = 'Simulator: chỉ chạy test trên đúng simulator trong lệ
  *  is slow, costly and can run past the CLI's output limit. */
 const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống. Sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới), KHÔNG chép lại cả phần; chỉ phần viết lại phần lớn mới trả trong `parts` (đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa).'
 
+/**
+ * A background task of the agent (a test run left watching) finishing after the agent answered wakes it again: that
+ * short extra turn returns a result of its own, often without the lists it gave a moment ago («câu trả lời giữ
+ * nguyên…»). What it left empty is taken from the run's earlier result, so the replies, commits and cases of the real
+ * work are not lost; its summary goes after the earlier one.
+ */
+function carryOver(last: AgentResult | null, earlier: Array<AgentResult | null>): AgentResult | null {
+  const main = earlier.filter((x): x is AgentResult => !!x).at(-1)
+  if (!last || !main) return last
+  const out = { ...last } as Record<string, unknown>
+  const from = main as unknown as Record<string, unknown>
+  let took = false
+  for (const [k, v] of Object.entries(from)) {
+    const mine = out[k]
+    const empty = mine === null || mine === undefined || mine === '' || (Array.isArray(mine) && mine.length === 0)
+    const full = v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
+    if (k === 'summary' || k === 'status' || k === 'question' || k === 'options' || !empty || !full) continue
+    out[k] = v
+    took = true
+  }
+  if (took && main.summary && main.summary !== last.summary) out.summary = `${main.summary}\n\n${last.summary}`
+  return out as unknown as AgentResult
+}
+
 function followUpPrompt(queued: MessageRow[], extra = ''): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
   return [
@@ -707,7 +731,7 @@ async function finalize(m: MessageRow) {
   if (m.role === 'review') return finalizeReview(m)
   const log = await readLog(m.logPath)
   const res = lastResult(log)
-  const out = parseAgentResult(res?.structured_output)
+  const out = carryOver(parseAgentResult(res?.structured_output), allResults(log).slice(0, -1).map((r) => parseAgentResult(r.structured_output)))
   const task = getTaskRow(m.taskId)
   if (!task) return
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
