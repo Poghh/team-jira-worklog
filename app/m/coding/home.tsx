@@ -1374,6 +1374,11 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 17,OS=27.2', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field(
+            'Trình sửa code',
+            'App mở worktree của task (nút «Mở trong …» ở Task & code và trang task). Trống = tự tìm Visual Studio Code trên máy. Dùng Cursor… thì ghi đường dẫn .app. Xcode cho repo iOS chọn ở cấu hình từng repo bên dưới.',
+            <input value={c.editorApp ?? ''} onChange={(e) => set('editorApp', e.target.value)} className={INPUT + ' font-mono text-[12px]'} placeholder="/Applications/Visual Studio Code.app" />,
+          )}
         </div>
       </section>
 

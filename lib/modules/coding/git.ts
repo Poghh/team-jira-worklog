@@ -17,12 +17,17 @@ const run = promisify(execFile)
  */
 async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean }; okCodes?: number[] } = {}): Promise<string> {
   assertCodingGit(args, opts.approved)
+  // The module moving HEAD (approved commit / cherry-pick): outside commits under it kept, then HEAD noted as the module's.
+  const moves = (args[0] === 'commit' || args[0] === 'cherry-pick') && !args.includes('--abort')
+  const outside = moves ? await import('./outside') : null
+  if (outside) await outside.beforeAppWrite(cwd).catch(() => {})
   try {
     const { stdout } = await run('git', ['-C', cwd, ...args], {
       timeout: opts.timeout ?? 60_000,
       maxBuffer: 64 * 1024 * 1024,
       env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
     })
+    if (outside) await outside.noteAppHead(cwd).catch(() => {})
     return stdout
   } catch (err) {
     const e = err as { code?: number; stdout?: string }
@@ -65,6 +70,7 @@ export async function ensureWorktree(repoPath: string, root: string, name: strin
   return withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'prune'])
     if (await refExists(repoPath, `refs/heads/${branch}`)) {
+      // An existing local branch may hold commits made by hand: the first check takes HEAD as the module's (outside.ts).
       await git(repoPath, ['worktree', 'add', dir, branch], { timeout: 300_000 })
     } else if (await refExists(repoPath, `refs/remotes/origin/${branch}`)) {
       await git(repoPath, ['worktree', 'add', '-b', branch, dir, `origin/${branch}`], { timeout: 300_000, approved: { prefixes } })

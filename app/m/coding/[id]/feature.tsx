@@ -14,7 +14,8 @@ import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitl
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
-import { askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
+import { openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -1106,6 +1107,17 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
     void prReviewFlagsAction(f.id).then(setFlags)
   }, [f.id, prKey])
   const tasks = !split || view === 'all' ? all : view === 'mockup' ? mocks : codes
+  // «Open in» buttons per row: the editor found on this Mac, and which tasks are Xcode projects (local files only).
+  const [openers, setOpeners] = useState<Openers>(NO_OPENERS)
+  const withTree = all.filter((t) => t.worktree).map((t) => t.id).join(',')
+  // Commits on a task branch made outside the module (by hand, another machine): local git only, no fetch.
+  const [outside, setOutside] = useState<Record<number, number>>({})
+  useEffect(() => {
+    if (!withTree) return
+    const ids = withTree.split(',').map(Number)
+    void openersAction(ids).then(setOpeners)
+    void outsideFlagsAction(ids).then(setOutside)
+  }, [withTree])
   const tab = (id: typeof view, label: string, list: TaskView[]) => {
     const wait = list.filter((t) => waitsOnUser(t)).length
     return (
@@ -1128,14 +1140,14 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
         <div className="p-5 text-[13px] text-ink-2">{f.kind === 'investigate' ? 'Chưa có lượt điều tra.' : 'Chưa có task.'}</div>
       ) : (
         <div className="min-w-[720px]">
-          <div className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] gap-3.5 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
+          <div className="grid grid-cols-[minmax(240px,1fr)_170px_150px_340px] gap-3.5 border-b border-line px-4 py-2 text-[11.5px] text-ink-3">
             <span>Task · nhánh</span>
             <span>Trạng thái</span>
             <span>Kiểm tra</span>
             <span />
           </div>
           {tasks.map((t) => (
-            <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_110px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
+            <div key={t.id} className="grid grid-cols-[minmax(240px,1fr)_170px_150px_340px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
                 <Link href={`/m/coding/t/${t.id}`} className="block truncate text-[13.5px] font-medium hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
@@ -1166,10 +1178,18 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
               <span className="flex flex-col text-[12px] text-ink-2">
                 <span>{[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}</span>
                 {flags[t.id] && <span className={flags[t.id].tone === 'warn' ? 'text-warn' : flags[t.id].tone === 'run' ? 'text-accent-ink' : 'text-good'}>{flags[t.id].text}</span>}
+                {outside[t.id] > 0 && (
+                  <span className="text-warn" title="Có commit trên nhánh làm ngoài module Coding (commit tay, push từ máy khác) — mở task để xem và ghi nhận.">
+                    ⚠ {outside[t.id]} thay đổi ngoài module
+                  </span>
+                )}
               </span>
-              <Link href={`/m/coding/t/${t.id}`} className={waitsOnUser(t) ? BTN_PRI + ' text-center' : BTN + ' text-center'}>
-                {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
-              </Link>
+              <span className="flex items-center justify-end gap-1.5">
+                {t.worktree && <OpenButtons taskId={t.id} openers={openers} compact className={BTN + ' !px-2 text-[12px]'} />}
+                <Link href={`/m/coding/t/${t.id}`} className={(waitsOnUser(t) ? BTN_PRI : BTN) + ' min-w-[96px] text-center'}>
+                  {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
+                </Link>
+              </span>
             </div>
           ))}
         </div>

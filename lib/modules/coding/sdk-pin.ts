@@ -108,6 +108,9 @@ export async function pinSdkVersion(appWorktree: string, version: string): Promi
     await run('xcodegen', ['generate', '--quiet'], { cwd: appWorktree, timeout: 180_000, maxBuffer: 16 << 20 })
   } catch (err) {
     return { ok: true, message: `Đã ghi exactVersion: ${version} vào project.yml nhưng xcodegen lỗi: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}` }
+  } finally {
+    // project.yml and the regenerated project: the module's own edit, not an outside one.
+    await import('./outside').then((m) => m.noteTree(appWorktree)).catch(() => {})
   }
   return { ok: true, message: `Đã ghim SDK ${version} trong project.yml và chạy xcodegen.` }
 }

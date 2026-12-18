@@ -14,7 +14,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
 import { DocChange } from '../../doc-change'
@@ -25,6 +25,7 @@ import { ChangeRequestItems } from '../../[id]/changes'
 import { StatePill } from '../../home'
 import { ZoomImg } from '../../zoom'
 import { SdkLocalPanel } from './sdk-local'
+import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
@@ -53,6 +54,11 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   /** A code task: its work in tabs (agent result · code · SDK test & build · approve). */
   const [tab, setTab] = useState<WorkTab>('result')
   const [sdk, setSdk] = useState<SdkLocalView | null>(null)
+  const [openers, setOpeners] = useState<Openers>(NO_OPENERS)
+  const treeOf = data.task?.worktree ? data.task.id : 0
+  useEffect(() => {
+    if (treeOf) void openersAction([treeOf]).then(setOpeners)
+  }, [treeOf])
   const [testing, setTesting] = useState<TaskTesting | null>(null)
   const chatBox = useRef<HTMLTextAreaElement>(null)
   // The chat floats over the page (bottom right) and starts folded; documents (analysis, spec, TDD) have
@@ -189,10 +195,10 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               Mở trong Terminal
             </button>
             <Help text="Mở worktree của task trong Terminal để chạy lệnh tay (git, test, rebase…). Chỉ mở cửa sổ, không đổi gì." />
-            <button type="button" className={BTN_LG} disabled={!t.worktree} onClick={() => act(() => openAction(t.id, 'xcode'))}>
-              Mở trong Xcode
-            </button>
-            <Help text="Mở thư mục worktree của task bằng Xcode để xem / chạy app với code của nhánh. Chỉ mở, không đổi gì." />
+            {t.worktree && <OpenButtons taskId={t.id} openers={openers} className={BTN_LG} />}
+            {t.worktree && (
+              <Help text="Mở worktree của task bằng trình sửa code (VS Code, hoặc app chọn ở Coding → Cấu hình), Xcode đã cấu hình cho repo (repo iOS), hoặc Claude: Claude Code trong Terminal (phiên mới có sẵn ngữ cảnh task, hoặc tiếp bản sao phiên của agent) / Claude desktop (chép ngữ cảnh để dán). Sửa hay commit ở các app đó, module tự phát hiện là thay đổi ngoài module và báo ở đầu trang." />
+            )}
             {running ? (
               <span className="inline-flex items-center gap-1.5">
               <button type="button" className={BTN_LG + ' border-crit/50 text-crit'} disabled={busy} onClick={() => act(() => stopAction(t.id))}>
@@ -335,6 +341,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
               <WorkTabs
                 tab={tab}
@@ -2879,6 +2886,113 @@ function RepliesPanel({ taskId, replies, running = false, onStarted }: { taskId:
           onClose={() => setAsk(null)}
         />
       )}
+    </section>
+  )
+}
+
+/* ── commits made outside the module ─────────────────────────────────────── */
+
+type OutsideV = NonNullable<Awaited<ReturnType<typeof outsideAction>>>
+
+/**
+ * Commits on the branch the module did not make: by hand in the worktree, or pushed to origin from elsewhere. Says
+ * what they change and which steps are now out of date; «Ghi nhận» hands them to the agent's next turn, «Nhờ agent
+ * rà» asks it now (a paid turn). Read with git on this Mac (origin fetched at most every 5 minutes).
+ */
+function OutsideBanner({ taskId, stamp, running, onChanged }: { taskId: number; stamp: number; running: boolean; onChanged: () => Promise<void> }) {
+  const [v, setV] = useState<OutsideV | null>(null)
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [open, setOpen] = useState(false)
+  const read = useCallback((force = false) => outsideAction(taskId, force).then(setV), [taskId])
+  useEffect(() => {
+    void read()
+  }, [read, stamp])
+  if (!v) return null
+  const n = v.local.length + v.remote.length
+  if (!n && !v.rewritten && !v.edited.length) return null
+  const ack = (agent: boolean) =>
+    start(async () => {
+      const r = await acknowledgeOutsideAction(taskId, agent)
+      setMsg(r.message)
+      await read()
+      await onChanged()
+    })
+  const row = (c: OutsideV['local'][number], where: string) => (
+    <li key={c.sha} className="flex flex-col gap-0.5">
+      <span>
+        <span className="font-mono text-ink-3">{c.sha.slice(0, 9)}</span> {c.subject} <span className="text-ink-3">· {c.author} · {where}</span>
+      </span>
+      <span className="truncate font-mono text-[11.5px] text-ink-3" title={c.files.join('\n')}>
+        {c.files.slice(0, 6).join(', ')}
+        {c.files.length > 6 ? ` +${c.files.length - 6} file` : ''}
+      </span>
+    </li>
+  )
+  return (
+    <section aria-label="Thay đổi ngoài module" className="flex flex-col gap-2 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+      <div className="flex flex-wrap items-center gap-2">
+        <b className="text-warn">
+          ⚠ Nhánh có thay đổi làm ngoài module Coding:{' '}
+          {[
+            v.local.length ? `${v.local.length} commit trong worktree` : '',
+            v.edited.length ? `${v.edited.length} file sửa tay chưa commit` : '',
+            v.remote.length ? `${v.remote.length} commit trên origin chưa có ở máy này` : '',
+            v.rewritten ? 'lịch sử nhánh bị viết lại (rebase / reset / amend)' : '',
+          ]
+            .filter(Boolean)
+            .join(' · ')}
+        </b>
+        <span className="text-ink-3">· {v.files.length} file</span>
+        <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={() => setOpen((x) => !x)}>
+          {open ? '▾ Thu gọn' : '▸ Xem commit & phạm vi ảnh hưởng'}
+        </button>
+        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={() => start(async () => void (await read(true)))}>
+          Fetch & kiểm tra lại
+        </button>
+      </div>
+      {open && (
+        <div className="flex flex-col gap-2">
+          {n > 0 && <ul className="flex flex-col gap-1.5">{[...v.local.map((c) => row(c, 'commit trong worktree')), ...v.remote.map((c) => row(c, 'chỉ có trên origin'))]}</ul>}
+          {v.edited.length > 0 && (
+            <div>
+              <div className="font-medium">Sửa tay, chưa commit (Xcode / VS Code / AI của editor — sau lượt agent cuối):</div>
+              <div className="font-mono text-[11.5px] text-ink-3">
+                {v.edited.slice(0, 20).join(', ')}
+                {v.edited.length > 20 ? ` +${v.edited.length - 20} file` : ''}
+              </div>
+              <div className="text-ink-3">Các file này sẽ vào commit khi bạn duyệt ở «Duyệt & commit» như phần agent sửa.</div>
+            </div>
+          )}
+          <div>
+            <div className="font-medium">Có thể đã cũ so với code mới:</div>
+            <ul className="list-disc pl-5 text-ink-2">
+              {v.outdated.map((x) => (
+                <li key={x}>{x}</li>
+              ))}
+            </ul>
+          </div>
+        </div>
+      )}
+      {running && n > 0 && (
+        <div className="font-medium text-crit">Agent của module đang chạy trên nhánh này — sửa / commit ở app khác cùng lúc dễ ghi đè nhau. Nên chờ agent xong (hoặc bấm Dừng) rồi mới sửa tiếp.</div>
+      )}
+      {v.remote.length > 0 && (
+        <div className="text-ink-2">
+          Commit trên origin chưa vào worktree — kéo về bằng tay trong Terminal ({v.dirty ? 'worktree đang có file chưa commit: commit hoặc cất trước' : <span className="font-mono">git merge --ff-only origin/&lt;nhánh&gt;</span>}), xong bấm «Fetch & kiểm tra lại».
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => ack(true)}>
+          Nhờ agent rà thay đổi & cập nhật task
+        </button>
+        <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => ack(false)}>
+          Ghi nhận (agent đọc ở lượt sau)
+        </button>
+        <Help text="«Nhờ agent rà»: agent đọc từng commit, rà code / test / case test / ghi chú bị ảnh hưởng, sửa cho khớp và chạy lại test liên quan — một lượt agent (tốn token). «Ghi nhận»: chỉ đánh dấu đã biết, ghi vào nhật ký task và đưa danh sách commit vào lượt agent kế tiếp; không chạy agent. Case test auto tự chuyển «cần chạy lại» vì code đã đổi." />
+        {running && <span className="text-[12px] text-ink-3">Agent đang chạy — chờ xong rồi nhờ.</span>}
+        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+      </div>
     </section>
   )
 }

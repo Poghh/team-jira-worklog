@@ -1,3 +1,4 @@
+import { outsideForAgent } from './outside'
 import { pairedTasks } from './deps'
 import 'server-only'
 
@@ -535,6 +536,8 @@ async function firstPrompt(
       : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
+    // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
+    mode === 'code' ? outsideForAgent(task.id) : '',
     // Edit / Write drop the spaces of a blank line; the app puts them back after the turn (blank-indent.ts).
     mode === 'code' ? '- Dòng trắng có thụt lề (`    `): Edit / Write làm mất khoảng trắng, app TỰ trả lại sau mỗi lượt (cả các file chỉ bị mất thụt lề cũng về đúng bản gốc). Đừng tìm cách sửa, đừng báo vướng vì chuyện này.' : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
@@ -872,6 +875,8 @@ async function tickPrComments(): Promise<void> {
 async function fixBlankIndent(taskId: number, worktree: string, base: string): Promise<void> {
   const { restoreBlankIndent } = await import('./blank-indent')
   const fixed = await restoreBlankIndent(worktree, base).catch((err) => (console.error('[coding] blank indent', err), [] as string[]))
+  // End of an agent turn (and before a review): the worktree as the module leaves it — later edits are outside ones.
+  await import('./outside').then((m) => m.noteTree(worktree)).catch(() => {})
   if (fixed.length) insertMessage({ taskId, role: 'app', body: `App đã trả lại thụt lề cho các dòng trắng (quy tắc repo: không xoá khoảng trắng của dòng trắng) ở ${fixed.length} file: ${fixed.map((f) => `\`${path.basename(f)}\``).join(', ')}.`, state: 'done' })
 }
 
@@ -1111,6 +1116,7 @@ async function prepareWorktree(taskId: number, workdir: string, setup: string, e
     await run('/bin/bash', ['-lc', setup], { cwd: workdir, timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } })
     await fs.writeFile(mark, new Date().toISOString())
     insertMessage({ taskId, role: 'app', body: `Đã chuẩn bị worktree: ${setup}`, state: 'done' })
+    await import('./outside').then((m) => m.noteTree(workdir)).catch(() => {})
   } catch (err) {
     const e = err as { stderr?: string; message?: string }
     insertMessage({ taskId, role: 'app', body: `Chuẩn bị worktree lỗi (${setup}): ${(e.stderr || e.message || '').slice(-600)}`, state: 'done' })

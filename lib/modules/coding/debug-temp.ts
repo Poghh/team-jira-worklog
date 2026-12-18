@@ -47,6 +47,7 @@ export async function removeDebugTemp(worktree: string): Promise<{ lines: number
     const kept = text.split('\n').filter((l) => !l.includes(DEBUG_MARK))
     lines += text.split('\n').length - kept.length
     await fs.writeFile(p, kept.join('\n'))
+    await import('./outside').then((m) => m.noteTree(worktree)).catch(() => {})
   }
   return { lines, files }
 }

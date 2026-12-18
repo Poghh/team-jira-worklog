@@ -22,7 +22,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -3942,16 +3942,130 @@ export async function pushAction(taskId: number): Promise<Result> {
   }
 }
 
-/** Opens the task's worktree in Terminal, Xcode or Finder on this Mac. */
-export async function openAction(taskId: number, app: 'terminal' | 'xcode' | 'finder'): Promise<Result> {
+/**
+ * Opens the task's worktree in Terminal, the code editor (Settings, else VS Code), Xcode or Finder on this Mac.
+ * Xcode: the repo's own Xcode (Settings → per repo), on the worktree's workspace / project.
+ */
+export async function openAction(taskId: number, app: 'terminal' | 'xcode' | 'finder' | 'editor'): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có worktree.' }
   try {
+    const { findEditor, xcodeFor, xcodeTarget } = await import('@/lib/modules/coding/editor')
     if (app === 'terminal') await run('open', ['-a', 'Terminal', t.worktree])
-    else if (app === 'xcode') await run('open', ['-a', 'Xcode', t.worktree])
+    else if (app === 'editor') {
+      const ed = await findEditor()
+      if (!ed) return { ok: false, message: 'Không thấy VS Code trên máy — cài VS Code, hoặc chọn trình sửa code ở Coding → Cấu hình.' }
+      await run('open', ['-a', ed.app, t.worktree])
+    } else if (app === 'xcode') await run('open', ['-a', await xcodeFor(t.repoId), (await xcodeTarget(t.worktree)) ?? t.worktree])
     else await run('open', [t.worktree])
     return { ok: true, message: '' }
+  } catch (err) {
+    return { ok: false, message: (err as Error).message }
+  }
+}
+
+/** Commits on the task branch made outside this module (by hand, pushed from elsewhere): git on this Mac only. */
+export async function outsideAction(taskId: number, force = false): Promise<import('@/lib/modules/coding/outside').OutsideView | null> {
+  if (!on()) return null
+  const { outsideView } = await import('@/lib/modules/coding/outside')
+  return outsideView(taskId, force ? 'force' : 'auto').catch(() => null)
+}
+
+/**
+ * The user took note of outside commits. `agent`: also asks the task's agent (a paid turn, on this click only) to
+ * read them, check what they touch and bring the task up to date.
+ */
+export async function acknowledgeOutsideAction(taskId: number, agent = false): Promise<Result> {
+  if (!on()) return OFF
+  const { acknowledgeOutside } = await import('@/lib/modules/coding/outside')
+  const r = await acknowledgeOutside(taskId)
+  if (!r.ok) return r
+  const lines = r.commits.map((c) => `- ${c.sha.slice(0, 9)} ${c.subject} (${c.author}): ${c.files.slice(0, 15).join(', ')}${c.files.length > 15 ? '…' : ''}`)
+  insertMessage({ taskId, role: 'app', body: `Ghi nhận thay đổi làm ngoài module:\n${lines.join('\n')}`, state: 'done' })
+  const settled = await settleAfterOutside(taskId).catch(() => '')
+  revalidatePath(`/m/coding/t/${taskId}`)
+  if (!agent) return { ok: true, message: `${r.message} Lượt sau agent sẽ đọc các thay đổi này trước khi làm.${settled}` }
+  const t = await talkToAgent(
+    taskId,
+    [
+      'Nhánh có commit làm ngoài module (người dùng / member tự commit, hoặc push từ máy khác):',
+      ...lines,
+      '',
+      'Việc của bạn: đọc từng commit (`git show <sha>`), giữ nguyên thay đổi của họ. Rà phạm vi ảnh hưởng: code / test nào của task dựa vào chỗ đã đổi, case test (auto / manual) nào cần sửa hoặc thêm, ghi chú / tài liệu nào sai so với code mới. Sửa những gì cần cho khớp, chạy lại test liên quan, rồi tóm tắt: các commit đó đổi gì, ảnh hưởng gì, bạn đã cập nhật gì.',
+    ].join('\n'),
+  )
+  return t.ok ? { ok: true, message: `Đã ghi nhận và giao agent rà thay đổi.${settled}` } : { ok: false, message: t.message }
+}
+
+/**
+ * After outside commits were taken note of: the task's state follows its branch (committed / pushed / PR, like an
+ * app commit and push would leave it), and a push made outside onto an open PR with Code review points still open
+ * queues its next round, as the app's own push does.
+ */
+async function settleAfterOutside(taskId: number): Promise<string> {
+  const t = getTaskRow(taskId)
+  if (!t?.worktree || !t.branch || t.uiMockup) return ''
+  const { settleReady, syncTaskPr } = await import('@/lib/modules/coding/pr')
+  const before = t.state
+  if (before === 'ready') await settleReady(t)
+  const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
+  const ahead = onOrigin ? await unpushed(t.worktree, t.branch, t.baseRef) : []
+  if (onOrigin && !ahead.length && (before === 'committed' || before === 'ready')) {
+    patchTask(t.id, { state: 'pushed' })
+    await syncTaskPr(t.id).catch(() => null)
+  } else if (before === 'pushed' || before === 'pr') {
+    if (ahead.length) patchTask(t.id, { state: 'committed' })
+    else await syncTaskPr(t.id).catch(() => null)
+  }
+  const now = getTaskRow(taskId)?.state
+  const again = now === 'pr' && !ahead.length ? await reReviewAfterPush(taskId) : ''
+  return (now && now !== before ? ` Trạng thái task theo nhánh: ${before} → ${now}.` : '') + again
+}
+
+/** Per task of a page: how many outside commits (worktree and origin as of the last fetch — no fetch here). */
+export async function outsideFlagsAction(taskIds: number[]): Promise<Record<number, number>> {
+  if (!on()) return {}
+  const { outsideView } = await import('@/lib/modules/coding/outside')
+  const out: Record<number, number> = {}
+  for (const id of taskIds.slice(0, 60)) {
+    const v = await outsideView(id, 'no').catch(() => null)
+    const n = v ? v.local.length + v.remote.length + (v.rewritten ? 1 : 0) : 0
+    if (n) out[id] = n
+  }
+  return out
+}
+
+/**
+ * Which «open in» buttons a page shows: the editor's name (null = none found) and, per task with a worktree,
+ * whether it is an Xcode project (the repo has its Xcode set, or the worktree holds a workspace / project).
+ * Reads local files only.
+ */
+export async function openersAction(taskIds: number[]): Promise<{ editor: string | null; xcode: number[]; desktop: boolean; session: number[] }> {
+  if (!on()) return { editor: null, xcode: [], desktop: false, session: [] }
+  const { findEditor, xcodeTarget } = await import('@/lib/modules/coding/editor')
+  const { hasClaudeDesktop } = await import('@/lib/modules/coding/claude-open')
+  const cfg = getCodingConfig()
+  const xcode: number[] = []
+  const session: number[] = []
+  for (const id of taskIds.slice(0, 100)) {
+    const t = getTaskRow(id)
+    if (!t?.worktree) continue
+    if (t.sessionId) session.push(id)
+    if (cfg.repoTests[t.repoId]?.xcode || (await xcodeTarget(t.worktree))) xcode.push(id)
+  }
+  return { editor: (await findEditor())?.name ?? null, xcode, desktop: await hasClaudeDesktop(), session }
+}
+
+/**
+ * Claude outside the module on a task: Claude Code in Terminal (worktree, docs folder, task context; `fork`: a copy of
+ * the module agent's session, so it remembers the talk) or Claude desktop (context copied to paste).
+ */
+export async function openClaudeAction(taskId: number, where: 'terminal' | 'fork' | 'desktop'): Promise<Result> {
+  if (!on()) return OFF
+  const m = await import('@/lib/modules/coding/claude-open')
+  try {
+    return where === 'desktop' ? await m.openClaudeDesktop(taskId) : await m.openClaudeTerminal(taskId, where === 'fork')
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }

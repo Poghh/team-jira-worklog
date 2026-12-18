@@ -72,6 +72,9 @@ async function xcodegen(worktree: string): Promise<string> {
     return ''
   } catch (err) {
     return err instanceof Error ? err.message.split('\n').slice(0, 3).join(' ') : String(err)
+  } finally {
+    // The regenerated project is the module's own edit, not an outside one.
+    await import('./outside').then((m) => m.noteTree(worktree)).catch(() => {})
   }
 }
 
@@ -99,6 +102,7 @@ export async function embedSdk(appWorktree: string, sdkPackageDir: string): Prom
   const merged = orig.length ? [next[0], ...orig] : next
   lines.splice(pkg.start + 1, pkg.end - pkg.start - 1, ...merged)
   await fs.writeFile(file, lines.join('\n'))
+  await import('./outside').then((m) => m.noteTree(appWorktree)).catch(() => {})
   const gen = await xcodegen(appWorktree)
   return {
     ok: true,
@@ -124,6 +128,7 @@ export async function unembedSdk(appWorktree: string, cleanResolved: string[] = 
     })
   lines.splice(pkg.start + 1, pkg.end - pkg.start - 1, ...restored)
   await fs.writeFile(file, lines.join('\n'))
+  await import('./outside').then((m) => m.noteTree(appWorktree)).catch(() => {})
   const gen = await xcodegen(appWorktree)
   // Resolved files that were clean before the swap go back to the committed version.
   const back = cleanResolved.filter((f) => existsSync(path.join(appWorktree, f)))
