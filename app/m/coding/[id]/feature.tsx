@@ -1093,6 +1093,13 @@ function ExistingIssues({ feature: f }: { feature: FeatureInfo }) {
   )
 }
 
+/** The repo a task is in, as a chip: one colour per repo of the work (order in its repo list), so rows read at a glance. */
+const REPO_TONES = ['bg-accent-soft text-accent-ink', 'bg-blue-soft text-blue-ink', 'bg-warn-soft text-warn', 'bg-good-soft text-good', 'bg-surface-2 text-ink-2']
+function RepoChip({ name, index }: { name: string; index: number }) {
+  if (!name) return null
+  return <span className={'mr-1.5 inline-block rounded px-1.5 align-[1px] text-[11px] font-semibold ' + REPO_TONES[Math.max(0, index) % REPO_TONES.length]}>{name}</span>
+}
+
 function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: TaskView[] }) {
   // Code tasks and UI mockups apart (a work with redone mockups grows a long list): one tab each, when both exist.
   const mocks = all.filter((t) => t.uiMockup)
@@ -1151,13 +1158,14 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
               <div className="min-w-0">
                 {/* Title first (up to two lines), then keys · repo · branch in small: the title is what a row is read by. */}
                 <Link href={`/m/coding/t/${t.id}`} className="line-clamp-2 text-[13.5px] font-medium leading-snug hover:text-accent-ink" title={t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}>
+                  <RepoChip name={f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} index={f.repos.findIndex((r) => r.repoId === t.repoId)} />
                   {t.bug && <span className="mr-1 rounded bg-crit-soft px-1.5 text-[11px] font-medium text-crit">Bug QA</span>}
                   {t.uiMockup && <span className="mr-1 rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">UI mockup</span>}
                   {t.uiMockup ? mockupTitle(t, all, f.repos.find((r) => r.repoId === t.repoId)?.name ?? '') : t.title}
                 </Link>
                 <div className="mt-0.5 truncate font-mono text-[11.5px] text-ink-3" title={`${t.keys.join(', ') || t.jiraKey}\n${t.branch}`}>
                   {t.keys.join(', ') || t.jiraKey}
-                  {t.mode === 'investigate' ? ' · chỉ đọc' : ` · ${f.repos.find((r) => r.repoId === t.repoId)?.name ?? ''} · ${t.branch}`}
+                  {t.mode === 'investigate' ? ' · chỉ đọc' : ` · ${t.branch}`}
                 </div>
                 {t.state !== 'merged' && t.waitFor.length > 0 && (
                   <div className="truncate text-[11.5px] text-ink-3">
