@@ -708,11 +708,17 @@ export async function viewerLogin(): Promise<string> {
   return login
 }
 
+/** Whether a PR is still open / was merged (and when) — GET only, cached like every read. */
+export async function pullState(repo: string, number: number): Promise<{ open: boolean; mergedAt: string | null }> {
+  const p = await gh<{ state: 'open' | 'closed'; merged_at: string | null }>(`/repos/${repo}/pulls/${number}`)
+  return { open: p.state === 'open', mergedAt: p.merged_at }
+}
+
 /** PRs from one branch into another (any state) — GET only; used by the Coding module to know a task was merged. */
-export async function pullsForHead(repo: string, head: string, base: string): Promise<Array<{ number: number; url: string; title: string; state: 'open' | 'closed'; merged: boolean; draft: boolean; author: string }>> {
+export async function pullsForHead(repo: string, head: string, base: string): Promise<Array<{ number: number; url: string; title: string; state: 'open' | 'closed'; merged: boolean; mergedAt: string | null; draft: boolean; author: string }>> {
   const owner = repo.split('/')[0]
   const rows = await gh<Array<RawPull & { state: 'open' | 'closed'; merged_at: string | null; draft?: boolean }>>(
     `/repos/${repo}/pulls?state=all&per_page=20&head=${encodeURIComponent(`${owner}:${head}`)}&base=${encodeURIComponent(base)}`,
   )
-  return rows.map((p) => ({ number: p.number, url: p.html_url, title: p.title, state: p.state, merged: Boolean(p.merged_at), draft: Boolean(p.draft), author: p.user?.login ?? '' }))
+  return rows.map((p) => ({ number: p.number, url: p.html_url, title: p.title, state: p.state, merged: Boolean(p.merged_at), mergedAt: p.merged_at, draft: Boolean(p.draft), author: p.user?.login ?? '' }))
 }

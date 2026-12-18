@@ -36,7 +36,12 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   try {
     const prs = await pullsForHead(repo.githubRepo, t.branch, scope.target)
     const pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
-    if (pr?.merged && t.state !== 'merged') patchTask(t.id, { state: 'merged' })
+    if (pr?.merged && t.state !== 'merged') {
+      patchTask(t.id, { state: 'merged' })
+      // Its review in Code review is done too: archived there by itself.
+      const { archiveMergedTask } = await import('../code-review/auto-archive')
+      await archiveMergedTask(repo.id, pr.number, pr.mergedAt ?? new Date().toISOString(), t.branch).catch(() => {})
+    }
     else if (pr?.state === 'open' && t.state === 'pushed') patchTask(t.id, { state: 'pr' })
     return { pr, error: '' }
   } catch (err) {
