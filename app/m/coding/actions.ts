@@ -3082,6 +3082,11 @@ export async function pickMockupAction(taskId: number): Promise<Result> {
   if (!m.commits.length) return { ok: false, message: 'Nhánh task đã có đủ code mockup.' }
   const r = await cherryPick(t.worktree, m.commits.map((c) => c.sha), taskPrefixesOf(getCodingConfig(), t.repoId))
   if (!r.ok) {
+    // Handed to the agent: counted as taken (a hand merge never matches the mockup commit), so the banner and the
+    // feature's conflict list stop asking and a second click cannot start another turn for the same commits.
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    const handed = m.commits.map((c) => c.sha)
+    patchBasis(t.id, { mockupPicked: { head: handed[handed.length - 1], shas: [...(m.picked?.shas ?? []), ...handed], at: Math.floor(Date.now() / 1000), manual: true } })
     // The task already changed those files: the agent takes the mockup's UI in by hand (the pick itself was undone).
     insertMessage({ taskId: t.id, role: 'app', body: `Lấy code mockup bị xung đột ở: ${r.files.join(', ') || '(không rõ)'} — đã huỷ cherry-pick, nhánh giữ nguyên; nhờ agent gộp tay.`, state: 'done' })
     const list = m.commits.map((c) => `- ${c.sha.slice(0, 8)} ${c.subject}`).join('\n')
@@ -3096,6 +3101,7 @@ export async function pickMockupAction(taskId: number): Promise<Result> {
       true,
     )
     revalidatePath(`/m/coding/t/${t.id}`)
+    revalidatePath(`/m/coding/${f.id}`)
     return { ok: sent.ok, message: `Xung đột ở ${r.files.length ? r.files.join(', ') : 'vài file'} — đã huỷ cherry-pick, nhánh giữ nguyên.${sent.ok ? ' Đã nhờ agent gộp tay phần UI mockup — xem trên trang task.' : ` Agent chưa chạy: ${sent.message}`}` }
   }
   const { patchBasis } = await import('@/lib/modules/coding/runner')

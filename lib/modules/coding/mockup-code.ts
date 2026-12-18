@@ -11,6 +11,8 @@ export interface MockupPicked {
   head: string
   shas: string[]
   at: number
+  /** Some were taken in by the agent by hand (the cherry-pick conflicted): those shas never match by patch, so they count as taken. */
+  manual?: boolean
 }
 
 export interface MockupCode {
@@ -52,8 +54,10 @@ export async function mockupCodeFor(t: TaskView): Promise<MockupCode | null> {
   for (const mock of mocks) {
     const ref = await branchRef(repo.localPath, mock.branch)
     if (!ref) continue
-    const commits = await commitsToPick(repo.localPath, ours, ref)
-    if (commits === null) continue
+    const all = await commitsToPick(repo.localPath, ours, ref)
+    if (all === null) continue
+    // Commits handed to the agent to merge by hand (or picked) are taken: asking again would only start another turn.
+    const commits = all.filter((c) => !picked?.shas.includes(c.sha))
     const uncommitted = mock.worktree ? (await changes(mock.worktree).catch(() => [])).filter((c) => !isMockupArtifact(c.path) && !isTestFile(c.path)).length : 0
     if (!commits.length && !uncommitted && !picked) continue
     return { mockupTaskId: mock.id, mockupTitle: mock.title, branch: mock.branch, commits, uncommitted, picked }
@@ -72,7 +76,8 @@ async function branchRef(dir: string, branch: string): Promise<string> {
 export async function mockupNote(t: TaskView): Promise<string> {
   const m = await mockupCodeFor(t).catch(() => null)
   if (!m) return ''
-  if (m.picked && !m.commits.length) return `## Code UI mockup\nNhánh này đã có code UI mockup đã chốt (lấy từ ${m.branch}). Dùng lại UI đó, KHÔNG code lại; việc của bạn là nối dữ liệu / logic thật.`
+  if (m.picked && !m.commits.length)
+    return `## Code UI mockup\nNhánh này đã có code UI mockup đã chốt (lấy từ ${m.branch}${m.picked.manual ? ', có phần gộp tay vì xung đột' : ''}). Dùng lại UI đó, KHÔNG code lại; việc của bạn là nối dữ liệu / logic thật.`
   if (!m.commits.length) return ''
   return [
     '## Code UI mockup chưa lấy về',

@@ -2,7 +2,8 @@ import 'server-only'
 
 import { getRepo } from '../code-review/config'
 import { changedFiles, mergeBase, refExists, blobOf, commitsToPick } from './git'
-import { type TaskView, listTasks } from './store'
+import { pickedOf } from './mockup-code'
+import { type TaskView, getTaskRow, listTasks } from './store'
 
 /**
  * Where the open branches of a work would collide when merged into the work's
@@ -105,7 +106,8 @@ export async function featureConflicts(featureId: number): Promise<{ conflicts: 
         const { diff, same } = await split(dir, x.ref, y.ref, both)
         if (mock) {
           // A mockup is never merged: the code task takes its UI by cherry-pick («Lấy code mockup»). Only what is left to take.
-          const left = (await commitsToPick(dir, codeSide.ref, mock.ref).catch(() => null))?.length ?? 0
+          const taken = pickedOf(getTaskRow(codeSide.t.id)?.basis ?? '')?.shas ?? []
+          const left = ((await commitsToPick(dir, codeSide.ref, mock.ref).catch(() => null)) ?? []).filter((c) => !taken.includes(c.sha)).length
           if (!left) continue
           const code = labelOf(codeSide.t, repo.name)
           out.push({
