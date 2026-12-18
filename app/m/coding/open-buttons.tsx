@@ -48,6 +48,7 @@ export function OpenButtons({ taskId, openers: o, compact = false, className = B
   const session = o.session.includes(taskId)
   const open = (app: 'editor' | 'xcode') =>
     start(async () => {
+      if (app === 'xcode') setMsg({ ok: true, text: 'Đang chạy xcodegen rồi mở Xcode…' })
       const r = await openAction(taskId, app)
       setMsg(r.ok ? null : { ok: false, text: r.message })
     })

@@ -3963,8 +3963,21 @@ export async function openAction(taskId: number, app: 'terminal' | 'xcode' | 'fi
       const ed = await findEditor()
       if (!ed) return { ok: false, message: 'Không thấy VS Code trên máy — cài VS Code, hoặc chọn trình sửa code ở Coding → Cấu hình.' }
       await run('open', ['-a', ed.app, t.worktree])
-    } else if (app === 'xcode') await run('open', ['-a', await xcodeFor(t.repoId), (await xcodeTarget(t.worktree)) ?? t.worktree])
-    else await run('open', [t.worktree])
+    } else if (app === 'xcode') {
+      // An xcodegen project: generated first, so Xcode opens what project.yml says now (files added by the agent…).
+      // Not while the agent runs — it may be building from that project.
+      let note = ''
+      if (await fs.stat(path.join(t.worktree, 'project.yml')).then((x) => x.isFile()).catch(() => false)) {
+        if (listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) note = 'Agent đang chạy nên chưa chạy xcodegen — mở project như đang có.'
+        else {
+          const { xcodegen } = await import('@/lib/modules/coding/sdk-embed')
+          const err = await xcodegen(t.worktree)
+          if (err) note = `xcodegen lỗi: ${err} — mở project như đang có.`
+        }
+      }
+      await run('open', ['-a', await xcodeFor(t.repoId), (await xcodeTarget(t.worktree)) ?? t.worktree])
+      if (note) return { ok: false, message: note }
+    } else await run('open', [t.worktree])
     return { ok: true, message: '' }
   } catch (err) {
     return { ok: false, message: (err as Error).message }

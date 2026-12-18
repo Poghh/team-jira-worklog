@@ -66,7 +66,8 @@ async function dirtyFiles(worktree: string, files: string[]): Promise<string[]> 
     .map((l) => l.slice(3).trim())
 }
 
-async function xcodegen(worktree: string): Promise<string> {
+/** `xcodegen generate` in a worktree: '' when it went fine, else the first lines of the error. */
+export async function xcodegen(worktree: string): Promise<string> {
   try {
     await run('xcodegen', ['generate', '--quiet'], { cwd: worktree, timeout: 180_000, maxBuffer: 16 << 20 })
     return ''
