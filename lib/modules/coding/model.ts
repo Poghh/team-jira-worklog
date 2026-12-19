@@ -294,6 +294,15 @@ export interface AgentResult {
 export const SHARED_RULES_HINT =
   'Quy ước vừa chốt (người dùng đồng ý / quyết định) mà CÁC MÀN KHÁC của app cũng phải theo — bố cục, cách báo lỗi / trạng thái, thứ tự, chữ, icon, hành vi. Mỗi quy ước một câu, cụ thể. Chỉ quy ước MỚI chưa có trong danh sách quy ước chung đã có; không có thì mảng rỗng.'
 
+/** How a manual case is written: the tester follows it without reading code, spec or asking the agent. Long is fine, vague is not. */
+export const MANUAL_CASE_RULE = [
+  'Case manual viết cho người CHƯA đọc code, spec hay TDD: đọc đúng case đó là test được và kết luận được pass / fail. Dài cũng được, thiếu ý thì không.',
+  '- Không viết chung chung («lần lượt thử các cặp…», «tạo tình huống có…», «chọn vài loại», «lọc đúng», «như mockup», «đúng theo spec»). Nhiều tổ hợp / giá trị thì LIỆT KÊ HẾT từng tổ hợp đúng tên hiện trên màn, mỗi tổ hợp một dòng: chọn gì ở mục nào → thấy gì. Danh sách lấy từ code / tài liệu, không để người test tự suy ra.',
+  '- `setup`: build nào, môi trường, tài khoản, dữ liệu cần có kèm TÊN cụ thể (vd thư mục `Test A`, phòng X đang tắt thông báo) và cách tạo từng thứ. Không cần gì thêm thì vẫn ghi rõ (vd «Build Lite từ worktree task này, một tài khoản có vài phòng; không cần dữ liệu riêng»). Không ghi «như case …»: chép lại đủ phần chuẩn bị.',
+  '- `steps`: bắt đầu từ màn mở đầu (vào từ tab / menu nào), mỗi dòng một thao tác, ghi đúng chữ trên nút / mục trong «», đúng giá trị cần nhập. Thử nhiều tổ hợp thì ghi cả cách đưa màn về trạng thái ban đầu giữa hai lần.',
+  '- `expect`: theo từng bước («Bước 3: …»), ghi đúng thứ nhìn thấy: chữ nào, dòng nào mờ / ẩn / hiện, số mấy; kèm dấu hiệu thế nào là fail nếu dễ nhầm. So với mockup thì kể ra những điểm cần so (màu, icon, chữ) và mở ảnh ở đâu.',
+].join('\n')
+
 export const DOC_CHANGE_HINT =
   'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
 
@@ -368,7 +377,7 @@ export const AGENT_SCHEMA = {
     cases: {
       type: 'array',
       description:
-        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.',
+        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.\n' + MANUAL_CASE_RULE,
       items: {
         type: 'object',
         properties: {
@@ -503,7 +512,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             result: c?.result === 'pass' ? ('pass' as const) : c?.result === 'fail' ? ('fail' as const) : null,
           }))
           .filter((c) => c.title)
-          .slice(0, 30)
+          // A dropped case is never tested and holds nothing: the cap only guards against a runaway answer.
+          .slice(0, 200)
       : [],
     report: String(r.report ?? '').trim(),
     jira: String(r.jira ?? '').trim(),

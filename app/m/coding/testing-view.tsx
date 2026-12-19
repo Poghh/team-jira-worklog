@@ -2,7 +2,7 @@
 
 import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/testing'
 import type { LogTarget } from '@/lib/modules/coding/test-logs'
-import { groupCases } from '@/lib/modules/coding/test-groups'
+import { caseGaps, groupCases } from '@/lib/modules/coding/test-groups'
 import Link from 'next/link'
 import { useEffect, useState, useTransition } from 'react'
 
@@ -57,7 +57,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
   const [tab, setTab] = useState<'manual' | 'auto'>(manual.some(open) || !auto.some(open) ? 'manual' : 'auto')
   const shown = tab === 'manual' ? manual : auto
   const logLeft = manual.filter((c) => c.source === 'agent' && c.logCheck && open(c) && !c.needs.some((n) => !n.ready) && c.logRead?.state !== 'done')
-  const thin = t.cases.filter((c) => c.source === 'agent' && c.kind === 'manual' && open(c) && (!c.steps || !c.setup)).length
+  const thin = t.cases.filter((c) => c.source === 'agent' && c.kind === 'manual' && open(c) && caseGaps(c).length > 0).length
   const runApp = t.iosApp && t.coded ? <RunApp taskId={t.taskId} repoId={t.repoId} worktreeName={t.worktreeName} /> : null
   return (
     <div className="flex flex-col gap-2">
@@ -289,7 +289,7 @@ function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; 
           })
         }
       >
-        Nhờ agent viết chi tiết ({thin} case thiếu chuẩn bị / bước)
+        Nhờ agent viết chi tiết ({thin} case chưa đủ chi tiết)
       </button>
       <Help text="Một lượt agent (tốn token), không sửa code: viết lại các case với phần chuẩn bị (build, tài khoản, dữ liệu), các bước đánh số trên màn hình, kết quả mong đợi và cách kiểm tra thêm. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi." />
     </span>
@@ -600,7 +600,11 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
               {c.logRead?.state === 'failed' && <div className="text-crit">Lượt agent đọc log bị lỗi / dừng — gửi lại.</div>}
             </div>
           )}
-          {manual && !c.steps && !c.setup && <div className="text-[12.5px] text-warn">Agent chưa ghi bước chi tiết cho case này — bấm «Nhờ agent viết chi tiết» ở trên.</div>}
+          {manual && c.source === 'agent' && open(c) && caseGaps(c).length > 0 && (
+            <div className="text-[12.5px] text-warn">
+              Case chưa đủ chi tiết để test: {caseGaps(c).join('; ')}. Bấm «Nhờ agent viết chi tiết» {foreign ? `ở trang task ${c.ownerLabel}` : 'ở đầu tab Manual'}.
+            </div>
+          )}
           <Section label="Chuẩn bị" text={c.setup} />
           <Section label={manual ? 'Các bước' : 'Test / lệnh'} text={c.steps} />
           <Section label="Kết quả mong đợi" text={c.expect} />
