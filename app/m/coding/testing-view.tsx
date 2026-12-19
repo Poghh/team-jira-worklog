@@ -177,7 +177,18 @@ function Guide({ canRun }: { canRun: boolean }) {
         <>
           <ol className="flex list-decimal flex-col gap-1 pl-5 leading-relaxed">
             <li>
-              <b>Mở app đúng code của task.</b> {canRun ? 'Ở khung «Chạy app trên máy» bên dưới, chọn máy rồi bấm «Build & chạy».' : 'Build và chạy app từ nhánh của task này.'}
+              <b>Mở app đúng code của task.</b> {canRun ? 'Chọn một trong hai cách, đừng build cả hai cùng lúc:' : 'Build và chạy app từ nhánh của task này.'}
+              {canRun && (
+                <ul className="mt-0.5 flex list-disc flex-col gap-0.5 pl-5">
+                  <li>
+                    <b>Ngay trên trang:</b> ở khung «Chạy app trên máy» bên dưới, chọn máy rồi bấm «Build & chạy».
+                  </li>
+                  <li>
+                    <b>Bằng Xcode</b> (khi cần xem console, đặt breakpoint): bấm «Mở trong Xcode» cũng ở khung đó, chọn scheme và máy rồi Run (⌘R).
+                  </li>
+                  <li>Đừng chọn simulator có tên bắt đầu bằng «Agent», máy đó để agent chạy test.</li>
+                </ul>
+              )}
             </li>
             <li>
               <b>Test theo từng nhóm, từ trên xuống.</b> Các case trong một nhóm cần chuẩn bị giống nhau nên làm liền một lượt.
