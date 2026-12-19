@@ -38,7 +38,20 @@ import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number }
 
-export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false }: { /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
+/**
+ * The tab a task opens on: the one in the link (?tab=testing, ?tab=test from the step Testing), else where the task
+ * stands — review once its branch is out, approve while a commit waits, the agent's log while it works. Known at the
+ * first render: set from an effect it waited for every load of the page (10 s and more).
+ */
+function firstTab(t: TaskView | null, asked = ''): WorkTab {
+  if (asked === 'testing' || asked === 'test') return 'testing'
+  if (asked === 'diff' || asked === 'approve' || asked === 'review' || asked === 'self' || asked === 'result') return asked
+  if (t?.state === 'ready') return 'approve'
+  const reviewable = t?.mode === 'code' && !t.uiMockup && !!t.branch
+  return reviewable && (t.state === 'pr' || t.state === 'pushed' || t.state === 'committed') ? 'review' : 'result'
+}
+
+export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false, openTab }: { /** The tab asked in the link (?tab=). */ openTab?: string; /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -52,7 +65,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   /** A code task: its work in tabs (agent result · code · SDK test & build · approve). */
-  const [tab, setTab] = useState<WorkTab>('result')
+  const [tab, setTab] = useState<WorkTab>(() => firstTab(initial.task, openTab))
   const [sdk, setSdk] = useState<SdkLocalView | null>(null)
   const [openers, setOpeners] = useState<Openers>(NO_OPENERS)
   const treeOf = data.task?.worktree ? data.task.id : 0
@@ -108,20 +121,6 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     const r = await taskTestingAction(initial.task?.id ?? 0)
     if (r.ok) setTesting(r.data ?? null)
   }, [codeTask, initial.task?.id])
-  // A link can open a tab (?tab=testing, ?tab=test from the step Testing).
-  // Otherwise the tab for where the task stands: review once its branch is out, approve while a commit waits, the
-  // agent's log while it works.
-  useEffect(() => {
-    const q = new URLSearchParams(window.location.search).get('tab')
-    if (q === 'testing' || q === 'test') return setTab('testing')
-    if (q === 'diff' || q === 'approve' || q === 'review' || q === 'self' || q === 'result') return setTab(q)
-    const st = initial.task?.state
-    const reviewable = initial.task?.mode === 'code' && !initial.task?.uiMockup && !!initial.task?.branch
-    if (st === 'running' || st === 'reviewing' || st === 'question') setTab('result')
-    else if (st === 'ready') setTab('approve')
-    else if (reviewable && (st === 'pr' || st === 'pushed' || st === 'committed')) setTab('review')
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
   const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
   const testLeft = testing && testing.coded ? [...testing.cases, ...testing.foreign].filter((c) => c.kind === 'auto' ? c.state !== 'pass' && c.state !== 'skip' : c.state === 'fail').length : 0
   /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
@@ -439,7 +438,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                   <section className={CARD + ' flex flex-col gap-2'}>
                     <div className="flex items-center gap-2">
                       <h2 className="text-[14px] font-semibold">Testing</h2>
-                      <Help text="Case test của task: Auto (agent / app chạy) và Manual (bạn test trên máy). Case test chung với task khác (vd SDK + iOS) hiện ở cả hai task. Push và PR chỉ mở khi mọi case đã Pass hoặc bỏ qua có lý do. Toàn bộ task của việc: bước Testing ở trang việc." align="left" />
+                      <Help text="Case test của task: Auto (agent / app chạy) và Manual (bạn test trên máy). Case test chung với task khác (vd SDK + iOS) hiện ở cả hai task. Push và PR Draft cần mọi case Auto đã Pass hoặc bỏ qua có lý do; chuyển PR sang Ready for review cần cả case Manual. Toàn bộ task của việc: bước Testing ở trang việc." align="left" />
                       <Link href={`/m/coding/${feature.id}?step=testing`} className="ml-auto text-[12px] text-accent-ink hover:underline">
                         Testing cả việc →
                       </Link>

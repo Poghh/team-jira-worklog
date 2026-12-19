@@ -1,0 +1,40 @@
+import type { CaseView } from './testing'
+
+/*
+ * The manual cases grouped by what must be ready before testing them, easiest first: cases of a group are tested in
+ * one go without setting anything up again. Read from the case's own text (no agent turn). Client-safe.
+ */
+
+export interface TestGroup {
+  id: 'app' | 'data' | 'other' | 'proxy' | 'ipad' | 'env'
+  title: string
+  /** What to get ready, in one line. */
+  prepare: string
+}
+
+const GROUPS: TestGroup[] = [
+  { id: 'app', title: 'Chỉ cần app', prepare: 'Một máy, một tài khoản có vài phòng là test được ngay.' },
+  { id: 'data', title: 'Cần tạo sẵn dữ liệu', prepare: 'Xem phần «Chuẩn bị» của từng case và tạo dữ liệu đó trước khi làm các bước.' },
+  { id: 'other', title: 'Cần thêm web, máy hoặc tài khoản khác', prepare: 'Đăng nhập sẵn web / máy / tài khoản thứ hai như case ghi, để cạnh máy đang test.' },
+  { id: 'proxy', title: 'Cần proxy (Proxyman / Charles)', prepare: 'Bật proxy và giải mã HTTPS cho server trước khi mở app. Chưa quen proxy thì nhờ người đã làm qua.' },
+  { id: 'ipad', title: 'Cần iPad', prepare: 'Chọn iPad thật hoặc simulator iPad ở khung «Chạy app trên máy».' },
+  { id: 'env', title: 'Cần staging / production', prepare: 'App và tài khoản đúng môi trường case ghi. Thường QC làm sau khi có bản build môi trường đó.' },
+]
+
+type Text = Pick<CaseView, 'title' | 'setup' | 'steps'>
+
+export function groupOf(c: Text): TestGroup['id'] {
+  const need = `${c.title}\n${c.setup}`
+  // «Tắt mọi luật trong proxy» only says the proxy must not interfere.
+  const text = `${need}\n${c.steps}`.replace(/tắt (mọi|hết|các) luật trong proxy/gi, '')
+  if (/\biPad\b/i.test(need)) return 'ipad'
+  if (/\b(proxy|proxyman|charles)\b/i.test(text)) return 'proxy'
+  if (/\b(staging|production)\b/i.test(need)) return 'env'
+  if (/(^|[^\p{L}])(web|classic|android|máy khác|tài khoản khác|thiết bị khác|hai tài khoản|2 tài khoản|hai máy|2 máy)(?!\p{L})/iu.test(text)) return 'other'
+  return c.setup.trim() ? 'data' : 'app'
+}
+
+/** The groups that have cases, in testing order; cases keep their order inside. */
+export function groupCases<T extends Text>(cases: T[]): Array<TestGroup & { cases: T[] }> {
+  return GROUPS.map((g) => ({ ...g, cases: cases.filter((c) => groupOf(c) === g.id) })).filter((g) => g.cases.length > 0)
+}

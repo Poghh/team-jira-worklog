@@ -4391,8 +4391,8 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   if (kind === 'detail') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.steps ? `\n   Bước: ${x.steps}` : ''}`)
     const text = [
-      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
-      'Mỗi case manual phải có: `setup` (build nào — vd SDK local nhúng vào worktree task app —, app / môi trường, tài khoản, dữ liệu cần có và cách tạo), `steps` đánh số từng thao tác trên màn hình, `expect` thấy gì cụ thể, `verify` cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
+      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề) (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      'Mỗi case manual phải có: `setup` (build nào — vd SDK local nhúng vào worktree task app —, app / môi trường, tài khoản, dữ liệu cần có và cách tạo; cần web, máy / tài khoản thứ hai, iPad, proxy hay staging / production thì ghi rõ — trang gom nhóm case theo phần này), `steps` đánh số từng thao tác trên màn hình, `expect` thấy gì cụ thể, `verify` cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
       list.length ? `Các case hiện có:\n${list.join('\n')}` : '',
     ]
       .filter(Boolean)
