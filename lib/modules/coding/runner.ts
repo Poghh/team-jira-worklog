@@ -901,6 +901,8 @@ async function fixBlankIndent(taskId: number, worktree: string, base: string): P
   const fixed = await restoreBlankIndent(worktree, base).catch((err) => (console.error('[coding] blank indent', err), [] as string[]))
   // End of an agent turn (and before a review): the worktree as the module leaves it — later edits are outside ones.
   await import('./outside').then((m) => m.noteTree(worktree)).catch(() => {})
+  // The content the turn's tests ran on is remembered now: the same bytes written again later (xcodegen) are no change.
+  await import('./sdk-local').then((m) => m.codeChangedAt(worktree, base)).catch(() => {})
   if (fixed.length) insertMessage({ taskId, role: 'app', body: `App đã trả lại thụt lề cho các dòng trắng (quy tắc repo: không xoá khoảng trắng của dòng trắng) ở ${fixed.length} file: ${fixed.map((f) => `\`${path.basename(f)}\``).join(', ')}.`, state: 'done' })
 }
 

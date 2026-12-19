@@ -6,6 +6,8 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 import { promisify } from 'node:util'
 
+import { newestContentChange } from './code-times'
+
 const run = promisify(execFile)
 
 /**
@@ -256,12 +258,7 @@ export async function codeChangedAt(worktree: string, baseRef: string): Promise<
       .catch(() => '')
   const base = (await git(['merge-base', 'HEAD', `origin/${baseRef}`])).trim() || (await git(['merge-base', 'HEAD', baseRef])).trim()
   const names = [...(base ? (await git(['diff', '--name-only', base])).split('\n') : []), ...(await git(['ls-files', '--others', '--exclude-standard'])).split('\n')].filter(Boolean)
-  let newest = 0
-  for (const n of names) {
-    const st = await fs.stat(path.join(worktree, n)).catch(() => null)
-    if (st) newest = Math.max(newest, Math.floor(st.mtimeMs / 1000))
-  }
-  return newest
+  return newestContentChange(worktree, names)
 }
 
 async function size(p: string): Promise<number> {
