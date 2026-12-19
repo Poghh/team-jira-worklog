@@ -2762,11 +2762,15 @@ async function skippedPoints(taskId: number): Promise<Set<number>> {
   if (!pr) return out
   const { findPrItem, listItemFindings } = await import('@/lib/modules/code-review/store')
   const item = findPrItem(scope.repo.id, pr.number)
-  for (const x of item ? listItemFindings(item.id) : [])
-    if (x.status === 'dismissed') {
-      out.add(-x.id)
-      if (x.ghCommentId) out.add(x.ghCommentId)
-    }
+  const all = item ? listItemFindings(item.id) : []
+  const byId = new Map(all.map((x) => [x.id, x]))
+  // Skipped in a later round counts for the same point in the rounds before it (the agent may have answered those).
+  for (const d of all)
+    if (d.status === 'dismissed')
+      for (let x = byId.get(d.id); x; x = x.prevId != null ? byId.get(x.prevId) : undefined) {
+        out.add(-x.id)
+        if (x.ghCommentId) out.add(x.ghCommentId)
+      }
   return out
 }
 
@@ -3930,6 +3934,7 @@ export async function pushAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — dừng hoặc đợi xong rồi mới push.' }
   if (!t.uiMockup) {
     const hold = await testingHold(taskId)
     if (hold) return { ok: false, message: `Chưa push được: ${hold}` }
@@ -4945,9 +4950,16 @@ async function dismissReviewPoint(taskId: number, commentId: number): Promise<bo
   if (!pr) return false
   const { findPrItem, listItemFindings, patchFindingFull } = await import('@/lib/modules/code-review/store')
   const item = findPrItem(scope.repo.id, pr.number)
-  const x = item ? listItemFindings(item.id).find((y) => (commentId < 0 ? y.id === -commentId : y.ghCommentId === commentId)) : undefined
-  if (!x || x.status === 'dismissed') return false
-  patchFindingFull(x.id, { status: 'dismissed' })
+  const all = item ? listItemFindings(item.id) : []
+  const x = all.find((y) => (commentId < 0 ? y.id === -commentId : y.ghCommentId === commentId))
+  if (!x) return false
+  // A point not fixed comes back in each later round as a new row (prevId → the one before): the agent answered an
+  // older round's row, but what still counts as open is the latest one. Skip the point in every round from there on.
+  const chain = new Set([x.id])
+  for (const y of [...all].sort((a, b) => a.id - b.id)) if (y.prevId != null && chain.has(y.prevId)) chain.add(y.id)
+  const todo = all.filter((y) => chain.has(y.id) && y.status !== 'dismissed')
+  if (!todo.length) return false
+  for (const y of todo) patchFindingFull(y.id, { status: 'dismissed' })
   revalidatePath(`/m/code-review/${item!.id}`)
   return true
 }
@@ -5010,7 +5022,10 @@ export async function retestCasesAction(taskId: number): Promise<Result> {
     left.map((c, i) => `${i + 1}. ${c.title}${c.command ? `\n   Lệnh: ${c.command}` : ''}`).join('\n'),
     'Chạy lại từng case (chỉ chạy test, không sửa code nếu pass). Case nào fail thì tìm nguyên nhân: lỗi ở code task này thì sửa và chạy lại; không phải thì nói rõ. Trả kết quả với `tests` và `cases` ĐẦY ĐỦ như lần trước (giữ mọi case, cả manual), cập nhật `result` của các case vừa chạy.',
   ].join('\n\n')
+  const at = Math.floor(Date.now() / 1000)
   const r = await talkToAgent(taskId, text)
+  // Which cases this turn runs: shown «Đang chạy» until it ends.
+  if (r.ok) (await import('@/lib/modules/coding/runner')).patchBasis(taskId, { retest: { at, ids: left.map((c) => c.id) } })
   revalidatePath(`/m/coding/t/${taskId}`)
   return r.ok ? { ok: true, message: `Đã nhờ agent chạy lại ${left.length} case.` } : { ok: false, message: r.message }
 }

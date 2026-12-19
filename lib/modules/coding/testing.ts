@@ -16,6 +16,7 @@ import { sdkCompat } from './sdk-compat'
 import { isIosApp } from './ios-run'
 import { type CaseLog, caseLogs } from './test-logs'
 import { codeChangedAt, isRustSdk, sdkLocalView } from './sdk-local'
+import { lastTestedAt } from './ran-tests'
 import { fullSuitePassed, rerunNote } from './test-rerun'
 import { type TaskView, getFeature, getTaskRow, listMessages, listTasks, patchTask, toTask } from './store'
 
@@ -91,6 +92,10 @@ export interface TaskTesting {
   state: TaskState
   /** The agent has finished the code: there is something to test. */
   coded: boolean
+  /** The agent (or the self-review) is at work on the task: nothing may be pushed until it is done. */
+  agentBusy: boolean
+  /** The turn re-running auto cases the user asked for: since when, how many. null = none at work. */
+  rerun: { since: number; count: number } | null
   cases: CaseView[]
   /** Cases of other tasks that need this task's code — they hold this PR too. */
   foreign: CaseView[]
@@ -166,6 +171,16 @@ export async function setCaseResult(taskId: number, caseId: string, status: Case
   else delete testing[caseId]
   patchTask(taskId, { basis: JSON.stringify({ src: {}, ...basis, testing }) })
   return { ok: true, message: status === 'pass' ? 'Đã ghi: pass.' : status === 'fail' ? 'Đã ghi: fail.' : status === 'skip' ? 'Đã bỏ qua case.' : 'Đã xoá kết quả.' }
+}
+
+/** The auto cases the user last asked the agent to run again: basis.retest. */
+function retestOf(basis: string | null | undefined): { at: number; ids: string[] } | null {
+  try {
+    const r = (JSON.parse(basis || '{}') as { retest?: { at: number; ids: string[] } }).retest
+    return r && Array.isArray(r.ids) ? r : null
+  } catch {
+    return null
+  }
 }
 
 /** When the agent was asked to read a case's log: basis.logReads[caseId]. */
@@ -257,9 +272,16 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const agentCases: AgentCase[] = t.result?.cases?.length
       ? t.result.cases
       : (t.result?.selftest ?? []).map((s) => ({ title: s, kind: 'manual' as const, setup: '', steps: '', expect: '', verify: '', logCheck: '', needs: keysIn(s), command: '', result: null }))
-    // When the agent's last turn ended: its own runs are as old as that.
-    const turnEnd = Math.max(0, ...listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done').map((m) => m.endedAt ?? m.createdAt))
-    const codeAt = coded && t.state !== 'merged' ? await taskCodeAt(t.id) : 0
+    const msgs = listMessages(t.id)
+    const agentBusy = t.state === 'running' || t.state === 'reviewing' || msgs.some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
+    // Asked again and no agent turn started since has ended: those cases are being run (or wait in line for the turn).
+    const ask = retestOf(row?.basis)
+    const rerunning = new Set(ask && agentBusy && !msgs.some((m) => m.role === 'agent' && m.state !== 'running' && m.createdAt >= ask.at) ? ask.ids : [])
+    // When the agent last ran tests: its passes are as old as the end of that turn. A later turn that ran none (a
+    // question answered, replies written) repeats the same results and does not make them newer.
+    const testedAt = t.state !== 'merged' ? await lastTestedAt(msgs.filter((m) => m.role === 'agent' && m.state === 'done')) : 0
+    // Whatever the task's state: while the agent runs (or was stopped / failed) an old pass on newer code is still old.
+    const codeAt = t.state !== 'merged' ? await taskCodeAt(t.id) : 0
     const cases: CaseView[] = []
     const logs = caseLogs(row?.basis)
     const base = { taskId: t.id, ownerLabel: labelOf(t), result: null, link: null, log: null, setup: '', steps: '', expect: '', verify: '', logCheck: '', logRead: null, command: '', detail: [] as string[] }
@@ -282,8 +304,8 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         logRead: readOf(reads[`a:${hash(c.title)}`], logs[`a:${hash(c.title)}`]),
         command: c.command,
         needs: [...new Set([...c.needs, ...keysIn(`${c.title} ${c.steps}`)])].filter((k) => !own.has(k)).map((k) => needOf(k, t)),
-        state: c.kind === 'auto' ? (c.result === 'fail' ? (rerunOk ? 'pass' : 'fail') : c.result === 'pass' ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo') : 'todo',
-        detail: c.kind === 'auto' && c.result === 'fail' && rerunOk ? [`Agent chạy fail — ${rerunNote(sdkView, 1).replace(/^agent chạy 1 lỗi — /, '')}.`] : c.kind === 'auto' ? [c.result ? `Agent chạy ${c.result === 'pass' ? 'pass' : 'fail'}${turnEnd ? ` lúc ${clock(turnEnd)}` : ''}${c.result === 'pass' && codeAt > turnEnd + 60 ? ' — code đã sửa sau đó, cần chạy lại' : ''}.` : 'Agent chưa báo kết quả.'] : [],
+        state: c.kind === 'auto' ? (c.result === 'fail' ? (rerunOk ? 'pass' : 'fail') : c.result === 'pass' ? (codeAt > testedAt + 60 ? 'stale' : 'pass') : 'todo') : 'todo',
+        detail: c.kind === 'auto' && c.result === 'fail' && rerunOk ? [`Agent chạy fail — ${rerunNote(sdkView, 1).replace(/^agent chạy 1 lỗi — /, '')}.`] : c.kind === 'auto' ? [c.result ? `Agent chạy ${c.result === 'pass' ? 'pass' : 'fail'}${testedAt ? ` lúc ${clock(testedAt)}` : ''}${c.result === 'pass' && codeAt > testedAt + 60 ? ' — code đã sửa sau đó, cần chạy lại' : ''}.` : 'Agent chưa báo kết quả.'] : [],
       })
     }
     if (!t.result?.cases?.length && t.result?.tests) {
@@ -296,7 +318,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         title: 'Unit test (agent chạy)',
         command: r.command,
         needs: [],
-        state: r.failed > 0 ? (rerunOk ? 'pass' : 'fail') : r.passed > 0 ? (codeAt > turnEnd + 60 ? 'stale' : 'pass') : 'todo',
+        state: r.failed > 0 ? (rerunOk ? 'pass' : 'fail') : r.passed > 0 ? (codeAt > testedAt + 60 ? 'stale' : 'pass') : 'todo',
         detail: r.failed > 0 && rerunOk ? [rerunNote(sdkView, r.failed) + '.'] : [`${r.passed} pass · ${r.failed} fail${r.note ? ` — ${r.note}` : ''}`],
       })
     }
@@ -388,10 +410,15 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         if (c.state === 'stale') c.detail = [...c.detail, `Kết quả ${r.status} lúc ${clock(r.at)} — code đã sửa sau đó, test lại.`]
       }
       if (c.state !== 'skip' && c.state !== 'pass' && c.needs.some((n) => !n.ready)) c.state = 'blocked'
+      if (c.state !== 'skip' && rerunning.has(c.id)) {
+        c.state = 'running'
+        c.detail = ['Agent đang chạy lại trên code hiện tại — có kết quả khi agent xong lượt.']
+      }
     }
+    const rerunCount = cases.filter((c) => c.source === 'agent' && c.state === 'running').length
     const hasWorktree = !!t.worktree && existsSync(t.worktree)
     const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
-    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, agentBusy, rerun: rerunCount && ask ? { since: ask.at, count: rerunCount } : null, cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
   }
   // Requirements changed upstream and the task's agent has not followed yet (updating, or waiting for the documents / the agent).
   const f2 = getFeature(featureId)
@@ -437,6 +464,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
     t.pushBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign].filter((c) => c.kind === 'auto'), 'auto')
     const extra = [
+      t.state !== 'merged' && t.agentBusy ? 'Agent đang làm — đợi agent xong lượt rồi mới push được.' : '',
       t.reqChange ? `Yêu cầu đã đổi, task chưa cập nhật xong (${t.reqChange}) — đợi agent cập nhật code / case rồi test lại.` : '',
       t.state !== 'merged' && t.debugTemp.length ? `Còn ${t.debugTemp.length} dòng log debug tạm (DEBUG-TEMP) — bấm «Gỡ log debug».` : '',
     ].filter(Boolean)
@@ -455,7 +483,8 @@ function gate(cases: CaseView[], only: 'auto' | '' = ''): string | null {
   const n = (s: CaseState) => left.filter((c) => c.state === s).length
   const parts = [
     n('fail') ? `${n('fail')} fail` : '',
-    n('todo') + n('running') ? `${n('todo') + n('running')} chưa test` : '',
+    n('running') ? `${n('running')} đang chạy` : '',
+    n('todo') ? `${n('todo')} chưa test` : '',
     n('stale') ? `${n('stale')} cần test lại` : '',
     n('blocked') ? `${n('blocked')} chờ ${[...new Set(left.filter((c) => c.state === 'blocked').flatMap((c) => c.needs.filter((x) => !x.ready).map((x) => x.key)))].join(', ')}` : '',
   ].filter(Boolean)

@@ -3750,6 +3750,8 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
   const status =
     t.state === 'merged'
       ? { text: 'đã merge', cls: 'bg-good-soft text-good' }
+      : t.rerun
+        ? { text: `● đang chạy lại ${t.rerun.count} case auto`, cls: 'bg-accent-soft text-accent-ink' }
       : !t.coded
         ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
         : t.reqChange

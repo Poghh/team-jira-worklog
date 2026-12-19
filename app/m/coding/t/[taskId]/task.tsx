@@ -352,7 +352,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                   { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
                   { id: 'self', icon: '◎', label: 'Tự review', badge: lastReview && mustFix(lastReview).length ? `${mustFix(lastReview).length} phải sửa` : undefined, tone: 'warn' },
                   { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
-                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testLeft ? ('warn' as const) : ('good' as const) }] : []),
+                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testing?.rerun ? `đang chạy ${testing.rerun.count} case` : testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testing?.rerun || testLeft ? ('warn' as const) : ('good' as const) }] : []),
                   { id: 'result', icon: running ? '●' : '≡', label: running ? 'Agent đang làm' : 'Nhật ký agent', quiet: !running },
                 ]}
               />
@@ -444,7 +444,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                         Testing cả việc →
                       </Link>
                     </div>
-                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void loadTesting()} compact /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
+                    {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void Promise.all([load(), loadTesting()])} compact /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
                   </section>
                   {/* The SDK's own test / build (app runs it in the worktree): under the cases it settles. */}
                   {t.worktree && t.state !== 'merged' && <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />}

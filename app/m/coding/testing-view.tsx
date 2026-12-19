@@ -251,7 +251,9 @@ export function PrQuick({ t }: { t: TaskTesting }) {
 function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) {
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
-  if (t.state === 'merged' || !t.coded) return null
+  if (t.state === 'merged') return null
+  if (t.rerun) return <Rerunning since={t.rerun.since} count={t.rerun.count} taskId={t.taskId} />
+  if (!t.coded) return null
   const left = t.cases.filter((c) => c.kind === 'auto' && (c.state === 'stale' || c.state === 'todo'))
   if (!left.length) return null
   const bySdk = left.filter((c) => c.link?.href.includes('tab=test'))
@@ -308,6 +310,27 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
         </div>
       )}
       {msg && <span className="text-ink-2">{msg}</span>}
+    </div>
+  )
+}
+
+/** The agent is running the auto cases again: how many, for how long, where to follow it. */
+function Rerunning({ since, count, taskId }: { since: number; count: number; taskId: number }) {
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(id)
+  }, [])
+  const s = Math.max(0, Math.floor(now / 1000) - since)
+  return (
+    <div role="status" className="flex flex-wrap items-center gap-2 rounded-md border border-accent/40 bg-accent-soft px-3 py-2 text-[12.5px]">
+      <span className="size-2 animate-pulse rounded-full bg-accent" aria-hidden />
+      <span>
+        <b className="text-accent-ink">Agent đang chạy lại {count} case auto</b> · <span suppressHydrationWarning>{s >= 60 ? `${Math.floor(s / 60)} phút ${s % 60} giây` : `${s} giây`}</span>. Push khoá tới khi chạy xong và pass.
+      </span>
+      <a href={`/m/coding/t/${taskId}?tab=result`} className="ml-auto text-accent-ink hover:underline">
+        Xem agent đang làm →
+      </a>
     </div>
   )
 }
