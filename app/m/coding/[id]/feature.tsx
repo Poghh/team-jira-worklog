@@ -1183,7 +1183,7 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
                 )}
               </div>
               <span className="justify-self-start">
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
               </span>
               <span className="flex flex-col text-[12px] text-ink-2">
                 <span>{[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}</span>
@@ -2598,7 +2598,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
@@ -2830,7 +2830,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
       {existing.map((t) => (
         <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
           <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
-          <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
+          <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
           <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
             Mở
           </Link>
@@ -2955,7 +2955,7 @@ function DocsPanel({ feature: f, tasks, team = [], noTdd = {} }: { feature: Feat
             )}
             {t ? (
               <>
-                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
+                <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗

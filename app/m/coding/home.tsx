@@ -84,14 +84,14 @@ function publishedStage(review: string): { text: string; cls: string } {
   return DOC_STAGE.published
 }
 
-export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup = false }: { s: TaskState; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string; /** A UI mockup: pushed to share, never PR'd (code tasks take it by cherry-pick). */ mockup?: boolean }) {
+export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup = false, cases = false }: { s: TaskState; /** The agent is only rewriting the test cases: the code stays as it is. */ cases?: boolean; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string; /** A UI mockup: pushed to share, never PR'd (code tasks take it by cherry-pick). */ mockup?: boolean }) {
   // A written document: where it is on the way to Confluence (and, once there, what Code review says of it).
   const stage = mode === 'doc' && s === 'ready' && docStage ? (docStage === 'published' ? publishedStage(docReview) : DOC_STAGE[docStage]) : undefined
   if (stage) return <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + stage.cls}>{stage.text}</span>
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s]}
+      {cases && s === 'running' ? 'Đang viết lại case test' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s]}
     </span>
   )
 }
@@ -310,7 +310,7 @@ export function CodingHome({
                   <div key={t.id} className="flex items-center gap-3 border-t border-line px-4 py-2 first:border-t-0">
                     {/* Fixed width so the titles line up; the pill itself stays its own size. */}
                     <span className="w-[136px] shrink-0">
-                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} />
+                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">

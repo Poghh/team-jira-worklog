@@ -253,7 +253,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
   // A task made from a case's need goes with the case's task (built and tested together before merging).
   const needOf = (key: string, from?: TaskView): CaseNeed => {
     const t = tasks.find((x) => x.keys.includes(key))
-    if (t) return { key, taskId: t.id, title: t.title, repoName: repoName(t.repoId), ready: CODED.includes(t.state), state: t.state, createHref: '' }
+    if (t) return { key, taskId: t.id, title: t.title, repoName: repoName(t.repoId), ready: CODED.includes(t.casesPrev ?? t.state), state: t.state, createHref: '' }
     const i = items.find((x) => x.key === key)
     const repo = i && plan ? plan.repoByItem[i.id] ?? '' : ''
     const q = new URLSearchParams({ step: 'tasks', add: '1', key, title: i?.title ?? '', note: i?.description ?? '' })
@@ -268,7 +268,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const stored = results(row?.basis)
     const own = new Set(t.keys)
     const keysIn = (s: string) => [...new Set(s.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])].filter((k) => known.has(k) && !own.has(k))
-    const coded = CODED.includes(t.state)
+    const coded = CODED.includes(t.casesPrev ?? t.state)
     const agentCases: AgentCase[] = t.result?.cases?.length
       ? t.result.cases
       : (t.result?.selftest ?? []).map((s) => ({ title: s, kind: 'manual' as const, setup: '', steps: '', expect: '', verify: '', logCheck: '', needs: keysIn(s), command: '', result: null }))

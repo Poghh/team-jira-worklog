@@ -45,7 +45,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   const steps: Step[] = []
   steps.push(
     running
-      ? { title: 'Agent', status: t.state === 'reviewing' ? 'đang tự review' : 'đang làm', tone: 'run', tab: 'result' }
+      ? { title: 'Agent', status: t.state === 'reviewing' ? 'đang tự review' : t.casesPrev ? 'đang viết lại case test (không đụng code)' : 'đang làm', tone: 'run', tab: 'result' }
       : t.state === 'new'
         ? { title: 'Agent', status: 'chưa chạy', tone: 'idle', tab: 'result' }
         : t.state === 'question'
@@ -134,7 +134,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
     pr: ['PR đang mở', 'run'],
     merged: ['đã merge vào nhánh cha', 'good'],
   }
-  const g = git[t.state]
+  const g = git[t.casesPrev ?? t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
   // One slim bar: a done step is its name with ✓ (its status on hover); a step that needs a look says why.

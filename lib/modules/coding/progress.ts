@@ -54,7 +54,7 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
     noTdd: Object.keys(steps.noTdd).map(localRepoId).filter(Boolean),
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
-      ...tasks.map((t) => ({ mode: t.mode, state: t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),
+      ...tasks.map((t) => ({ mode: t.mode, state: t.casesPrev ?? t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),
       ...theirs.map((t) => ({ mode: t.mode as TaskView['mode'], state: t.state as TaskView['state'], repoId: t.repoId, published: t.published, docKind: (t.docKind === 'spec' ? 'spec' : 'tdd') as 'spec' | 'tdd', uiMockup: t.uiMockup })),
     ],
   })

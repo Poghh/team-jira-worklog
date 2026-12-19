@@ -43,6 +43,7 @@ import {
   finishMessage,
   getFeature,
   getTaskRow,
+  casesPrevOf,
   insertMessage,
   listFeatures,
   listMessages,
@@ -146,6 +147,30 @@ const REVIEW_MARK = '[[tự review]]'
 export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 
 /**
+ * Where the task stood before a turn that only rewrites its cases (basis.casesPrev): the code is not touched, so it
+ * goes back there after — not to «ready» (code to approve). Retried after a failure: the state before the first try.
+ */
+function casesPrevFor(task: { state: string; basis: string | null }, asks: string[]): string {
+  const said = asks.filter((b) => b.trim() && b !== REVIEW_MARK)
+  if (!said.length || !said.every((b) => b.startsWith(CASES_ONLY_TAG))) return ''
+  return task.state === 'running' || task.state === 'failed' ? casesPrevOf(task.basis) : task.state
+}
+
+/** The rewritten cases over the ones the task had: one left out of the answer stays, an auto case keeps its run. */
+function mergeCases(old: AgentResult['cases'], now: AgentResult['cases']): AgentResult['cases'] {
+  const key = (t: string) => t.trim().toLowerCase()
+  const had = new Map(old.map((c) => [key(c.title), c]))
+  const got = new Set(now.map((c) => key(c.title)))
+  return [
+    ...now.map((c) => {
+      const o = had.get(key(c.title))
+      return o ? { ...c, kind: o.kind, needs: c.needs.length ? c.needs : o.needs, command: c.command || o.command, result: c.result ?? o.result } : c
+    }),
+    ...old.filter((c) => !got.has(key(c.title))),
+  ]
+}
+
+/**
  * The user's message to the task's agent (or none: start / continue). While
  * the agent is busy the message waits and goes with the next turn. The first
  * turn creates the branch and its worktree — only once the user confirmed
@@ -228,6 +253,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
   const replyId = insertMessage({ taskId, role: 'agent', state: 'running', bootAt: await bootTime() })
   for (const q of queued) updateMessage(q.id, { state: 'done' })
   if (task.uiMockup && [extra, ...queued.map((q) => q.body)].some((b) => b.startsWith(SKETCH_TAG))) patchBasis(taskId, { sketchPrev: task.state })
+  const casesPrev = casesPrevFor(task, [extra, ...queued.map((q) => q.body)])
+  if (casesPrev || casesPrevOf(task.basis)) patchBasis(taskId, { casesPrev })
   patchTask(taskId, { state: 'running' })
 
   // Worktrees + spawn after the response: a first fetch / checkout can take minutes.
@@ -249,7 +276,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         if (!task.uiMockup) {
           const { pairedTasks } = await import('./deps')
           for (const p of pairedTasks(feature.id, task.id)) if (p.worktree && (await folderExists(p.worktree)) && !addDirs.includes(p.worktree)) addDirs.push(p.worktree)
-          await autoEmbedSdk(taskId, workdir).catch(() => null)
+          if (!casesPrev) await autoEmbedSdk(taskId, workdir).catch(() => null)
         }
         peerText = peer.text
         // UI already coded and approved in the app's mockup task: taken over, not written again.
@@ -765,7 +792,8 @@ async function finalize(m: MessageRow) {
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
       if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
         patchTask(task.id, { sessionId: '', costUsd: task.costUsd + cost })
-        insertMessage({ taskId: task.id, role: 'user', body: 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
+        const again = casesPrevOf(task.basis) ? listMessages(task.id).filter((x) => x.role === 'user' && x.id < m.id && x.body.startsWith(CASES_ONLY_TAG)).at(-1)?.body : ''
+        insertMessage({ taskId: task.id, role: 'user', body: again || 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
         await startTurn(task.id)
       }
       return
@@ -787,6 +815,16 @@ async function finalize(m: MessageRow) {
     if (merged) out.edits = merged.applied
   }
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}`, result: JSON.stringify(out), costUsd: cost })) return
+  // Only the test cases were rewritten: the code, its commits, its tests and where the task stands stay as they were.
+  const casesPrev = casesPrevOf(task.basis)
+  if (casesPrev && out.status === 'done') {
+    const had = parseAgentResult(JSON.parse(task.result || 'null'))
+    patchBasis(task.id, { casesPrev: '' })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases) } : out), costUsd: task.costUsd + cost })
+    await refreshStatus(task.featureId)
+    if (queuedMessages(task.id).length) await startTurn(task.id)
+    return
+  }
   // Files the agent asked to delete, inside its worktree only.
   for (const rel of out.remove) {
     const full = path.resolve(task.worktree, rel)
@@ -2894,7 +2932,10 @@ export async function stopAgent(taskId: number) {
     }
     finishMessage(m.id, 'cancelled', { message: 'Bạn đã dừng agent.' })
   }
-  patchTask(taskId, { state: 'stopped' })
+  // Stopped while only rewriting cases: the code is as it was, so is the task.
+  const prev = casesPrevOf(getTaskRow(taskId)?.basis)
+  if (prev) patchBasis(taskId, { casesPrev: '' })
+  patchTask(taskId, { state: (prev || 'stopped') as TaskState })
 }
 
 export interface TurnView {

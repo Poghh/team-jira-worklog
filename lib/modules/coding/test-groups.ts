@@ -43,15 +43,18 @@ export function groupCases<T extends Text>(cases: T[]): Array<TestGroup & { case
 const VAGUE_STEP = /lần lượt thử|thử (các|từng|mọi|vài) |tạo tình huống|các (cặp|tổ hợp|trường hợp)|chọn (một|vài) loại|tổ hợp loại/i
 const VAGUE_EXPECT = /lọc đúng|đúng (theo )?(spec|tài liệu|TDD|yêu cầu)|hoạt động (đúng|bình thường)|(như|khớp) (ảnh )?mockup|luôn trống/i
 
+/** A text longer than this spells things out: such words in it are screen labels or a heading, not the whole instruction. */
+const SHORT = 200
+
 /** What a manual case lacks to be tested without asking (read from its text, no agent turn). Empty = detailed enough. */
 export function caseGaps(c: Pick<CaseView, 'setup' | 'steps' | 'expect'>): string[] {
   const steps = c.steps.trim()
   const out: string[] = []
   if (!c.setup.trim()) out.push('chưa ghi chuẩn bị gì')
   if (!steps) out.push('chưa có các bước')
-  else if (VAGUE_STEP.test(steps)) out.push('bước còn chung chung, chưa nói rõ chọn / nhập gì')
+  else if (steps.length < SHORT && VAGUE_STEP.test(steps)) out.push('bước còn chung chung, chưa nói rõ chọn / nhập gì')
   else if (steps.split('\n').filter((l) => l.trim()).length < 2) out.push('chỉ có một bước')
   if (!c.expect.trim()) out.push('chưa có kết quả mong đợi')
-  else if (VAGUE_EXPECT.test(c.expect)) out.push('kết quả mong đợi còn chung chung')
+  else if (c.expect.length < SHORT && VAGUE_EXPECT.test(c.expect)) out.push('kết quả mong đợi còn chung chung')
   return out
 }
