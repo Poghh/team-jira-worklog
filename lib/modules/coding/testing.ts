@@ -9,7 +9,7 @@ import { getBatch } from '@/lib/batch/store'
 import { getRepo } from '@/lib/modules/code-review/config'
 
 import { getCodingConfig } from './config'
-import { type AgentCase, CASES_NOTE_HEAD, CASES_ONLY_TAG, type TaskState, caseAskHead, featureRepos, parseSteps } from './model'
+import { type AgentCase, CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, type TaskState, type TestGuide, caseAskHead, featureRepos, parseSteps } from './model'
 import { taskScope } from './scope'
 import { type DebugLine, findDebugTemp } from './debug-temp'
 import { sdkCompat } from './sdk-compat'
@@ -89,6 +89,8 @@ export interface CasesTurn {
   state: 'queued' | 'running' | 'done' | 'failed'
   /** The one case it is about; '' = the whole list. */
   title: string
+  /** Only the description in front of the cases is being written. */
+  guideOnly: boolean
   /** What the user asked for, if they wrote something. */
   note: string
   /** When it started (running) or ended (unix seconds). */
@@ -111,6 +113,10 @@ export interface TaskTesting {
   rerun: { since: number; count: number } | null
   /** The agent rewriting this task's cases (the whole list, or one: `title`); done / failed show for an hour. null = nothing to say. */
   casesTurn: CasesTurn | null
+  /** The task's own description for the tester; null = not written. */
+  guide: TestGuide | null
+  /** The descriptions of the tasks whose manual cases show here too (the SDK's on the app's page). */
+  foreignGuides: Array<{ label: string; guide: TestGuide }>
   cases: CaseView[]
   /** Cases of other tasks that need this task's code — they hold this PR too. */
   foreign: CaseView[]
@@ -250,12 +256,13 @@ function casesTurnOf(msgs: ReturnType<typeof listMessages>): CasesTurn | null {
   if (!ask) return null
   const title = /^ Case «([\s\S]*?)»: /.exec(ask.body.slice(CASES_ONLY_TAG.length))?.[1] ?? ''
   const note = title ? ask.body.slice(`${caseAskHead(title)}: `.length).split('\n\nCase test: «')[0] : (new RegExp(`${CASES_NOTE_HEAD}\\n([\\s\\S]*?)\\n\\nCase manual viết`).exec(ask.body)?.[1] ?? '')
+  const guideOnly = ask.body.startsWith(GUIDE_ASK_HEAD)
   const turn = ask.state === 'queued' ? undefined : msgs.find((m) => m.role === 'agent' && m.id > ask.id)
-  if (!turn) return { state: 'queued', title, note, at: ask.createdAt, reply: '' }
-  if (turn.state === 'running') return { state: 'running', title, note, at: turn.createdAt, reply: '' }
+  if (!turn) return { state: 'queued', title, guideOnly, note, at: ask.createdAt, reply: '' }
+  if (turn.state === 'running') return { state: 'running', title, guideOnly, note, at: turn.createdAt, reply: '' }
   const at = turn.endedAt ?? turn.createdAt
   if (Date.now() / 1000 - at > 3600) return null
-  return turn.state === 'done' ? { state: 'done', title, note, at, reply: turn.body.slice(0, 1500) } : { state: 'failed', title, note, at, reply: turn.message ?? '' }
+  return turn.state === 'done' ? { state: 'done', title, guideOnly, note, at, reply: turn.body.slice(0, 1500) } : { state: 'failed', title, guideOnly, note, at, reply: turn.message ?? '' }
 }
 
 /** Newest code change the case rests on: its task and the tasks it needs. */
@@ -460,7 +467,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const rerunCount = cases.filter((c) => c.source === 'agent' && c.state === 'running').length
     const hasWorktree = !!t.worktree && existsSync(t.worktree)
     const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
-    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, agentBusy, rerun: rerunCount && ask ? { since: ask.at, count: rerunCount } : null, casesTurn: casesTurnOf(msgs), cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, agentBusy, rerun: rerunCount && ask ? { since: ask.at, count: rerunCount } : null, casesTurn: casesTurnOf(msgs), guide: t.result?.testGuide ?? null, foreignGuides: [], cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
   }
   // Requirements changed upstream and the task's agent has not followed yet (updating, or waiting for the documents / the agent).
   const f2 = getFeature(featureId)
@@ -503,6 +510,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
   for (const t of out) {
     const keys = new Set(tasks.find((x) => x.id === t.taskId)?.keys ?? [])
     t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.needs.some((n) => keys.has(n.key))))
+    t.foreignGuides = out.flatMap((o) => (o.guide && t.foreign.some((c) => c.taskId === o.taskId && c.kind === 'manual') ? [{ label: o.label.split(',')[0], guide: o.guide }] : []))
     t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
     t.pushBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign].filter((c) => c.kind === 'auto'), 'auto')
     const extra = [

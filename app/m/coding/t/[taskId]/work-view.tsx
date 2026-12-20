@@ -123,7 +123,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
             : n('running')
               ? { title: 'Testing', status: `đang chạy ${n('running')} case`, tone: 'run', tab: 'testing' }
             : testing.casesTurn?.state === 'running'
-              ? { title: 'Testing', status: testing.casesTurn.title ? 'agent đang xem 1 case' : 'đang viết lại case test', tone: 'run', tab: 'testing' }
+              ? { title: 'Testing', status: testing.casesTurn.guideOnly ? 'đang viết mô tả để test' : testing.casesTurn.title ? 'agent đang xem 1 case' : 'đang viết lại case test', tone: 'run', tab: 'testing' }
             : testing.prBlocked
               ? { title: 'Testing', status: [n('todo', 'stale') ? `${n('todo', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
               : { title: 'Testing', status: `đủ test · ${n('pass')} pass${n('skip') ? ` · ${n('skip')} bỏ qua` : ''}`, tone: 'good', tab: 'testing' },

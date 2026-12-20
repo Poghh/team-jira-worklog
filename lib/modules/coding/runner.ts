@@ -167,6 +167,18 @@ function mergeCases(old: AgentResult['cases'], now: AgentResult['cases']): Agent
   ]
 }
 
+/** The new test description over the old one: none given keeps the old; asked about single cases only, its names and words are added to it. */
+function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide'], asks: string[]): AgentResult['testGuide'] {
+  if (!now || !old) return now ?? old
+  if (!asks.length || !asks.every((b) => b.startsWith(`${CASES_ONLY_TAG} Case «`))) return now
+  const name = (s: string) => s.trim().toLowerCase()
+  return {
+    about: now.about || old.about,
+    data: [...old.data.map((d) => now.data.find((x) => name(x.name) === name(d.name)) ?? d), ...now.data.filter((x) => !old.data.some((d) => name(d.name) === name(x.name)))],
+    terms: [...old.terms.map((d) => now.terms.find((x) => name(x.term) === name(d.term)) ?? d), ...now.terms.filter((x) => !old.terms.some((d) => name(d.term) === name(x.term)))],
+  }
+}
+
 /**
  * The user's message to the task's agent (or none: start / continue). While
  * the agent is busy the message waits and goes with the next turn. The first
@@ -823,8 +835,9 @@ async function finalize(m: MessageRow) {
   const casesPrev = casesPrevOf(task.basis)
   if (casesPrev && out.status === 'done') {
     const had = parseAgentResult(JSON.parse(task.result || 'null'))
+    const testGuide = mergeGuide(had?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
     patchBasis(task.id, { casesPrev: '' })
-    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases) } : out), costUsd: task.costUsd + cost })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases), testGuide } : out), costUsd: task.costUsd + cost })
     await refreshStatus(task.featureId)
     if (queuedMessages(task.id).length) await startTurn(task.id)
     return
@@ -860,6 +873,8 @@ async function finalize(m: MessageRow) {
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
   // Asked about cases along with other work: the answer may hold only the case asked about.
   if (mode === 'code' && out.cases.length && asksOf(m).some((x) => x.body.startsWith(CASES_ONLY_TAG))) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases)
+  // A turn that says nothing of the test description leaves it as it was.
+  if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.

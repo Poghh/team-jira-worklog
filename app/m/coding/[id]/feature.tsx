@@ -3762,7 +3762,7 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
       : t.rerun
         ? { text: `● đang chạy lại ${t.rerun.count} case auto`, cls: 'bg-accent-soft text-accent-ink' }
       : casesBusy(t)
-        ? { text: t.casesTurn?.state === 'queued' ? 'chờ agent viết lại case test' : t.casesTurn?.title ? '● agent đang xem 1 case test' : '● đang viết lại case test', cls: 'bg-accent-soft text-accent-ink' }
+        ? { text: t.casesTurn?.state === 'queued' ? 'chờ agent viết case test' : t.casesTurn?.guideOnly ? '● đang viết mô tả để test' : t.casesTurn?.title ? '● agent đang xem 1 case test' : '● đang viết lại case test', cls: 'bg-accent-soft text-accent-ink' }
       : !t.coded
         ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
         : t.reqChange

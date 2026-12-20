@@ -206,6 +206,14 @@ export interface Screen {
   reach: string
 }
 
+/** What a tester reads before the cases of a task: what is tested, the sample data under its names, the words of this feature. */
+export interface TestGuide {
+  about: string
+  /** `name` is used as is in the cases; `what` = what it stands for, `how` = how to get it. */
+  data: Array<{ name: string; what: string; how: string }>
+  terms: Array<{ term: string; meaning: string }>
+}
+
 /** One test case a code turn hands over (step Testing). */
 export interface AgentCase {
   title: string
@@ -260,6 +268,8 @@ export interface AgentResult {
   selftest: string[]
   /** Code tasks: the test cases of this task (step Testing) — what the agent ran itself, what the user has to check by hand. */
   cases: AgentCase[]
+  /** The description that goes with the manual cases; null = none written. */
+  testGuide: TestGuide | null
   /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
   requests: Array<{ key: string; text: string }>
   /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
@@ -303,14 +313,26 @@ export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}
 /** Before the user's own words in an ask to rewrite the whole list. */
 export const CASES_NOTE_HEAD = 'Ý của người dùng cho lượt này — áp dụng cho mọi case manual, khác luật bên dưới thì theo ý người dùng:'
 
+/** How an ask to write only the test description starts. */
+export const GUIDE_ASK_HEAD = `${CASES_ONLY_TAG} Viết mô tả để test`
+
+/** The description in front of the manual cases: the tester learns the sample names and the feature's words here, once. */
+export const TEST_GUIDE_RULE = [
+  'Mô tả để test (`test_guide`) hiện ngay trên danh sách case manual, cho người CHƯA biết gì về tính năng này. Có case manual thì phải có; đổi case thì cập nhật theo.',
+  '- `about`: 2-4 câu ngắn: tính năng làm gì, nằm ở màn nào, lần này kiểm những gì.',
+  '- `data`: MỌI tên dữ liệu mẫu dùng trong các case (nhóm, thư mục, tài khoản, file, đơn hàng… tuỳ tính năng), mỗi tên một dòng: `name` đúng từng chữ như trong case, `what` là gì / đóng vai gì, `how` cách có được (tự tạo thế nào, hay nhờ ai). Trạng thái khác nhau theo từng case thì để ở `setup` của case. Xếp thứ dùng nhiều lên trước.',
+  '- `terms`: từ riêng của tính năng hoặc của app mà người mới dễ không hiểu, giải thích bằng lời thường. Không có thì để trống.',
+].join('\n')
+
 /** How a manual case is written: short, one action a line with what is seen after it; the tester reads no code or spec. */
 export const MANUAL_CASE_RULE = [
   'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',
   '- Mỗi case kiểm MỘT ý, tối đa khoảng 6 bước. Dài hơn hoặc có nhiều phần (A / B) thì tách thành nhiều case, mỗi case tự làm được riêng.',
-  '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Test A` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
+  '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Thư mục 1` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
   '- `steps`: đánh số «1. …», mỗi bước MỘT dòng, một câu ngắn: bấm / chọn / nhập gì, đúng chữ trên nút trong «». Bước 1 nói vào màn nào. Không giải thích lý do, không ghi kết quả ở đây.',
   '- `expect`: mỗi bước có thứ cần nhìn là một dòng «Bước N: …» (N đúng số ở `steps`; trang ghép dòng này ngay dưới bước đó), một câu ngắn nói thấy gì: chữ nào, dòng nào mờ / ẩn / hiện, số mấy. Bước chỉ để đi tiếp thì không cần dòng. Dễ nhầm thì thêm một dòng cuối «Fail nếu …».',
   '- Vẫn phải cụ thể: không viết «lần lượt thử các cặp…», «chọn vài loại», «lọc đúng», «như mockup», «đúng theo spec». Nhiều tổ hợp thì liệt kê đúng tên, mỗi tổ hợp một bước ngắn; nhiều quá 6 thì chia ra các case.',
+  '- Tên dữ liệu mẫu phải đọc là hiểu: nói đúng vai trò, tiếng Việt có dấu, vd `Nhóm 1`, `Nhóm tắt thông báo`, `Nhóm ngoài thư mục`, `Tài khoản thứ hai`. KHÔNG viết tắt, không mã tự đặt (`TA-1`, `TA-Doc`, `NT 4`). Cùng một thứ thì dùng một tên ở mọi case, và có trong `test_guide.data`.',
   '- Không nhắc tên hàm, file, mã US / AC hay thuật ngữ code trong `setup`, `steps`, `expect`.',
 ].join('\n')
 
@@ -405,6 +427,16 @@ export const AGENT_SCHEMA = {
         },
         required: ['title', 'kind'],
       },
+    },
+    test_guide: {
+      type: 'object',
+      description: 'Task code, khi status = done và có case manual. ' + TEST_GUIDE_RULE,
+      properties: {
+        about: { type: 'string' },
+        data: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, what: { type: 'string' }, how: { type: 'string' } }, required: ['name', 'what'] } },
+        terms: { type: 'array', items: { type: 'object', properties: { term: { type: 'string' }, meaning: { type: 'string' } }, required: ['term', 'meaning'] } },
+      },
+      required: ['about', 'data'],
     },
     requests: {
       type: 'array',
@@ -502,6 +534,17 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       : [],
     remove: strs(r.remove),
     selftest: strs(r.selftest).slice(0, 8),
+    testGuide: (() => {
+      const g = r.test_guide as Record<string, unknown> | undefined
+      const rows = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : [])
+      const s = (v: unknown) => String(v ?? '').trim()
+      const guide = {
+        about: s(g?.about),
+        data: rows(g?.data).map((x) => ({ name: s(x?.name).replace(/^`+|`+$/g, ''), what: s(x?.what), how: s(x?.how) })).filter((x) => x.name && x.what).slice(0, 100),
+        terms: rows(g?.terms).map((x) => ({ term: s(x?.term), meaning: s(x?.meaning) })).filter((x) => x.term && x.meaning).slice(0, 50),
+      }
+      return guide.about || guide.data.length || guide.terms.length ? guide : null
+    })(),
     requests: Array.isArray(r.requests)
       ? (r.requests as Array<Record<string, unknown>>)
           .map((x) => ({ key: String(x?.key ?? '').trim().toUpperCase(), text: String(x?.text ?? '').trim() }))

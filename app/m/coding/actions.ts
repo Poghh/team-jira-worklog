@@ -24,7 +24,7 @@ import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isS
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { CASES_NOTE_HEAD, CASES_ONLY_TAG, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
+import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
@@ -4376,9 +4376,10 @@ export async function caseLogTextAction(taskId: number, caseId: string): Promise
  * Hands a case to a task's agent (one turn, paid): `log` — read the log of the
  * test and find the cause; `debug` — add DEBUG-TEMP logs along the case's flow
  * for the next run; `detail` — rewrite all this task's cases (`note`: how the user wants them, may be empty);
+ * `guide` — write only the description in front of the manual cases;
  * `rewrite` — talk about this one case (`note`: what the user wants) and rewrite it.
  */
-export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail' | 'rewrite', toTaskId?: number, note = ''): Promise<Result> {
+export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail' | 'guide' | 'rewrite', toTaskId?: number, note = ''): Promise<Result> {
   if (!on()) return OFF
   const { featureTesting } = await import('@/lib/modules/coding/testing')
   const { logExcerpt } = await import('@/lib/modules/coding/test-logs')
@@ -4390,12 +4391,22 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   const tt = all.find((x) => x.taskId === ownerTaskId)
   const c = tt?.cases.find((x) => x.id === caseId)
   const target = toTaskId ?? ownerTaskId
+  if (kind === 'guide') {
+    const list = (tt?.cases ?? []).filter((x) => x.source === 'agent' && x.kind === 'manual').map((x, i) => `${i + 1}. ${x.title}\n   Chuẩn bị: ${x.setup}\n   Bước: ${x.steps}`)
+    return talkToAgent(target, [
+      GUIDE_ASK_HEAD + ' cho các case manual của task này: CHỈ trả `test_guide`, để `cases` trống (app giữ nguyên các case). KHÔNG sửa code, KHÔNG chạy lại test. Tên dữ liệu ghi đúng như các case đang dùng, kể cả tên viết tắt — giải thích nghĩa ở `what`.',
+      TEST_GUIDE_RULE,
+      `Các case manual hiện có:\n${list.join('\n')}`,
+    ].join('\n\n'))
+  }
   if (kind === 'detail') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.setup ? `\n   Chuẩn bị: ${x.setup}` : ''}${x.steps ? `\n   Bước: ${x.steps}` : ''}${x.expect ? `\n   Mong đợi: ${x.expect}` : ''}${x.kind === 'manual' && caseGaps(x).length ? `\n   → CẦN BỔ SUNG: ${caseGaps(x).join('; ')}` : ''}`)
     const text = [
-      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho gọn, đủ ý, để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề); tách case thì phần đầu giữ tiêu đề cũ, phần còn lại là case mới tiêu đề mới (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho gọn, đủ ý, để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại và `test_guide`, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề); tách case thì phần đầu giữ tiêu đề cũ, phần còn lại là case mới tiêu đề mới (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
       note.trim() ? `${CASES_NOTE_HEAD}\n${note.trim()}` : '',
       MANUAL_CASE_RULE,
+      TEST_GUIDE_RULE,
+      tt?.guide ? `Mô tả để test hiện có (sửa cho khớp case mới):\n${JSON.stringify(tt.guide)}` : '',
       'Đọc code và tài liệu của task để lấy đủ tên, giá trị, tổ hợp cụ thể trước khi viết; case đã đúng luật trên (gọn, từng bước, có kết quả từng bước) và đúng ý người dùng thì giữ nguyên, case dài dòng thì viết gọn lại. Trong `setup`, cần web, máy / tài khoản thứ hai, iPad, proxy hay staging / production thì ghi rõ — trang gom nhóm case theo phần này. Thêm `verify` là cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
       list.length ? `Các case hiện có (lượt trước bạn đã trả case nào mà danh sách này thiếu thì đưa lại đủ, đúng tiêu đề cũ):\n${list.join('\n')}` : '',
     ]
@@ -4413,6 +4424,7 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
       head + (c.verify ? `\nKiểm tra thêm: ${c.verify}` : ''),
       'Đọc code và tài liệu của task để trả lời đúng. KHÔNG sửa code, KHÔNG chạy lại test. Cần sửa case thì trả trong `cases` CHỈ case này viết lại đủ các phần (app giữ nguyên các case khác), GIỮ NGUYÊN từng chữ `title`; người dùng muốn tách / thêm case thì trả thêm case mới với tiêu đề mới. Chỉ là câu hỏi, hoặc bạn thấy case đang đúng, thì để `cases` trống. `summary`: trả lời người dùng ngắn gọn bằng tiếng Việt, nói đã đổi gì hoặc vì sao giữ nguyên.',
       c.kind === 'manual' ? MANUAL_CASE_RULE : '',
+      c.kind === 'manual' ? `Giữ tên dữ liệu đang dùng chung với các case khác. Case dùng tên mới thì trả \`test_guide\` với \`data\` chỉ gồm các tên mới đó (app thêm vào mô tả đang có), \`about\` để trống; không thì bỏ \`test_guide\`.${tt?.guide ? ` Tên đã có: ${tt.guide.data.map((d) => d.name).join(', ')}.` : ''}` : '',
     ]
       .filter(Boolean)
       .join('\n\n')

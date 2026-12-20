@@ -107,6 +107,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
             {tab === 'manual' && t.coded && !casesBusy(t) && t.cases.some((c) => c.source === 'agent' && c.kind === 'manual') && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
           </div>
           {tab === 'manual' && manual.length > 0 && <Guide canRun={!!runApp} />}
+          {tab === 'manual' && manual.length > 0 && <TestAbout t={t} own={manual.some((c) => c.taskId === t.taskId && c.source === 'agent')} onChanged={onChanged} />}
           {/* Kept mounted on the Auto tab: a build in progress stays followed. */}
           {runApp && <div className={tab === 'manual' ? '' : 'hidden'}>{runApp}</div>}
           {tab === 'manual' && onApp.length > 0 && (
@@ -167,23 +168,23 @@ function CasesTurnBar({ t, follow, onChanged }: { t: TaskTesting; /** Reload whi
     return () => clearInterval(id)
   }, [poll])
   if (!c) return null
-  const what = c.title ? `case «${c.title}»` : 'cả danh sách case test'
+  const what = c.guideOnly ? 'mô tả để test' : c.title ? `case «${c.title}»` : 'cả danh sách case test'
   const time = new Date(c.at * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   return (
     <div role="status" className={'flex flex-col gap-1 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-accent/50 bg-accent-soft/60' : c.state === 'failed' ? 'border-crit/40 bg-crit-soft/50' : 'border-good/40 bg-good-soft/50')}>
       {c.state === 'running' ? (
         <span>
           <span className="mr-1.5 inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden />
-          <b>Agent đang {c.title ? 'xem / viết lại' : 'viết lại'} {what}</b> (từ {time}), không đụng code. Danh sách bên dưới vẫn là bản cũ, xong sẽ tự đổi — nên đợi xong rồi test tiếp.
+          <b>Agent đang {c.guideOnly ? 'viết' : c.title ? 'xem / viết lại' : 'viết lại'} {what}</b> (từ {time}), {c.guideOnly ? 'không đụng code và các case — xong thì hiện ngay bên dưới.' : 'không đụng code. Danh sách bên dưới vẫn là bản cũ, xong sẽ tự đổi — nên đợi xong rồi test tiếp.'}
         </span>
       ) : c.state === 'queued' ? (
         <span>
-          <b>Đang chờ agent rảnh để viết lại {what}.</b> Danh sách bên dưới vẫn là bản cũ.
+          <b>Đang chờ agent rảnh để viết {c.guideOnly ? '' : 'lại '}{what}.</b>{c.guideOnly ? '' : ' Danh sách bên dưới vẫn là bản cũ.'}
         </span>
       ) : c.state === 'failed' ? (
         <span>
-          <b className="text-crit">Lượt viết lại {what} bị lỗi / dừng</b> lúc {time}
-          {c.reply ? `: ${c.reply}` : ''}. Danh sách giữ bản cũ — gửi lại nếu cần.
+          <b className="text-crit">Lượt viết {c.guideOnly ? '' : 'lại '}{what} bị lỗi / dừng</b> lúc {time}
+          {c.reply ? `: ${c.reply}` : ''}. {c.guideOnly ? 'Các case vẫn giữ nguyên' : 'Danh sách giữ bản cũ'} — gửi lại nếu cần.
         </span>
       ) : (
         <details>
@@ -318,6 +319,102 @@ function ManualGroups({ cases, showDone, t, featureId, onChanged }: { cases: Cas
         )
       })}
     </div>
+  )
+}
+
+const ABOUT_KEY = 'coding.testAbout'
+
+/** What the feature's tester must know first: what is tested, what each sample name stands for, the feature's own words. */
+function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has manual cases of its own here. */ own: boolean; onChanged: () => void }) {
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const key = `${ABOUT_KEY}.${t.taskId}`
+  const [show, setShow] = useState(() => {
+    try {
+      return localStorage.getItem(key) !== 'closed'
+    } catch {
+      return true
+    }
+  })
+  const toggle = () => {
+    setShow(!show)
+    try {
+      localStorage.setItem(key, show ? 'closed' : 'open')
+    } catch {}
+  }
+  const guides = [...(t.guide ? [{ label: t.label.split(',')[0], guide: t.guide }] : []), ...t.foreignGuides]
+  return (
+    <>
+      {guides.length > 0 && (
+        <section aria-label="Mô tả để test" className="flex flex-col gap-3 rounded-md border border-line px-3 py-2 text-[13px]">
+          <button type="button" onClick={toggle} aria-expanded={show} className="flex items-center gap-1.5 text-left font-semibold">
+            <span className="text-ink-3">{show ? '▾' : '▸'}</span>
+            Mô tả và dữ liệu dùng để test
+            <span className="ml-auto text-[12px] font-normal text-ink-3">{show ? 'Thu gọn' : `${guides.reduce((n, g) => n + g.guide.data.length, 0)} tên dữ liệu mẫu`}</span>
+          </button>
+          {show &&
+            guides.map(({ label, guide: g }) => (
+              <div key={label} className="flex flex-col gap-2">
+                {guides.length > 1 && <div className="text-[12px] font-semibold text-ink-3">Case của {label}</div>}
+                {g.about && <p className="leading-relaxed whitespace-pre-wrap">{g.about}</p>}
+                {g.data.length > 0 && (
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-[12.5px]">
+                      <thead>
+                        <tr className="text-[12px] text-ink-3">
+                          <th className="py-1 pr-3 font-medium">Tên trong case</th>
+                          <th className="py-1 pr-3 font-medium">Là gì</th>
+                          <th className="py-1 font-medium">Cách chuẩn bị</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {g.data.map((d) => (
+                          <tr key={d.name} className="border-t border-line align-top">
+                            <td className="py-1.5 pr-3 font-medium">{d.name}</td>
+                            <td className="py-1.5 pr-3">{d.what}</td>
+                            <td className="py-1.5 whitespace-pre-wrap text-ink-2">{d.how || '—'}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
+                {g.terms.length > 0 && (
+                  <dl className="flex flex-col gap-1 text-[12.5px]">
+                    {g.terms.map((x) => (
+                      <div key={x.term}>
+                        <dt className="inline font-medium">{x.term}</dt>
+                        <dd className="inline text-ink-2">: {x.meaning}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                )}
+              </div>
+            ))}
+        </section>
+      )}
+      {own && !t.guide && t.coded && !casesBusy(t) && (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+          <span>Task này chưa có mô tả để test: tên dữ liệu mẫu trong case là gì, chuẩn bị ra sao.</span>
+          <button
+            type="button"
+            className={BTN + ' !py-0.5 text-[12px]'}
+            disabled={busy}
+            onClick={() =>
+              start(async () => {
+                const r = await caseAgentAction(t.taskId, '', 'guide')
+                setMsg(r.ok ? '' : r.message)
+                onChanged()
+              })
+            }
+          >
+            Nhờ agent viết mô tả
+          </button>
+          <Help text="Một lượt agent (tốn token), không sửa code, không đổi case nào. Muốn đổi luôn các tên khó hiểu trong case thì dùng «Nhờ agent viết lại cả danh sách» — lượt đó viết cả mô tả." />
+          {msg && <span className="text-crit">{msg}</span>}
+        </div>
+      )}
+    </>
   )
 }
 
