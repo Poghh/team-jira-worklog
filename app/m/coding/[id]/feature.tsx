@@ -28,7 +28,7 @@ import type { PlanEdit, TeamTask } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
-import { TaskCases, caseCounts } from '../testing-view'
+import { TaskCases, caseCounts, casesBusy } from '../testing-view'
 import { DepsPanel } from '../deps-view'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
@@ -3714,17 +3714,26 @@ function TestingStep({ featureId }: { featureId: number }) {
   useEffect(() => {
     void load()
   }, [load])
+  // An agent rewriting cases: the row follows it, open or not.
+  const writing = Boolean(data?.some(casesBusy))
+  useEffect(() => {
+    if (!writing) return
+    const id = setInterval(() => document.visibilityState === 'visible' && void load(), 15_000)
+    return () => clearInterval(id)
+  }, [writing, load])
   if (err) return <div className="text-[12.5px] text-crit">{err}</div>
   if (!data) return <LoadingPanel bare lines={6} note="Đang đọc case test của các task…" />
   if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
   const open = data.filter((t) => t.state !== 'merged')
-  const held = open.filter((t) => t.coded && t.pushBlocked).length
+  // The agent at work holds the push too: not a case that failed.
+  const held = open.filter((t) => t.coded && t.pushBlocked && !t.agentBusy).length
+  const atWork = open.filter((t) => t.coded && t.agentBusy).length
   const draft = open.filter((t) => t.coded && !t.pushBlocked && t.prBlocked).length
   return (
     <div className="flex flex-col gap-4">
       <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
         <span>
-          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} đủ test · {draft} được tạo PR Draft (còn test manual) · {held} còn case auto chưa pass · {data.filter((t) => t.state === 'merged').length} đã merge
+          {data.length} task · {open.filter((t) => t.coded && !t.prBlocked).length} đủ test · {draft} được tạo PR Draft (còn test manual) · {held} còn case auto chưa pass{atWork ? ` · ${atWork} agent đang làm` : ''} · {data.filter((t) => t.state === 'merged').length} đã merge
         </span>
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
           Tải lại
@@ -3752,6 +3761,8 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
       ? { text: 'đã merge', cls: 'bg-good-soft text-good' }
       : t.rerun
         ? { text: `● đang chạy lại ${t.rerun.count} case auto`, cls: 'bg-accent-soft text-accent-ink' }
+      : casesBusy(t)
+        ? { text: t.casesTurn?.state === 'queued' ? 'chờ agent viết lại case test' : t.casesTurn?.title ? '● agent đang xem 1 case test' : '● đang viết lại case test', cls: 'bg-accent-soft text-accent-ink' }
       : !t.coded
         ? { text: 'chờ code xong', cls: 'bg-surface-2 text-ink-3' }
         : t.reqChange

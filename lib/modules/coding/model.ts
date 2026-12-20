@@ -300,6 +300,9 @@ export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 /** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
 export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
 
+/** Before the user's own words in an ask to rewrite the whole list. */
+export const CASES_NOTE_HEAD = 'Ý của người dùng cho lượt này — áp dụng cho mọi case manual, khác luật bên dưới thì theo ý người dùng:'
+
 /** How a manual case is written: short, one action a line with what is seen after it; the tester reads no code or spec. */
 export const MANUAL_CASE_RULE = [
   'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',

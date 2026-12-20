@@ -73,9 +73,10 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
             {t.repoName}
             {t.branch ? ` · ${t.branch}` : ''}
           </span>
-          <StatePill s={t.state} />
+          <StatePill s={t.state} cases={t.casesTurn?.state === 'running'} />
         </div>
       )}
+      <CasesTurnBar t={t} follow={compact} onChanged={onChanged} />
       <Gate t={t} />
       <RetestBar t={t} onChanged={onChanged} />
       {logLeft.length > 0 && (
@@ -103,7 +104,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
                 {left > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] text-warn">{left} chưa xong</span>}
               </button>
             ))}
-            {tab === 'manual' && t.coded && t.cases.some((c) => c.source === 'agent' && c.kind === 'manual') && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
+            {tab === 'manual' && t.coded && !casesBusy(t) && t.cases.some((c) => c.source === 'agent' && c.kind === 'manual') && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
           </div>
           {tab === 'manual' && manual.length > 0 && <Guide canRun={!!runApp} />}
           {/* Kept mounted on the Auto tab: a build in progress stays followed. */}
@@ -144,6 +145,55 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
           )}
         </>
       )}
+    </div>
+  )
+}
+
+/** The agent is rewriting this task's cases, or will when it is free. */
+export const casesBusy = (t: TaskTesting) => t.casesTurn?.state === 'running' || t.casesTurn?.state === 'queued'
+
+/** The turn rewriting the cases: under way (the list below is still the old one), then how it ended. */
+function CasesTurnBar({ t, follow, onChanged }: { t: TaskTesting; /** Reload while waiting (the list of step Testing does it itself). */ follow: boolean; onChanged: () => void }) {
+  const c = t.casesTurn
+  const waiting = casesBusy(t)
+  const poll = waiting && follow
+  const reload = useRef(onChanged)
+  useEffect(() => {
+    reload.current = onChanged
+  })
+  useEffect(() => {
+    if (!poll) return
+    const id = setInterval(() => document.visibilityState === 'visible' && reload.current(), 15_000)
+    return () => clearInterval(id)
+  }, [poll])
+  if (!c) return null
+  const what = c.title ? `case «${c.title}»` : 'cả danh sách case test'
+  const time = new Date(c.at * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  return (
+    <div role="status" className={'flex flex-col gap-1 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-accent/50 bg-accent-soft/60' : c.state === 'failed' ? 'border-crit/40 bg-crit-soft/50' : 'border-good/40 bg-good-soft/50')}>
+      {c.state === 'running' ? (
+        <span>
+          <span className="mr-1.5 inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden />
+          <b>Agent đang {c.title ? 'xem / viết lại' : 'viết lại'} {what}</b> (từ {time}), không đụng code. Danh sách bên dưới vẫn là bản cũ, xong sẽ tự đổi — nên đợi xong rồi test tiếp.
+        </span>
+      ) : c.state === 'queued' ? (
+        <span>
+          <b>Đang chờ agent rảnh để viết lại {what}.</b> Danh sách bên dưới vẫn là bản cũ.
+        </span>
+      ) : c.state === 'failed' ? (
+        <span>
+          <b className="text-crit">Lượt viết lại {what} bị lỗi / dừng</b> lúc {time}
+          {c.reply ? `: ${c.reply}` : ''}. Danh sách giữ bản cũ — gửi lại nếu cần.
+        </span>
+      ) : (
+        <details>
+          <summary className="cursor-pointer">
+            <b className="text-good">✓ Agent làm xong {what}</b> lúc {time} — xem agent trả lời
+          </summary>
+          <div className="mt-1 whitespace-pre-wrap text-ink-2">{c.reply}</div>
+        </details>
+      )}
+      {waiting && c.note && <span className="whitespace-pre-wrap text-ink-3">Ý của bạn: {c.note}</span>}
     </div>
   )
 }

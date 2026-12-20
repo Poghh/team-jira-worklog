@@ -26,7 +26,7 @@ function Node({ n }: { n: DepNode | undefined }) {
       <span className="max-w-[340px] truncate text-[12.5px]" title={n.title}>
         {n.title}
       </span>
-      {n.state ? <StatePill s={n.state} /> : <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">chưa có task</span>}
+      {n.state ? <StatePill s={n.state} cases={n.cases} /> : <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">chưa có task</span>}
       {!n.taskId && n.createHref && (
         <Link href={n.createHref} className={BTN_PRI + ' !py-0.5 text-[12px]'}>
           Tạo task code

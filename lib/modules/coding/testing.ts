@@ -9,7 +9,7 @@ import { getBatch } from '@/lib/batch/store'
 import { getRepo } from '@/lib/modules/code-review/config'
 
 import { getCodingConfig } from './config'
-import { type AgentCase, type TaskState, caseAskHead, featureRepos, parseSteps } from './model'
+import { type AgentCase, CASES_NOTE_HEAD, CASES_ONLY_TAG, type TaskState, caseAskHead, featureRepos, parseSteps } from './model'
 import { taskScope } from './scope'
 import { type DebugLine, findDebugTemp } from './debug-temp'
 import { sdkCompat } from './sdk-compat'
@@ -85,6 +85,17 @@ export interface CaseView {
   log: CaseLog | null
 }
 
+export interface CasesTurn {
+  state: 'queued' | 'running' | 'done' | 'failed'
+  /** The one case it is about; '' = the whole list. */
+  title: string
+  /** What the user asked for, if they wrote something. */
+  note: string
+  /** When it started (running) or ended (unix seconds). */
+  at: number
+  reply: string
+}
+
 export interface TaskTesting {
   taskId: number
   label: string
@@ -98,6 +109,8 @@ export interface TaskTesting {
   agentBusy: boolean
   /** The turn re-running auto cases the user asked for: since when, how many. null = none at work. */
   rerun: { since: number; count: number } | null
+  /** The agent rewriting this task's cases (the whole list, or one: `title`); done / failed show for an hour. null = nothing to say. */
+  casesTurn: CasesTurn | null
   cases: CaseView[]
   /** Cases of other tasks that need this task's code — they hold this PR too. */
   foreign: CaseView[]
@@ -229,6 +242,20 @@ function talkOf(title: string, msgs: ReturnType<typeof listMessages>): CaseView[
   if (!turn) return { ask: said, state: 'queued', reply: '' }
   if (turn.state === 'running') return { ask: said, state: 'running', reply: '' }
   return turn.state === 'done' ? { ask: said, state: 'done', reply: turn.body.slice(0, 1500) } : { ask: said, state: 'failed', reply: turn.message ?? '' }
+}
+
+/** The last ask to rewrite cases and where its turn stands. */
+function casesTurnOf(msgs: ReturnType<typeof listMessages>): CasesTurn | null {
+  const ask = msgs.filter((m) => m.role === 'user' && m.body.startsWith(CASES_ONLY_TAG)).at(-1)
+  if (!ask) return null
+  const title = /^ Case «([\s\S]*?)»: /.exec(ask.body.slice(CASES_ONLY_TAG.length))?.[1] ?? ''
+  const note = title ? ask.body.slice(`${caseAskHead(title)}: `.length).split('\n\nCase test: «')[0] : (new RegExp(`${CASES_NOTE_HEAD}\\n([\\s\\S]*?)\\n\\nCase manual viết`).exec(ask.body)?.[1] ?? '')
+  const turn = ask.state === 'queued' ? undefined : msgs.find((m) => m.role === 'agent' && m.id > ask.id)
+  if (!turn) return { state: 'queued', title, note, at: ask.createdAt, reply: '' }
+  if (turn.state === 'running') return { state: 'running', title, note, at: turn.createdAt, reply: '' }
+  const at = turn.endedAt ?? turn.createdAt
+  if (Date.now() / 1000 - at > 3600) return null
+  return turn.state === 'done' ? { state: 'done', title, note, at, reply: turn.body.slice(0, 1500) } : { state: 'failed', title, note, at, reply: turn.message ?? '' }
 }
 
 /** Newest code change the case rests on: its task and the tasks it needs. */
@@ -433,7 +460,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const rerunCount = cases.filter((c) => c.source === 'agent' && c.state === 'running').length
     const hasWorktree = !!t.worktree && existsSync(t.worktree)
     const debugTemp = hasWorktree && t.state !== 'merged' ? await findDebugTemp(t.worktree) : []
-    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, agentBusy, rerun: rerunCount && ask ? { since: ask.at, count: rerunCount } : null, cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
+    out.push({ taskId: t.id, label: labelOf(t), title: t.title, repoName: repoName(t.repoId), branch: t.branch, state: t.state, coded, agentBusy, rerun: rerunCount && ask ? { since: ask.at, count: rerunCount } : null, casesTurn: casesTurnOf(msgs), cases, foreign: [], prBlocked: null, pushBlocked: null, prBase: f ? taskScope(t, f).target : t.baseRef, git: null, debugTemp, hasWorktree, iosApp: hasWorktree && t.state !== 'merged' && isIosApp(t.worktree), library: hasWorktree && isRustSdk(t.worktree), keys: t.keys, repoId: t.repoId, worktreeName: t.worktree ? t.worktree.split('/').pop() ?? '' : '', reqChange: '' })
   }
   // Requirements changed upstream and the task's agent has not followed yet (updating, or waiting for the documents / the agent).
   const f2 = getFeature(featureId)
