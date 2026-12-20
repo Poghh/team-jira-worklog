@@ -4375,7 +4375,7 @@ export async function caseLogTextAction(taskId: number, caseId: string): Promise
 /**
  * Hands a case to a task's agent (one turn, paid): `log` — read the log of the
  * test and find the cause; `debug` — add DEBUG-TEMP logs along the case's flow
- * for the next run; `detail` — rewrite this task's cases with full steps;
+ * for the next run; `detail` — rewrite all this task's cases (`note`: how the user wants them, may be empty);
  * `rewrite` — talk about this one case (`note`: what the user wants) and rewrite it.
  */
 export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail' | 'rewrite', toTaskId?: number, note = ''): Promise<Result> {
@@ -4393,9 +4393,10 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   if (kind === 'detail') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.setup ? `\n   Chuẩn bị: ${x.setup}` : ''}${x.steps ? `\n   Bước: ${x.steps}` : ''}${x.expect ? `\n   Mong đợi: ${x.expect}` : ''}${x.kind === 'manual' && caseGaps(x).length ? `\n   → CẦN BỔ SUNG: ${caseGaps(x).join('; ')}` : ''}`)
     const text = [
-      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho đầy đủ để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề) (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho gọn, đủ ý, để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề); tách case thì phần đầu giữ tiêu đề cũ, phần còn lại là case mới tiêu đề mới (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      note.trim() ? `Ý của người dùng cho lượt này — áp dụng cho mọi case manual, khác luật bên dưới thì theo ý người dùng:\n${note.trim()}` : '',
       MANUAL_CASE_RULE,
-      'Đọc code và tài liệu của task để lấy đủ tên, giá trị, tổ hợp cụ thể trước khi viết; case đã đủ chi tiết thì giữ nguyên. Trong `setup`, cần web, máy / tài khoản thứ hai, iPad, proxy hay staging / production thì ghi rõ — trang gom nhóm case theo phần này. Thêm `verify` là cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
+      'Đọc code và tài liệu của task để lấy đủ tên, giá trị, tổ hợp cụ thể trước khi viết; case đã đúng luật trên (gọn, từng bước, có kết quả từng bước) và đúng ý người dùng thì giữ nguyên, case dài dòng thì viết gọn lại. Trong `setup`, cần web, máy / tài khoản thứ hai, iPad, proxy hay staging / production thì ghi rõ — trang gom nhóm case theo phần này. Thêm `verify` là cách xác nhận thêm (API / account data) nếu cần, `log_check` khi case chỉ chắc được qua log (dòng / sự kiện bạn sẽ tìm — thiếu log thì nói rõ cần gắn log debug). Giữ `needs` đúng mã task cần.',
       list.length ? `Các case hiện có (lượt trước bạn đã trả case nào mà danh sách này thiếu thì đưa lại đủ, đúng tiêu đề cũ):\n${list.join('\n')}` : '',
     ]
       .filter(Boolean)

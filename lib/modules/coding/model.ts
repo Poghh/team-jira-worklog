@@ -300,13 +300,15 @@ export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 /** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
 export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
 
-/** How a manual case is written: the tester follows it without reading code, spec or asking the agent. Long is fine, vague is not. */
+/** How a manual case is written: short, one action a line with what is seen after it; the tester reads no code or spec. */
 export const MANUAL_CASE_RULE = [
-  'Case manual viết cho người CHƯA đọc code, spec hay TDD: đọc đúng case đó là test được và kết luận được pass / fail. Dài cũng được, thiếu ý thì không.',
-  '- Không viết chung chung («lần lượt thử các cặp…», «tạo tình huống có…», «chọn vài loại», «lọc đúng», «như mockup», «đúng theo spec»). Nhiều tổ hợp / giá trị thì LIỆT KÊ HẾT từng tổ hợp đúng tên hiện trên màn, mỗi tổ hợp một dòng: chọn gì ở mục nào → thấy gì. Danh sách lấy từ code / tài liệu, không để người test tự suy ra.',
-  '- `setup`: build nào, môi trường, tài khoản, dữ liệu cần có kèm TÊN cụ thể (vd thư mục `Test A`, phòng X đang tắt thông báo) và cách tạo từng thứ. Không cần gì thêm thì vẫn ghi rõ (vd «Build Lite từ worktree task này, một tài khoản có vài phòng; không cần dữ liệu riêng»). Không ghi «như case …»: chép lại đủ phần chuẩn bị.',
-  '- `steps`: bắt đầu từ màn mở đầu (vào từ tab / menu nào), mỗi dòng một thao tác, ghi đúng chữ trên nút / mục trong «», đúng giá trị cần nhập. Thử nhiều tổ hợp thì ghi cả cách đưa màn về trạng thái ban đầu giữa hai lần.',
-  '- `expect`: theo từng bước («Bước 3: …»), ghi đúng thứ nhìn thấy: chữ nào, dòng nào mờ / ẩn / hiện, số mấy; kèm dấu hiệu thế nào là fail nếu dễ nhầm. So với mockup thì kể ra những điểm cần so (màu, icon, chữ) và mở ảnh ở đâu.',
+  'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',
+  '- Mỗi case kiểm MỘT ý, tối đa khoảng 6 bước. Dài hơn hoặc có nhiều phần (A / B) thì tách thành nhiều case, mỗi case tự làm được riêng.',
+  '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Test A` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
+  '- `steps`: đánh số «1. …», mỗi bước MỘT dòng, một câu ngắn: bấm / chọn / nhập gì, đúng chữ trên nút trong «». Bước 1 nói vào màn nào. Không giải thích lý do, không ghi kết quả ở đây.',
+  '- `expect`: mỗi bước có thứ cần nhìn là một dòng «Bước N: …» (N đúng số ở `steps`; trang ghép dòng này ngay dưới bước đó), một câu ngắn nói thấy gì: chữ nào, dòng nào mờ / ẩn / hiện, số mấy. Bước chỉ để đi tiếp thì không cần dòng. Dễ nhầm thì thêm một dòng cuối «Fail nếu …».',
+  '- Vẫn phải cụ thể: không viết «lần lượt thử các cặp…», «chọn vài loại», «lọc đúng», «như mockup», «đúng theo spec». Nhiều tổ hợp thì liệt kê đúng tên, mỗi tổ hợp một bước ngắn; nhiều quá 6 thì chia ra các case.',
+  '- Không nhắc tên hàm, file, mã US / AC hay thuật ngữ code trong `setup`, `steps`, `expect`.',
 ].join('\n')
 
 export const DOC_CHANGE_HINT =
@@ -390,8 +392,8 @@ export const AGENT_SCHEMA = {
           title: { type: 'string', description: 'Một dòng: kiểm tra gì.' },
           kind: { type: 'string', enum: ['auto', 'manual'] },
           setup: { type: 'string', description: 'manual: chuẩn bị trước khi test — build nào (vd SDK local nhúng vào worktree task app), app / môi trường, tài khoản, dữ liệu có sẵn (vd thư mục có cờ nào, tạo bằng cách nào).' },
-          steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác cụ thể trên màn hình (vào màn nào, bấm gì, nhập gì) — người test không đọc code vẫn làm được. auto: test nào / lệnh nào.' },
-          expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao.' },
+          steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác ngắn trên màn hình (vào màn nào, bấm gì, nhập gì). auto: test nào / lệnh nào.' },
+          expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao. manual: mỗi dòng «Bước N: …» theo số ở `steps`.' },
           verify: { type: 'string', description: 'manual: cách xác nhận ngoài màn hình nếu cần — dòng log nào (app ghi log theo case), gọi API / xem account data thế nào.' },
           log_check: { type: 'string', description: 'manual: case chỉ xác nhận chắc được qua log (luồng ngầm, dữ liệu gửi / nhận, sync, không thấy rõ trên màn): ghi dòng / sự kiện log bạn sẽ tìm khi đọc (có sẵn hoặc log DEBUG-TEMP bạn đã gắn). Có thì người test BẮT BUỘC ghi log khi test và gửi bạn đọc trước khi pass. Nhìn màn hình là đủ thì để trống.' },
           needs: { type: 'array', items: { type: 'string' }, description: 'Mã Jira của task khác phải có code mới test được case này.' },

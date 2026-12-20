@@ -2,7 +2,7 @@
 
 import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/testing'
 import type { LogTarget } from '@/lib/modules/coding/test-logs'
-import { caseGaps, groupCases } from '@/lib/modules/coding/test-groups'
+import { caseGaps, groupCases, pairSteps } from '@/lib/modules/coding/test-groups'
 import Link from 'next/link'
 import { useEffect, useRef, useState, useTransition } from 'react'
 
@@ -91,7 +91,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
         <div className="text-[12.5px] text-ink-3">Agent chưa ghi case test nào — nhắn agent liệt kê case (auto / manual) cho task này.</div>
       ) : (
         <>
-          <div role="tablist" aria-label="Loại case" className="flex items-center gap-1 border-b border-line">
+          <div role="tablist" aria-label="Loại case" className="flex flex-wrap items-center gap-1 border-b border-line">
             {(
               [
                 ['manual', `Manual · bạn test (${manual.length})`, manual.filter(open).length],
@@ -194,7 +194,7 @@ function Guide({ canRun }: { canRun: boolean }) {
               <b>Test theo từng nhóm, từ trên xuống.</b> Các case trong một nhóm cần chuẩn bị giống nhau nên làm liền một lượt.
             </li>
             <li>
-              <b>Mở từng case</b>, làm theo «Chuẩn bị» và «Các bước», rồi so với «Kết quả mong đợi».
+              <b>Mở từng case</b>, chuẩn bị xong thì làm từng bước; dòng xanh «→» dưới mỗi bước là thứ phải thấy.
             </li>
             <li>
               <b>Tự bấm kết quả</b> (agent không thấy màn hình nên không đánh giùm được):
@@ -274,24 +274,56 @@ function ManualGroups({ cases, showDone, t, featureId, onChanged }: { cases: Cas
 function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; onChanged: () => void }) {
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
+  const [writing, setWriting] = useState(false)
+  const [text, setText] = useState('')
+  const send = () =>
+    start(async () => {
+      const r = await caseAgentAction(taskId, '', 'detail', undefined, text)
+      setMsg(r.ok ? 'Đã gửi — agent đang viết lại.' : r.message)
+      if (r.ok) {
+        setWriting(false)
+        setText('')
+      }
+      onChanged()
+    })
+  if (writing)
+    return (
+      <div className="flex w-full flex-col gap-1.5 pb-2 text-[12.5px]">
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          rows={3}
+          className={INPUT + ' w-full text-[12.5px]'}
+          placeholder="Muốn viết lại thế nào (không bắt buộc) — vd: phần chuẩn bị ngắn hơn, mỗi case tối đa 4 bước, tách riêng phần iPad"
+          aria-label="Ý của bạn khi agent viết lại cả danh sách case"
+          autoFocus
+        />
+        <div className="flex flex-wrap items-center gap-2">
+          <button type="button" className={BTN_PRI + ' text-[12px]'} disabled={busy} onClick={send}>
+            Gửi agent viết lại
+          </button>
+          <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setWriting(false)}>
+            Thôi
+          </button>
+          <span className="text-ink-3">Để trống thì agent viết theo mẫu có sẵn: gọn, mỗi bước một dòng kèm kết quả mong đợi, case dài thì tách ra.</span>
+          {msg && <span className="text-crit">{msg}</span>}
+        </div>
+      </div>
+    )
   return (
     <span className="ml-auto inline-flex items-center gap-1.5 pb-1">
       {msg && <span className="text-[12px] text-ink-3">{msg}</span>}
       <button
         type="button"
         className={(thin ? BTN : BTN_GHOST) + ' !py-0.5 text-[12px]'}
-        disabled={busy}
-        onClick={() =>
-          start(async () => {
-            const r = await caseAgentAction(taskId, '', 'detail')
-            setMsg(r.ok ? 'Đã gửi — agent đang viết lại.' : r.message)
-            onChanged()
-          })
-        }
+        onClick={() => {
+          setMsg('')
+          setWriting(true)
+        }}
       >
-        {thin ? `Nhờ agent viết chi tiết (${thin} case chưa đủ chi tiết)` : 'Nhờ agent viết lại cả danh sách'}
+        {thin ? `Nhờ agent viết lại cả danh sách (${thin} case chưa đủ chi tiết)` : 'Nhờ agent viết lại cả danh sách'}
       </button>
-      <Help text="Một lượt agent (tốn token), không sửa code: viết lại các case với phần chuẩn bị (build, tài khoản, dữ liệu), các bước đánh số trên màn hình, kết quả mong đợi và cách kiểm tra thêm. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi. Chỉ một case chưa ưng thì mở case đó → «Trao đổi / nhờ viết lại case này»." />
+      <Help text="Mở ô để ghi bạn muốn viết lại thế nào, rồi gửi. Một lượt agent (tốn token), không sửa code. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi. Lượt này không xoá case nào — case không cần thì bấm «Bỏ qua». Chỉ một case chưa ưng thì mở case đó → «Trao đổi / nhờ viết lại case này»." />
     </span>
   )
 }
@@ -501,6 +533,39 @@ function Section({ label, text }: { label: string; text: string }) {
   )
 }
 
+/** Each step with what must be seen right under it, so the tester does not jump between two lists. */
+function StepList({ pairs }: { pairs: NonNullable<ReturnType<typeof pairSteps>> }) {
+  return (
+    <div className="flex flex-col gap-1">
+      <div className="text-[11.5px] font-semibold tracking-wide text-ink-3 uppercase">Các bước và kết quả mong đợi</div>
+      <ol className="flex flex-col gap-2">
+        {pairs.lines.map((l, i) =>
+          l.n === null ? (
+            <li key={i} className="text-[13px] font-semibold text-ink">
+              {l.text}
+            </li>
+          ) : (
+            <li key={i} className="flex gap-2 text-[13px] leading-relaxed">
+              <span className="w-5 shrink-0 text-right font-semibold text-ink-3">{l.n}.</span>
+              <div className="min-w-0 flex-1">
+                <div className="whitespace-pre-wrap text-ink">{l.text}</div>
+                {l.expect && (
+                  <div className="mt-0.5 flex gap-1.5 text-good">
+                    <span aria-hidden>→</span>
+                    <span className="sr-only">Phải thấy:</span>
+                    <div className="min-w-0 whitespace-pre-wrap">{l.expect}</div>
+                  </div>
+                )}
+              </div>
+            </li>
+          )
+        )}
+      </ol>
+      {pairs.rest && <div className="text-[13px] leading-relaxed whitespace-pre-wrap text-ink">{pairs.rest}</div>}
+    </div>
+  )
+}
+
 /** Talk with the agent about one case: what to change or ask; its answer shows here and the case is rewritten in place. */
 function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
   const [writing, setWriting] = useState(false)
@@ -569,6 +634,7 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
 
 function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; onChanged: () => void }) {
   const manual = c.kind === 'manual'
+  const pairs = manual ? pairSteps(c) : null
   const [toggled, setToggled] = useState<boolean | null>(null)
   const expanded = toggled ?? (next || c.state === 'fail' || (!manual && c.state === 'blocked'))
   const [ask, setAsk] = useState<'' | 'fail' | 'skip'>('')
@@ -673,8 +739,14 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
             </div>
           )}
           <Section label="Chuẩn bị" text={c.setup} />
-          <Section label={manual ? 'Các bước' : 'Test / lệnh'} text={c.steps} />
-          <Section label="Kết quả mong đợi" text={c.expect} />
+          {pairs ? (
+            <StepList pairs={pairs} />
+          ) : (
+            <>
+              <Section label={manual ? 'Các bước' : 'Test / lệnh'} text={c.steps} />
+              <Section label="Kết quả mong đợi" text={c.expect} />
+            </>
+          )}
           <Section label="Kiểm tra thêm" text={c.verify} />
           {c.command && <div className="font-mono text-[12px] break-all text-ink-3">$ {c.command}</div>}
           {c.detail.length > 0 && (

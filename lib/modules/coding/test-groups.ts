@@ -48,13 +48,78 @@ const SHORT = 200
 
 /** What a manual case lacks to be tested without asking (read from its text, no agent turn). Empty = detailed enough. */
 export function caseGaps(c: Pick<CaseView, 'setup' | 'steps' | 'expect'>): string[] {
+  // What is in «» is a label on the screen, not the author's own vague words.
+  const own = (s: string) => s.replace(/«[^»]*»/g, '')
   const steps = c.steps.trim()
   const out: string[] = []
   if (!c.setup.trim()) out.push('chưa ghi chuẩn bị gì')
   if (!steps) out.push('chưa có các bước')
-  else if (steps.length < SHORT && VAGUE_STEP.test(steps)) out.push('bước còn chung chung, chưa nói rõ chọn / nhập gì')
+  else if (steps.length < SHORT && VAGUE_STEP.test(own(steps))) out.push('bước còn chung chung, chưa nói rõ chọn / nhập gì')
   else if (steps.split('\n').filter((l) => l.trim()).length < 2) out.push('chỉ có một bước')
   if (!c.expect.trim()) out.push('chưa có kết quả mong đợi')
-  else if (c.expect.length < SHORT && VAGUE_EXPECT.test(c.expect)) out.push('kết quả mong đợi còn chung chung')
+  else if (c.expect.length < SHORT && VAGUE_EXPECT.test(own(c.expect))) out.push('kết quả mong đợi còn chung chung')
   return out
+}
+
+export interface StepLine {
+  /** The step's number; null = a heading between steps («Phần A …»). */
+  n: number | null
+  text: string
+  /** What must be seen after it ('' = nothing to check). */
+  expect: string
+}
+
+/** «Bước 3: …», «Bước 1 và 2: …», «Bước 3–5, …» → the step numbers and the rest of the line. */
+function stepRef(line: string): { nums: number[]; rest: string } | null {
+  const m = /^[-•\s]*(?:ở |sau )?bước\s+(\d+(?:\s*(?:,|và|[-–])\s*(?:bước\s+)?\d+)*)\s*[:,.–-]?\s*(.*)$/iu.exec(line)
+  if (!m) return null
+  const nums: number[] = []
+  for (const part of m[1].split(/,|và/)) {
+    const [a, b] = (part.match(/\d+/g) ?? []).map(Number)
+    if (b && b > a && b - a < 50) for (let i = a; i <= b; i++) nums.push(i)
+    else if (a) nums.push(a)
+  }
+  return nums.length ? { nums, rest: m[2] } : null
+}
+
+/**
+ * The steps, each with its own expected result under it (the «Bước N: …» lines of `expect`); `rest` = the lines about
+ * the whole case. Null when the text is not written that way: shown as two plain blocks then.
+ */
+export function pairSteps(c: Pick<CaseView, 'steps' | 'expect'>): { lines: StepLine[]; rest: string } | null {
+  const lines: StepLine[] = []
+  for (const raw of c.steps.split('\n')) {
+    const l = raw.trimEnd()
+    if (!l.trim()) continue
+    const m = /^\s*(\d+)[.)]\s+(.*)$/.exec(l)
+    const last = lines.at(-1)
+    if (m) lines.push({ n: Number(m[1]), text: m[2], expect: '' })
+    else if (/^\s*phần\s/i.test(l) || !last) lines.push({ n: null, text: l.trim(), expect: '' })
+    else last.text += '\n' + l
+  }
+  const byN = new Map(lines.filter((l) => l.n !== null).map((l) => [l.n, l]))
+  // Numbering that starts again in each part: «Bước 1» would be ambiguous.
+  if (!byN.size || byN.size !== lines.filter((l) => l.n !== null).length) return null
+  const add = (to: StepLine, text: string) => (to.expect += (to.expect ? '\n' : '') + text)
+  const rest: string[] = []
+  let at: StepLine | null = null
+  let paired = false
+  for (const raw of c.expect.split('\n')) {
+    const l = raw.trimEnd()
+    if (!l.trim()) continue
+    const ref = stepRef(l)
+    if (ref) {
+      const to = ref.nums.map((n) => byN.get(n))
+      if (to.some((x) => !x)) return null
+      at = to[0]!
+      if (ref.rest) add(at, ref.rest[0].toUpperCase() + ref.rest.slice(1))
+      for (const x of to.slice(1)) add(x!, `Như bước ${ref.nums[0]}.`)
+      paired = true
+    } else if (at && !/^\s*(fail|lỗi) (nếu|khi)/i.test(l)) add(at, l)
+    else {
+      at = null
+      rest.push(l)
+    }
+  }
+  return paired ? { lines, rest: rest.join('\n') } : null
 }
