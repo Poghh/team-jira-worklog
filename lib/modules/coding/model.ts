@@ -294,6 +294,12 @@ export interface AgentResult {
 export const SHARED_RULES_HINT =
   'Quy ước vừa chốt (người dùng đồng ý / quyết định) mà CÁC MÀN KHÁC của app cũng phải theo — bố cục, cách báo lỗi / trạng thái, thứ tự, chữ, icon, hành vi. Mỗi quy ước một câu, cụ thể. Chỉ quy ước MỚI chưa có trong danh sách quy ước chung đã có; không có thì mảng rỗng.'
 
+/** A turn that only rewrites the test cases (no code change): no self-review after it. */
+export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
+
+/** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
+export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
+
 /** How a manual case is written: the tester follows it without reading code, spec or asking the agent. Long is fine, vague is not. */
 export const MANUAL_CASE_RULE = [
   'Case manual viết cho người CHƯA đọc code, spec hay TDD: đọc đúng case đó là test được và kết luận được pass / fail. Dài cũng được, thiếu ý thì không.',

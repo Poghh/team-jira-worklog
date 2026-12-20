@@ -4,7 +4,7 @@ import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/test
 import type { LogTarget } from '@/lib/modules/coding/test-logs'
 import { caseGaps, groupCases } from '@/lib/modules/coding/test-groups'
 import Link from 'next/link'
-import { useEffect, useState, useTransition } from 'react'
+import { useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
 import { caseAgentAction, caseLogAction, caseLogTextAction, logTargetsAction, removeDebugAction, retestCasesAction, sdkJobAction, setCaseAction } from './actions'
@@ -103,7 +103,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
                 {left > 0 && <span className="ml-1.5 rounded-full bg-warn-soft px-1.5 text-[11px] text-warn">{left} chưa xong</span>}
               </button>
             ))}
-            {tab === 'manual' && thin > 0 && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
+            {tab === 'manual' && t.coded && t.cases.some((c) => c.source === 'agent' && c.kind === 'manual') && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
           </div>
           {tab === 'manual' && manual.length > 0 && <Guide canRun={!!runApp} />}
           {/* Kept mounted on the Auto tab: a build in progress stays followed. */}
@@ -279,7 +279,7 @@ function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; 
       {msg && <span className="text-[12px] text-ink-3">{msg}</span>}
       <button
         type="button"
-        className={BTN + ' !py-0.5 text-[12px]'}
+        className={(thin ? BTN : BTN_GHOST) + ' !py-0.5 text-[12px]'}
         disabled={busy}
         onClick={() =>
           start(async () => {
@@ -289,9 +289,9 @@ function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; 
           })
         }
       >
-        Nhờ agent viết chi tiết ({thin} case chưa đủ chi tiết)
+        {thin ? `Nhờ agent viết chi tiết (${thin} case chưa đủ chi tiết)` : 'Nhờ agent viết lại cả danh sách'}
       </button>
-      <Help text="Một lượt agent (tốn token), không sửa code: viết lại các case với phần chuẩn bị (build, tài khoản, dữ liệu), các bước đánh số trên màn hình, kết quả mong đợi và cách kiểm tra thêm. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi." />
+      <Help text="Một lượt agent (tốn token), không sửa code: viết lại các case với phần chuẩn bị (build, tài khoản, dữ liệu), các bước đánh số trên màn hình, kết quả mong đợi và cách kiểm tra thêm. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi. Chỉ một case chưa ưng thì mở case đó → «Trao đổi / nhờ viết lại case này»." />
     </span>
   )
 }
@@ -501,6 +501,72 @@ function Section({ label, text }: { label: string; text: string }) {
   )
 }
 
+/** Talk with the agent about one case: what to change or ask; its answer shows here and the case is rewritten in place. */
+function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
+  const [writing, setWriting] = useState(false)
+  const [text, setText] = useState('')
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  const at = c.talk?.state
+  const waiting = at === 'queued' || at === 'running'
+  // The page follows the task being looked at; the case may be another task's (the SDK's), or wait in line.
+  const reload = useRef(onChanged)
+  useEffect(() => {
+    reload.current = onChanged
+  })
+  useEffect(() => {
+    if (!waiting) return
+    const id = setInterval(() => reload.current(), 15_000)
+    return () => clearInterval(id)
+  }, [waiting])
+  const send = () =>
+    start(async () => {
+      const r = await caseAgentAction(c.taskId, c.id, 'rewrite', undefined, text)
+      if (!r.ok) return setErr(r.message)
+      setErr('')
+      setText('')
+      setWriting(false)
+      onChanged()
+    })
+  return (
+    <div className="flex flex-col gap-1.5 text-[12.5px]">
+      {c.talk && (
+        <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-2/40 px-3 py-2">
+          <div className="whitespace-pre-wrap text-ink-3">Bạn: {c.talk.ask}</div>
+          {waiting ? (
+            <div className="text-accent-ink">{at === 'running' ? 'Agent đang xem — xong thì trả lời ở đây, case tự đổi theo.' : 'Đang chờ agent rảnh.'}</div>
+          ) : at === 'failed' ? (
+            <div className="text-crit">Lượt này lỗi / bị dừng{c.talk.reply ? `: ${c.talk.reply}` : ''} — gửi lại.</div>
+          ) : (
+            <div className="whitespace-pre-wrap text-ink">Agent: {c.talk.reply}</div>
+          )}
+        </div>
+      )}
+      {writing ? (
+        <div className="flex flex-wrap items-start gap-2">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} className={INPUT + ' min-w-[260px] flex-1 text-[12.5px]'} placeholder="Chưa ưng chỗ nào, muốn đổi ra sao, hay hỏi gì — vd: bước 2 chưa rõ chọn loại nào, liệt kê hết ra" aria-label="Trao đổi với agent về case này" autoFocus />
+          <button type="button" className={BTN_PRI + ' text-[12px]'} disabled={busy || text.trim().length < 3} onClick={send}>
+            Gửi agent {c.ownerLabel.split(',')[0]}
+          </button>
+          <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setWriting(false)}>
+            Thôi
+          </button>
+        </div>
+      ) : (
+        !waiting && (
+          <span className="inline-flex items-center gap-1.5">
+            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={() => setWriting(true)}>
+              {c.talk ? 'Trao đổi tiếp về case này' : 'Trao đổi / nhờ viết lại case này'}
+            </button>
+            <Help text="Một lượt agent (tốn token) trên máy của bạn, không sửa code, không chạy lại test. Agent trả lời ngay tại case; cần thì viết lại đúng case này, các case khác giữ nguyên. Kết quả đã ghi (Pass / Fail) vẫn còn — case đổi nhiều thì bấm «Xoá kết quả» rồi test lại." />
+          </span>
+        )
+      )}
+      {err && <span className="text-crit">{err}</span>}
+    </div>
+  )
+}
+
 function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; onChanged: () => void }) {
   const manual = c.kind === 'manual'
   const [toggled, setToggled] = useState<boolean | null>(null)
@@ -562,6 +628,7 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
             {logStep === 'record' ? '● cần ghi log' : logStep === 'send' ? '● gửi agent đọc log' : logStep === 'reading' ? 'agent đang đọc log' : 'agent đã đọc log'}
           </span>
         )}
+        {(c.talk?.state === 'running' || c.talk?.state === 'queued') && <span className="shrink-0 rounded-full bg-accent-soft px-2 py-[1px] text-[11.5px] text-accent-ink">{c.talk.state === 'running' ? 'agent đang xem case này' : 'chờ agent rảnh'}</span>}
         <CasePill s={c.state} />
       </div>
       {expanded && (
@@ -602,7 +669,7 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
           )}
           {manual && c.source === 'agent' && open(c) && caseGaps(c).length > 0 && (
             <div className="text-[12.5px] text-warn">
-              Case chưa đủ chi tiết để test: {caseGaps(c).join('; ')}. Bấm «Nhờ agent viết chi tiết» {foreign ? `ở trang task ${c.ownerLabel}` : 'ở đầu tab Manual'}.
+              Case chưa đủ chi tiết để test: {caseGaps(c).join('; ')}. Bấm «Trao đổi / nhờ viết lại case này» bên dưới, hoặc viết lại cả danh sách {foreign ? `ở trang task ${c.ownerLabel}` : 'bằng nút ở đầu tab Manual'}.
             </div>
           )}
           <Section label="Chuẩn bị" text={c.setup} />
@@ -649,6 +716,7 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
               )}
             </div>
           ))}
+          {c.source === 'agent' && c.id.startsWith('a:') && <CaseTalk c={c} onChanged={onChanged} />}
           {c.link && (
             <Link href={c.link.href} className="self-start text-[12px] text-accent-ink hover:underline">
               {c.link.label} →

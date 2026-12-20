@@ -9,7 +9,7 @@ import { getBatch } from '@/lib/batch/store'
 import { getRepo } from '@/lib/modules/code-review/config'
 
 import { getCodingConfig } from './config'
-import { type AgentCase, type TaskState, featureRepos, parseSteps } from './model'
+import { type AgentCase, type TaskState, caseAskHead, featureRepos, parseSteps } from './model'
 import { taskScope } from './scope'
 import { type DebugLine, findDebugTemp } from './debug-temp'
 import { sdkCompat } from './sdk-compat'
@@ -79,6 +79,8 @@ export interface CaseView {
   result: CaseResult | null
   /** Where to run / look at it. */
   link: { label: string; href: string } | null
+  /** The user's last ask about this case (rewrite it, a question) and the agent's answer. */
+  talk?: { ask: string; state: 'queued' | 'running' | 'done' | 'failed'; reply: string } | null
   /** Logs recorded while the user tested it (manual cases). */
   log: CaseLog | null
 }
@@ -217,6 +219,18 @@ function readOf(ask: LogReadAsk | undefined, log: CaseLog | undefined): CaseView
   return { at: ask.at, taskId: ask.taskId, state: turn.state === 'done' ? 'done' : 'failed', verdict: m ? (m[1].toLowerCase() as 'pass' | 'fail') : null, text: summary.slice(0, 1200) }
 }
 
+/** The last message about this case (caseAskHead) and the turn that answered it. */
+function talkOf(title: string, msgs: ReturnType<typeof listMessages>): CaseView['talk'] {
+  const head = `${caseAskHead(title)}: `
+  const ask = msgs.filter((m) => m.role === 'user' && m.body.startsWith(head)).at(-1)
+  if (!ask) return null
+  const said = ask.body.slice(head.length).split('\n\nCase test: «')[0]
+  const turn = ask.state === 'queued' ? undefined : msgs.find((m) => m.role === 'agent' && m.id > ask.id)
+  if (!turn) return { ask: said, state: 'queued', reply: '' }
+  if (turn.state === 'running') return { ask: said, state: 'running', reply: '' }
+  return turn.state === 'done' ? { ask: said, state: 'done', reply: turn.body.slice(0, 1500) } : { ask: said, state: 'failed', reply: turn.message ?? '' }
+}
+
 /** Newest code change the case rests on: its task and the tasks it needs. */
 async function codeAtOf(featureId: number, c: Pick<CaseView, 'taskId' | 'needs'>): Promise<number> {
   const f = getFeature(featureId)
@@ -292,6 +306,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     for (const c of agentCases) {
       cases.push({
         ...base,
+        talk: talkOf(c.title, msgs),
         id: `a:${hash(c.title)}`,
         kind: c.kind,
         source: 'agent',

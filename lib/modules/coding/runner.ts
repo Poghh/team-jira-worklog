@@ -29,7 +29,7 @@ import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
-import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -143,9 +143,6 @@ type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: b
 
 /** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
 const REVIEW_MARK = '[[tự review]]'
-/** A turn that only rewrites the test cases (no code change): no self-review after it. */
-export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
-
 /**
  * Where the task stood before a turn that only rewrites its cases (basis.casesPrev): the code is not touched, so it
  * goes back there after — not to «ready» (code to approve). Retried after a failure: the state before the first try.
@@ -754,6 +751,13 @@ async function reap() {
   }
 }
 
+/** What the user said that this turn answers: their messages since the turn before it. */
+function asksOf(m: MessageRow): MessageRow[] {
+  const msgs = listMessages(m.taskId)
+  const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
+  return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
+}
+
 async function finalize(m: MessageRow) {
   if (m.role === 'review') return finalizeReview(m)
   const log = await readLog(m.logPath)
@@ -854,6 +858,8 @@ async function finalize(m: MessageRow) {
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
+  // Asked about cases along with other work: the answer may hold only the case asked about.
+  if (mode === 'code' && out.cases.length && asksOf(m).some((x) => x.body.startsWith(CASES_ONLY_TAG))) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases)
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
@@ -884,11 +890,7 @@ async function finalize(m: MessageRow) {
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
   // The turn only rewrote the test cases (asked from the Testing step): the code did not change, nothing to review.
-  const asked = (() => {
-    const msgs = listMessages(task.id)
-    const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
-    return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
-  })()
+  const asked = asksOf(m)
   const casesOnly = mode === 'code' && asked.length > 0 && asked.every((x) => x.body.startsWith(CASES_ONLY_TAG))
   if (state === 'ready' && !casesOnly && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external)) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }

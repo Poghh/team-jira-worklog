@@ -24,7 +24,7 @@ import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isS
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
 import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { MANUAL_CASE_RULE, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
+import { CASES_ONLY_TAG, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
@@ -42,7 +42,7 @@ import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, CASES_ONLY_TAG } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
@@ -4375,9 +4375,10 @@ export async function caseLogTextAction(taskId: number, caseId: string): Promise
 /**
  * Hands a case to a task's agent (one turn, paid): `log` — read the log of the
  * test and find the cause; `debug` — add DEBUG-TEMP logs along the case's flow
- * for the next run; `detail` — rewrite this task's cases with full steps.
+ * for the next run; `detail` — rewrite this task's cases with full steps;
+ * `rewrite` — talk about this one case (`note`: what the user wants) and rewrite it.
  */
-export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail', toTaskId?: number): Promise<Result> {
+export async function caseAgentAction(ownerTaskId: number, caseId: string, kind: 'log' | 'debug' | 'detail' | 'rewrite', toTaskId?: number, note = ''): Promise<Result> {
   if (!on()) return OFF
   const { featureTesting } = await import('@/lib/modules/coding/testing')
   const { logExcerpt } = await import('@/lib/modules/coding/test-logs')
@@ -4403,6 +4404,19 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   }
   if (!c) return { ok: false, message: 'Không thấy case — tải lại.' }
   const head = [`Case test: «${c.title}» (${c.kind}, của task ${tt?.label}).`, c.setup ? `Chuẩn bị: ${c.setup}` : '', c.steps ? `Các bước: ${c.steps}` : '', c.expect ? `Mong đợi: ${c.expect}` : '', c.result?.note ? `Người test ghi: ${c.result.note}` : ''].filter(Boolean).join('\n')
+  if (kind === 'rewrite') {
+    const said = note.trim()
+    if (said.length < 3) return { ok: false, message: 'Ghi bạn muốn đổi / hỏi gì ở case này.' }
+    const text = [
+      `${caseAskHead(c.title)}: ${said}`,
+      head + (c.verify ? `\nKiểm tra thêm: ${c.verify}` : ''),
+      'Đọc code và tài liệu của task để trả lời đúng. KHÔNG sửa code, KHÔNG chạy lại test. Cần sửa case thì trả trong `cases` CHỈ case này viết lại đủ các phần (app giữ nguyên các case khác), GIỮ NGUYÊN từng chữ `title`; người dùng muốn tách / thêm case thì trả thêm case mới với tiêu đề mới. Chỉ là câu hỏi, hoặc bạn thấy case đang đúng, thì để `cases` trống. `summary`: trả lời người dùng ngắn gọn bằng tiếng Việt, nói đã đổi gì hoặc vì sao giữ nguyên.',
+      c.kind === 'manual' ? MANUAL_CASE_RULE : '',
+    ]
+      .filter(Boolean)
+      .join('\n\n')
+    return talkToAgent(ownerTaskId, text)
+  }
   if (kind === 'debug') {
     const text = [
       head,
