@@ -53,6 +53,9 @@ export async function releaseHeldItems() {
         if (settled.some(Boolean)) continue
         const t = listTasks(fid).find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
         if (!t) continue
+        // The rest of the chain before the task clean too (other documents, other requests): one turn, not one per document.
+        const { upstreamHoldOf } = await import('./chain')
+        if ((await upstreamHoldOf(f, t.id).catch(() => [])).length) continue
         const r = await talkToAgent(t.id, `[${cr.id}] ${it.title}\n${it.note}`)
         if (!r.ok) continue
         items[items.indexOf(it)] = { ...it, state: 'done', why: `Đã gửi cho task ${t.branch} (sau khi tài liệu duyệt lại)`, at, waitDocs: undefined }

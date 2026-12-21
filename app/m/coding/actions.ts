@@ -20,9 +20,9 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
-import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, cleanSvg } from '@/lib/modules/coding/model'
+import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches, cleanSvg } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
 import { type DocSection, type SectionState, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
@@ -33,7 +33,7 @@ import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
-import { type PlanEdit, planEditKey, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
 import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, closeDocRound, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
@@ -340,11 +340,12 @@ export async function setRepoBaseAction(featureId: number, repoId: string, baseR
   patchFeature(f.id, { repos: JSON.stringify(next), ...(f.repoId === repoId ? { baseRef: want } : {}) })
   const tasks = listTasks(f.id).filter((t) => t.repoId === repoId)
   let moved = 0
-  for (const t of tasks.filter((x) => x.state === 'new' && !x.worktree)) {
+  const split = parseSteps(f.steps).split
+  for (const t of tasks.filter((x) => x.state === 'new' && !x.worktree && !parentOfBranch(split, repoId, x.baseRef))) {
     patchTask(t.id, { baseRef: want })
     moved++
   }
-  const kept = tasks.filter((x) => x.mode === 'code' && (x.worktree || x.state !== 'new') && x.state !== 'merged')
+  const kept = tasks.filter((x) => x.mode === 'code' && (x.worktree || x.state !== 'new') && x.state !== 'merged' && !parentOfBranch(split, repoId, x.baseRef))
   await decisionFile(f, 'doi-nhanh-cha', `# Đổi nhánh cha ${repo.name}\n\n${fr.baseRef} → ${want}`)
   await refreshStatus(f.id)
   revalidatePath(`/m/coding/${f.id}`)
@@ -368,6 +369,176 @@ export async function setRepoScopeAction(featureId: number, repoId: string, scop
   void refreshStatus(f.id)
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: scope.trim() ? 'Đã lưu phạm vi — mọi agent của repo này làm theo từ lượt sau.' : 'Đã bỏ phạm vi riêng.' }
+}
+
+/* ── one branch per parent task (a batch of unrelated fixes) ───────────── */
+
+export interface SplitInfo {
+  split: SplitBranches | null
+  /** The work's parent tasks on Jira (or in the breakdown when Jira cannot be read). */
+  parents: Array<{ key: string; title: string; type: string }>
+  repos: Array<{ repoId: string; name: string; prefix: string; shared: string; remote: string[] }>
+  /** Code tasks here and the parent task each belongs to (by Jira), with where they stand. */
+  tasks: Array<{ id: number; key: string; title: string; repoId: string; branch: string; baseRef: string; state: string; started: boolean; parentKey: string }>
+  jiraError: string
+}
+
+/** What turning "one branch per parent task" on needs: the parent tasks, the repos' branches, the tasks to place. Jira: 2 reads, on click. */
+export async function splitInfoAction(featureId: number): Promise<Result & { info?: SplitInfo }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const parents: SplitInfo['parents'] = []
+  const parentOfKey = new Map<string, string>()
+  let jiraError = ''
+  try {
+    const children = await findByJql(`parent = ${f.jiraKey} ORDER BY created ASC`)
+    const tops = children.filter((c) => !c.isSubtask)
+    for (const c of tops) parents.push({ key: c.key, title: c.summary, type: c.issueTypeName })
+    const grand = tops.length ? await findByJql(`parent in (${tops.map((c) => c.key).join(',')}) ORDER BY created ASC`) : []
+    for (const g of grand) if (g.parentKey) parentOfKey.set(g.key, g.parentKey)
+    for (const c of tops) parentOfKey.set(c.key, c.key)
+  } catch (err) {
+    jiraError = (err as Error).message
+  }
+  if (!parents.length) {
+    // The breakdown as saved here: its parent rows (created on Jira) and their subtasks.
+    const rows = planRows(steps)?.rows ?? []
+    const idKey = new Map(rows.map((r) => [r.id, r.key ?? r.existingKey ?? '']))
+    for (const r of rows) if (r.parent && idKey.get(r.id)) parents.push({ key: idKey.get(r.id)!, title: r.title, type: 'Task' })
+    for (const [key, g] of planGraph(rows)) if (idKey.get(g.parent)) parentOfKey.set(key, idKey.get(g.parent)!)
+  }
+  const cfg = getCodingConfig()
+  const repos: SplitInfo['repos'] = []
+  for (const fr of featureRepos(f)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const remote = (await listRemoteBranches(repo.localPath).catch(() => [] as string[])).filter((b) => /(^|\/)(feature|bugfix)\//.test(b))
+    repos.push({ repoId: fr.repoId, name: repo.name, prefix: branchPrefixOf(cfg, fr.repoId), shared: fr.baseRef, remote })
+  }
+  const tasks = listTasks(f.id)
+    .filter((t) => t.mode === 'code' && !t.uiMockup && t.branch)
+    .map((t) => ({
+      id: t.id,
+      key: t.jiraKey,
+      title: t.title,
+      repoId: t.repoId,
+      branch: t.branch,
+      baseRef: taskScope(t, f).base,
+      state: t.state,
+      started: Boolean(t.worktree) || t.state !== 'new',
+      parentKey: [t.jiraKey, ...t.keys].map((k) => parentOfKey.get(k)).find(Boolean) ?? parentOfBranch(steps.split, t.repoId, t.baseRef)?.key ?? '',
+    }))
+  return { ok: true, message: '', info: { split: steps.split ?? null, parents, repos, tasks, jiraError } }
+}
+
+/**
+ * Turns "one branch per parent task" on (or changes it): each parent task's branch per repo (created by the user,
+ * on origin already), and the tasks placed under their parent. Tasks not started follow at once; started ones are
+ * cut from the shared branch — they keep their code, and the sync box says how to move them (rebase --onto, PR base).
+ * Tasks merged into the shared branch stay there. `parents` empty = back to one shared branch.
+ */
+export async function saveSplitAction(featureId: number, parents: ParentBranch[], assign: Record<number, string>): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
+  if (kind === 'improve' || kind === 'investigate' || kind === 'request') return { ok: false, message: 'Loại việc này không có nhánh cha.' }
+  const cfg = getCodingConfig()
+  const steps = parseSteps(f.steps)
+  const repos = featureRepos(f)
+  const clean: ParentBranch[] = []
+  const missing: string[] = []
+  for (const p of parents) {
+    const key = p.key.trim().toUpperCase()
+    if (!/^[A-Z][A-Z0-9]+-\d+$/.test(key)) return { ok: false, message: `Mã task cha "${p.key}" không đúng dạng VT-1234.` }
+    const pk: 'feature' | 'bugfix' = p.kind === 'feature' ? 'feature' : 'bugfix'
+    const branches: Record<string, string> = {}
+    for (const [repoId, raw] of Object.entries(p.branches)) {
+      const b = raw.trim()
+      if (!b) continue
+      const fr = repos.find((r) => r.repoId === repoId)
+      const repo = getRepo(repoId)
+      if (!fr || !repo) return { ok: false, message: 'Repo không thuộc việc này.' }
+      const rule = parentRule(pk, branchPrefixOf(cfg, repoId))
+      if (!rule.matches(b)) return { ok: false, message: `${key} · ${repo.name}: nhánh "${b}" phải dạng ${rule.hint}.` }
+      branches[repoId] = b
+    }
+    if (!Object.keys(branches).length) return { ok: false, message: `${key}: chọn ít nhất một repo và đặt tên nhánh.` }
+    clean.push({ key, title: p.title.trim().slice(0, 200), kind: pk, branches })
+  }
+  const seen = new Set<string>()
+  for (const p of clean) {
+    if (seen.has(p.key)) return { ok: false, message: `Task cha ${p.key} có hai lần.` }
+    seen.add(p.key)
+  }
+  const used = new Map<string, string>()
+  for (const p of clean) {
+    for (const [repoId, b] of Object.entries(p.branches)) {
+      const was = used.get(`${repoId} ${b}`)
+      if (was) return { ok: false, message: `${was} và ${p.key} cùng dùng nhánh ${b} — mỗi task cha một nhánh riêng.` }
+      used.set(`${repoId} ${b}`, p.key)
+    }
+  }
+  // The module never creates parent branches: each must be on origin already.
+  for (const fr of repos) {
+    const repo = getRepo(fr.repoId)
+    const want = clean.flatMap((p) => (p.branches[fr.repoId] ? [p.branches[fr.repoId]] : []))
+    if (!repo || !want.length) continue
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const remote = new Set(await listRemoteBranches(repo.localPath).catch(() => [] as string[]))
+    for (const b of want) if (!remote.has(b)) missing.push(`${repo.name}: ${b}`)
+  }
+  if (missing.length) return { ok: false, message: `Chưa thấy trên origin: ${missing.join(', ')} — tạo và push các nhánh đó trước (lệnh ở từng dòng).` }
+  // Off is kept as an empty list with its time: teammates' apps take the newest choice.
+  const split: SplitBranches = { parents: clean, at: new Date().toISOString(), by: cfg.member }
+  const codeTasks = listTasks(f.id).filter((x) => x.mode === 'code' && !x.uiMockup && x.branch && x.state !== 'merged')
+  const before = new Map(codeTasks.map((t) => [t.id, taskScope(t, f).base]))
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, split }) })
+  // Place the tasks: the parent picked (its branch in the task's repo), else the parent it had if still there, else the shared branch.
+  let moved = 0
+  const toMove: string[] = []
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  for (const t of codeTasks) {
+    const fr = repos.find((r) => r.repoId === t.repoId)
+    if (!fr) continue
+    const picked = t.id in assign ? clean.find((x) => x.key === assign[t.id]) : undefined
+    const kept = t.id in assign ? undefined : parentOfBranch(split, t.repoId, t.baseRef)
+    const want = picked?.branches[t.repoId] ?? kept?.branches[t.repoId] ?? fr.baseRef
+    const was = before.get(t.id) ?? t.baseRef
+    if (want === t.baseRef && want === was) continue
+    patchTask(t.id, { baseRef: want })
+    // Moved again before the code moved: the code still sits on the first branch.
+    const prev = taskMoveFrom(getTaskRow(t.id)?.basis)
+    if (want === was) continue
+    if (prev === want) patchBasis(t.id, { moveFrom: undefined })
+    else if (Boolean(t.worktree) || t.state !== 'new') {
+      patchBasis(t.id, { moveFrom: prev || was })
+      toMove.push(t.jiraKey || t.branch)
+    }
+    moved++
+  }
+  await decisionFile(
+    f,
+    'nhanh-theo-task-cha',
+    clean.length
+      ? ['# Mỗi task cha một nhánh riêng', '', ...clean.map((p) => `- ${p.key} ${p.title} (${p.kind}): ${Object.entries(p.branches).map(([id, b]) => `${getRepo(id)?.name ?? id} \`${b}\``).join(', ')}`)].join('\n')
+      : '# Trở lại một nhánh cha chung cho cả việc',
+  )
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return {
+    ok: true,
+    message: [
+      clean.length ? `Đã lưu ${clean.length} nhánh task cha.` : 'Đã trở lại một nhánh cha chung.',
+      moved ? `${moved} task đã chuyển nhánh cha.` : '',
+      toMove.length ? `${toMove.join(', ')} đã có code tách từ nhánh chung: xem khung «Code mới từ master» để rebase sang nhánh task cha và đổi base PR.` : '',
+    ]
+      .filter(Boolean)
+      .join(' '),
+  }
 }
 
 /** A work brought in half-way (documents written, part coded): the analysis reads the code for what is done and what is left. */
@@ -3184,6 +3355,23 @@ export interface EnvRow {
   compose: string
   /** Whether the parent branch's code is in each environment branch (null = could not tell). */
   envs: Array<{ branch: string; has: boolean | null }>
+  /** A work split per parent task: whose branch this is (released on its own). */
+  parent?: { key: string; title: string; kind: string }
+}
+
+/**
+ * The parent branches the work's tasks hang off, per repo: each parent task's when split, and the repo's shared
+ * branch while tasks still use it (cut before the split, or merged there).
+ */
+function liveBranches(f: NonNullable<ReturnType<typeof getFeature>>): Array<FeatureRepo & { parent?: ParentBranch }> {
+  if (!parseSteps(f.steps).split?.parents.length) return featureRepos(f)
+  const tasks = listTasks(f.id).filter((t) => t.mode === 'code' && t.branch && !t.uiMockup)
+  const out: Array<FeatureRepo & { parent?: ParentBranch }> = []
+  for (const w of workBranches(f)) {
+    if (out.some((o) => o.repoId === w.repoId && o.baseRef === w.baseRef)) continue
+    if (w.parent || tasks.some((t) => t.repoId === w.repoId && taskScope(t, f).base === w.baseRef)) out.push(w)
+  }
+  return out
 }
 
 const ENVS = ['ctalk/develop', 'develop', 'staging', 'master']
@@ -3195,10 +3383,12 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
   const kind: ItemKind = isItemKind(f.kind) ? f.kind : 'feature'
   if (kind === 'investigate') return { ok: true, message: '', rows: [] }
   const rows: EnvRow[] = []
-  for (const fr of featureRepos(f)) {
+  const fetched = new Set<string>()
+  for (const fr of liveBranches(f)) {
     const repo = getRepo(fr.repoId)
     if (!repo) continue
-    await fetchOrigin(repo.localPath).catch(() => {})
+    if (!fetched.has(repo.id)) await fetchOrigin(repo.localPath).catch(() => {})
+    fetched.add(repo.id)
     const target = kind === 'hotfix' ? 'staging' : 'ctalk/develop'
     let pr: TaskPr | null = null
     if (kind !== 'improve' && repo.githubRepo) {
@@ -3218,7 +3408,7 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
       envs.push({ branch: env, has })
     }
     const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: fr.baseRef, base: target })
-    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs })
+    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
   }
   return { ok: true, message: '', rows }
 }
@@ -3232,6 +3422,106 @@ export interface SyncRow {
   level: 'parent' | 'task'
   taskId?: number
   advice: SyncAdvice
+  /** A work split per parent task: the parent task whose branch this is (or the task hangs off). */
+  parent?: string
+  /** The task moved to its parent task's branch; its code is still on the old one. */
+  move?: boolean
+  /** Origin's task branch was rewritten elsewhere (rebased, force-pushed): the app's worktree still holds these commits of the old history. */
+  stale?: string[]
+}
+
+/** A task moved to its parent task's branch while its code still sits on the branch it was cut from. */
+function moveAdvice(branch: string, from: string, to: string, foreign: number): SyncAdvice {
+  return {
+    action: 'rebase',
+    text: `Task đã chuyển sang nhánh task cha ${to} nhưng code vẫn tách từ ${from} (mang theo ${foreign} commit của nhánh đó). Chuyển code: rebase --onto chỉ mang commit của task sang ${to}, rồi đổi base PR (nếu đã có PR) sang ${to}. Dùng --force-with-lease, không dùng --force.`,
+    commands: ['git fetch origin', `git checkout ${branch}`, `git rebase --onto origin/${to} origin/${from}`, 'git push --force-with-lease', `gh pr edit ${branch} --base ${to}`].join('\n'),
+  }
+}
+
+/** Origin's task branch was rebased on another machine: the worktree is moved to it (after checking nothing of its own is lost). */
+function staleAdvice(branch: string, worktree: string, lost: string[]): SyncAdvice {
+  const list = lost.length ? ` Các commit chỉ còn trong worktree (origin không còn, kể cả theo tên): ${lost.map((x) => `«${x}»`).join(', ')} — nếu cần giữ thì cherry-pick sang nhánh mới trước.` : ' Mọi commit trong worktree đều đã có trên origin.'
+  return {
+    action: 'wait',
+    text: `Nhánh ${branch} trên origin đã được rebase ở nơi khác (push --force), worktree của app vẫn giữ lịch sử cũ: agent, test, build chạy trên code cũ và push từ app sẽ bị từ chối.${list} Đưa worktree về bản trên origin (worktree phải sạch — git status không còn gì).`,
+    commands: [`cd ${worktree || '<worktree của task>'}`, 'git fetch origin', 'git status', `git reset --hard origin/${branch}`].join('\n'),
+  }
+}
+
+/** What «Đưa worktree về bản origin» would do to a task: what would be dropped, whether its agent would be stopped. */
+export interface ResetPreview {
+  /** Commits only in the worktree (origin no longer has them, not even by subject). */
+  lost: string[]
+  /** Uncommitted files in the worktree. */
+  dirty: string[]
+  /** The task's agent / self-review is running now (stopped first). */
+  running: boolean
+}
+
+async function resetCheck(taskId: number): Promise<{ ok: false; message: string } | { ok: true; t: NonNullable<ReturnType<typeof getTaskRow>>; repoPath: string; preview: ResetPreview }> {
+  const t = getTaskRow(taskId)
+  const repo = t ? getRepo(t.repoId) : undefined
+  if (!t || !repo?.localPath) return { ok: false, message: 'Không thấy task.' }
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có worktree.' }
+  await fetchOrigin(repo.localPath).catch(() => {})
+  const tb = await taskBranchRef(repo.localPath, t.branch)
+  const local = (await refLine(repo.localPath, `refs/heads/${t.branch}`)).sha
+  const remote = (await refLine(repo.localPath, `refs/remotes/origin/${t.branch}`)).sha
+  // Only when origin is the copy to trust: rebased elsewhere (diverged) or simply ahead — never over unpushed work.
+  if (!remote || tb.ref !== `refs/remotes/origin/${t.branch}` || local === remote) return { ok: false, message: 'Worktree đã giống bản trên origin (hoặc còn commit chưa push) — không cần đưa về.' }
+  const dirty = (await changes(t.worktree).catch(() => [])).map((c) => c.path)
+  const running = listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
+  return { ok: true, t, repoPath: repo.localPath, preview: { lost: tb.stale ?? [], dirty, running } }
+}
+
+/** Before the click: what the reset would drop (read only, one fetch). */
+export async function resetPreviewAction(taskId: number): Promise<Result & { preview?: ResetPreview }> {
+  if (!on()) return OFF
+  const c = await resetCheck(taskId)
+  return c.ok ? { ok: true, message: '', preview: c.preview } : c
+}
+
+/**
+ * The user's click «Đưa worktree về bản origin» (the task branch rebased on another machine and force-pushed): the
+ * agent stopped if it runs, the worktree reset to origin's copy, and the new history taken note of — the agent's next
+ * turn reads it. Done by the app, no agent turn.
+ */
+export async function resetWorktreeAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const c = await resetCheck(taskId)
+  if (!c.ok) return c
+  const { t, preview } = c
+  if (preview.running) {
+    await stopAgent(t.id)
+    // Its build / test processes end on SIGTERM; let them let go of the files first.
+    await new Promise((r) => setTimeout(r, 3000))
+  }
+  try {
+    await resetToOrigin(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+  } catch (err) {
+    return { ok: false, message: `Không reset được: ${String((err as { stderr?: string }).stderr || (err as Error).message).slice(-300)}` }
+  }
+  const { acknowledgeOutside } = await import('@/lib/modules/coding/outside')
+  await acknowledgeOutside(t.id).catch(() => null)
+  const h = await refLine(t.worktree, 'HEAD')
+  const head = `${h.sha.slice(0, 9)} ${h.subject}`
+  insertMessage({
+    taskId: t.id,
+    role: 'app',
+    body: [
+      `Đã đưa worktree về bản trên origin (nhánh đã rebase ở nơi khác): HEAD = ${head}.`,
+      preview.running ? 'Agent đang chạy đã được dừng.' : '',
+      preview.dirty.length ? `Bỏ ${preview.dirty.length} file chưa commit: ${preview.dirty.slice(0, 15).join(', ')}${preview.dirty.length > 15 ? '…' : ''}.` : '',
+      preview.lost.length ? `Commit chỉ có ở bản cũ (không còn trên origin): ${preview.lost.join(' · ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    state: 'done',
+  })
+  revalidatePath(`/m/coding/t/${t.id}`)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: `Đã đưa worktree về bản origin (${head.split(' ')[0]}).${preview.running ? ' Agent đã dừng — giao lại việc khi cần.' : ''}` }
 }
 
 /** Where master (and each parent) moved on past the work's branches, and what the rules say to do. Reads only. */
@@ -3259,29 +3549,48 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
       const prs = await pullsForHead(repo.githubRepo, branch, integration).catch(() => [])
       return prs.some((p) => p.merged)
     }
-    const ref = async (b: string) => ((await branchWhere(repo.localPath, b)) === 'local' ? `refs/heads/${b}` : `refs/remotes/origin/${b}`)
     const mine = tasks.filter((t) => t.repoId === fr.repoId)
     if (kind === 'improve') {
       // Each improve task is a working branch of its own, split from master.
       for (const t of mine.filter((x) => x.state !== 'merged')) {
-        const nm = await newOnMaster(repo.localPath, await ref(t.branch), fromRef)
+        const nm = await newOnMaster(repo.localPath, (await taskBranchRef(repo.localPath, t.branch)).ref, fromRef)
         if (!nm) continue
         const ahead = nm.files.length ? nm.commits || 1 : 0
         rows.push({ repo: repo.name, branch: t.branch, level: 'parent', taskId: t.id, advice: parentSyncAdvice({ branch: t.branch, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(t.branch) : false, openSubtasks: 0, integration, from: sync.from, how: sync.how }) })
       }
       continue
     }
-    const parentRef = `refs/remotes/origin/${fr.baseRef}`
-    const nm = await newOnMaster(repo.localPath, parentRef, fromRef)
-    if (nm) {
-      const open = mine.filter((t) => UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)).length
-      const ahead = nm.files.length ? nm.commits || 1 : 0
-      rows.push({ repo: repo.name, branch: fr.baseRef, level: 'parent', advice: parentSyncAdvice({ branch: fr.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(fr.baseRef) : false, openSubtasks: open, integration, from: sync.from, how: sync.how }) })
-    }
-    for (const t of mine.filter((x) => x.state !== 'merged' && (x.worktree || x.state !== 'new'))) {
-      const parentAhead = await aheadCount(repo.localPath, await ref(t.branch), parentRef)
-      if (parentAhead === null) continue
-      rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, advice: taskSyncAdvice({ branch: t.branch, parent: fr.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+    // One parent branch per repo; a work split per parent task: each parent task's, and the shared one while used.
+    for (const w of liveBranches(f).filter((x) => x.repoId === fr.repoId)) {
+      const parentRef = `refs/remotes/origin/${w.baseRef}`
+      if (!remotes.includes(w.baseRef)) continue
+      const onIt = mine.filter((t) => taskScope(t, f).base === w.baseRef)
+      const label = w.parent ? `${w.parent.key} ${w.parent.title}`.trim() : undefined
+      const nm = await newOnMaster(repo.localPath, parentRef, fromRef)
+      if (nm) {
+        const open = onIt.filter((t) => UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)).length
+        const ahead = nm.files.length ? nm.commits || 1 : 0
+        rows.push({ repo: repo.name, branch: w.baseRef, level: 'parent', parent: label, advice: parentSyncAdvice({ branch: w.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(w.baseRef) : false, openSubtasks: open, integration, from: sync.from, how: sync.how }) })
+      }
+      for (const t of onIt.filter((x) => x.state !== 'merged' && (x.worktree || x.state !== 'new'))) {
+        // Origin's copy when the worktree is only behind it or was rebased elsewhere: that is what the PR and the parent see.
+        const tb = await taskBranchRef(repo.localPath, t.branch)
+        const tref = tb.ref
+        if (tb.stale) rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, stale: tb.stale, advice: staleAdvice(t.branch, t.worktree, tb.stale) })
+        // Moved to its parent task's branch after its code was cut from another: rebase --onto, then the PR's base.
+        const from = taskMoveFrom(getTaskRow(t.id)?.basis)
+        if (from && from !== w.baseRef && remotes.includes(from)) {
+          const mb = await mergeBase(repo.localPath, tref, `refs/remotes/origin/${from}`)
+          const foreign = mb ? await aheadCount(repo.localPath, parentRef, mb) : null
+          if (foreign) {
+            rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, move: true, advice: moveAdvice(t.branch, from, w.baseRef, foreign) })
+            continue
+          }
+        }
+        const parentAhead = await aheadCount(repo.localPath, tref, parentRef)
+        if (parentAhead === null) continue
+        rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+      }
     }
   }
   return { ok: true, message: '', rows }
@@ -3871,7 +4180,7 @@ export async function planWaitsAction(featureId: number): Promise<Result> {
   return talkToAgent(plan.id, 'Xác định phụ thuộc giữa các subtask đã tạo trên Jira: trả lại đúng các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` và `after` theo mục «Phụ thuộc» của hướng dẫn. Không đổi bản chia.')
 }
 
-export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[]; mergeInto?: number }): Promise<Result & { id?: number; merged?: boolean }> {
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[]; mergeInto?: number; /** Split per parent task: the parent task's branch it hangs off ('' = the repo's shared one). */ baseRef?: string }): Promise<Result & { id?: number; merged?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -3900,8 +4209,9 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
     return { ok: true, merged: true, id: same.id, message: `Đã gộp vào task ${same.jiraKey || same.title} (nhánh ${branch}).` }
   }
   if (same) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này (${same.jiraKey || same.title}) — gộp vào task đó, hoặc đặt tên nhánh khác.` }
-  const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', fr.baseRef)).warnings
-  const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: fr.baseRef, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
+  const base = !investigating && input.baseRef && parentOfBranch(parseSteps(f.steps).split, fr.repoId, input.baseRef) ? input.baseRef : fr.baseRef
+  const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', base)).warnings
+  const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: base, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
   if (!investigating) {
     const links = cleanLinks(key, input.extraKeys ?? [], input.waitFor ?? [], input.pairWith ?? [])
     if (links.extraKeys.length || links.waitFor.length || links.pairWith.length) patchTask(id, { basis: JSON.stringify({ src: {}, ...links }) })
@@ -3946,7 +4256,8 @@ export async function takeOverAction(featureId: number, member: string, theirId:
     note: carry,
     branch: t.mode === 'code' ? t.branch : '',
     repoId,
-    baseRef: fr.baseRef,
+    // Split per parent task: the teammate's task keeps its parent task's branch.
+    baseRef: parentOfBranch(parseSteps(f.steps).split, repoId, t.baseRef) ? t.baseRef : fr.baseRef,
     mode: t.mode,
     docKind: t.docKind === 'spec' ? 'spec' : 'tdd',
     uiMockup: t.uiMockup,
@@ -3961,6 +4272,8 @@ export async function takeOverAction(featureId: number, member: string, theirId:
 export interface ExistingBranch {
   repoId: string
   repo: string
+  /** The parent branch it belongs to (the repo's, or a parent task's when split). */
+  base: string
   branch: string
   key: string
   merged: boolean
@@ -3978,10 +4291,13 @@ export async function existingBranchesAction(featureId: number): Promise<Result 
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const have = new Set(listTasks(f.id).map((t) => `${t.repoId} ${t.branch}`))
   const rows: ExistingBranch[] = []
-  for (const fr of featureRepos(f)) {
+  const fetched = new Set<string>()
+  // Split per parent task: every parent task's branch too (deduped).
+  for (const fr of workBranches(f).filter((w, i, all) => all.findIndex((x) => x.repoId === w.repoId && x.baseRef === w.baseRef) === i)) {
     const repo = getRepo(fr.repoId)
     if (!repo) continue
-    await fetchOrigin(repo.localPath).catch(() => {})
+    if (!fetched.has(repo.id)) await fetchOrigin(repo.localPath).catch(() => {})
+    fetched.add(repo.id)
     const prefixes = taskPrefixesOf(getCodingConfig(), fr.repoId)
     const list = await taskBranchesOf(repo.localPath, fr.baseRef, syncOf(getCodingConfig(), fr.repoId).from, prefixes).catch(() => [])
     for (const b of list) {
@@ -3991,7 +4307,8 @@ export async function existingBranchesAction(featureId: number): Promise<Result 
         const prs = await pullsForHead(repo.githubRepo, b.branch, fr.baseRef).catch(() => [])
         if (prs.some((p) => p.merged)) b.merged = true
       }
-      rows.push({ repoId: fr.repoId, repo: repo.name, branch: b.branch, key: /(?:^|\/)task\/([A-Z][A-Z0-9]+-\d+)/.exec(b.branch)?.[1] ?? '', merged: b.merged, subject: b.subject, date: b.date, ahead: b.ahead, foreign: !isTaskBranch(b.branch, prefixes) })
+      if (rows.some((r) => r.repoId === fr.repoId && r.branch === b.branch)) continue
+      rows.push({ repoId: fr.repoId, repo: repo.name, base: fr.baseRef, branch: b.branch, key: /(?:^|\/)task\/([A-Z][A-Z0-9]+-\d+)/.exec(b.branch)?.[1] ?? '', merged: b.merged, subject: b.subject, date: b.date, ahead: b.ahead, foreign: !isTaskBranch(b.branch, prefixes) })
     }
   }
   return { ok: true, message: '', rows }
@@ -4016,7 +4333,7 @@ export async function importBranchesAction(featureId: number, picks: Array<{ rep
       note: `Nhập từ nhánh có sẵn ${b.branch} (trước khi việc vào module). ${b.merged ? 'Đã merge vào nhánh cha.' : `Còn ${b.ahead} commit chưa merge vào nhánh cha — làm tiếp từ code đã push.`}`,
       branch: b.branch,
       repoId: fr.repoId,
-      baseRef: fr.baseRef,
+      baseRef: b.base || fr.baseRef,
       mode: 'code',
       state: b.merged ? 'merged' : 'pushed',
     })
@@ -4507,7 +4824,7 @@ export async function holdChangeAction(taskId: number, key: string, text: string
   revalidatePath(`/m/coding/${f.id}`)
   revalidatePath(`/m/coding/${f.id}/mockup`)
   revalidatePath(`/m/coding/t/${taskId}`)
-  return { ok: true, message: replaced.length ? 'Đã ghi lại (thay cho đề xuất trước của cùng màn).' : 'Đã ghi lại — gửi gộp khi xong mockup.' }
+  return { ok: true, message: replaced.length ? 'Đã ghi nhớ (thay cho đề xuất trước của cùng màn).' : 'Đã ghi nhớ — gom xong thì gửi gộp một yêu cầu thay đổi.' }
 }
 
 export async function heldChangesAction(featureId: number): Promise<Result & { held?: import('@/lib/modules/coding/held-changes').HeldChange[]; me?: string }> {
@@ -4545,7 +4862,7 @@ export async function sendHeldAction(featureId: number): Promise<Result & { id?:
   const { batchText, heldOf, markSent } = await import('@/lib/modules/coding/held-changes')
   const mine = (await heldOf(f.folder)).held.filter((h) => h.member === memberSlug(getCodingConfig().member))
   if (!mine.length) return { ok: false, message: 'Không có thay đổi nào của bạn đang chờ gửi.' }
-  const r = await createChangeAction(f.id, `Gộp ${mine.length} thay đổi lúc làm mockup`, batchText(mine))
+  const r = await createChangeAction(f.id, `Gộp ${mine.length} thay đổi tài liệu đã ghi nhớ`, batchText(mine))
   if (!r.ok || !r.id) return r
   await markSent(f.folder, { id: r.id, base: r.base ?? '' })
   const { patchBasis } = await import('@/lib/modules/coding/runner')
@@ -4557,6 +4874,7 @@ export async function sendHeldAction(featureId: number): Promise<Result & { id?:
     patchBasis(taskId, { docCrs: crs })
   }
   revalidatePath(`/m/coding/${f.id}/mockup`)
+  for (const taskId of new Set(mine.map((h) => h.taskId))) revalidatePath(`/m/coding/t/${taskId}`)
   return { ok: true, message: `Đã gửi ${mine.length} thay đổi thành ${r.id}.`, id: r.id, base: r.base }
 }
 

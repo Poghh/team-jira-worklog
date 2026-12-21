@@ -147,6 +147,33 @@ function keysOf(t: TaskView, inputs: Map<string, Input>): string[] {
   return keys.filter(has)
 }
 
+/** The documents an input is itself made from: analysis → description → TDD. */
+function upstreamOf(k: string): string[] {
+  const [kind, r] = k.split(':')
+  if (kind === 'spec' || kind === 'specui') return ['analysis']
+  if (kind === 'tdd') return ['analysis', `spec:${r}`]
+  return []
+}
+
+/** The input key a document task writes (its own document), '' for other tasks. */
+const outputOf = (t: TaskView) => (t.mode === 'doc' ? `${t.docKind === 'spec' ? 'spec' : 'tdd'}:${t.repoId}` : t.mode === 'analyze' ? 'analysis' : '')
+
+/**
+ * Where the steps before a task still stand unsettled: a document being written or not approved yet, a document
+ * task that has not followed its own inputs yet, a change request whose document items are not done. A task only
+ * gets a change once everything before it is clean — otherwise it would run once per document as each settles
+ * (code + cases + tests again each time), and again later.
+ */
+function upstreamHold(t: TaskView, keys: string[], inputs: Map<string, Input>, behind: Set<string>, openCr: string[]): string[] {
+  const all = new Set<string>()
+  for (const k of keys.filter((x) => !x.startsWith('sync:'))) for (const u of [k, ...upstreamOf(k)]) all.add(u.replace(/^specui:/, 'spec:'))
+  // A plan reads every document; code (and a mockup) its repo's; sync-only (master code) waits for the documents too.
+  if (t.mode === 'code' && !t.uiMockup) for (const u of ['analysis', `spec:${t.repoId}`, `tdd:${t.repoId}`]) all.add(u)
+  all.delete(outputOf(t))
+  const out = [...all].filter((k) => inputs.has(k) && (!inputs.get(k)!.settled || behind.has(k))).map((k) => inputs.get(k)!.label)
+  return [...out, ...openCr]
+}
+
 function stepOf(t: TaskView): StepId {
   if (t.mode === 'doc') return t.docKind === 'spec' ? 'spec' : 'tdd'
   if (t.mode === 'code' && t.uiMockup) return 'spec'
@@ -261,6 +288,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
   const tasks = listTasks(f.id)
   const inputs = await inputsOf(f, tasks)
   const out: ChainItem[] = []
+  const { behind, openCr } = await holdsOf(f, tasks, inputs)
   for (const t of tasks) {
     const keys = keysOf(t, inputs)
     if (!keys.length) continue
@@ -376,7 +404,11 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           docKeys.length = 0
         }
         const send = [...docKeys, ...ready]
-        if (send.length) {
+        const hold = send.length && !(!t.worktree && t.mode === 'code') ? upstreamHold(t, keys, inputs, behind, openCr) : []
+        if (send.length && hold.length) {
+          // Steps before it still moving: sent once they are all clean, in one turn.
+          out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${send.map((k) => inputs.get(k)!.label).join(', ')} đã đổi — đợi các bước trước xong hết (${hold.join(', ')}) rồi app mới gửi một lần cho task này` })
+        } else if (send.length) {
           const labels = send.map((k) => inputs.get(k)!.label)
           if (busy) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${labels.join(', ')} đã đổi — agent của task đang bận, xong lượt hiện tại app tự gửi` })
           else if (!t.worktree && t.mode === 'code') take(send)
@@ -540,4 +572,35 @@ export async function tickChains(features: FeatureRow[]): Promise<void> {
     if (a && /"wait":/.test(getTaskRow(a.id)?.basis ?? '') && Date.now() - (lastFetch.get(f.id) ?? 0) > 10 * 60_000) await fetchWork(f).catch(() => {})
     await scanChain(f, true).catch((err) => console.error('[coding] chain', f.id, err))
   }
+}
+
+/**
+ * Documents not caught up yet (their task busy, a follow-up unanswered, or made from an input that changed since),
+ * and change requests whose document items are still to do.
+ */
+async function holdsOf(f: FeatureRow, tasks: TaskView[], inputs: Map<string, Input>): Promise<{ behind: Set<string>; openCr: string[] }> {
+  const behind = new Set<string>()
+  for (const t of tasks) {
+    const own = outputOf(t)
+    if (!own) continue
+    const row = getTaskRow(t.id)
+    const b = parseBasis(row?.basis ?? '')
+    const busy = t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length > 0
+    const stale = keysOf(t, inputs).some((k) => !k.startsWith('sync:') && k in b.src && b.src[k] !== inputs.get(k)!.hash)
+    if (busy || (t.mode === 'doc' && (b.pending || stale))) behind.add(own)
+  }
+  const openCr = (await listChanges(f.folder).catch(() => []))
+    .filter((c) => c.status === 'scanning' || c.items.some((i) => i.kind === 'doc' && i.state === 'todo'))
+    .map((c) => `yêu cầu thay đổi ${c.id} chưa áp vào tài liệu`)
+  return { behind, openCr }
+}
+
+/** Why a task's change is held back now ([] = everything before it is clean). For held change items too. */
+export async function upstreamHoldOf(f: FeatureRow, taskId: number): Promise<string[]> {
+  const tasks = listTasks(f.id)
+  const t = tasks.find((x) => x.id === taskId)
+  if (!t) return []
+  const inputs = await inputsOf(f, tasks)
+  const { behind, openCr } = await holdsOf(f, tasks, inputs)
+  return upstreamHold(t, keysOf(t, inputs), inputs, behind, openCr)
 }
