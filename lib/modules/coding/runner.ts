@@ -162,10 +162,10 @@ function casesPrevFor(task: { state: string; basis: string | null }, asks: strin
 }
 
 /** The rewritten cases over the ones the task had: one left out of the answer stays, an auto case keeps its run. */
-function mergeCases(old: AgentResult['cases'], now: AgentResult['cases']): AgentResult['cases'] {
+function mergeCases(old: AgentResult['cases'], now: AgentResult['cases'], drop: string[] = []): AgentResult['cases'] {
   const key = (t: string) => t.trim().toLowerCase()
   const had = new Map(old.map((c) => [key(c.title), c]))
-  const got = new Set(now.map((c) => key(c.title)))
+  const got = new Set([...now.map((c) => key(c.title)), ...drop.map(key)])
   return [
     ...now.map((c) => {
       const o = had.get(key(c.title))
@@ -184,6 +184,64 @@ function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide']
     about: now.about || old.about,
     data: [...old.data.map((d) => now.data.find((x) => name(x.name) === name(d.name)) ?? d), ...now.data.filter((x) => !old.data.some((d) => name(d.name) === name(x.name)))],
     terms: [...old.terms.map((d) => now.terms.find((x) => name(x.term) === name(d.term)) ?? d), ...now.terms.filter((x) => !old.terms.some((d) => name(d.term) === name(x.term)))],
+  }
+}
+
+/**
+ * Why no agent may run on this task from this machine now ('' = it may): this member left the work (until «Vào
+ * lại»), the task was given back to its owner (or the owner took it back), or a teammate took this machine's task
+ * over. Every start of an agent turn, self-review or talk checks it — so a change to the work does not wake it.
+ */
+export async function agentBlocked(taskId: number): Promise<string> {
+  const task = getTaskRow(taskId)
+  const feature = task ? getFeature(task.featureId) : undefined
+  if (!task || !feature) return ''
+  if (parseSteps(feature.steps).left) return 'Bạn đã rời việc này — bấm «Vào lại» trên trang việc rồi mới chạy agent.'
+  // Given back to its owner (or the owner took it back): two machines must not both run it.
+  if (task.fromTeam && (await yieldReclaimed(task.id).catch(() => false))) void refreshStatus(task.featureId).catch(() => {})
+  const back = task.fromTeam ? handedBackOf(getTaskRow(taskId)?.basis) : undefined
+  if (back) return `Task này đã trả lại cho ${back.to} — bấm «Nhận lại» nếu cần làm tiếp ở máy này.`
+  // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
+  const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
+  if (holder) return `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.`
+  return ''
+}
+
+/** Marks a teammate's answer sent to this machine's agent (see takeMateAnswers). */
+const MATE_ANSWER_TAG = '[Trả lời từ '
+
+/**
+ * Teammates answer this machine's agent questions from theirs (equal rights): each answer for a task still asking
+ * that same question goes to its agent once. Reads the local status files only; at most every 30 s.
+ */
+async function takeMateAnswers() {
+  const now = Date.now()
+  if (now - (g.__mateAnswersAt ?? 0) < 30_000) return
+  g.__mateAnswersAt = now
+  const me = memberSlug(getCodingConfig().member)
+  if (!me) return
+  const { askAtOf } = await import('./team')
+  for (const f of listFeatures('active')) {
+    if (!f.folder) continue
+    for (const m of await readTeam(f.folder).catch(() => []))
+      for (const a of m.mateAnswers ?? []) {
+        if (a.member !== me) continue
+        const t = getTaskRow(a.taskId)
+        if (!t || t.featureId !== f.id) continue
+        let basis: { mateAnswered?: string[] } = {}
+        try {
+          basis = JSON.parse(t.basis || '{}')
+        } catch {}
+        const key = `${m.member}@${a.at}`
+        if (basis.mateAnswered?.includes(key)) continue
+        patchBasis(t.id, { mateAnswered: [...(basis.mateAnswered ?? []), key].slice(-50) })
+        // Answered a question the agent no longer asks: kept in the talk for the user to read, not run.
+        if (t.state !== 'question' || askAtOf(t.id) !== a.askAt) {
+          insertMessage({ taskId: t.id, role: 'app', body: `${m.member} đã trả lời câu hỏi trước của agent (không chạy vì agent đã sang bước khác): ${a.text}`, state: 'done' })
+          continue
+        }
+        await talkToAgent(t.id, `${MATE_ANSWER_TAG}${m.member}] ${a.text}\n\n(${m.member} cùng làm việc này, trả lời thay từ máy họ — coi như câu trả lời của người dùng.)`).catch(() => null)
+      }
   }
 }
 
@@ -1009,7 +1067,7 @@ async function finalize(m: MessageRow) {
     const had = parseAgentResult(JSON.parse(task.result || 'null'))
     const testGuide = mergeGuide(had?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
     patchBasis(task.id, { casesPrev: '' })
-    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases), testGuide } : out), costUsd: task.costUsd + cost })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases, out.dropCases), testGuide } : out), costUsd: task.costUsd + cost })
     await refreshStatus(task.featureId)
     if (queuedMessages(task.id).length) await startTurn(task.id)
     return
@@ -1048,7 +1106,10 @@ async function finalize(m: MessageRow) {
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
   // Asked about cases along with other work: the answer may hold only the case asked about.
-  if (mode === 'code' && out.cases.length && asksOf(m).some((x) => x.body.startsWith(CASES_ONLY_TAG))) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases)
+  // The cases written before stay: a turn lists the new / changed ones and names the ones to drop (a code fix used to
+  // answer with only the cases about that fix, and the rest of the list was lost).
+  if (mode === 'code' && (out.cases.length || out.dropCases.length)) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases, out.dropCases)
+  else if (mode === 'code' && !out.cases.length) out.cases = parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? []
   // A turn that says nothing of the test description leaves it as it was.
   if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
@@ -2000,64 +2061,6 @@ const CHAIN_TAG = '[Đầu vào đổi]'
 export const SWEEP_TAG = '[Áp dụng góp ý cho cả tài liệu]'
 /** A light turn: the document, the ask and the recent talk in a fresh session — not the long writing session resumed. */
 const isLightAsk = (b: string) => b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG) || b.startsWith(SWEEP_TAG)
-
-/**
- * Why no agent may run on this task from this machine now ('' = it may): this member left the work (until «Vào
- * lại»), the task was given back to its owner (or the owner took it back), or a teammate took this machine's task
- * over. Every start of an agent turn, self-review or talk checks it — so a change to the work does not wake it.
- */
-export async function agentBlocked(taskId: number): Promise<string> {
-  const task = getTaskRow(taskId)
-  const feature = task ? getFeature(task.featureId) : undefined
-  if (!task || !feature) return ''
-  if (parseSteps(feature.steps).left) return 'Bạn đã rời việc này — bấm «Vào lại» trên trang việc rồi mới chạy agent.'
-  // Given back to its owner (or the owner took it back): two machines must not both run it.
-  if (task.fromTeam && (await yieldReclaimed(task.id).catch(() => false))) void refreshStatus(task.featureId).catch(() => {})
-  const back = task.fromTeam ? handedBackOf(getTaskRow(taskId)?.basis) : undefined
-  if (back) return `Task này đã trả lại cho ${back.to} — bấm «Nhận lại» nếu cần làm tiếp ở máy này.`
-  // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
-  const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
-  if (holder) return `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.`
-  return ''
-}
-
-/** Marks a teammate's answer sent to this machine's agent (see takeMateAnswers). */
-const MATE_ANSWER_TAG = '[Trả lời từ '
-
-/**
- * Teammates answer this machine's agent questions from theirs (equal rights): each answer for a task still asking
- * that same question goes to its agent once. Reads the local status files only; at most every 30 s.
- */
-async function takeMateAnswers() {
-  const now = Date.now()
-  if (now - (g.__mateAnswersAt ?? 0) < 30_000) return
-  g.__mateAnswersAt = now
-  const me = memberSlug(getCodingConfig().member)
-  if (!me) return
-  const { askAtOf } = await import('./team')
-  for (const f of listFeatures('active')) {
-    if (!f.folder) continue
-    for (const m of await readTeam(f.folder).catch(() => []))
-      for (const a of m.mateAnswers ?? []) {
-        if (a.member !== me) continue
-        const t = getTaskRow(a.taskId)
-        if (!t || t.featureId !== f.id) continue
-        let basis: { mateAnswered?: string[] } = {}
-        try {
-          basis = JSON.parse(t.basis || '{}')
-        } catch {}
-        const key = `${m.member}@${a.at}`
-        if (basis.mateAnswered?.includes(key)) continue
-        patchBasis(t.id, { mateAnswered: [...(basis.mateAnswered ?? []), key].slice(-50) })
-        // Answered a question the agent no longer asks: kept in the talk for the user to read, not run.
-        if (t.state !== 'question' || askAtOf(t.id) !== a.askAt) {
-          insertMessage({ taskId: t.id, role: 'app', body: `${m.member} đã trả lời câu hỏi trước của agent (không chạy vì agent đã sang bước khác): ${a.text}`, state: 'done' })
-          continue
-        }
-        await talkToAgent(t.id, `${MATE_ANSWER_TAG}${m.member}] ${a.text}\n\n(${m.member} cùng làm việc này, trả lời thay từ máy họ — coi như câu trả lời của người dùng.)`).catch(() => null)
-      }
-  }
-}
 
 /** Asks the app sends by itself (not words the user typed): left out of the talk carried into a fresh session. */
 const APP_ASK = /^(\[\[|\[(Đầu vào đổi|Áp dụng góp ý cho cả tài liệu|Sửa theo review|Người dùng tự sửa|Hỏi từ TDD|Trả lời từ TDD|Code review|Gửi lại chỗ sửa)\b)/
