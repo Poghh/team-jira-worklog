@@ -26,6 +26,10 @@ export interface SdkRelease {
   at: number
   /** The release holds the SDK task's code as it is now (same commit, nothing uncommitted on top). */
   current: boolean
+  /** The released commit's title, and what came on the branch after it (not in the release). */
+  title: string
+  after: Array<{ sha: string; title: string }>
+  dirty: boolean
 }
 
 export async function sdkReleaseOf(sdkWorktree: string, branch: string): Promise<SdkRelease | null> {
@@ -44,7 +48,16 @@ export async function sdkReleaseOf(sdkWorktree: string, branch: string): Promise
   const dirty = await run('git', ['-C', sdkWorktree, 'status', '--porcelain', '--untracked-files=no'])
     .then((x) => x.stdout.trim().length > 0)
     .catch(() => true)
-  return { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, current: !!head && r.commitSha === head && !dirty }
+  const out = (args: string[]) =>
+    run('git', ['-C', sdkWorktree, ...args])
+      .then((x) => x.stdout.trim())
+      .catch(() => '')
+  const title = await out(['log', '-1', '--format=%s', r.commitSha])
+  const after = (await out(['log', '--format=%H%x09%s', `${r.commitSha}..HEAD`]))
+    .split('\n')
+    .filter(Boolean)
+    .map((l) => ({ sha: l.split('\t')[0], title: l.split('\t').slice(1).join('\t') }))
+  return { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, current: !!head && r.commitSha === head && !dirty, title, after, dirty }
 }
 
 /** The SDK package entry in project.yml: its lines (start..end exclusive). */
@@ -95,6 +108,9 @@ export async function pinSdkVersion(appWorktree: string, version: string): Promi
     await run('xcodegen', ['generate', '--quiet'], { cwd: appWorktree, timeout: 180_000, maxBuffer: 16 << 20 })
   } catch (err) {
     return { ok: true, message: `Đã ghi exactVersion: ${version} vào project.yml nhưng xcodegen lỗi: ${err instanceof Error ? err.message.split('\n')[0] : String(err)}` }
+  } finally {
+    // project.yml and the regenerated project: the module's own edit, not an outside one.
+    await import('./outside').then((m) => m.noteTree(appWorktree)).catch(() => {})
   }
   return { ok: true, message: `Đã ghim SDK ${version} trong project.yml và chạy xcodegen.` }
 }

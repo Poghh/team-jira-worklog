@@ -208,6 +208,14 @@ export interface Screen {
   reach: string
 }
 
+/** What a tester reads before the cases of a task: what is tested, the sample data under its names, the words of this feature. */
+export interface TestGuide {
+  about: string
+  /** `name` is used as is in the cases; `what` = what it stands for, `how` = how to get it. */
+  data: Array<{ name: string; what: string; how: string }>
+  terms: Array<{ term: string; meaning: string }>
+}
+
 /** One test case a code turn hands over (step Testing). */
 export interface AgentCase {
   title: string
@@ -266,6 +274,8 @@ export interface AgentResult {
   selftest: string[]
   /** Code tasks: the test cases of this task (step Testing) — what the agent ran itself, what the user has to check by hand. */
   cases: AgentCase[]
+  /** The description that goes with the manual cases; null = none written. */
+  testGuide: TestGuide | null
   /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
   requests: Array<{ key: string; text: string }>
   /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
@@ -299,6 +309,38 @@ export interface AgentResult {
 /** What the agent is asked for, in the sketch and the task schemas. */
 export const SHARED_RULES_HINT =
   'Quy ước vừa chốt (người dùng đồng ý / quyết định) mà CÁC MÀN KHÁC của app cũng phải theo — bố cục, cách báo lỗi / trạng thái, thứ tự, chữ, icon, hành vi. Mỗi quy ước một câu, cụ thể. Chỉ quy ước MỚI chưa có trong danh sách quy ước chung đã có; không có thì mảng rỗng.'
+
+/** A turn that only rewrites the test cases (no code change): no self-review after it. */
+export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
+
+/** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
+export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
+
+/** Before the user's own words in an ask to rewrite the whole list. */
+export const CASES_NOTE_HEAD = 'Ý của người dùng cho lượt này — áp dụng cho mọi case manual, khác luật bên dưới thì theo ý người dùng:'
+
+/** How an ask to write only the test description starts. */
+export const GUIDE_ASK_HEAD = `${CASES_ONLY_TAG} Viết mô tả để test`
+
+/** The description in front of the manual cases: the tester learns the sample names and the feature's words here, once. */
+export const TEST_GUIDE_RULE = [
+  'Mô tả để test (`test_guide`) hiện ngay trên danh sách case manual, cho người CHƯA biết gì về tính năng này. Có case manual thì phải có; đổi case thì cập nhật theo.',
+  '- `about`: 2-4 câu ngắn: tính năng làm gì, nằm ở màn nào, lần này kiểm những gì.',
+  '- `data`: MỌI tên dữ liệu mẫu dùng trong các case (nhóm, thư mục, tài khoản, file, đơn hàng… tuỳ tính năng), mỗi tên một dòng: `name` đúng từng chữ như trong case, `what` là gì / đóng vai gì, `how` cách có được (tự tạo thế nào, hay nhờ ai). Trạng thái khác nhau theo từng case thì để ở `setup` của case. Xếp thứ dùng nhiều lên trước.',
+  '- `terms`: từ riêng của tính năng hoặc của app mà người mới dễ không hiểu, giải thích bằng lời thường. Không có thì để trống.',
+].join('\n')
+
+/** How a manual case is written: short, one action a line with what is seen after it; the tester reads no code or spec. */
+export const MANUAL_CASE_RULE = [
+  'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',
+  '- Mỗi case kiểm MỘT ý, tối đa khoảng 6 bước. Dài hơn hoặc có nhiều phần (A / B) thì tách thành nhiều case, mỗi case tự làm được riêng.',
+  '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Thư mục 1` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
+  '- `steps`: đánh số «1. …», mỗi bước MỘT dòng, một câu ngắn: bấm / chọn / nhập gì, đúng chữ trên nút trong «». Bước 1 nói vào màn nào. Không giải thích lý do, không ghi kết quả ở đây.',
+  '- `expect`: mỗi bước có thứ cần nhìn là một dòng «Bước N: …» (N đúng số ở `steps`; trang ghép dòng này ngay dưới bước đó), một câu ngắn nói thấy gì: chữ nào, dòng nào mờ / ẩn / hiện, số mấy. Bước chỉ để đi tiếp thì không cần dòng. Dễ nhầm thì thêm một dòng cuối «Fail nếu …».',
+  '- Vẫn phải cụ thể: không viết «lần lượt thử các cặp…», «chọn vài loại», «lọc đúng», «như mockup», «đúng theo spec». Nhiều tổ hợp thì liệt kê đúng tên, mỗi tổ hợp một bước ngắn; nhiều quá 6 thì chia ra các case.',
+  '- Tên dữ liệu mẫu phải đọc là hiểu: nói đúng vai trò, tiếng Việt có dấu, vd `Nhóm 1`, `Nhóm tắt thông báo`, `Nhóm ngoài thư mục`, `Tài khoản thứ hai`. KHÔNG viết tắt, không mã tự đặt (`TA-1`, `TA-Doc`, `NT 4`). Cùng một thứ thì dùng một tên ở mọi case, và có trong `test_guide.data`.',
+  '- Không nhắc tên hàm, file, mã US / AC hay thuật ngữ code trong `setup`, `steps`, `expect`.',
+].join('\n')
 
 export const DOC_CHANGE_HINT =
   'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
@@ -374,15 +416,15 @@ export const AGENT_SCHEMA = {
     cases: {
       type: 'array',
       description:
-        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.',
+        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.\n' + MANUAL_CASE_RULE,
       items: {
         type: 'object',
         properties: {
           title: { type: 'string', description: 'Một dòng: kiểm tra gì.' },
           kind: { type: 'string', enum: ['auto', 'manual'] },
           setup: { type: 'string', description: 'manual: chuẩn bị trước khi test — build nào (vd SDK local nhúng vào worktree task app), app / môi trường, tài khoản, dữ liệu có sẵn (vd thư mục có cờ nào, tạo bằng cách nào).' },
-          steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác cụ thể trên màn hình (vào màn nào, bấm gì, nhập gì) — người test không đọc code vẫn làm được. auto: test nào / lệnh nào.' },
-          expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao.' },
+          steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác ngắn trên màn hình (vào màn nào, bấm gì, nhập gì). auto: test nào / lệnh nào.' },
+          expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao. manual: mỗi dòng «Bước N: …» theo số ở `steps`.' },
           verify: { type: 'string', description: 'manual: cách xác nhận ngoài màn hình nếu cần — dòng log nào (app ghi log theo case), gọi API / xem account data thế nào.' },
           log_check: { type: 'string', description: 'manual: case chỉ xác nhận chắc được qua log (luồng ngầm, dữ liệu gửi / nhận, sync, không thấy rõ trên màn): ghi dòng / sự kiện log bạn sẽ tìm khi đọc (có sẵn hoặc log DEBUG-TEMP bạn đã gắn). Có thì người test BẮT BUỘC ghi log khi test và gửi bạn đọc trước khi pass. Nhìn màn hình là đủ thì để trống.' },
           needs: { type: 'array', items: { type: 'string' }, description: 'Mã Jira của task khác phải có code mới test được case này.' },
@@ -391,6 +433,16 @@ export const AGENT_SCHEMA = {
         },
         required: ['title', 'kind'],
       },
+    },
+    test_guide: {
+      type: 'object',
+      description: 'Task code, khi status = done và có case manual. ' + TEST_GUIDE_RULE,
+      properties: {
+        about: { type: 'string' },
+        data: { type: 'array', items: { type: 'object', properties: { name: { type: 'string' }, what: { type: 'string' }, how: { type: 'string' } }, required: ['name', 'what'] } },
+        terms: { type: 'array', items: { type: 'object', properties: { term: { type: 'string' }, meaning: { type: 'string' } }, required: ['term', 'meaning'] } },
+      },
+      required: ['about', 'data'],
     },
     requests: {
       type: 'array',
@@ -500,6 +552,17 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       : [],
     remove: strs(r.remove),
     selftest: strs(r.selftest).slice(0, 8),
+    testGuide: (() => {
+      const g = r.test_guide as Record<string, unknown> | undefined
+      const rows = (v: unknown) => (Array.isArray(v) ? (v as Array<Record<string, unknown>>) : [])
+      const s = (v: unknown) => String(v ?? '').trim()
+      const guide = {
+        about: s(g?.about),
+        data: rows(g?.data).map((x) => ({ name: s(x?.name).replace(/^`+|`+$/g, ''), what: s(x?.what), how: s(x?.how) })).filter((x) => x.name && x.what).slice(0, 100),
+        terms: rows(g?.terms).map((x) => ({ term: s(x?.term), meaning: s(x?.meaning) })).filter((x) => x.term && x.meaning).slice(0, 50),
+      }
+      return guide.about || guide.data.length || guide.terms.length ? guide : null
+    })(),
     requests: Array.isArray(r.requests)
       ? (r.requests as Array<Record<string, unknown>>)
           .map((x) => ({ key: String(x?.key ?? '').trim().toUpperCase(), text: String(x?.text ?? '').trim() }))
@@ -521,7 +584,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             result: c?.result === 'pass' ? ('pass' as const) : c?.result === 'fail' ? ('fail' as const) : null,
           }))
           .filter((c) => c.title)
-          .slice(0, 30)
+          // A dropped case is never tested and holds nothing: the cap only guards against a runaway answer.
+          .slice(0, 200)
       : [],
     report: String(r.report ?? '').trim(),
     jira: String(r.jira ?? '').trim(),
@@ -1342,6 +1406,13 @@ export interface FeatureSteps {
   skipped?: Partial<Record<StepId, { reason: string; at: string; by: string }>>
   /** Screens the user said need no mockup: app name → screen names (lower case). */
   noMockup?: Record<string, string[]>
+  /** Repos the user said need no TDD on this work: repo name → why / when / who. The TDD step does not wait on them. */
+  noTdd?: Record<string, { reason: string; at: string; by: string }>
+  /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
+  picks?: Record<string, { at: string }>
+  /** Breakdown proposals (subtask rewrites) decided on this machine, applied on Jira or dropped: "<item id>@<proposed at>" → what / when / who.
+   *  Teammates' apps drop them too; the one holding the breakdown takes the change into its batch. */
+  planDone?: Record<string, { apply: boolean; at: string; by: string }>
   /** Steps that were done once: they stay open (warned, not locked) when an earlier step changes or runs again. */
   reached?: StepId[]
 }
@@ -1356,7 +1427,7 @@ export function parseSteps(raw: string): FeatureSteps {
 }
 
 /** Code task states where the agent has finished the code (to test, commit, push, merge). */
-const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'merged']
+const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'pr', 'merged']
 
 /** `approved`: the functional descriptions are approved (self review clean, parts approved) but not all on Confluence yet — the next steps may go on. */
 export type StepStatus = 'done' | 'approved' | 'skipped' | 'active' | 'waiting' | 'todo'
@@ -1384,6 +1455,8 @@ export function stepStatuses(input: {
   jira?: { total: number; created: number }
   /** Steps whose document changed since it was approved / published: no longer done. */
   stale?: Partial<Record<StepId, unknown>>
+  /** Repos (as in `repos`) that need no TDD: the TDD step leaves them out; all of them → the step is skipped. */
+  noTdd?: string[]
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
@@ -1428,7 +1501,12 @@ export function stepStatuses(input: {
       }
       case 'tdd': {
         const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind !== 'spec')
-        const allPublished = input.repos.length > 0 && input.repos.every((r) => docs.some((d) => d.repoId === r && d.published))
+        const need = input.repos.filter((r) => !(input.noTdd ?? []).includes(r))
+        if (input.repos.length > 0 && !need.length) {
+          out[id] = 'skipped'
+          break
+        }
+        const allPublished = need.length > 0 && need.every((r) => docs.some((d) => d.repoId === r && d.published))
         out[id] = allPublished ? 'done' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'
         break
       }
@@ -1564,4 +1642,15 @@ export function taskSyncAdvice(input: { branch: string; parent: string; parentAh
     text: `Nhánh cha ${input.parent} có ${input.parentAhead} commit mới chưa có trong task${note}. Theo quy tắc: task con REBASE từ nhánh cha, dùng --force-with-lease.`,
     commands: ['git fetch origin', `git checkout ${input.branch}`, `git rebase origin/${input.parent}`, 'git push --force-with-lease'].join('\n'),
   }
+}
+
+/**
+ * A UI mockup task's name as shown: its app, which round it is for that app (a mockup redone after the
+ * description changed is round 2…), and the screens of its brief («[Mockup] Màn: …» lines) — every
+ * mockup task is stored as «Code UI mockup», which tells them apart in nothing.
+ */
+export function mockupTitle(t: { id: number; repoId: string; note: string; uiMockup: boolean }, all: Array<{ id: number; repoId: string; uiMockup: boolean }>, app: string): string {
+  const round = all.filter((x) => x.uiMockup && x.repoId === t.repoId && x.id <= t.id).length
+  const screens = [...new Set([...t.note.matchAll(/^\[Mockup\] Màn:\s*(.+?)(?:\s+\((?:mới|chỉnh sửa)\))?\s*$/gm)].map((m) => m[1].trim()))]
+  return `Mockup UI ${app}${round > 1 ? ` · lần ${round}` : ''} — ${screens.length ? screens.join(' · ') : 'các màn của app'}`
 }

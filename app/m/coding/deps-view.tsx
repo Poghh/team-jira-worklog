@@ -1,5 +1,6 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import type { DepNode, FeatureDeps } from '@/lib/modules/coding/deps'
 import type { TaskView } from '@/lib/modules/coding/store'
 import Link from 'next/link'
@@ -25,7 +26,7 @@ function Node({ n }: { n: DepNode | undefined }) {
       <span className="max-w-[340px] truncate text-[12.5px]" title={n.title}>
         {n.title}
       </span>
-      {n.state ? <StatePill s={n.state} /> : <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">chưa có task</span>}
+      {n.state ? <StatePill s={n.state} cases={n.cases} /> : <span className="rounded-full bg-warn-soft px-2 py-[1px] text-[12px] text-warn">chưa có task</span>}
       {!n.taskId && n.createHref && (
         <Link href={n.createHref} className={BTN_PRI + ' !py-0.5 text-[12px]'}>
           Tạo task code
@@ -52,7 +53,21 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
   useEffect(() => {
     void load()
   }, [load])
-  if (!data) return null
+  // Folded to one line per pair (remembered): the page's tabs come first, the versions still in sight.
+  const [fold, setFold] = useState(false)
+  useEffect(() => {
+    try {
+      setFold(localStorage.getItem('coding.deps.fold') === '1')
+    } catch {}
+  }, [])
+  const toggleFold = () =>
+    setFold((x) => {
+      try {
+        localStorage.setItem('coding.deps.fold', x ? '0' : '1')
+      } catch {}
+      return !x
+    })
+  if (!data) return <LoadingPanel title="Phụ thuộc giữa các task" lines={2} note="Đang đọc phụ thuộc…" />
   const byKey = new Map(data.deps.nodes.map((n) => [n.key, n]))
   const me = focus ? data.deps.nodes.find((n) => n.taskId === focus)?.key : undefined
   const edges = data.deps.edges.filter((e) => !focus || e.a === me || e.b === me)
@@ -86,8 +101,30 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
           Tải lại
         </button>
+        <button type="button" className="text-[12px] text-ink-3 hover:text-ink" onClick={toggleFold} aria-expanded={!fold}>
+          {fold ? '▸ Mở' : '▾ Thu gọn'}
+        </button>
       </div>
-      {pairs.map((e) => {
+      {fold &&
+        pairs.map((e) => {
+          const em = embedOf(e.a, e.b)
+          const warn = em && (!em.release?.current || (em.release && em.pinned !== em.release.version) || (em.embedded && em.sdkStale))
+          return (
+            <button key={`f${e.a}|${e.b}`} type="button" onClick={toggleFold} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-1.5 text-left hover:border-line-strong">
+              <span className="font-mono">{e.a}</span>
+              <span className="text-accent-ink">⇄</span>
+              <span className="font-mono">{e.b}</span>
+              {em?.release && (
+                <span className="text-ink-3">
+                  · SDK phát hành <Version v={em.release.version} /> · {em.appLabel} ghim <Version v={em.pinned || '?'} dim={em.pinned !== em.release.version} />
+                </span>
+              )}
+              {em?.embedded && <Pill tone="good">đang nhúng SDK local</Pill>}
+              {warn && <Pill tone="warn">⚠ cần xem</Pill>}
+            </button>
+          )
+        })}
+      {!fold && pairs.map((e) => {
         const em = embedOf(e.a, e.b)
         return (
           <div key={`${e.a}|${e.b}`} className="flex flex-col gap-1.5 rounded-md border border-line px-3 py-2">
@@ -100,74 +137,113 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
             </div>
             <div className="text-[12px] text-ink-3">Vì sao: {e.why}.</div>
             {em ? (
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-ink-2">
-                  SDK local trong worktree {em.appLabel}:{' '}
-                  {!em.supported ? (
-                    'app không dùng xcodegen / không thấy gói SDK — nhúng tay.'
-                  ) : em.embedded ? (
-                    <b className="text-good">đang nhúng bản build của {em.sdkLabel}</b>
-                  ) : (
-                    <b className="text-warn">chưa nhúng</b>
-                  )}
-                  {em.embedded && em.sdkStale ? <span className="text-warn"> · SDK đã sửa sau bản build — build lại ở task {em.sdkLabel}</span> : ''}
-                  {!em.sdkBuilt ? <span className="text-warn"> · task {em.sdkLabel} chưa có bản build local</span> : ''}
-                  {em.sdkBuilt && em.sdkTarget === 'sim' ? <span className="text-warn"> · ⚠ SDK chỉ build cho simulator — {em.appLabel} chỉ build / test được trên máy ảo</span> : ''}
-                  {em.sdkBuilt && em.sdkTarget === 'device' ? <span className="text-warn"> · ⚠ SDK chỉ build cho máy thật — {em.appLabel} không chạy được trên simulator</span> : ''}
-                </span>
-                {em.supported && !em.embedded && (
-                  <>
-                    <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || !em.sdkBuilt} onClick={() => embed(em, 'embed')}>
-                      Nhúng SDK local vào {em.appLabel}
-                    </button>
-                    <Help text={`Sửa project.yml trong worktree ${em.appLabel}: gói SDK trỏ \`path:\` tới ${em.packageDir} (dòng cũ giữ lại dạng comment SDK-LOCAL), rồi chạy xcodegen. Mở / build lại trong Xcode là chạy app với code SDK của ${em.sdkLabel}. Khi đang nhúng, app không cho commit task app — bấm «Bỏ SDK local» trước.`} />
-                  </>
+              <div className="flex flex-col overflow-hidden rounded-md border border-line text-[12.5px]">
+                <div className="border-b border-line bg-surface-2 px-3 py-1.5 text-[12px] font-semibold text-ink-2">Gói SDK dùng cho {em.appLabel}</div>
+                {!em.supported ? (
+                  <div className="px-3 py-2 text-ink-2">App không dùng xcodegen / không thấy gói SDK — nhúng tay.</div>
+                ) : (
+                  <div className="grid grid-cols-[150px_1fr] items-start gap-x-3 gap-y-2 px-3 py-2">
+                    {/* The local build of the SDK task, embedded in the app's worktree or not. */}
+                    <span className="pt-0.5 text-ink-3">Bản build local</span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {em.embedded ? <Pill tone="good">đang nhúng · bản build {em.sdkLabel}</Pill> : <Pill tone="warn">chưa nhúng</Pill>}
+                      {!em.sdkBuilt && <Pill tone="warn">{em.sdkLabel} chưa có bản build</Pill>}
+                      {em.sdkBuilt && em.sdkTarget === 'sim' && <Pill tone="muted">chỉ simulator</Pill>}
+                      {em.sdkBuilt && em.sdkTarget === 'device' && <Pill tone="muted">chỉ máy thật</Pill>}
+                      {em.embedded && em.sdkStale && <Pill tone="warn">SDK đã sửa sau bản build — build lại</Pill>}
+                      <span className="ml-auto flex items-center gap-1.5">
+                        {!em.embedded && (
+                          <>
+                            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || !em.sdkBuilt} onClick={() => embed(em, 'embed')}>
+                              Nhúng vào {em.appLabel}
+                            </button>
+                            <Help align="left" text={`Sửa project.yml trong worktree ${em.appLabel}: gói SDK trỏ \`path:\` tới ${em.packageDir} (dòng cũ giữ lại dạng comment SDK-LOCAL), rồi chạy xcodegen. Mở / build lại trong Xcode là chạy app với code SDK của ${em.sdkLabel}. Khi đang nhúng, app không cho commit task app — bấm «Bỏ SDK local» trước.${em.sdkTarget === 'sim' ? ' Bản build hiện chỉ cho simulator: app chỉ chạy được trên máy ảo.' : em.sdkTarget === 'device' ? ' Bản build hiện chỉ cho máy thật: app không chạy được trên simulator.' : ''}`} />
+                          </>
+                        )}
+                        {!em.sdkBuilt && (
+                          <Link href={`/m/coding/t/${em.sdkTaskId}?tab=test`} className={BTN + ' !py-0.5 text-[12px]'}>
+                            Build SDK ở {em.sdkLabel}
+                          </Link>
+                        )}
+                        {em.embedded && (
+                          <>
+                            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => embed(em, 'unembed')}>
+                              Bỏ SDK local
+                            </button>
+                            <Help align="left" text="Trả project.yml về gói SDK đã phát hành, chạy xcodegen, đưa các Package.resolved (sạch trước khi nhúng) về bản đã commit. Làm trước khi commit task app." />
+                          </>
+                        )}
+                      </span>
+                    </div>
+
+                    {em.release && (
+                      <>
+                        <span className="pt-0.5 text-ink-3">Bản phát hành mới nhất</span>
+                        <div className="flex min-w-0 flex-col gap-0.5">
+                          <span className="flex flex-wrap items-center gap-1.5">
+                            <Version v={em.release.version} />
+                            <span className="text-[11.5px] text-ink-3">{new Date(em.release.at * 1000).toLocaleString('vi-VN')}</span>
+                            {em.release.current ? <Pill tone="good">có đủ code SDK hiện tại</Pill> : <Pill tone="warn">thiếu code mới</Pill>}
+                          </span>
+                          <span className="truncate text-[11.5px] text-ink-3" title={em.release.title}>
+                            từ commit <span className="font-mono text-ink-2">{em.release.commitSha.slice(0, 9)}</span> {em.release.title}
+                          </span>
+                        </div>
+
+                        <span className="pt-0.5 text-ink-3">{em.appLabel} đang ghim</span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <Version v={em.pinned || '?'} dim={em.pinned !== em.release.version} />
+                          {em.pinned === em.release.version ? (
+                            em.embedded ? <Pill tone="muted">đang dùng SDK local thay</Pill> : <Pill tone="good">✓ đúng bản mới nhất</Pill>
+                          ) : (
+                            <Pill tone="warn">cũ hơn bản mới nhất</Pill>
+                          )}
+                          {(em.pinned !== em.release.version || em.embedded) && (
+                            <span className="ml-auto flex items-center gap-1.5">
+                              <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, true)}>
+                                Ghim bản mới + nhờ agent build / test
+                              </button>
+                              <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, false)}>
+                                Chỉ ghim
+                              </button>
+                              <Help
+                                align="left"
+                                text={`Bỏ SDK local (nếu đang nhúng), ghi exactVersion: ${em.release.version} cho gói SDK trong project.yml của ${em.appLabel}, chạy xcodegen. «+ nhờ agent» thì agent ${em.appLabel} chạy một lượt (tốn chi phí): resolve package để Package.resolved trỏ bản mới, build, chạy unit test, sửa nếu API khác bản local, và thêm commit riêng cho đổi version. «Chỉ ghim» thì không gọi agent — bạn build / commit sau.`}
+                              />
+                            </span>
+                          )}
+                        </div>
+                      </>
+                    )}
+                  </div>
                 )}
-                {!em.sdkBuilt && (
-                  <Link href={`/m/coding/t/${em.sdkTaskId}?tab=test`} className={BTN + ' !py-0.5 text-[12px]'}>
-                    Build SDK ở {em.sdkLabel}
-                  </Link>
-                )}
-                {em.embedded && (
-                  <>
-                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => embed(em, 'unembed')}>
-                      Bỏ SDK local
-                    </button>
-                    <Help text="Trả project.yml về gói SDK đã phát hành, chạy xcodegen, đưa các Package.resolved (sạch trước khi nhúng) về bản đã commit. Làm trước khi commit task app." />
-                  </>
+                {em.supported && em.release && !em.release.current && (
+                  <div className="border-t border-warn/30 bg-warn-soft/40 px-3 py-2 text-[12px]">
+                    <div className="text-warn">
+                      ⚠ Bản phát hành chưa có{' '}
+                      {[em.release.after.length ? `${em.release.after.length} commit mới nhất của ${em.sdkLabel}` : '', em.release.dirty ? 'thay đổi chưa commit' : ''].filter(Boolean).join(' và ') || 'code mới nhất'} — phát hành lại nếu phần đó cần cho app.
+                    </div>
+                    {em.release.after.length > 0 && (
+                      <ul className="mt-1 flex flex-col gap-0.5">
+                        {em.release.after.map((c) => (
+                          <li key={c.sha} className="flex gap-2 text-ink-2">
+                            <span className="font-mono text-ink-3">{c.sha.slice(0, 9)}</span>
+                            <span className="truncate">{c.title}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
                 )}
               </div>
             ) : null}
-            {em?.supported && em.release && (
-              <div className={'flex flex-wrap items-center gap-2 rounded-md px-2.5 py-1.5 ' + (em.pinned === em.release.version ? 'bg-good-soft/50' : 'bg-accent-soft')}>
-                <span>
-                  📦 {em.sdkLabel} đã phát hành <b className="font-mono">{em.release.version}</b> <span className="text-ink-3">({new Date(em.release.at * 1000).toLocaleString('vi-VN')})</span> · {em.appLabel} đang ghim{' '}
-                  <b className="font-mono">{em.pinned || '?'}</b>
-                  {em.pinned === em.release.version && !em.embedded ? <span className="text-good"> — đã dùng bản này ✓</span> : ''}
-                  {!em.release.current && <span className="text-warn"> · ⚠ code SDK đã đổi sau commit được phát hành — bản này thiếu phần mới, phát hành lại nếu cần</span>}
-                </span>
-                {(em.pinned !== em.release.version || em.embedded) && (
-                  <>
-                    <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, true)}>
-                      Ghim {em.release.version} + nhờ agent build / test
-                    </button>
-                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, false)}>
-                      Chỉ ghim
-                    </button>
-                    <Help
-                      text={`Bỏ SDK local (nếu đang nhúng), ghi exactVersion: ${em.release.version} cho gói SDK trong project.yml của ${em.appLabel}, chạy xcodegen. «+ nhờ agent» thì agent ${em.appLabel} chạy một lượt (tốn chi phí): resolve package để Package.resolved trỏ bản mới, build, chạy unit test, sửa nếu API khác bản local, và thêm commit riêng cho đổi version. «Chỉ ghim» thì không gọi agent — bạn build / commit sau.`}
-                    />
-                  </>
-                )}
-              </div>
-            )}
             {!em &&
               byKey.get(e.a)?.taskId &&
               byKey.get(e.b)?.taskId && <div className="text-[12px] text-ink-3">SDK local: nhúng được khi cả hai task đã có worktree (cho agent chạy lần đầu).</div>}
           </div>
         )
       })}
-      {waits.map((e) => (
+      {!fold && waits.map((e) => (
         <div key={`w${e.a}|${e.b}`} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-2">
           <Node n={byKey.get(e.a)} />
           <span className="font-semibold text-ink-2" title="Đợi: task kia merge xong mới tách nhánh task này">
@@ -179,6 +255,15 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
   )
+}
+
+function Pill({ tone, children }: { tone: 'good' | 'warn' | 'muted'; children: React.ReactNode }) {
+  const cls = tone === 'good' ? 'bg-good-soft text-good' : tone === 'warn' ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-3'
+  return <span className={'rounded-full px-2 py-[1px] text-[11.5px] ' + cls}>{children}</span>
+}
+
+function Version({ v, dim = false }: { v: string; dim?: boolean }) {
+  return <span className={'rounded border px-1.5 py-[1px] font-mono text-[12px] ' + (dim ? 'border-line text-ink-2' : 'border-accent/40 bg-accent-soft text-accent-ink')}>{v}</span>
 }
 
 /** What this task's agent asked the task it goes with to change — forwarded on a click. */

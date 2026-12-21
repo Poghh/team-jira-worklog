@@ -2,11 +2,15 @@ import 'server-only'
 
 import { getRepo } from '../code-review/config'
 import { pullsForHead } from '../code-review/github'
+import { ticketParents } from '../code-review/jira'
 import { splitCommittable } from './commit-rules'
 import { changes, refExists, unpushed } from './git'
-import { UNMERGED } from './model'
+import { UNMERGED, parseSteps } from './model'
+import { planRows } from './plan-rows'
 import { taskScope } from './scope'
 import { getFeature, getTaskRow, listTasks, patchTask, taskLinks } from './store'
+import { readTeam } from './team'
+import { planGraph, teamPlan } from './team-model'
 
 /**
  * Where a task's PR into its feature branch stands, read from GitHub (GET
@@ -32,7 +36,12 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   try {
     const prs = await pullsForHead(repo.githubRepo, t.branch, scope.target)
     const pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
-    if (pr?.merged && t.state !== 'merged') patchTask(t.id, { state: 'merged' })
+    if (pr?.merged && t.state !== 'merged') {
+      patchTask(t.id, { state: 'merged' })
+      // Its review in Code review is done too: archived there by itself.
+      const { archiveMergedTask } = await import('../code-review/auto-archive')
+      await archiveMergedTask(repo.id, pr.number, pr.mergedAt ?? new Date().toISOString(), t.branch).catch(() => {})
+    }
     else if (pr?.state === 'open' && t.state === 'pushed') patchTask(t.id, { state: 'pr' })
     return { pr, error: '' }
   } catch (err) {
@@ -40,14 +49,68 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   }
 }
 
+const prSeen = ((globalThis as { __prSeen?: Map<number, { at: number; r: Promise<{ pr: TaskPr | null; error: string }> }> }).__prSeen ??= new Map())
+
+/**
+ * `syncTaskPr` at most once a minute per task: for page renders, polls and per-task loops (they would spend the
+ * user's GitHub quota). Actions the user clicks call `syncTaskPr` itself.
+ */
+export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; error: string }> {
+  const hit = prSeen.get(taskId)
+  if (hit && Date.now() - hit.at < 60_000) return hit.r
+  const r = syncTaskPr(taskId)
+  prSeen.set(taskId, { at: Date.now(), r })
+  return r
+}
+
+/**
+ * Two tasks of one repo that do not touch each other's chunk. By the Jira breakdown (this machine's or a
+ * teammate's): their subtasks hang off different parent tasks and neither waits for the other. Keys the breakdown
+ * does not have (a work brought in half-way, tasks made from existing tickets): their parents read from Jira — a
+ * task's group is each key's parent, or the key itself when it is a top task (no parent, or the work's own ticket).
+ * Unknown → not independent: the one-chunk-at-a-time rule holds.
+ */
+async function independence(featureId: number, keys: string[]): Promise<(a: string[], b: string[]) => boolean> {
+  const f = getFeature(featureId)
+  if (!f) return () => false
+  const steps = parseSteps(f.steps)
+  const rows = planRows(steps)?.rows ?? teamPlan(await readTeam(f.folder).catch(() => []))?.rows ?? []
+  const g = planGraph(rows)
+  const missing = keys.filter((k) => !g.has(k))
+  const jira = missing.length ? await ticketParents(missing).catch(() => new Map<string, string>()) : new Map<string, string>()
+  const top = new Set([f.jiraKey, ...f.jiraKey.split(/[,\s]+/)].filter(Boolean))
+  const group = (k: string): string | null => {
+    const p = g.get(k)
+    if (p) return `plan:${p.parent}`
+    if (!jira.has(k)) return null
+    const parent = jira.get(k)!
+    return `jira:${!parent || top.has(parent) ? k : parent}`
+  }
+  const after = (k: string) => g.get(k)?.after ?? []
+  return (a, b) => {
+    const ga = a.map(group)
+    const gb = b.map(group)
+    if (!a.length || !b.length || ga.some((x) => !x) || gb.some((x) => !x)) return false
+    // A task's own top ticket is its group too: VT-1 (task cha) with its subtasks VT-11, VT-12 is one group.
+    const own = (ks: string[], gs: (string | null)[]) => new Set([...gs, ...ks.map((k) => `jira:${k}`)])
+    const sa = own(a, ga)
+    if (gb.some((x) => sa.has(x!)) || b.some((k) => sa.has(`jira:${k}`))) return false
+    const sb = own(b, gb)
+    if (ga.some((x) => sb.has(x!))) return false
+    return !a.some((k) => after(k).some((x) => b.includes(x))) && !b.some((k) => after(k).some((x) => a.includes(x)))
+  }
+}
+
 /**
  * What a task waits on before its branch is cut: the tasks of the SAME repo
  * whose branch was cut and is not merged (one chunk at a time into the
  * feature branch — other repos go on in parallel), and the tasks it was told
- * to wait for (any repo: iOS Lite after the SDK task), until merged.
+ * to wait for (any repo: iOS Lite after the SDK task), until merged. A task of
+ * the same repo under another parent task, with no wait between the two in the
+ * breakdown, is independent: coded in parallel, not waited for.
  */
-export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string }>> {
-  const out: Array<{ id: number; jiraKey: string; title: string; label: string }> = []
+export async function unmergedTasks(featureId: number, exceptTaskId: number): Promise<Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }>> {
+  const out: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }> = []
   const self = getTaskRow(exceptTaskId)
   const tasks = listTasks(featureId)
   const code = tasks.filter((t) => t.mode === 'code' && !t.uiMockup && t.id !== exceptTaskId)
@@ -65,11 +128,17 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
   // Only work that stacks on a parent branch waits on the previous task; improve tasks split from master independently.
   const kind = getFeature(featureId)?.kind
   if (self && kind !== 'improve' && kind !== 'investigate') {
-    for (const t of code.filter((x) => x.repoId === self.repoId)) {
-      const cut = UNMERGED.includes(t.state) || (t.state === 'new' && t.worktree)
-      if (!cut) continue
+    const mine = [self.jiraKey, ...taskLinks(self.basis).extraKeys].filter(Boolean)
+    const declared = taskLinks(self.basis).waitFor
+    const parallel = parallelOf(self.basis)
+    const held = code.filter((x) => x.repoId === self.repoId && (UNMERGED.includes(x.state) || (x.state === 'new' && x.worktree)))
+    const apart = held.length ? await independence(featureId, [...mine, ...held.flatMap((x) => x.keys)]) : () => false
+    for (const t of held) {
+      if (t.keys.some((k) => declared.includes(k))) {
+        /* declared: waits */
+      } else if (t.keys.some((k) => parallel.includes(k)) || apart(mine, t.keys)) continue
       const label = await open(t)
-      if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label })
+      if (label) out.push({ id: t.id, jiraKey: t.jiraKey, title: t.title, label, sameRepo: true })
       seen.add(t.id)
     }
   }
@@ -81,12 +150,23 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
     }
     if (seen.has(t.id)) continue
     const label = await open(t)
-    if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}` })
+    // Declared wait on another repo's task (often the SDK before the app): can become «đi cùng» from the dialog.
+    if (label) out.push({ id: t.id, jiraKey: key, title: t.title, label: `${getRepo(t.repoId)?.name ?? ''} — ${label}`, otherRepo: t.repoId !== self?.repoId })
   }
   return out
 }
 
-const mockupSyncedAt = new Map<number, number>()
+/** Same-repo tasks the user said are not tied to this one (`basis.parallel`, Jira keys): coded side by side. */
+export function parallelOf(basis: string | null | undefined): string[] {
+  try {
+    const b = JSON.parse(basis || '{}') as { parallel?: unknown }
+    return Array.isArray(b.parallel) ? b.parallel.filter((x): x is string => typeof x === 'string') : []
+  } catch {
+    return []
+  }
+}
+
+const mockupSyncedAt = ((globalThis as { __mockupSyncedAt?: Map<number, number> }).__mockupSyncedAt ??= new Map())
 
 /**
  * UI-mockup tasks: the user may open and merge their PR from any state (the
@@ -96,10 +176,11 @@ const mockupSyncedAt = new Map<number, number>()
  */
 export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolean; branch: string; baseRef: string; worktree: string; state: string }>): Promise<void> {
   const now = Date.now()
-  const due = tasks.filter((t) => t.uiMockup && t.branch && !['merged', 'new', 'running', 'reviewing'].includes(t.state) && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
+  // Code tasks too, while at «ready»: a turn that changed nothing (review points all declined…) leaves no commit to approve.
+  const due = tasks.filter((t) => t.branch && (t.uiMockup ? !['merged', 'new', 'running', 'reviewing'].includes(t.state) : t.state === 'ready') && now - (mockupSyncedAt.get(t.id) ?? 0) > 60_000)
   for (const t of due) mockupSyncedAt.set(t.id, now)
   await Promise.all(due.map(async (t) => {
-    if (t.state === 'ready') await settleMockup(t).catch(() => {})
+    if (t.state === 'ready') await (t.uiMockup ? settleMockup(t) : settleReady(t)).catch(() => {})
     await syncTaskPr(t.id).catch(() => null)
   }))
 }
@@ -109,6 +190,22 @@ export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolea
  * which never go in) on a branch already pushed: there is no commit to approve,
  * so the task stands where its branch does — pushed (then PR / merged).
  */
+/**
+ * A code task at «ready» with nothing to commit: there is no commit to approve, so it stands where its branch does —
+ * commits not pushed yet → «committed»; all on origin → «pushed» (then its open PR makes it «pr»).
+ */
+export async function settleReady(t: { id: number; branch: string; baseRef: string; worktree: string; state: string; uiMockup?: boolean }): Promise<void> {
+  if (t.uiMockup || t.state !== 'ready' || !t.worktree || !t.branch) return
+  const { keep } = splitCommittable(await changes(t.worktree), false)
+  if (keep.length) return
+  const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
+  const ahead = onOrigin ? await unpushed(t.worktree, t.branch, t.baseRef) : []
+  if (onOrigin && !ahead.length) {
+    patchTask(t.id, { state: 'pushed' })
+    await syncTaskPr(t.id).catch(() => null)
+  } else if (onOrigin) patchTask(t.id, { state: 'committed' })
+}
+
 async function settleMockup(t: { id: number; branch: string; baseRef: string; worktree: string }) {
   if (!t.worktree || !(await refExists(t.worktree, `refs/remotes/origin/${t.branch}`))) return
   const { keep } = splitCommittable(await changes(t.worktree), true)

@@ -8,7 +8,7 @@ import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
 import { EFFORTS, MODELS, STAGES, modelLabel } from '@/lib/modules/coding/stages'
-import { type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
+import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
@@ -84,14 +84,14 @@ function publishedStage(review: string): { text: string; cls: string } {
   return DOC_STAGE.published
 }
 
-export function StatePill({ s, mode, blocked, docStage, docReview = '' }: { s: TaskState; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string }) {
+export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup = false, cases = false }: { s: TaskState; /** The agent is only rewriting the test cases: the code stays as it is. */ cases?: boolean; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string; /** A UI mockup: pushed to share, never PR'd (code tasks take it by cherry-pick). */ mockup?: boolean }) {
   // A written document: where it is on the way to Confluence (and, once there, what Code review says of it).
   const stage = mode === 'doc' && s === 'ready' && docStage ? (docStage === 'published' ? publishedStage(docReview) : DOC_STAGE[docStage]) : undefined
   if (stage) return <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + stage.cls}>{stage.text}</span>
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s]}
+      {cases && s === 'running' ? 'Đang viết lại case test' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s]}
     </span>
   )
 }
@@ -104,8 +104,10 @@ export const WAITING: TaskState[] = ['question', 'ready', 'committed', 'pushed']
  * the user's side unless Code review left points (open, or kept by the agent
  * for the user to settle) — clean, still reviewing or not reviewed is not theirs.
  */
-export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: string | null; docReview?: string }): boolean {
+export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: string | null; docReview?: string; uiMockup?: boolean }): boolean {
   if (!WAITING.includes(t.state)) return false
+  // A UI mockup pushed is done: shared for the code tasks, never PR'd.
+  if (t.uiMockup && t.state === 'pushed') return false
   if (t.mode === 'doc' && t.state === 'ready' && t.docStage === 'published') return /^(open|kept):/.test(t.docReview ?? '')
   return true
 }
@@ -308,11 +310,11 @@ export function CodingHome({
                   <div key={t.id} className="flex items-center gap-3 border-t border-line px-4 py-2 first:border-t-0">
                     {/* Fixed width so the titles line up; the pill itself stays its own size. */}
                     <span className="w-[136px] shrink-0">
-                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} />
+                      <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
                     </span>
                     <div className="min-w-0 flex-1">
                       <div className="truncate text-[13.5px] font-medium">
-                        <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.title}
+                        <span className="font-mono font-normal text-ink-3">{t.jiraKey}</span> {t.uiMockup ? mockupTitle(t, tasks.filter((x) => x.featureId === t.featureId), repos.find((r) => r.id === t.repoId)?.name ?? '') : t.title}
                         {/* Same-titled tasks (one per app, e.g. the UI mockups): the app tells them apart. */}
                         {t.mode === 'code' && repos.find((r) => r.id === t.repoId) && <span className="ml-1.5 rounded bg-surface-2 px-1.5 py-[1px] text-[11.5px] font-normal text-ink-2">{repos.find((r) => r.id === t.repoId)?.name}</span>}
                       </div>
@@ -1372,6 +1374,11 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 17,OS=27.2', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field(
+            'Trình sửa code',
+            'App mở worktree của task (nút «Mở trong …» ở Task & code và trang task). Trống = tự tìm Visual Studio Code trên máy. Dùng Cursor… thì ghi đường dẫn .app. Xcode cho repo iOS chọn ở cấu hình từng repo bên dưới.',
+            <input value={c.editorApp ?? ''} onChange={(e) => set('editorApp', e.target.value)} className={INPUT + ' font-mono text-[12px]'} placeholder="/Applications/Visual Studio Code.app" />,
+          )}
         </div>
       </section>
 

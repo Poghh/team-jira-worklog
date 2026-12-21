@@ -300,8 +300,16 @@ function Dashboard({
 
   useEffect(() => {
     void checkUpdatesAction()
-      .then(setUpdates)
+      .then(async (u) => {
+        setUpdates(u)
+        if (u.archived?.length) {
+          setMsg(`Đã tự lưu trữ ${u.archived.length} hồ sơ — PR đã merge.`)
+          await refresh()
+        }
+      })
       .finally(() => setChecking(false))
+    // Once, when the list opens.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
   const act = (fn: () => Promise<{ ok: boolean; message: string }>) =>

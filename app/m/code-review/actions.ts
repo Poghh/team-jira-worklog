@@ -861,6 +861,10 @@ export async function checkUpdatesAction(): Promise<Updates> {
           const p = pulls.find((x) => x.number === i.prNumber)
           if (p && i.latest!.headSha && p.headSha !== i.latest!.headSha) out.commits[i.id] = p.headSha
         }
+        // Not among the open PRs: maybe merged — then archived by itself (one read per PR, at most every 10 minutes).
+        const { archiveIfMerged } = await import('@/lib/modules/code-review/auto-archive')
+        for (const i of list.filter((x) => !pulls.some((p) => p.number === x.prNumber)))
+          if (await archiveIfMerged(i.id)) (out.archived ??= []).push(i.id)
       } catch {
         // GitHub did not answer this time: keep what the last check knew rather than move rows.
         for (const i of list) if (prev.commits[i.id] && prev.commits[i.id] !== i.latest!.headSha) out.commits[i.id] = prev.commits[i.id]

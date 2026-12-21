@@ -790,3 +790,33 @@ export const codingMessages = sqliteTable(
   },
   (t) => [index("coding_messages_task_idx").on(t.taskId)],
 );
+
+/** «Trao đổi» on a task: a read-only talk with Claude, apart from the task's working agent. */
+export const codingDiscuss = sqliteTable(
+  "coding_discuss",
+  {
+    id: integer("id").primaryKey({ autoIncrement: true }),
+    taskId: integer("task_id").notNull(),
+    /** 'user' | 'assistant' */
+    role: text("role").notNull().default("user"),
+    body: text("body").notNull().default(""),
+    /** JSON: the files attached to a user message. */
+    files: text("files").notNull().default("[]"),
+    /** JSON: the actions Claude proposes with its answer. */
+    actions: text("actions").notNull().default("[]"),
+    /** JSON: index of a proposed action → what came of running it. */
+    done: text("done").notNull().default("{}"),
+    /** assistant: running | done | failed | cancelled | lost */
+    state: text("state").notNull().default("done"),
+    pid: integer("pid").notNull().default(0),
+    workdir: text("workdir").notNull().default(""),
+    logPath: text("log_path").notNull().default(""),
+    message: text("message").notNull().default(""),
+    costUsd: real("cost_usd").notNull().default(0),
+    model: text("model").notNull().default(""),
+    bootAt: integer("boot_at").notNull().default(0),
+    createdAt: integer("created_at").notNull().default(now),
+    endedAt: integer("ended_at"),
+  },
+  (t) => [index("coding_discuss_task_idx").on(t.taskId)],
+);

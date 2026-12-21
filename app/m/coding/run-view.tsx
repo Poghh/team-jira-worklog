@@ -5,7 +5,7 @@ import Link from 'next/link'
 import { useCallback, useEffect, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { appRunAction, runDestinationsAction, startAppRunAction, stopAppRunAction } from './actions'
+import { appRunAction, openAction, runDestinationsAction, startAppRunAction, stopAppRunAction } from './actions'
 import { BusyNote } from './busy-view'
 import { Help } from './help'
 
@@ -96,6 +96,12 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
       setMsg(r.ok || r.busy ? '' : r.message)
       await poll()
     })
+  const openXcode = () =>
+    start(async () => {
+      setMsg('Đang chạy xcodegen rồi mở Xcode…')
+      const r = await openAction(taskId, 'xcode')
+      setMsg(r.message)
+    })
   const stop = () =>
     start(async () => {
       const r = await stopAppRunAction(taskId)
@@ -166,6 +172,12 @@ export function RunApp({ taskId, repoId, worktreeName }: { taskId: number; repoI
             )}
           </>
         )}
+        <span className="inline-flex items-center gap-2 whitespace-nowrap text-ink-3">
+          hoặc
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={openXcode} disabled={busy || running} title={running ? 'Đang build ở đây — đợi xong rồi mở Xcode' : 'Mở project của task bằng đúng bản Xcode của repo, rồi tự chọn scheme, máy và Run (⌘R)'}>
+            Mở trong Xcode
+          </button>
+        </span>
       </div>
       {sdk && (
         <div className={'rounded-md border px-3 py-1.5 ' + (sdk.target === 'both' ? 'border-line text-ink-2' : 'border-warn/50 bg-warn-soft/40 text-ink')}>

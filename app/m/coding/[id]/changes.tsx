@@ -10,7 +10,7 @@ import { REF_ACCEPT, REF_FORMATS } from '@/lib/modules/coding/model'
 import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { ConfirmDialog } from '../confirm'
 import { Help } from '../help'
-import { type ChangeView, type HistoryEvent, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
+import { type ChangeView, type HistoryEvent, type TakeOverDoc, takeOverAndApplyAction, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
 
 const KIND = { doc: 'Sửa tài liệu', update: 'Sửa code đã làm', task: 'Việc code mới' } as const
 
@@ -514,6 +514,11 @@ function Thread({ t, mine, busy, run, reading }: { t: NonNullable<ChangeView['th
 function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: number; c: ChangeView; reload: () => Promise<void>; defaultOpen?: boolean; detail?: boolean }) {
   const [open, setOpen] = useState(defaultOpen || c.items.some((i) => i.state === 'todo') || c.status === 'scanning')
   const [msg, setMsg] = useState('')
+  /** The last action failed: its message shows in red, right under the buttons. */
+  const [bad, setBad] = useState(false)
+  /** Documents the last apply could not reach because a teammate writes them: «take over and apply» for each. */
+  const [takeOver, setTakeOver] = useState<TakeOverDoc[]>([])
+  const [takeAsk, setTakeAsk] = useState<TakeOverDoc | null>(null)
   const [undoAsk, setUndoAsk] = useState(false)
   const [busy, start] = useTransition()
   const done = c.items.filter((i) => i.state !== 'todo').length
@@ -579,13 +584,16 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                 disabled={busy || waiting > 0}
                 onClick={() =>
                   start(async () => {
+                    setMsg('')
                     const r = await applyAllDocItemsAction(featureId, c.base)
-                    setMsg(r.message)
+                    setTakeOver(r.takeOver ?? [])
+                    setBad(!r.ok)
+                    setMsg(r.message || (r.ok ? 'Đã áp dụng.' : 'Không áp dụng được.'))
                     await reload()
                   })
                 }
               >
-                Áp dụng thay đổi
+                {busy ? 'Đang áp dụng…' : 'Áp dụng thay đổi'}
               </button>
               <Help text="Áp mọi mục chờ: mục tài liệu gửi cho agent của từng tài liệu sửa đúng các phần (mỗi tài liệu một lượt, tốn phí; bản trước được lưu để hoàn tác); sửa code đã làm gửi cho task đó; việc code mới để bước Chia task Jira." />
             </div>
@@ -618,6 +626,8 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                   onClick: () =>
                     start(async () => {
                       const r = await undoChangeAction(featureId, c.base)
+                      setTakeOver([])
+                      setBad(!r.ok)
                       setMsg(r.message)
                       setUndoAsk(false)
                       await reload()
@@ -625,6 +635,52 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                 },
               ]}
               onClose={() => setUndoAsk(false)}
+            />
+          )}
+          {msg && (
+            <div role="status" className={'flex flex-col gap-2 rounded-md border px-3 py-2 text-[12.5px] ' + (bad || takeOver.length ? 'border-crit/40 bg-crit-soft text-crit' : 'border-good/40 bg-good-soft text-good')}>
+              <span>{msg}</span>
+              {c.mine &&
+                takeOver.map((d) => (
+                  <span key={`${d.member}-${d.id}`} className="flex flex-wrap items-center gap-1.5">
+                    <button type="button" className={BTN + ' !py-1 text-[12px] text-ink'} disabled={busy} onClick={() => setTakeAsk(d)}>
+                      {d.member} vắng — nhận làm tiếp {d.name} và áp dụng {d.items} mục
+                    </button>
+                    <Help text={`Tạo trên máy này task viết ${d.name} (như «Nhận làm tiếp» ở khung Member khác đang làm), rồi gửi ngay các mục của ${c.id} cho agent của nó — agent chỉ sửa đúng các phần đó trên tài liệu hiện có, không viết lại. Từ đó tài liệu này do máy bạn viết: báo ${d.member} dừng agent của tài liệu này.`} />
+                  </span>
+                ))}
+            </div>
+          )}
+          {takeAsk && (
+            <ConfirmDialog
+              title={`Nhận làm tiếp ${takeAsk.name} và áp dụng ${c.id}`}
+              rows={[
+                { label: 'Của', value: takeAsk.member },
+                { label: 'Tài liệu', value: takeAsk.doc || takeAsk.name, mono: Boolean(takeAsk.doc) },
+                { label: 'Áp dụng', value: `${takeAsk.items} mục của ${c.id}` },
+              ]}
+              notes={[
+                `Máy này tạo task viết ${takeAsk.name}, kèm tóm tắt và trao đổi gần nhất của ${takeAsk.member}. Agent sửa đúng các phần mà ${c.id} nêu trên tài liệu hiện có trong thư mục chung (một lượt agent, tốn phí). Bản trước được lưu để hoàn tác.`,
+              ]}
+              warnings={[`Báo ${takeAsk.member} dừng agent của tài liệu này để hai máy không cùng sửa một file.`]}
+              busy={busy}
+              actions={[
+                {
+                  label: 'Nhận làm tiếp & áp dụng',
+                  primary: true,
+                  onClick: () =>
+                    start(async () => {
+                      const d = takeAsk
+                      const r = await takeOverAndApplyAction(featureId, c.base, d.member, d.id)
+                      setTakeAsk(null)
+                      setTakeOver(r.takeOver ?? [])
+                      setBad(!r.ok)
+                      setMsg(r.message)
+                      await reload()
+                    }),
+                },
+              ]}
+              onClose={() => setTakeAsk(null)}
             />
           )}
           {c.items.map((it) => (
@@ -649,7 +705,6 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
               </span>
             </div>
           ))}
-          {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
         </div>
       )}
     </div>

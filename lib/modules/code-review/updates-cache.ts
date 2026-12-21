@@ -8,6 +8,8 @@ export interface Updates {
   commits: Record<number, string>
   /** Item id → comments by other people since the discussion was last read. */
   replies: Record<number, number>
+  /** Items archived by this check: their PRs are merged. */
+  archived?: number[]
 }
 
 /**
