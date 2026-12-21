@@ -2,14 +2,14 @@ import { notFound } from 'next/navigation'
 import { connection } from 'next/server'
 
 import { getReviewConfig } from '@/lib/modules/code-review/config'
-import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
+import { codingTick, ensureCodingTicker, refreshStatus } from '@/lib/modules/coding/runner'
 import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
 import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, getTaskRow, listTasks, patchFeature } from '@/lib/modules/coding/store'
-import { absorbTeamSplit, localRepoId, mateHolds, readTeam } from '@/lib/modules/coding/team'
+import { absorbTeamSplit, localRepoId, mateHolds, readTeam, yieldReclaimed } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
@@ -37,11 +37,18 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   await syncMockupPrs(listTasks(f.id))
   // Documents a teammate may have published (taken over either way): on Confluence when the text is their version.
   await Promise.all(listTasks(f.id).filter((t) => t.mode === 'doc').map((t) => refreshDocStage(t.id).catch(() => null)))
-  const tasks = listTasks(f.id)
+  let tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
   // Teammates' status files: their approvals and skipped steps count here too, their tasks show beside ours.
   const team = await readTeam(f.folder)
+  // Tasks taken over here that their owner took back meanwhile: given back by themselves.
+  let yielded = false
+  for (const t of tasks.filter((x) => x.fromTeam && !x.handedBack)) if (await yieldReclaimed(t.id, team).catch(() => false)) yielded = true
+  if (yielded) {
+    tasks = listTasks(f.id)
+    void refreshStatus(f.id).catch(() => {})
+  }
   // Breakdown proposals a teammate decided: taken in here first.
   const splitTaken = absorbTeamSplit(f, team)
   const own = absorbTeamPlanDone(f.id, parseSteps(getFeature(f.id)!.steps), team) || splitTaken ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)

@@ -679,7 +679,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
             'Máy này tạo task cùng nhánh / tài liệu, kèm tóm tắt và trao đổi gần nhất của họ để agent đọc. Phiên Claude không chuyển máy được — agent mới bắt đầu từ code đã push / tài liệu hiện có.',
             ask.mode === 'code' ? 'Chỉ code đã push mới có ở đây — nhờ họ commit & push phần đang làm trước.' : '',
           ].filter(Boolean)}
-          warnings={[`Báo ${ask.member} dừng agent của task này để hai máy không cùng sửa một nhánh / tài liệu.`]}
+          warnings={[`Máy ${ask.member} tự dừng agent của task này khi Drive đồng bộ (app bản cũ thì nhắn ${ask.member} dừng) — hai máy không cùng sửa một nhánh / tài liệu.`]}
           busy={busy}
           actions={[
             {
@@ -2151,7 +2151,7 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
     const h = holderOf(r.key)
     if (!h) return
     const what = h.taskId ? `task code của ${h.member} (cùng nhánh, kèm tóm tắt và trao đổi gần nhất)` : `subtask ${h.member} đã nhận`
-    if (window.confirm(`Nhận thay ${r.key} từ ${h.member}?\n\nApp gán ${r.key} cho bạn trên Jira và nhận làm tiếp ${what}. Báo ${h.member} dừng agent của task này để hai máy không cùng sửa.`)) take([r], true)
+    if (window.confirm(`Nhận thay ${r.key} từ ${h.member}?\n\nApp nhận làm tiếp ${what} ở máy bạn. Jira vẫn giao cho ${h.member} (giữ worklog của họ), không đổi người được giao. Máy ${h.member} tự dừng agent của task này khi Drive đồng bộ để hai máy không cùng sửa.`)) take([r], true)
   }
   const giveBack = (key: string) =>
     start(async () => {

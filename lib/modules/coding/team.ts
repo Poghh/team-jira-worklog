@@ -9,7 +9,7 @@ import { folderExists } from './drive'
 import { type SplitBranches, featureRepos, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
-import { type MateHold, getFeature, getTaskRow, listMessages, listTasks, patchFeature } from './store'
+import { type MateHold, getFeature, getTaskRow, insertMessage, listMessages, listTasks, patchFeature, patchTask } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -85,6 +85,8 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,
           ...(t.handedBack ? { handedBack: t.handedBack.at } : {}),
+          ...(t.reclaimedAt ? { reclaimedAt: t.reclaimedAt } : {}),
+          ...(t.fromTeam ? { takenAt: takenAtOf(t.id) } : {}),
           ...(t.mode === 'code' && t.keys.length ? { keys: t.keys } : {}),
           recent: listMessages(t.id)
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
@@ -129,9 +131,61 @@ export function mateHolds(team: TeamFile[], tasks: Array<{ id: number; basis?: s
       const prev = out[id]
       if (prev && !prev.handedBack) continue
       const seen = /"handBackSeen":"([^"]*)"/.exec(mine.basis ?? '')?.[1] ?? ''
-      out[id] = { member: m.member, state: x.state, summary: x.summary, updatedAt: x.updatedAt, handedBack: x.handedBack ?? '', resumed: Boolean(x.handedBack && seen === x.handedBack) }
+      const reclaimed = Date.parse(/"reclaimedAt":"([^"]*)"/.exec(mine.basis ?? '')?.[1] ?? '') || 0
+      // Taken back here without waiting for them: settled, unless they worked on it again since (their app not
+      // stopping it yet).
+      const resumed = x.handedBack ? seen === x.handedBack : reclaimed > 0 && x.updatedAt * 1000 <= reclaimed + 60_000
+      out[id] = { member: m.member, state: x.state, summary: x.summary, updatedAt: x.updatedAt, handedBack: x.handedBack ?? '', resumed }
     }
   return out
+}
+
+/**
+ * The owner took a task back while this machine carried it on (their status file says when): this copy is given
+ * back by itself — the agent here stops, no click needed on this side. True when it just happened.
+ */
+export async function yieldReclaimed(taskId: number, team?: TeamFile[]): Promise<boolean> {
+  const t = getTaskRow(taskId)
+  if (!t?.fromTeam || /"handedBack":\{/.test(t.basis ?? '')) return false
+  const f = getFeature(t.featureId)
+  if (!f) return false
+  const [owner, id] = t.fromTeam.split(':')
+  const files = team ?? (await readTeam(f.folder).catch(() => []))
+  const at = files.find((m) => m.member === owner)?.tasks.find((x) => String(x.id) === id)?.reclaimedAt
+  if (!at) return false
+  let basis: Record<string, unknown> = {}
+  try {
+    basis = JSON.parse(t.basis || '{}')
+  } catch {}
+  // Taken (or taken again) here after their reclaim: this machine's turn now.
+  const since = Math.max(t.createdAt * 1000, Date.parse(String(basis.retakenAt ?? '')) || 0)
+  if (!(Date.parse(at) > since)) return false
+  patchTask(t.id, { basis: JSON.stringify({ src: {}, ...basis, handedBack: { to: owner, at } }) })
+  insertMessage({ taskId: t.id, role: 'app', body: `${owner} đã nhận lại task này về máy họ — agent ở máy này dừng. Cần làm tiếp thì bấm «Nhận lại» (báo ${owner} trước).`, state: 'done' })
+  return true
+}
+
+/** When this machine took a teammate's task (or took it back again after giving it back). */
+function takenAtOf(taskId: number): string {
+  const r = getTaskRow(taskId)
+  const again = Date.parse(/"retakenAt":"([^"]*)"/.exec(r?.basis ?? '')?.[1] ?? '') || 0
+  return new Date(Math.max((r?.createdAt ?? 0) * 1000, again)).toISOString()
+}
+
+/**
+ * This machine's own task, taken over by a teammate after this machine last took it back: theirs now — the agent
+ * here does not run until «Nhận về làm tiếp». The teammate's name, '' when not so.
+ */
+export async function heldByMate(taskId: number): Promise<string> {
+  const t = getTaskRow(taskId)
+  if (!t || t.fromTeam) return ''
+  const f = getFeature(t.featureId)
+  if (!f) return ''
+  const me = memberSlug(getCodingConfig().member)
+  const back = Date.parse(/"reclaimedAt":"([^"]*)"/.exec(t.basis ?? '')?.[1] ?? '') || 0
+  for (const m of await readTeam(f.folder).catch(() => []))
+    for (const x of m.tasks) if (x.fromTeam === `${me}:${t.id}` && !x.handedBack && x.takenAt && Date.parse(x.takenAt) > back) return m.member
+  return ''
 }
 
 /** Teammates' files for this work (not this member's own, unless `all`). */

@@ -59,6 +59,8 @@ export interface TaskView {
   mateDoc?: { by: string; url: string; title: string; version: number }
   /** Taken over from a teammate and given back to them (handBackAction): the agent does not run here until taken again. */
   handedBack?: { to: string; at: string }
+  /** The owner took this task back from the teammate carrying it (ISO): their machine stops it on its own. */
+  reclaimedAt?: string
   /** This machine's task as a teammate carries it on (their status file): set by the pages that read the team. */
   mateHold?: MateHold
 }
@@ -131,6 +133,7 @@ export function toTask(r: TaskRow): TaskView {
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
     ...(r.fromTeam && handedBackOf(r.basis) ? { handedBack: handedBackOf(r.basis) } : {}),
+    ...(/"reclaimedAt":"([^"]+)"/.exec(r.basis ?? '') ? { reclaimedAt: /"reclaimedAt":"([^"]+)"/.exec(r.basis ?? '')![1] } : {}),
     seen: /"seen":true/.test(r.basis ?? ''),
     docFindings: (() => {
       try {

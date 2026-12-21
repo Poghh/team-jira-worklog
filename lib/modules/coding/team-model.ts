@@ -39,6 +39,10 @@ export interface TeamTask {
   fromTeam: string
   /** Taken over, then given back to its owner (ISO time): no longer this member's — the owner carries on. */
   handedBack?: string
+  /** The owner's own task: taken back from whoever carried it (ISO) — their copy stops by itself. */
+  reclaimedAt?: string
+  /** A taken-over task: when this member took it (or took it again, ISO) — the owner's copy stops after that. */
+  takenAt?: string
   /** Code tasks: every Jira key it does (one task can do several subtasks together). */
   keys?: string[]
   /** Recent turns, short — enough to carry on. */

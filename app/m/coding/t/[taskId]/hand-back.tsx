@@ -78,13 +78,19 @@ export function HandBackBanner({ task: t, hold, running, onChanged }: { task: Ta
         {note}
       </div>
     )
-  // A teammate is on it now.
+  // A teammate is on it now: the owner decides to take it back — no click needed on their side.
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
       <span className="min-w-0 flex-1">
-        <b>{hold.member}</b> đang làm tiếp task này trên máy họ (bên họ: {stateLabel(hold.state)}{hold.updatedAt ? <> · <Ago epoch={hold.updatedAt} /></> : null}). Tránh chạy agent cùng lúc — đợi {hold.member} bấm «Trả lại», hoặc nhận về ngay.
+        <b>{hold.member}</b> đang làm tiếp task này trên máy họ (bên họ: {stateLabel(hold.state)}{hold.updatedAt ? <> · <Ago epoch={hold.updatedAt} /></> : null}).
+        {hold.summary && <span className="mt-0.5 block text-ink-2">Kết quả gần nhất: {hold.summary.length > 300 ? `${hold.summary.slice(0, 300)}…` : hold.summary}</span>}
       </span>
-      <button type="button" className={BTN} disabled={busy || running} onClick={() => run(() => resumeFromMateAction(t.id), `${hold.member} chưa trả lại task. Vẫn làm tiếp ở máy bạn?\n\nBáo ${hold.member} dừng agent của task này để hai máy không cùng sửa.`)}>
+      <button
+        type="button"
+        className={BTN_PRI}
+        disabled={busy || running}
+        onClick={() => run(() => resumeFromMateAction(t.id), `Nhận task về làm tiếp ở máy bạn?\n\nKhông cần ${hold.member} bấm gì: máy ${hold.member} tự dừng task này khi Drive đồng bộ file trạng thái. ${t.mode === 'code' ? `Code ${hold.member} chưa push thì chưa về được — nên nhắn ${hold.member} push trước. ` : ''}Agent bên bạn mở phiên mới, kèm kết quả và trao đổi gần nhất của ${hold.member}.`)}
+      >
         Nhận về làm tiếp
       </button>
       {note}
