@@ -417,6 +417,27 @@ CREATE TABLE IF NOT EXISTS coding_messages (
   ended_at   INTEGER
 );
 CREATE INDEX IF NOT EXISTS coding_messages_task_idx ON coding_messages (task_id);
+
+CREATE TABLE IF NOT EXISTS coding_discuss (
+  id         INTEGER PRIMARY KEY AUTOINCREMENT,
+  task_id    INTEGER NOT NULL,
+  role       TEXT NOT NULL DEFAULT 'user',
+  body       TEXT NOT NULL DEFAULT '',
+  files      TEXT NOT NULL DEFAULT '[]',
+  actions    TEXT NOT NULL DEFAULT '[]',
+  done       TEXT NOT NULL DEFAULT '{}',
+  state      TEXT NOT NULL DEFAULT 'done',
+  pid        INTEGER NOT NULL DEFAULT 0,
+  workdir    TEXT NOT NULL DEFAULT '',
+  log_path   TEXT NOT NULL DEFAULT '',
+  message    TEXT NOT NULL DEFAULT '',
+  cost_usd   REAL NOT NULL DEFAULT 0,
+  model      TEXT NOT NULL DEFAULT '',
+  boot_at    INTEGER NOT NULL DEFAULT 0,
+  created_at INTEGER NOT NULL DEFAULT (strftime('%s','now')),
+  ended_at   INTEGER
+);
+CREATE INDEX IF NOT EXISTS coding_discuss_task_idx ON coding_discuss (task_id);
 `;
 
 /**

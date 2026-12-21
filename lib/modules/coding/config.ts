@@ -23,6 +23,8 @@ export interface CodingConfig {
   localRoot: string
   /** Where task worktrees go — outside this app's tree, and not in a temp dir that a reboot clears. */
   worktreeRoot: string
+  /** The code editor app worktrees open in (VS Code, Cursor…); '' = VS Code found on this Mac. */
+  editorApp?: string
   /** Name this machine's member writes under: status/<member>.md, journal/…-<member>.md. */
   member: string
   /** xcodebuild scheme and destination the agent tests with. */

@@ -1,3 +1,4 @@
+import { outsideForAgent } from './outside'
 import { pairedTasks } from './deps'
 import 'server-only'
 
@@ -16,7 +17,7 @@ import { ticketMarkdown } from '../code-review/jira'
 import { pointRulesText } from '@/lib/ai/claude'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
-import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
+import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
@@ -24,14 +25,14 @@ import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, 
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
-import { applyEdits, notApplied, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
+import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, notApplied } from './sections'
 import { type PartStates, apply as applyPart, applyTurn, freshBatch, lastAskKind, migrate, next as nextPart, askKind, pointStatus } from './part-state'
 import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talksByPoint } from './point-talks'
 import { hunks } from './line-diff'
-import { scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE } from './model'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -45,6 +46,7 @@ import {
   finishMessage,
   getFeature,
   getTaskRow,
+  casesPrevOf,
   insertMessage,
   listFeatures,
   listMessages,
@@ -73,7 +75,7 @@ const LOG_DIR = path.join(process.cwd(), 'data', 'coding', 'logs')
 const SUPERVISOR = path.join(process.cwd(), 'lib/modules/code-review/supervise.mjs')
 const KIT = path.join(process.cwd(), 'coding-kit')
 
-const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number> }
+const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number>; __planSigs?: Map<number, string>; __prPolled?: Map<number, number> }
 const preparing = (g.__codingPreparing ??= new Set())
 /** A turn / review of this task is being set up (between one turn ending and the next showing as running). */
 export const isPreparing = (taskId: number) => preparing.has(taskId)
@@ -93,6 +95,9 @@ export async function codingTick() {
   g.__codingTicking = true
   try {
     await reap()
+    // «Trao đổi» turns finished.
+    const { reapDiscuss } = await import('./discuss')
+    await reapDiscuss().catch(() => {})
     // Documents reviewed by the Code review module: a finished round's findings go to the document's agent.
     await pollDocReviews(
       (taskId, text) => talkToAgent(taskId, text),
@@ -115,6 +120,23 @@ export async function codingTick() {
     // An SDK task's branch released (Release SDK): the app tasks going with it are told to pin that version.
     const { tickSdkReleases } = await import('./sdk-pin')
     await tickSdkReleases()
+    // The Jira breakdown changed outside this module (issues created / edited on the Task board): teammates read it
+    // from this member's team file, written again now.
+    const { planSignature } = await import('./plan-rows')
+    const sigs = (g.__planSigs ??= new Map<number, string>())
+    for (const f of listFeatures('active')) {
+      if (!f.folder) continue
+      // …and when a document is published (teammates who take it over compare with that version).
+      const pubs = listTasks(f.id)
+        .filter((t) => t.mode === 'doc' && t.publish?.hash)
+        .map((t) => `${t.id}:${t.publish!.hash}:${t.publish!.version}`)
+        .join(',')
+      const sig = `${planSignature(parseSteps(f.steps))}|${pubs}`
+      if (sig === '|' || sigs.get(f.id) === sig) continue
+      sigs.set(f.id, sig)
+      await refreshStatus(f.id).catch(() => {})
+    }
+    await tickPrComments()
   } catch (err) {
     console.error('[coding] tick', err)
   } finally {
@@ -126,8 +148,41 @@ type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: b
 
 /** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
 const REVIEW_MARK = '[[tự review]]'
-/** A turn that only rewrites the test cases (no code change): no self-review after it. */
-export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
+/**
+ * Where the task stood before a turn that only rewrites its cases (basis.casesPrev): the code is not touched, so it
+ * goes back there after — not to «ready» (code to approve). Retried after a failure: the state before the first try.
+ */
+function casesPrevFor(task: { state: string; basis: string | null }, asks: string[]): string {
+  const said = asks.filter((b) => b.trim() && b !== REVIEW_MARK)
+  if (!said.length || !said.every((b) => b.startsWith(CASES_ONLY_TAG))) return ''
+  return task.state === 'running' || task.state === 'failed' ? casesPrevOf(task.basis) : task.state
+}
+
+/** The rewritten cases over the ones the task had: one left out of the answer stays, an auto case keeps its run. */
+function mergeCases(old: AgentResult['cases'], now: AgentResult['cases']): AgentResult['cases'] {
+  const key = (t: string) => t.trim().toLowerCase()
+  const had = new Map(old.map((c) => [key(c.title), c]))
+  const got = new Set(now.map((c) => key(c.title)))
+  return [
+    ...now.map((c) => {
+      const o = had.get(key(c.title))
+      return o ? { ...c, kind: o.kind, needs: c.needs.length ? c.needs : o.needs, command: c.command || o.command, result: c.result ?? o.result } : c
+    }),
+    ...old.filter((c) => !got.has(key(c.title))),
+  ]
+}
+
+/** The new test description over the old one: none given keeps the old; asked about single cases only, its names and words are added to it. */
+function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide'], asks: string[]): AgentResult['testGuide'] {
+  if (!now || !old) return now ?? old
+  if (!asks.length || !asks.every((b) => b.startsWith(`${CASES_ONLY_TAG} Case «`))) return now
+  const name = (s: string) => s.trim().toLowerCase()
+  return {
+    about: now.about || old.about,
+    data: [...old.data.map((d) => now.data.find((x) => name(x.name) === name(d.name)) ?? d), ...now.data.filter((x) => !old.data.some((d) => name(d.name) === name(x.name)))],
+    terms: [...old.terms.map((d) => now.terms.find((x) => name(x.term) === name(d.term)) ?? d), ...now.terms.filter((x) => !old.terms.some((d) => name(d.term) === name(x.term)))],
+  }
+}
 
 /**
  * The user's message to the task's agent (or none: start / continue). While
@@ -145,7 +200,10 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
     if (!branchConfirmed) return { ok: false, needsBranch: true, message: 'Cần xác nhận tạo nhánh và worktree trước khi agent chạy.' }
     // The user's rule: the previous chunk is PR'd into the feature branch and merged before a new task branch is cut.
-    const waiting = task.uiMockup ? [] : await unmergedTasks(task.featureId, task.id)
+    // A branch that exists already (a teammate's, pushed) is not cut here: the agent carries on from its code.
+    const repoPath = getRepo(task.repoId)?.localPath
+    const cut = !repoPath || !task.branch || (await branchWhere(repoPath, task.branch).catch(() => 'new' as const)) === 'new'
+    const waiting = task.uiMockup || !cut ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
@@ -249,6 +307,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
   const replyId = insertMessage({ taskId, role: 'agent', state: 'running', bootAt: await bootTime() })
   for (const q of queued) updateMessage(q.id, { state: 'done' })
   if (task.uiMockup && [extra, ...queued.map((q) => q.body)].some((b) => b.startsWith(SKETCH_TAG))) patchBasis(taskId, { sketchPrev: task.state })
+  const casesPrev = casesPrevFor(task, [extra, ...queued.map((q) => q.body)])
+  if (casesPrev || casesPrevOf(task.basis)) patchBasis(taskId, { casesPrev })
   patchTask(taskId, { state: 'running' })
 
   // Worktrees + spawn after the response: a first fetch / checkout can take minutes.
@@ -270,7 +330,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         if (!task.uiMockup) {
           const { pairedTasks } = await import('./deps')
           for (const p of pairedTasks(feature.id, task.id)) if (p.worktree && (await folderExists(p.worktree)) && !addDirs.includes(p.worktree)) addDirs.push(p.worktree)
-          await autoEmbedSdk(taskId, workdir).catch(() => null)
+          if (!casesPrev) await autoEmbedSdk(taskId, workdir).catch(() => null)
         }
         peerText = peer.text
         // UI already coded and approved in the app's mockup task: taken over, not written again.
@@ -558,6 +618,10 @@ async function firstPrompt(
       : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
+    // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
+    mode === 'code' ? outsideForAgent(task.id) : '',
+    // Edit / Write drop the spaces of a blank line; the app puts them back after the turn (blank-indent.ts).
+    mode === 'code' ? '- Dòng trắng có thụt lề (`    `): Edit / Write làm mất khoảng trắng, app TỰ trả lại sau mỗi lượt (cả các file chỉ bị mất thụt lề cũng về đúng bản gốc). Đừng tìm cách sửa, đừng báo vướng vì chuyện này.' : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
@@ -688,6 +752,30 @@ const SIM_RULE = 'Simulator: chỉ chạy test trên đúng simulator trong lệ
  *  is slow, costly and can run past the CLI's output limit. */
 const DOC_OUTPUT_RULE = 'Bạn KHÔNG ghi file — app lưu giúp: lần đầu (chưa có bản nháp) hoặc khi đổi cấu trúc nhiều phần thì trả toàn bộ tài liệu trong `doc`; các lượt sửa sau để `doc` trống. Sửa vài câu / AC / dòng bảng thì trả `edits` (đoạn chép nguyên văn → đoạn mới), KHÔNG chép lại cả phần; chỉ phần viết lại phần lớn mới trả trong `parts` (đủ nội dung của phần đó, giữ nguyên văn các mục con không sửa). Trả kết quả (StructuredOutput) MỘT lần, ở cuối lượt — app chỉ lấy lần trả cuối: không chạy agent con ở chế độ nền (`run_in_background`), chờ mọi agent con xong rồi mới trả; đã soạn `doc` mà còn sửa tiếp thì trả lại TOÀN BỘ `doc` đã sửa, không trả `parts` / `edits` thay cho nó.'
 
+/**
+ * A background task of the agent (a test run left watching) finishing after the agent answered wakes it again: that
+ * short extra turn returns a result of its own, often without the lists it gave a moment ago («câu trả lời giữ
+ * nguyên…»). What it left empty is taken from the run's earlier result, so the replies, commits and cases of the real
+ * work are not lost; its summary goes after the earlier one.
+ */
+function carryOver(last: AgentResult | null, earlier: Array<AgentResult | null>): AgentResult | null {
+  const main = earlier.filter((x): x is AgentResult => !!x).at(-1)
+  if (!last || !main) return last
+  const out = { ...last } as Record<string, unknown>
+  const from = main as unknown as Record<string, unknown>
+  let took = false
+  for (const [k, v] of Object.entries(from)) {
+    const mine = out[k]
+    const empty = mine === null || mine === undefined || mine === '' || (Array.isArray(mine) && mine.length === 0)
+    const full = v !== null && v !== undefined && v !== '' && !(Array.isArray(v) && v.length === 0)
+    if (k === 'summary' || k === 'status' || k === 'question' || k === 'options' || !empty || !full) continue
+    out[k] = v
+    took = true
+  }
+  if (took && main.summary && main.summary !== last.summary) out.summary = `${main.summary}\n\n${last.summary}`
+  return out as unknown as AgentResult
+}
+
 function followUpPrompt(queued: MessageRow[], extra = ''): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
   return [
@@ -721,11 +809,18 @@ async function reap() {
   }
 }
 
+/** What the user said that this turn answers: their messages since the turn before it. */
+function asksOf(m: MessageRow): MessageRow[] {
+  const msgs = listMessages(m.taskId)
+  const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
+  return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
+}
+
 async function finalize(m: MessageRow) {
   if (m.role === 'review') return finalizeReview(m)
   const log = await readLog(m.logPath)
   const res = lastResult(log)
-  let out = parseAgentResult(res?.structured_output)
+  let out = carryOver(parseAgentResult(res?.structured_output), allResults(log).slice(0, -1).map((r) => parseAgentResult(r.structured_output)))
   const task = getTaskRow(m.taskId)
   if (!task) return
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
@@ -759,7 +854,8 @@ async function finalize(m: MessageRow) {
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
       if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
         patchTask(task.id, { sessionId: '', costUsd: task.costUsd + cost })
-        insertMessage({ taskId: task.id, role: 'user', body: 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
+        const again = casesPrevOf(task.basis) ? listMessages(task.id).filter((x) => x.role === 'user' && x.id < m.id && x.body.startsWith(CASES_ONLY_TAG)).at(-1)?.body : ''
+        insertMessage({ taskId: task.id, role: 'user', body: again || 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
         await startTurn(task.id)
       }
       return
@@ -786,6 +882,17 @@ async function finalize(m: MessageRow) {
     if (!out.edits.length) editNote += await copiedWhole(owner, task, out.parts)
   }
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}${editNote}`, result: JSON.stringify(out), costUsd: cost })) return
+  // Only the test cases were rewritten: the code, its commits, its tests and where the task stands stay as they were.
+  const casesPrev = casesPrevOf(task.basis)
+  if (casesPrev && out.status === 'done') {
+    const had = parseAgentResult(JSON.parse(task.result || 'null'))
+    const testGuide = mergeGuide(had?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
+    patchBasis(task.id, { casesPrev: '' })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases), testGuide } : out), costUsd: task.costUsd + cost })
+    await refreshStatus(task.featureId)
+    if (queuedMessages(task.id).length) await startTurn(task.id)
+    return
+  }
   // Files the agent asked to delete, inside its worktree only.
   for (const rel of out.remove) {
     const full = path.resolve(task.worktree, rel)
@@ -809,6 +916,8 @@ async function finalize(m: MessageRow) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
+  // Blank lines that lost their indent (the agent's Edit / Write drop trailing spaces; the team rejects it): put back.
+  if (mode === 'code' && feature && task.worktree) await fixBlankIndent(task.id, task.worktree, taskScope(task, feature).base)
   if (feature && beforeDoc && (mode === 'doc' || mode === 'analyze')) {
     const afterDoc = (await docFile(feature, task, mode).catch(() => ({ raw: '' }))).raw
     if (afterDoc && afterDoc !== beforeDoc) recordTurn(task.id, m, beforeDoc, afterDoc, out.settled)
@@ -817,6 +926,10 @@ async function finalize(m: MessageRow) {
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
+  // Asked about cases along with other work: the answer may hold only the case asked about.
+  if (mode === 'code' && out.cases.length && asksOf(m).some((x) => x.body.startsWith(CASES_ONLY_TAG))) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases)
+  // A turn that says nothing of the test description leaves it as it was.
+  if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
@@ -847,14 +960,61 @@ async function finalize(m: MessageRow) {
   // Once on Confluence, a document is reviewed by the Code review module (each publish queues a round there), not here.
   const external = mode === 'doc' && Boolean(parsePublish(getTaskRow(task.id)?.publish ?? '')?.review?.itemId)
   // The turn only rewrote the test cases (asked from the Testing step): the code did not change, nothing to review.
-  const asked = (() => {
-    const msgs = listMessages(task.id)
-    const before = msgs.filter((x) => (x.role === 'agent' || x.role === 'review') && x.id < m.id).at(-1)?.id ?? 0
-    return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
-  })()
+  const asked = asksOf(m)
   const casesOnly = mode === 'code' && asked.length > 0 && asked.every((x) => x.body.startsWith(CASES_ONLY_TAG))
   // A document the user is editing waits for them to ask (userEditing).
   if (state === 'ready' && !casesOnly && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external && !userEditing(task.id, m.id))) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
+}
+
+/** How often each task's PR is asked for new comments (one GitHub query each). */
+const PR_POLL_MS = 3 * 60_000
+
+/**
+ * New comments on a task's open PR (Copilot, teammates) go to its agent as they come, without a click: it checks
+ * each, fixes what is in scope and drafts the reply. The replies are only sent when the user presses — nothing
+ * leaves for GitHub by itself. Each comment is handed over once (basis.prAuto); one the user skipped, answered
+ * or that already has a drafted reply is left alone.
+ */
+async function tickPrComments(): Promise<void> {
+  const polled = (g.__prPolled ??= new Map<number, number>())
+  const now = Date.now()
+  const { prCommentsAction, fixCommentsAction } = await import('@/app/m/coding/actions')
+  for (const f of listFeatures('active'))
+    for (const t of listTasks(f.id)) {
+      if (t.mode !== 'code' || !t.branch || !t.worktree || !['pr', 'ready', 'committed', 'pushed'].includes(t.state)) continue
+      if (now - (polled.get(t.id) ?? 0) < PR_POLL_MS) continue
+      polled.set(t.id, now)
+      // Busy (a turn, a review or messages waiting): next time.
+      if (preparing.has(t.id) || queuedMessages(t.id).length || listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) continue
+      const c = await prCommentsAction(t.id).catch(() => null)
+      if (!c?.ok || !c.pr || c.pr.state !== 'open') continue
+      const row = getTaskRow(t.id)
+      let handled: number[] = []
+      try {
+        handled = (JSON.parse(row?.basis || '{}') as { prAuto?: number[] }).prAuto ?? []
+      } catch {
+        /* none */
+      }
+      // Replies drafted by hand (a click) count as handed over too: a later turn's result may not carry them.
+      const drafted = (t.result?.replies ?? []).map((x) => x.commentId).filter((id) => !handled.includes(id))
+      if (drafted.length) handled = [...handled, ...drafted]
+      const fresh = (c.threads ?? []).filter((th) => !th.answered && !th.skipped && !handled.includes(th.commentId)).map((th) => th.commentId)
+      if (drafted.length || fresh.length) patchBasis(t.id, { prAuto: [...handled, ...fresh] })
+      if (!fresh.length) continue
+      const r = await fixCommentsAction(t.id, fresh).catch((err: unknown) => ({ ok: false, message: String(err) }))
+      if (!r.ok) console.error('[coding] pr comments', t.id, r.message)
+    }
+}
+
+/** restoreBlankIndent, told in the task's thread when it rewrote something. */
+async function fixBlankIndent(taskId: number, worktree: string, base: string): Promise<void> {
+  const { restoreBlankIndent } = await import('./blank-indent')
+  const fixed = await restoreBlankIndent(worktree, base).catch((err) => (console.error('[coding] blank indent', err), [] as string[]))
+  // End of an agent turn (and before a review): the worktree as the module leaves it — later edits are outside ones.
+  await import('./outside').then((m) => m.noteTree(worktree)).catch(() => {})
+  // The content the turn's tests ran on is remembered now: the same bytes written again later (xcodegen) are no change.
+  await import('./sdk-local').then((m) => m.codeChangedAt(worktree, base)).catch(() => {})
+  if (fixed.length) insertMessage({ taskId, role: 'app', body: `App đã trả lại thụt lề cho các dòng trắng (quy tắc repo: không xoá khoảng trắng của dòng trắng) ở ${fixed.length} file: ${fixed.map((f) => `\`${path.basename(f)}\``).join(', ')}.`, state: 'done' })
 }
 
 /** Each repo's own scope (iOS Classic only a part…), told to every agent of the work. */
@@ -1093,6 +1253,7 @@ async function prepareWorktree(taskId: number, workdir: string, setup: string, e
     await run('/bin/bash', ['-lc', setup], { cwd: workdir, timeout: 30 * 60_000, maxBuffer: 64 * 1024 * 1024, env: { ...process.env, ...env } })
     await fs.writeFile(mark, new Date().toISOString())
     insertMessage({ taskId, role: 'app', body: `Đã chuẩn bị worktree: ${setup}`, state: 'done' })
+    await import('./outside').then((m) => m.noteTree(workdir)).catch(() => {})
   } catch (err) {
     const e = err as { stderr?: string; message?: string }
     insertMessage({ taskId, role: 'app', body: `Chuẩn bị worktree lỗi (${setup}): ${(e.stderr || e.message || '').slice(-600)}`, state: 'done' })
@@ -2288,7 +2449,7 @@ function talkRows(msgs: MessageRow[]) {
  * The user messages agent turn `msgs[i]` answered (those since the agent / the reviewer last spoke), and — for an
  * app retry among them — the kind of the real ask before them it carries on from.
  */
-function asksOf(msgs: MessageRow[], i: number): { asks: Array<{ title?: string; text: string }>; inherit: 'request' | 'points' | 'none' } {
+function turnAsksOf(msgs: MessageRow[], i: number): { asks: Array<{ title?: string; text: string }>; inherit: 'request' | 'points' | 'none' } {
   const asks: Array<{ title?: string; text: string }> = []
   let from = i
   for (let j = i - 1; j >= 0; j--) {
@@ -2305,7 +2466,7 @@ function asksOf(msgs: MessageRow[], i: number): { asks: Array<{ title?: string; 
 
 /** What an agent turn's asks make its change of `title`: the user's own (a new ask, or beyond the parts asked about), a fix of the reviewer's points, or the agent's own. */
 function turnKind(msgs: MessageRow[], i: number, title: string): 'request' | 'points' | 'none' {
-  const { asks, inherit } = asksOf(msgs, i)
+  const { asks, inherit } = turnAsksOf(msgs, i)
   const kinds = asks.map((a) => ({ a, k: askKind(a.text) === 'retry' ? inherit : askKind(a.text) }))
   if (kinds.some((x) => x.k === 'request' && (!x.a.title || x.a.title === title))) return 'request'
   if (kinds.some((x) => x.k === 'points' && x.a.title === title)) return 'points'
@@ -2376,7 +2537,7 @@ function recordTurn(taskId: number, m: MessageRow, before: string, after: string
   const msgs = listMessages(taskId)
   const i = msgs.findIndex((x) => x.id === m.id)
   if (i < 0) return
-  const { asks, inherit } = asksOf(msgs, i)
+  const { asks, inherit } = turnAsksOf(msgs, i)
   const bodies = (t: string) => Object.fromEntries(splitSections(stripFrontMatter(t).trim()).map((p) => [p.title, p.body]))
   const items = docFindingsOf(taskId)?.items ?? []
   updatePartStates(taskId, before, (s) =>
@@ -2613,6 +2774,34 @@ function docFindingsOf(taskId: number): DocFindings | null {
 }
 
 /**
+ * What a UI mockup review checks the code against: the app's functional description (FRD, the spec doc) with
+ * the pictures in it, the designs chosen per screen, the rules settled while mocking up and the document
+ * changes decided meanwhile but not written yet.
+ */
+async function mockupReviewBasis(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, base: string, repoName: string): Promise<string> {
+  const spec = specFileFor(repoName)
+  const screens = listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []
+  return [
+    '## Task này là Code UI mockup — review bám tài liệu',
+    `Màn dựng để chọn phương án, chưa có logic thật, và thường đã commit: review CẢ nhánh — \`git diff ${base}...HEAD\` cộng thay đổi chưa commit. Hướng dẫn công đoạn: \`${KIT}/stages/ui-mockup.md\`.`,
+    `Chuẩn để so là TÀI LIỆU, không phải ý bạn: mô tả chức năng (FRD) của app này \`${spec}\` trong thư mục dùng chung — đọc hết các US / AC / BR của từng màn — và ẢNH MOCKUP trong tài liệu đó (các ảnh \`docs/mockups/…\` nó chèn: mở bằng Read).`,
+    screens.length ? `Các màn trong FRD: ${screens.map((x) => `«${x.name}»`).join(', ')}.` : '',
+    'Ảnh code mockup chụp ra (\`.mockups/\` trong worktree, hoặc \`docs/mockups/<slug màn>…png\`) — mở đối chiếu với ảnh mockup trong FRD.',
+    'Soát từng màn:',
+    '- Có đủ màn và đủ trạng thái FRD nêu (lỗi, trống, đang tải, hộp thoại…); thiếu là `major`.',
+    '- Bố cục, thứ tự, chữ (đúng từng chữ của FRD / ảnh), nút và hành vi bấm khớp FRD và ảnh mockup đã chốt; lệch là `major`, trừ khi quyết định đã chốt (decisions/, mục dưới) nói khác.',
+    '- Thứ code có mà FRD không có (màn, nút, trạng thái thừa): nêu `minor`, hỏi có nên ghi vào FRD không.',
+    '- Dùng component sẵn có của app; code đủ sạch để task code sau dùng lại (`minor` / `nit`).',
+    'Mỗi finding nói rõ chỗ trong FRD (US / AC / mục) hoặc ảnh nào bị lệch. Mockup không cần test — đừng nêu thiếu test. Đừng bắt lỗi logic thật (chưa có).',
+    ownSketchBlock(task, ''),
+    mockupRulesText(feature.id, task.id, task.repoId),
+    await heldText(feature.folder),
+  ]
+    .filter(Boolean)
+    .join('\n')
+}
+
+/**
  * A separate Claude session, read-only, reviews the task's uncommitted change
  * with the same rules Code review uses for this repo (global rules, repo
  * rules, saved lessons). It is not the coding session, so it does not grade
@@ -2657,6 +2846,8 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
     const lessons = scope.repo ? listLessons(scope.repo.id).slice(0, LESSONS_IN_PROMPT).map((l) => `- ${l.text}`) : []
     const result = parseAgentResult(task.result ? JSON.parse(task.result) : null)
     const isDoc = modeOf(task, feature) === 'doc'
+    // The reviewer reads the code as it will be committed: blank-line indents put back first.
+    if (!isDoc) await fixBlankIndent(taskId, task.worktree, scope.base)
     // A document's round runs on over the user's part edits; the loop's own count is `loop`.
     const round = isDoc ? docRound(taskId, replyId) : loop
     const templates = isDoc ? (isSpec(task) ? specTemplates() : templatesFor(feature, scope.repo?.id ?? '')) : []
@@ -2709,6 +2900,9 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       `# Tự review task ${task.jiraKey} · ${task.title} (vòng ${round})`,
       '',
       `Bạn là reviewer khó tính của team. Thư mục hiện tại là worktree của task — repo **${scope.repo?.name ?? ''}**, nhánh \`${task.branch}\` tách từ \`${scope.base}\`. Thay đổi CHƯA commit: xem bằng \`git status\` và \`git diff HEAD\` (file mới thì đọc trực tiếp). Mỗi lần gọi Bash một lệnh.`,
+      // A mockup is reviewed when the user asks, often after it was committed and pushed: the whole branch.
+      // A mockup is reviewed against what it shows: the app's functional description (FRD) and the pictures in it.
+      task.uiMockup ? await mockupReviewBasis(feature, task, scope.base, scope.repo?.name ?? '') : '',
       'Bạn chỉ đọc, không sửa gì. Chỉ nêu vấn đề nằm trong phần thay đổi (hoặc do thay đổi gây ra) — không bắt lỗi code cũ không liên quan.',
       '',
       `Mục tiêu task: ${task.note || task.title}`,
@@ -2723,7 +2917,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       scope.repo?.rules ? `## Quy tắc review của repo ${scope.repo.name}\n${scope.repo.rules}` : '',
       lessons.length ? `## Bài học từ các lần review trước của repo này\n${lessons.join('\n')}` : '',
       '',
-      'Mức độ: blocker = sai logic / crash / mất dữ liệu / lỗ bảo mật; major = sai yêu cầu, thiếu xử lý case quan trọng, thiếu test cho hành vi mới; minor = chất lượng code; nit = vặt. `verdict` = "fix" khi có blocker hoặc major. Mỗi finding nói rõ vì sao và sửa thế nào.',
+      `Mức độ: blocker = sai logic / crash / mất dữ liệu / lỗ bảo mật; major = sai yêu cầu, thiếu xử lý case quan trọng${task.uiMockup ? '' : ', thiếu test cho hành vi mới'}; minor = chất lượng code; nit = vặt. \`verdict\` = "fix" khi có blocker hoặc major. Mỗi finding nói rõ vì sao và sửa thế nào.`,
         ]
           .filter(Boolean)
           .join('\n')
@@ -3342,7 +3536,10 @@ export async function stopAgent(taskId: number) {
     }
     finishMessage(m.id, 'cancelled', { message: 'Bạn đã dừng agent.' })
   }
-  patchTask(taskId, { state: 'stopped' })
+  // Stopped while only rewriting cases: the code is as it was, so is the task.
+  const prev = casesPrevOf(getTaskRow(taskId)?.basis)
+  if (prev) patchBasis(taskId, { casesPrev: '' })
+  patchTask(taskId, { state: (prev || 'stopped') as TaskState })
 }
 
 export interface TurnView {

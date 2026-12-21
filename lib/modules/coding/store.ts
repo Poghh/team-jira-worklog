@@ -51,12 +51,16 @@ export interface TaskView {
   docStage: DocStage | null
   /** Published documents: the Code review side — running | clean | open:N | '' (doc-review.ts). */
   docReview: string
+  /** Code tasks: the agent is only rewriting the test cases (or failed at it) — where the task stands meanwhile. null = not so. */
+  casesPrev: TaskState | null
   /** Code tasks: every Jira issue it does — its own key first, then the subtasks folded into it. */
   keys: string[]
   /** Code tasks: Jira keys of the tasks (any repo) that must be merged before its branch is cut. */
   waitFor: string[]
   /** Code tasks: Jira keys of the tasks it is built and tested with before merging (declared on either side). */
   pairWith: string[]
+  /** Taken-over documents not published from here, same text as the teammate published: their page (feature page only). */
+  mateDoc?: { by: string; url: string; title: string; version: number }
 }
 
 /**
@@ -72,6 +76,11 @@ export function taskLinks(basis: string | null | undefined): { extraKeys: string
   } catch {
     return { extraKeys: [], waitFor: [], pairWith: [] }
   }
+}
+
+/** basis.casesPrev: the task's state before the turn that only rewrites its test cases; '' = no such turn. */
+export function casesPrevOf(basis: string | null | undefined): string {
+  return /"casesPrev":"(\w+)"/.exec(basis ?? '')?.[1] ?? ''
 }
 
 export function toTask(r: TaskRow): TaskView {
@@ -122,6 +131,7 @@ export function toTask(r: TaskRow): TaskView {
       return s === 'review' || s === 'parts' || s === 'publish' || s === 'published' ? s : null
     })(),
     docReview: /"docReview":"([\w:]*)"/.exec(r.basis ?? '')?.[1] ?? '',
+    casesPrev: r.state === 'running' || r.state === 'failed' ? ((casesPrevOf(r.basis) || null) as TaskState | null) : null,
     keys: [...new Set([r.jiraKey, ...taskLinks(r.basis).extraKeys].filter(Boolean))],
     waitFor: taskLinks(r.basis).waitFor,
     pairWith: taskLinks(r.basis).pairWith,

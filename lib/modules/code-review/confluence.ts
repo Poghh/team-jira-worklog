@@ -292,7 +292,7 @@ export interface ConfluenceAccess {
   reason: string
 }
 
-const accessCache = new Map<string, { at: number; v: ConfluenceAccess }>()
+const accessCache = ((globalThis as { __cfAccess?: Map<string, { at: number; v: ConfluenceAccess }> }).__cfAccess ??= new Map())
 
 /** Whether the token may read the page and add comments to it — asked, not guessed. */
 export async function checkConfluenceAccess(pageId: string, force = false): Promise<ConfluenceAccess> {

@@ -66,6 +66,20 @@ export function lastResult(log: string): ResultEvent | null {
   return null
 }
 
+/** Every result of the run, in order: a background task finishing (a test run…) wakes the agent for more turns, each with its own. */
+export function allResults(log: string): ResultEvent[] {
+  const out: ResultEvent[] = []
+  for (const line of log.split('\n')) {
+    const l = line.trim()
+    if (!l.startsWith('{') || !l.includes('"type":"result"')) continue
+    try {
+      const e = JSON.parse(l)
+      if (e?.type === 'result') out.push(e as ResultEvent)
+    } catch {}
+  }
+  return out
+}
+
 /** Lines of the log that are not stream-json — the CLI's own complaints. */
 export function strayLines(log: string): string {
   return log

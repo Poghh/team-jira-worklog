@@ -29,8 +29,16 @@ async function get<T>(pathname: string): Promise<T> {
   // Checked after URL normalisation, so "../" cannot walk out of the allowlist.
   if (url.origin !== new URL(c.baseUrl).origin) throw new JiraError('Chặn: không phải site Jira đã cấu hình.', 0, pathname)
   assertJiraRequest('GET', url.pathname)
-  return jiraFetch<T>(url.pathname + url.search, { fresh: true })
+  // Every agent turn's prompt reads its tickets (4 calls each): kept 2 minutes, shared while in flight.
+  const key = url.pathname + url.search
+  const hit = ticketReads.get(key)
+  if (hit && Date.now() - hit.at < 120_000) return hit.p as Promise<T>
+  const p = jiraFetch<T>(key, { fresh: true })
+  ticketReads.set(key, { at: Date.now(), p })
+  p.catch(() => ticketReads.delete(key))
+  return p
 }
+const ticketReads = ((globalThis as { __jiraTicketReads?: Map<string, { at: number; p: Promise<unknown> }> }).__jiraTicketReads ??= new Map())
 
 const browseUrl = (key: string) => `${readCreds()?.baseUrl ?? ''}/browse/${key}`
 
@@ -73,6 +81,34 @@ interface Rendered {
   updated: string
   markdown: string
   pages: LinkedPage[]
+  parentKey: string
+  parentSummary: string
+}
+
+const parentReads = ((globalThis as { __jiraParents?: Map<string, { at: number; parent: string }> }).__jiraParents ??= new Map())
+
+/**
+ * Each ticket's parent key ('' for none), read with only the `parent` field. A parent seldom changes: kept 6 hours
+ * per key, so cutting branches does not read Jira again and again. Unreadable keys are left out.
+ */
+export async function ticketParents(keys: string[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  for (const key of [...new Set(keys)]) {
+    const hit = parentReads.get(key)
+    if (hit && Date.now() - hit.at < 6 * 3600_000) {
+      out.set(key, hit.parent)
+      continue
+    }
+    try {
+      const t = await get<{ fields: { parent?: { key: string } } }>(`/rest/api/3/issue/${encodeURIComponent(key)}?fields=parent`)
+      const parent = t.fields.parent?.key ?? ''
+      parentReads.set(key, { at: Date.now(), parent })
+      out.set(key, parent)
+    } catch {
+      /* unknown: not independent */
+    }
+  }
+  return out
 }
 
 async function render(key: string): Promise<Rendered> {
@@ -94,6 +130,8 @@ async function render(key: string): Promise<Rendered> {
     updated: issue.fields.updated ?? '',
     markdown,
     pages: confluenceLinks(links, [...remote, ...parentRemote]),
+    parentKey: parent?.key ?? '',
+    parentSummary: parent?.fields.summary ?? '',
   }
 }
 
@@ -151,6 +189,9 @@ export interface TicketPreview {
   url?: string
   /** Confluence pages linked from the ticket (or its parent) — offered to add as context. */
   pages?: LinkedPage[]
+  /** The task above a subtask (its key, its title): a branch for all its subtasks can be named after it. */
+  parentKey?: string
+  parentSummary?: string
 }
 
 /** Pasted keys, read now: proof each one exists, and the Confluence pages it links to. */
@@ -159,7 +200,7 @@ export async function previewTickets(keys: string[]): Promise<TicketPreview[]> {
   for (const key of keys.slice(0, 10)) {
     try {
       const t = await render(key)
-      out.push({ key: t.key, ok: true, summary: t.summary, status: t.status, type: t.type, url: t.url, pages: t.pages })
+      out.push({ key: t.key, ok: true, summary: t.summary, status: t.status, type: t.type, url: t.url, pages: t.pages, parentKey: t.parentKey, parentSummary: t.parentSummary })
     } catch (err) {
       out.push({ key, ok: false, error: (err as Error).message })
     }

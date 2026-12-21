@@ -1,18 +1,19 @@
 'use client'
 
+import { LoadingPanel } from '@/app/skeleton'
 import { type ReactNode, useCallback, useEffect, useMemo, useState } from 'react'
 
-import type { BranchDiff } from '@/lib/modules/coding/branch-diff'
+import type { BranchDiff, DiffRange } from '@/lib/modules/coding/branch-diff'
 import { type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { TaskView } from '@/lib/modules/coding/store'
 
-import { CARD } from '../../../code-review/ui'
+import { Ago, CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
-export type WorkTab = 'result' | 'diff' | 'test' | 'testing' | 'approve'
+export type WorkTab = 'review' | 'self' | 'result' | 'diff' | 'test' | 'testing' | 'approve'
 
 type Tone = 'good' | 'warn' | 'crit' | 'run' | 'idle'
 const TONE: Record<Tone, string> = {
@@ -32,16 +33,19 @@ interface Step {
 }
 
 /**
- * Where the task is, at a glance: what the agent did, what was tested (by the
- * agent, by the app), the review, the local build, the user's own checks, and
- * how far toward the feature branch it has gone. Each step opens its tab.
+ * Where the task is, at a glance, and the page's one tab bar: what the agent did, what was tested (by the
+ * agent, by the app), the review, the local build, the user's own checks, and how far toward the feature
+ * branch it has gone. Each step opens its tab; the open one is outlined.
  */
-export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
+  // Steps whose data loads after the page: shown at once ("đang tải…") so the row does not grow and shift.
+  const sdkWait = !sdk && sdkRepo
+  const LOADING = 'đang tải…'
   const r = t.result
   const steps: Step[] = []
   steps.push(
     running
-      ? { title: 'Agent', status: t.state === 'reviewing' ? 'đang tự review' : 'đang làm', tone: 'run', tab: 'result' }
+      ? { title: 'Agent', status: t.state === 'reviewing' ? 'đang tự review' : t.casesPrev ? 'đang viết lại case test (không đụng code)' : 'đang làm', tone: 'run', tab: 'result' }
       : t.state === 'new'
         ? { title: 'Agent', status: 'chưa chạy', tone: 'idle', tab: 'result' }
         : t.state === 'question'
@@ -53,13 +57,17 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
   const fullOk = fullSuitePassed(sdk)
-  steps.push(
+  // A UI mockup is only looked at and chosen: no test — no step for it.
+  if (!t.uiMockup) steps.push(
     r?.tests && r.tests.failed && fullOk
       ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
+      : r?.tests && !r.tests.failed && testing?.cases.some((c) => c.kind === 'auto' && c.source === 'agent' && c.state === 'stale')
+      ? { title: 'Test (agent chạy)', status: 'code đổi sau lần chạy — chạy lại', tone: 'warn', tab: 'testing' }
       : r?.tests
       ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
   )
+  if (sdkWait) steps.push({ title: 'Test (app chạy)', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {
     const j = [sdk.jobs.test, sdk.jobs.testAll].filter(Boolean).sort((a, b) => b!.startedAt - a!.startedAt)[0]
     steps.push(
@@ -78,13 +86,15 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
                 : { title: 'Test (app chạy)', status: 'không chạy được — xem log', tone: 'crit', tab: 'test' },
     )
   }
+  // A UI mockup is not reviewed after each round (it is redrawn many times): only when the user asks.
   steps.push(
     review
       ? mustFix(review).length
-        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'approve' }
-        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'approve' }
-      : { title: 'Tự review', status: 'chưa review', tone: 'idle', tab: 'approve' },
+        ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'self' }
+        : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'self' }
+      : { title: 'Tự review', status: t.uiMockup ? 'chưa review · bấm để review' : 'chưa review', tone: 'idle', tab: 'self' },
   )
+  if (sdkWait) steps.push({ title: 'Build SDK local', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {
     const b = sdk.jobs.build
     steps.push(
@@ -99,6 +109,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
             : { title: 'Build SDK local', status: 'chưa build', tone: 'idle', tab: 'test' },
     )
   }
+  if (!t.uiMockup && !testing && t.mode === 'code') steps.push({ title: 'Testing', status: LOADING, tone: 'idle', tab: 'testing' })
   if (!t.uiMockup && testing) {
     const all = [...testing.cases, ...testing.foreign]
     const n = (...s: string[]) => all.filter((c) => s.includes(c.state)).length
@@ -109,8 +120,12 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
           ? { title: 'Testing', status: testing.coded ? 'agent chưa ghi case' : 'chờ code xong', tone: 'idle', tab: 'testing' }
           : n('fail')
             ? { title: 'Testing', status: `${n('fail')} case fail`, tone: 'crit', tab: 'testing' }
+            : n('running')
+              ? { title: 'Testing', status: `đang chạy ${n('running')} case`, tone: 'run', tab: 'testing' }
+            : testing.casesTurn?.state === 'running'
+              ? { title: 'Testing', status: testing.casesTurn.guideOnly ? 'đang viết mô tả để test' : testing.casesTurn.title ? 'agent đang xem 1 case' : 'đang viết lại case test', tone: 'run', tab: 'testing' }
             : testing.prBlocked
-              ? { title: 'Testing', status: [n('todo', 'running', 'stale') ? `${n('todo', 'running', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
+              ? { title: 'Testing', status: [n('todo', 'stale') ? `${n('todo', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
               : { title: 'Testing', status: `đủ test · ${n('pass')} pass${n('skip') ? ` · ${n('skip')} bỏ qua` : ''}`, tone: 'good', tab: 'testing' },
     )
   }
@@ -121,27 +136,38 @@ export function TaskProgress({ task: t, running, review, sdk, testing, onGo }: {
     pr: ['PR đang mở', 'run'],
     merged: ['đã merge vào nhánh cha', 'good'],
   }
-  const g = git[t.state]
+  const g = git[t.casesPrev ?? t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
+  // One slim bar: a done step is its name with ✓ (its status on hover); a step that needs a look says why.
   return (
-    <nav aria-label="Tiến độ task" className="grid grid-cols-[repeat(auto-fit,minmax(150px,1fr))] gap-2">
+    <nav aria-label="Tiến độ task" className="flex flex-wrap items-center gap-y-1 rounded-md border border-line bg-surface px-1.5 py-1 text-[12.5px]">
       {steps.map((s, i) => (
-        <button key={s.title} type="button" onClick={() => onGo(s.tab)} className={'flex flex-col items-start gap-0.5 rounded-md border px-2.5 py-1.5 text-left hover:border-accent ' + TONE[s.tone]}>
-          <span className="flex items-center gap-1.5 text-[11.5px] text-ink-3">
-            <span className={'size-1.5 rounded-full ' + DOT[s.tone]} />
-            {i + 1} · {s.title}
-          </span>
-          <span className="text-[12.5px] font-medium">{s.status}</span>
-        </button>
+        <span key={s.title} className="flex items-center">
+          {i > 0 && <span className="px-0.5 text-ink-3/60" aria-hidden>›</span>}
+          <button
+            type="button"
+            onClick={() => onGo(s.tab)}
+            title={`${i + 1} · ${s.title}: ${s.status}`}
+            className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (s.tone === 'good' || s.tone === 'idle' ? '' : CHIP[s.tone])}
+          >
+            <span className={'flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none ' + MARK[s.tone]}>{s.tone === 'good' ? '✓' : s.tone === 'warn' || s.tone === 'crit' ? '!' : s.tone === 'run' ? '' : i + 1}</span>
+            <span className={s.tone === 'idle' ? 'text-ink-3' : s.tone === 'good' ? 'text-ink-2' : 'font-medium text-ink'}>{SHORT[s.title] ?? s.title}</span>
+            {s.tone !== 'good' && <span className={'text-[11.5px] ' + (s.tone === 'idle' ? 'text-ink-3' : 'text-ink-2')}>· {s.status}</span>}
+          </button>
+        </span>
       ))}
     </nav>
   )
 }
 
-export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; badge?: string }> }) {
+const SHORT: Record<string, string> = { 'Test (agent chạy)': 'Test agent', 'Test (app chạy)': 'Test app', 'Build SDK local': 'Build SDK', 'Commit → PR → merge': 'Commit · PR' }
+const CHIP: Record<Tone, string> = { good: '', idle: '', warn: 'bg-warn-soft/60', crit: 'bg-crit-soft/60', run: 'bg-accent-soft/60' }
+const MARK: Record<Tone, string> = { good: 'bg-good-soft text-good', warn: 'bg-warn text-ground', crit: 'bg-crit text-ground', run: 'bg-accent animate-pulse', idle: 'border border-line-strong text-ink-3' }
+
+export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; icon?: string; badge?: string; tone?: 'warn' | 'good' | 'idle'; quiet?: boolean }> }) {
   return (
-    <div role="tablist" className="flex flex-wrap gap-1 border-b border-line">
+    <div role="tablist" className="sticky top-0 z-[5] -mx-1 flex flex-wrap items-end gap-0.5 border-b border-line bg-ground/95 px-1 pt-1 backdrop-blur">
       {tabs.map((x) => (
         <button
           key={x.id}
@@ -149,10 +175,15 @@ export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTa
           role="tab"
           aria-selected={tab === x.id}
           onClick={() => onTab(x.id)}
-          className={'-mb-px border-b-2 px-3 py-2 text-[13px] ' + (tab === x.id ? 'border-accent font-semibold text-ink' : 'border-transparent text-ink-2 hover:text-ink')}
+          className={
+            '-mb-px flex items-center gap-1.5 rounded-t-md border-b-2 px-3.5 py-2 text-[13px] transition-colors ' +
+            (tab === x.id ? 'border-accent bg-surface font-semibold text-ink' : 'border-transparent hover:bg-surface/60 hover:text-ink ' + (x.quiet ? 'text-ink-3' : 'text-ink-2')) +
+            (x.quiet ? ' ml-auto' : '')
+          }
         >
+          {x.icon && <span aria-hidden>{x.icon}</span>}
           {x.label}
-          {x.badge && <span className="ml-1.5 rounded-full bg-surface-2 px-1.5 text-[11px] text-ink-3">{x.badge}</span>}
+          {x.badge && <span className={'rounded-full px-1.5 text-[11px] ' + (x.tone === 'warn' ? 'bg-warn-soft text-warn' : x.tone === 'good' ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-3')}>{x.badge}</span>}
         </button>
       ))}
     </div>
@@ -193,27 +224,30 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
   const [err, setErr] = useState('')
   const [pick, setPick] = useState('')
   const [only, setOnly] = useState(false)
+  /** Which part of the branch: all of it (none), one commit, what came after a commit, what is not committed. */
+  const [range, setRange] = useState<DiffRange | null>(null)
   const tk = team?.kind
   const tn = team?.name
   const tm = team?.member
   const load = useCallback(async () => {
     // A teammate's task: its branch as pushed to origin (their worktree is on their machine).
-    const r = tk && tn && tm ? await teamTaskDiffAction(tk, tn, tm, taskId) : await branchDiffAction(taskId)
+    const r = tk && tn && tm ? await teamTaskDiffAction(tk, tn, tm, taskId) : await branchDiffAction(taskId, range ?? undefined)
     if (r.diff) {
       setD(r.diff)
       setErr('')
       setPick((p) => (r.diff!.files.some((f) => f.path === p) ? p : (r.diff!.files[0]?.path ?? '')))
     } else setErr(r.message)
-  }, [taskId, tk, tn, tm])
+  }, [taskId, tk, tn, tm, range])
   useEffect(() => {
     void load()
   }, [load, version])
+  const same = (r: DiffRange | null) => JSON.stringify(r) === JSON.stringify(range)
   const files = useMemo(() => (d?.files ?? []).filter((f) => !only || f.uncommitted), [d, only])
   const cur = d?.files.find((f) => f.path === pick)
   const rows = useMemo(() => (cur ? diffRows(cur.diff) : []), [cur])
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
-  if (!d) return <div className={CARD + ' text-[12.5px] text-ink-3'}>{team ? 'Đang fetch origin và đọc nhánh của member…' : 'Đang đọc thay đổi của nhánh…'}</div>
+  if (!d) return <LoadingPanel title="Thay đổi code" lines={6} note={team ? 'Đang fetch origin và đọc nhánh của member…' : 'Đang đọc thay đổi của nhánh…'} />
   const add = d.files.reduce((s, f) => s + f.added, 0)
   const del = d.files.reduce((s, f) => s + f.removed, 0)
   return (
@@ -223,8 +257,17 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
           <span className="font-medium">
             {d.files.length} file · <span className="text-good">+{add}</span> <span className="text-crit">−{del}</span>
           </span>
-          <span className="text-ink-3">so với {d.base}{team ? ' · bản đã push lên origin' : ''}</span>
-          {team ? (
+          <span className="text-ink-3">
+            {!range
+              ? `so với ${d.base}`
+              : range.kind === 'commit'
+                ? `trong commit ${range.sha}`
+                : range.kind === 'since'
+                  ? `sau commit ${range.sha} (cả phần chưa commit)`
+                  : 'chưa commit'}
+            {team ? ' · bản đã push lên origin' : ''}
+          </span>
+          {team || range ? (
             <span className="ml-auto" />
           ) : (
             <label className="ml-auto flex items-center gap-1.5 text-[12px] text-ink-2">
@@ -236,18 +279,46 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
             Tải lại
           </button>
         </div>
+        {!team && (
+          <div role="tablist" aria-label="Xem phần nào của nhánh" className="flex flex-wrap items-center gap-1 text-[12px]">
+            <span className="text-ink-3">Xem:</span>
+            {(
+              [
+                [null, 'Toàn bộ nhánh', `Mọi thay đổi so với ${d.base}`],
+                ...(d.reviewSha ? [[{ kind: 'since', sha: d.reviewSha }, 'Sau lần tự review', `Những gì đổi sau commit ${d.reviewSha} — HEAD lúc tự review gần nhất chạy (kể cả phần chưa commit)`]] : []),
+                [{ kind: 'uncommitted' }, 'Chưa commit', 'Chỉ phần agent sửa mà chưa commit'],
+              ] as Array<[DiffRange | null, string, string]>
+            ).map(([r, label, help]) => (
+              <button key={label} type="button" role="tab" aria-selected={same(r)} title={help} onClick={() => setRange(r)} className={'rounded-full border px-2.5 py-0.5 ' + (same(r) ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-2 hover:border-accent')}>
+                {label}
+              </button>
+            ))}
+            <span className="text-ink-3">· hoặc bấm một commit bên dưới</span>
+          </div>
+        )}
         {d.commits.length > 0 && (
           <div className="flex flex-col gap-0.5 text-[12px]">
-            {d.commits.map((c) => (
-              <span key={c.sha} className="truncate">
-                <span className="font-mono text-ink-3">{c.sha}</span> {c.subject}
-              </span>
-            ))}
+            {d.commits.map((c) => {
+              const on = range?.kind === 'commit' && range.sha === c.sha
+              const after = d.reviewSha && d.reviewAt && c.at && c.at > d.reviewAt
+              return team ? (
+                <span key={c.sha} className="truncate">
+                  <span className="font-mono text-ink-3">{c.sha}</span> {c.subject}
+                </span>
+              ) : (
+                <button key={c.sha} type="button" onClick={() => setRange(on ? null : { kind: 'commit', sha: c.sha })} title={on ? 'Bấm lại để xem toàn bộ nhánh' : 'Chỉ xem thay đổi của commit này'} className={'flex items-center gap-2 truncate rounded px-1.5 py-0.5 text-left ' + (on ? 'bg-accent-soft text-accent-ink' : 'hover:bg-surface-2')}>
+                  <span className="font-mono text-ink-3">{c.sha}</span>
+                  <span className="truncate">{c.subject}</span>
+                  {after && <span className="shrink-0 rounded bg-warn-soft px-1.5 text-[11px] text-warn">sau tự review</span>}
+                  {c.at ? <span className="ml-auto shrink-0 text-[11px] text-ink-3"><Ago epoch={c.at} /></span> : null}
+                </button>
+              )
+            })}
           </div>
         )}
       </div>
       {d.files.length === 0 ? (
-        <div className={CARD + ' text-[12.5px] text-ink-3'}>Nhánh chưa đổi gì so với {d.base}.</div>
+        <div className={CARD + ' text-[12.5px] text-ink-3'}>{range ? 'Phần này không có thay đổi nào.' : `Nhánh chưa đổi gì so với ${d.base}.`}</div>
       ) : (
         <div className="flex flex-wrap items-start gap-3">
           <FileTree files={files} pick={pick} onPick={setPick} />

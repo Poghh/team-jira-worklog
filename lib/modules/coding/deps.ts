@@ -21,6 +21,8 @@ export interface DepNode {
   title: string
   repoName: string
   state: TaskState | null
+  /** The agent is only rewriting its test cases. */
+  cases?: boolean
   branch: string
   worktree: string
   /** No task yet: the form to make it, prefilled. */
@@ -62,7 +64,7 @@ export function featureDeps(featureId: number): FeatureDeps {
   const head = (t: TaskView) => t.keys[0] || `#${t.id}`
   const taskOf = (key: string) => tasks.find((t) => t.keys.includes(key) || head(t) === key)
   const nodes = new Map<string, DepNode>()
-  for (const t of tasks) nodes.set(head(t), { key: head(t), taskId: t.id, title: t.title, repoName: repoName(t.repoId), state: t.state, branch: t.branch, worktree: t.worktree, createHref: '' })
+  for (const t of tasks) nodes.set(head(t), { key: head(t), taskId: t.id, title: t.title, repoName: repoName(t.repoId), state: t.state, cases: !!t.casesPrev, branch: t.branch, worktree: t.worktree, createHref: '' })
   const node = (key: string, pairWith?: string): string => {
     const t = taskOf(key)
     if (t) return head(t)
