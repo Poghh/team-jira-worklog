@@ -3677,12 +3677,15 @@ export async function pickSubtasksAction(featureId: number, keys: string[], take
   const taken = want.filter((k) => holders[k])
   // Held by a teammate: only when the user chose to take it over (e.g. its owner is away).
   if (taken.length && !takeOver) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
-  let accountId = ''
-  try {
-    accountId = (await getMyself()).accountId
-    for (const k of want) await assignToMe(k, accountId)
-  } catch (err) {
-    return { ok: false, message: `Chưa gán được trên Jira: ${err instanceof Error ? err.message : String(err)}` }
+  // Taking over a teammate's subtask is helping on it: Jira stays theirs (their worklog is on it). Only a free
+  // subtask is assigned to this member.
+  if (!takeOver) {
+    try {
+      const accountId = (await getMyself()).accountId
+      for (const k of want) await assignToMe(k, accountId)
+    } catch (err) {
+      return { ok: false, message: `Chưa gán được trên Jira: ${err instanceof Error ? err.message : String(err)}` }
+    }
   }
   const steps = parseSteps(getFeature(f.id)!.steps)
   const at = new Date().toISOString()
@@ -3691,14 +3694,14 @@ export async function pickSubtasksAction(featureId: number, keys: string[], take
   const theirs = taken.map((k) => holders[k]).find((h) => h.taskId)
   if (takeOver && theirs?.taskId) {
     const r = await takeOverAction(f.id, theirs.member, theirs.taskId)
-    if (!r.ok && !r.message.includes('rồi')) return { ok: false, message: `Đã gán trên Jira, nhưng chưa nhận được task code của ${theirs.member}: ${r.message}` }
+    if (!r.ok && !r.message.includes('rồi')) return { ok: false, message: `Chưa nhận được task code của ${theirs.member}: ${r.message}` }
     await refreshStatus(f.id).catch(() => {})
     revalidatePath(`/m/coding/${f.id}`)
-    return { ok: true, message: `Đã nhận thay ${want.join(', ')} từ ${theirs.member}.`, taskId: r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id }
+    return { ok: true, message: `Đã nhận làm tiếp ${want.join(', ')} từ ${theirs.member} — Jira vẫn giao cho ${theirs.member}.`, taskId: r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id }
   }
   await refreshStatus(f.id).catch(() => {})
   revalidatePath(`/m/coding/${f.id}`)
-  return { ok: true, message: `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
+  return { ok: true, message: takeOver ? `Đã nhận làm tiếp ${want.join(', ')} — Jira vẫn giao cho người đang giữ.` : `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
 }
 
 /** Give a picked subtask back (no code task made for it yet): teammates can take it. Jira's assignee stays as it is. */
@@ -3916,7 +3919,100 @@ export async function takeOverAction(featureId: number, member: string, theirId:
   })
   await refreshStatus(f.id)
   revalidatePath(`/m/coding/${f.id}`)
-  return { ok: true, message: `Đã nhận task của ${member}. Báo ${member} dừng agent của task đó để hai máy không cùng sửa.`, id }
+  return { ok: true, message: `Đã nhận task của ${member}. Máy ${member} tự dừng agent của task đó khi Drive đồng bộ file trạng thái (app bản cũ thì nhắn ${member} dừng).`, id }
+}
+
+/**
+ * Done helping on a teammate's task: give it back. Their copy is theirs again (it leaves «đã nhận làm tiếp» on
+ * every machine), this one stays as a record and its agent does not run until taken again. Code must be pushed
+ * first — the owner carries on from origin.
+ */
+export async function handBackAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.fromTeam) return { ok: false, message: 'Task này không nhận từ đồng đội.' }
+  const to = t.fromTeam.split(':')[0]!
+  if (t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length) return { ok: false, message: 'Agent đang chạy / có yêu cầu chờ — dừng hoặc đợi xong rồi trả lại.' }
+  if (t.mode === 'code' && t.worktree && (await folderExists(t.worktree))) {
+    const left = await changes(t.worktree).catch(() => [])
+    if (left.length) return { ok: false, message: `Worktree còn ${left.length} thay đổi chưa commit — commit và push trước khi trả lại (${to} làm tiếp từ origin).` }
+    const ahead = await unpushed(t.worktree, t.branch, t.baseRef).catch(() => [])
+    if (ahead.length) return { ok: false, message: `Còn ${ahead.length} commit chưa push lên origin — push trước khi trả lại.` }
+  }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, { handedBack: { to, at: new Date().toISOString() } })
+  insertMessage({ taskId: t.id, role: 'app', body: `Đã trả lại task cho ${to}. Agent ở máy này dừng hẳn cho tới khi bấm «Nhận lại».`, state: 'done' })
+  await refreshStatus(t.featureId)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: `Đã trả lại cho ${to}. Máy ${to} sẽ thấy nút «Làm tiếp» khi Drive đồng bộ file trạng thái.` }
+}
+
+/** Changed one's mind after giving a task back: it is this machine's again. */
+export async function reclaimAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.fromTeam) return { ok: false, message: 'Task này không nhận từ đồng đội.' }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, { handedBack: undefined, retakenAt: new Date().toISOString() })
+  insertMessage({ taskId: t.id, role: 'app', body: `Đã nhận lại task (trước đó đã trả cho ${t.fromTeam.split(':')[0]}).`, state: 'done' })
+  await refreshStatus(t.featureId)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: 'Đã nhận lại — báo đồng đội để hai máy không cùng chạy.' }
+}
+
+/**
+ * The owner carries on a task a teammate took over (and gave back): their pushed code checked out here, their
+ * result and last turns handed to a fresh agent session (the old one knows nothing of what they did).
+ */
+export async function resumeFromMateAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang chạy ở máy này — đợi xong rồi làm tiếp.' }
+  const me = memberSlug(getCodingConfig().member)
+  const team = await readTeam(f.folder).catch(() => [])
+  const copies = team.flatMap((m) => m.tasks.filter((x) => x.fromTeam === `${me}:${t.id}`).map((x) => ({ ...x, member: m.member })))
+  const theirs = copies.find((x) => !x.handedBack) ?? copies.sort((a, b) => (b.handedBack ?? '').localeCompare(a.handedBack ?? ''))[0]
+  if (!theirs) return { ok: false, message: 'Không thấy bản đồng đội làm tiếp task này (Drive chưa đồng bộ xong?).' }
+  const notes: string[] = []
+  // Code: their commits are on origin; this worktree moves to them when it has nothing of its own.
+  if (t.mode === 'code' && t.branch) {
+    const repo = getRepo(t.repoId)
+    if (repo) await fetchOrigin(repo.localPath).catch(() => {})
+    if (repo && t.worktree && (await folderExists(t.worktree)) && (await refExists(repo.localPath, `refs/remotes/origin/${t.branch}`))) {
+      const dirty = (await changes(t.worktree).catch(() => [])).length
+      const behind = await aheadCount(repo.localPath, t.branch, `origin/${t.branch}`)
+      const mineOnly = await aheadCount(repo.localPath, `origin/${t.branch}`, t.branch)
+      if (!behind) notes.push('Nhánh ở máy này đã có đủ code trên origin.')
+      else if (dirty || mineOnly) notes.push(`Chưa kéo code mới: máy này còn ${dirty ? `${dirty} thay đổi chưa commit` : `${mineOnly} commit chưa có trên origin`} — xử lý rồi kéo nhánh ở mục đồng bộ.`)
+      else {
+        await resetToOrigin(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+        notes.push(`Đã kéo ${behind} commit của ${theirs.member} từ origin.`)
+      }
+    }
+  }
+  const carry = [
+    `${theirs.member} đã làm tiếp task này trên máy họ${theirs.handedBack ? ' rồi trả lại' : ''} (trạng thái bên họ: ${theirs.state}). Làm tiếp từ đó${t.mode === 'code' ? ' — code đã push lên origin là điểm bắt đầu' : t.mode === 'doc' ? ' — tài liệu trong thư mục chung là bản mới nhất' : ''}.`,
+    theirs.summary ? `Kết quả gần nhất của ${theirs.member}: ${theirs.summary}` : '',
+    theirs.recent.length ? `Trao đổi gần nhất bên ${theirs.member}:\n${theirs.recent.map((r) => `- ${r.role === 'user' ? theirs.member : 'agent'}: ${r.text}`).join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  // A fresh session reads the note; the old one would carry on as if nothing happened meanwhile.
+  const moved = ['pushed', 'pr', 'merged'].includes(theirs.state) && !['pr', 'merged'].includes(t.state) ? { state: theirs.state as TaskView['state'] } : {}
+  patchTask(t.id, { note: [t.note, carry].filter(Boolean).join('\n\n'), sessionId: '', ...moved })
+  // Decided here, nothing asked of them: their machine reads `reclaimedAt` from this one's status file and stops its copy.
+  const at = new Date().toISOString()
+  patchBasis(t.id, { handBackSeen: theirs.handedBack ?? at, ...(theirs.handedBack ? {} : { reclaimedAt: at }) })
+  insertMessage({ taskId: t.id, role: 'app', body: `Làm tiếp từ bản của ${theirs.member}.${notes.length ? ` ${notes.join(' ')}` : ''} Lượt agent tới mở phiên mới, kèm kết quả và trao đổi gần nhất của ${theirs.member}.`, state: 'done' })
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: `Đã nhận lại từ ${theirs.member}.${notes.length ? ` ${notes.join(' ')}` : ''}${theirs.handedBack ? '' : ` Máy ${theirs.member} tự dừng task này khi Drive đồng bộ file trạng thái.`}` }
 }
 
 export interface ExistingBranch {

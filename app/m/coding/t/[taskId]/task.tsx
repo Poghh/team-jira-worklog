@@ -9,7 +9,7 @@ import { cleanCommitMessage } from '@/lib/modules/coding/guard'
 import { type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TurnView } from '@/lib/modules/coding/runner'
 import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity } from '@/lib/modules/code-review/model'
-import type { TaskView } from '@/lib/modules/coding/store'
+import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
@@ -27,6 +27,7 @@ import { ZoomImg } from '../../zoom'
 import { SdkLocalPanel } from './sdk-local'
 import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
+import { HandBackBanner } from './hand-back'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
@@ -51,7 +52,7 @@ function firstTab(t: TaskView | null, asked = ''): WorkTab {
   return reviewable && (t.state === 'pr' || t.state === 'pushed' || t.state === 'committed') ? 'review' : 'result'
 }
 
-export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false, openTab }: { /** The tab asked in the link (?tab=). */ openTab?: string; /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
+export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false, openTab, hold = null }: { /** A teammate's copy of this task (they took it over): still theirs, or given back. */ hold?: MateHold | null; /** The tab asked in the link (?tab=). */ openTab?: string; /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
   const [data, setData] = useState<Data>(initial)
   /** Analysis and investigation read only: no branch, no commit. */
   const investigating = feature.kind === 'investigate' || initial.task?.mode === 'analyze' || initial.task?.mode === 'investigate' || initial.task?.mode === 'doc' || initial.task?.mode === 'lessons' || initial.task?.mode === 'impact' || initial.task?.mode === 'change'
@@ -327,6 +328,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
             <Help text="Chạy một lượt agent sửa các điểm phải sửa của lần tự review gần nhất — dùng khi agent không tự sửa (chạm giới hạn chi phí, hết số vòng tự review ↔ sửa). Tốn token." />
           </div>
         )}
+        <HandBackBanner task={t} hold={hold} running={running} onChanged={load} />
       </header>
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
