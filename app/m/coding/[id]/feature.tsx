@@ -595,7 +595,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'tasks':
       return (
         <>
-          <DepsPanel featureId={f.id} />
+          <DepsPanel featureId={f.id} stamp={tasks.map((t) => `${t.id}:${t.state}:${t.updatedAt}`).join(',')} />
           <TasksStep feature={f} tasks={tasks} unmerged={unmerged} skipped={steps.skipped ?? {}} />
         </>
       )

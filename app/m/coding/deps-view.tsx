@@ -42,7 +42,7 @@ function Node({ n }: { n: DepNode | undefined }) {
  * the local SDK in the app worktree for each SDK ⇄ app pair. `focus`: only
  * what touches that task (task page).
  */
-export function DepsPanel({ featureId, focus }: { featureId: number; focus?: number }) {
+export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focus?: number; /** Changes when a task's state may have: read again. */ stamp?: string }) {
   const [data, setData] = useState<{ deps: FeatureDeps; embeds: EmbedView[] } | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
@@ -52,7 +52,7 @@ export function DepsPanel({ featureId, focus }: { featureId: number; focus?: num
   }, [featureId])
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, stamp])
   // Folded to one line per pair (remembered): the page's tabs come first, the versions still in sight.
   const [fold, setFold] = useState(false)
   useEffect(() => {
