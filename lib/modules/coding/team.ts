@@ -9,7 +9,7 @@ import { folderExists } from './drive'
 import { type SplitBranches, featureRepos, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
-import { getFeature, getTaskRow, listMessages, listTasks, patchFeature } from './store'
+import { type MateHold, getFeature, getTaskRow, listMessages, listTasks, patchFeature } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -84,6 +84,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           costUsd: t.costUsd,
           updatedAt: t.updatedAt,
           fromTeam: t.fromTeam,
+          ...(t.handedBack ? { handedBack: t.handedBack.at } : {}),
           ...(t.mode === 'code' && t.keys.length ? { keys: t.keys } : {}),
           recent: listMessages(t.id)
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
@@ -111,6 +112,26 @@ export async function teamPublishes(folder: string, t: { id: number; fromTeam: s
   return (await readTeam(folder).catch(() => [])).flatMap((m) =>
     m.tasks.filter((x) => x.publishHash && ((m.member === owner && String(x.id) === id) || x.fromTeam === `${me}:${t.id}`)).map((x) => ({ by: m.member, hash: x.publishHash!, page: x.publishPage })),
   )
+}
+
+/**
+ * This machine's tasks a teammate took over, as their copy stands (their status file), by task id. A copy still
+ * theirs wins over one given back; `resumed`: this machine already carried on from that give-back.
+ */
+export function mateHolds(team: TeamFile[], tasks: Array<{ id: number; basis?: string }>): Record<number, MateHold> {
+  const me = memberSlug(getCodingConfig().member)
+  const out: Record<number, MateHold> = {}
+  for (const m of team)
+    for (const x of m.tasks) {
+      const id = x.fromTeam.startsWith(`${me}:`) ? Number(x.fromTeam.slice(me.length + 1)) : 0
+      const mine = id ? tasks.find((t) => t.id === id) : undefined
+      if (!mine) continue
+      const prev = out[id]
+      if (prev && !prev.handedBack) continue
+      const seen = /"handBackSeen":"([^"]*)"/.exec(mine.basis ?? '')?.[1] ?? ''
+      out[id] = { member: m.member, state: x.state, summary: x.summary, updatedAt: x.updatedAt, handedBack: x.handedBack ?? '', resumed: Boolean(x.handedBack && seen === x.handedBack) }
+    }
+  return out
 }
 
 /** Teammates' files for this work (not this member's own, unless `all`). */

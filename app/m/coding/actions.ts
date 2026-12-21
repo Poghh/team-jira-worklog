@@ -3919,6 +3919,97 @@ export async function takeOverAction(featureId: number, member: string, theirId:
   return { ok: true, message: `Đã nhận task của ${member}. Báo ${member} dừng agent của task đó để hai máy không cùng sửa.`, id }
 }
 
+/**
+ * Done helping on a teammate's task: give it back. Their copy is theirs again (it leaves «đã nhận làm tiếp» on
+ * every machine), this one stays as a record and its agent does not run until taken again. Code must be pushed
+ * first — the owner carries on from origin.
+ */
+export async function handBackAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.fromTeam) return { ok: false, message: 'Task này không nhận từ đồng đội.' }
+  const to = t.fromTeam.split(':')[0]!
+  if (t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length) return { ok: false, message: 'Agent đang chạy / có yêu cầu chờ — dừng hoặc đợi xong rồi trả lại.' }
+  if (t.mode === 'code' && t.worktree && (await folderExists(t.worktree))) {
+    const left = await changes(t.worktree).catch(() => [])
+    if (left.length) return { ok: false, message: `Worktree còn ${left.length} thay đổi chưa commit — commit và push trước khi trả lại (${to} làm tiếp từ origin).` }
+    const ahead = await unpushed(t.worktree, t.branch, t.baseRef).catch(() => [])
+    if (ahead.length) return { ok: false, message: `Còn ${ahead.length} commit chưa push lên origin — push trước khi trả lại.` }
+  }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, { handedBack: { to, at: new Date().toISOString() } })
+  insertMessage({ taskId: t.id, role: 'app', body: `Đã trả lại task cho ${to}. Agent ở máy này dừng hẳn cho tới khi bấm «Nhận lại».`, state: 'done' })
+  await refreshStatus(t.featureId)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: `Đã trả lại cho ${to}. Máy ${to} sẽ thấy nút «Làm tiếp» khi Drive đồng bộ file trạng thái.` }
+}
+
+/** Changed one's mind after giving a task back: it is this machine's again. */
+export async function reclaimAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.fromTeam) return { ok: false, message: 'Task này không nhận từ đồng đội.' }
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  patchBasis(t.id, { handedBack: undefined })
+  insertMessage({ taskId: t.id, role: 'app', body: `Đã nhận lại task (trước đó đã trả cho ${t.fromTeam.split(':')[0]}).`, state: 'done' })
+  await refreshStatus(t.featureId)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: 'Đã nhận lại — báo đồng đội để hai máy không cùng chạy.' }
+}
+
+/**
+ * The owner carries on a task a teammate took over (and gave back): their pushed code checked out here, their
+ * result and last turns handed to a fresh agent session (the old one knows nothing of what they did).
+ */
+export async function resumeFromMateAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f) return { ok: false, message: 'Không thấy task.' }
+  if (t.state === 'running' || t.state === 'reviewing') return { ok: false, message: 'Agent đang chạy ở máy này — đợi xong rồi làm tiếp.' }
+  const me = memberSlug(getCodingConfig().member)
+  const team = await readTeam(f.folder).catch(() => [])
+  const copies = team.flatMap((m) => m.tasks.filter((x) => x.fromTeam === `${me}:${t.id}`).map((x) => ({ ...x, member: m.member })))
+  const theirs = copies.find((x) => !x.handedBack) ?? copies.sort((a, b) => (b.handedBack ?? '').localeCompare(a.handedBack ?? ''))[0]
+  if (!theirs) return { ok: false, message: 'Không thấy bản đồng đội làm tiếp task này (Drive chưa đồng bộ xong?).' }
+  const notes: string[] = []
+  // Code: their commits are on origin; this worktree moves to them when it has nothing of its own.
+  if (t.mode === 'code' && t.branch) {
+    const repo = getRepo(t.repoId)
+    if (repo) await fetchOrigin(repo.localPath).catch(() => {})
+    if (repo && t.worktree && (await folderExists(t.worktree)) && (await refExists(repo.localPath, `refs/remotes/origin/${t.branch}`))) {
+      const dirty = (await changes(t.worktree).catch(() => [])).length
+      const behind = await aheadCount(repo.localPath, t.branch, `origin/${t.branch}`)
+      const mineOnly = await aheadCount(repo.localPath, `origin/${t.branch}`, t.branch)
+      if (!behind) notes.push('Nhánh ở máy này đã có đủ code trên origin.')
+      else if (dirty || mineOnly) notes.push(`Chưa kéo code mới: máy này còn ${dirty ? `${dirty} thay đổi chưa commit` : `${mineOnly} commit chưa có trên origin`} — xử lý rồi kéo nhánh ở mục đồng bộ.`)
+      else {
+        await resetToOrigin(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+        notes.push(`Đã kéo ${behind} commit của ${theirs.member} từ origin.`)
+      }
+    }
+  }
+  const carry = [
+    `${theirs.member} đã làm tiếp task này trên máy họ${theirs.handedBack ? ' rồi trả lại' : ''} (trạng thái bên họ: ${theirs.state}). Làm tiếp từ đó${t.mode === 'code' ? ' — code đã push lên origin là điểm bắt đầu' : t.mode === 'doc' ? ' — tài liệu trong thư mục chung là bản mới nhất' : ''}.`,
+    theirs.summary ? `Kết quả gần nhất của ${theirs.member}: ${theirs.summary}` : '',
+    theirs.recent.length ? `Trao đổi gần nhất bên ${theirs.member}:\n${theirs.recent.map((r) => `- ${r.role === 'user' ? theirs.member : 'agent'}: ${r.text}`).join('\n')}` : '',
+  ]
+    .filter(Boolean)
+    .join('\n\n')
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  // A fresh session reads the note; the old one would carry on as if nothing happened meanwhile.
+  const moved = ['pushed', 'pr', 'merged'].includes(theirs.state) && !['pr', 'merged'].includes(t.state) ? { state: theirs.state as TaskView['state'] } : {}
+  patchTask(t.id, { note: [t.note, carry].filter(Boolean).join('\n\n'), sessionId: '', ...moved })
+  patchBasis(t.id, { handBackSeen: theirs.handedBack ?? new Date().toISOString() })
+  insertMessage({ taskId: t.id, role: 'app', body: `Làm tiếp từ bản của ${theirs.member}.${notes.length ? ` ${notes.join(' ')}` : ''} Lượt agent tới mở phiên mới, kèm kết quả và trao đổi gần nhất của ${theirs.member}.`, state: 'done' })
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  revalidatePath(`/m/coding/t/${t.id}`)
+  return { ok: true, message: `Đã nhận lại từ ${theirs.member}.${notes.length ? ` ${notes.join(' ')}` : ''}${theirs.handedBack ? '' : ` ${theirs.member} chưa bấm trả lại — báo họ dừng agent để hai máy không cùng sửa.`}` }
+}
+
 export interface ExistingBranch {
   repoId: string
   repo: string

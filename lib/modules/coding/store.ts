@@ -57,6 +57,32 @@ export interface TaskView {
   pairWith: string[]
   /** Taken-over documents not published from here, same text as the teammate published: their page (feature page only). */
   mateDoc?: { by: string; url: string; title: string; version: number }
+  /** Taken over from a teammate and given back to them (handBackAction): the agent does not run here until taken again. */
+  handedBack?: { to: string; at: string }
+  /** This machine's task as a teammate carries it on (their status file): set by the pages that read the team. */
+  mateHold?: MateHold
+}
+
+/** A teammate's copy of this machine's task (taken over): where it stands, and whether they gave it back. */
+export interface MateHold {
+  member: string
+  state: string
+  summary: string
+  updatedAt: number
+  /** When they gave it back ('' = still theirs). */
+  handedBack: string
+  /** This machine carried on from that give-back already. */
+  resumed: boolean
+}
+
+/** basis.handedBack: this task was given back to its owner. */
+export function handedBackOf(basis: string | null | undefined): { to: string; at: string } | undefined {
+  try {
+    const h = (JSON.parse(basis || '{}') as { handedBack?: { to?: string; at?: string } }).handedBack
+    return h?.to && h.at ? { to: h.to, at: h.at } : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /**
@@ -104,6 +130,7 @@ export function toTask(r: TaskRow): TaskView {
     costUsd: r.costUsd,
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
+    ...(r.fromTeam && handedBackOf(r.basis) ? { handedBack: handedBackOf(r.basis) } : {}),
     seen: /"seen":true/.test(r.basis ?? ''),
     docFindings: (() => {
       try {

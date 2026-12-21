@@ -8,8 +8,8 @@ import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
-import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
-import { absorbTeamSplit, localRepoId, readTeam } from '@/lib/modules/coding/team'
+import { featureCost, getFeature, getTaskRow, listTasks, patchFeature } from '@/lib/modules/coding/store'
+import { absorbTeamSplit, localRepoId, mateHolds, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
@@ -52,10 +52,12 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
     noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
   }
+  // This machine's tasks a teammate took over (or gave back): shown on their rows.
+  const holds = mateHolds(team, tasks.map((t) => ({ id: t.id, basis: getTaskRow(t.id)?.basis })))
   // Teammates' tasks as their files say, taken over or not: their status keeps showing here.
   const teamTasks = teamTaskViews(
     team,
-    tasks.map((t) => t.fromTeam).filter(Boolean),
+    tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean),
   ).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   // The Jira batch: how many rows, how many already created.
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
@@ -101,7 +103,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         status={status}
         reached={reached}
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs, split: own.split?.parents.length ? own.split : undefined }}
-        tasks={tasks.map((t) => {
+        tasks={tasks.map((t) => (holds[t.id] ? { ...t, mateHold: holds[t.id] } : t)).map((t) => {
           if (t.mode !== 'doc' || !t.fromTeam || t.publish?.pageId || t.docStage !== 'published') return t
           const [by, id] = t.fromTeam.split(':')
           const page = team.find((m) => m.member === by)?.tasks.find((x) => String(x.id) === id)?.publishPage

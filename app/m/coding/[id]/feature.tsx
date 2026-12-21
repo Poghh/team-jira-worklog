@@ -1274,6 +1274,7 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
               </div>
               <span className="justify-self-start">
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
+                <HoldChip task={t} />
               </span>
               <span className="flex flex-col text-[12px] text-ink-2">
                 <span>{[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}</span>
@@ -2697,6 +2698,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
             {t ? (
               <>
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
+                <HoldChip task={t} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
@@ -2929,6 +2931,7 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
         <div key={t.id} className="flex items-center gap-2 text-[12.5px]">
           <span className="font-mono text-[12px] text-ink-3">{t.branch}</span>
           <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
+          <HoldChip task={t} />
           <Link href={`/m/coding/t/${t.id}`} className={BTN + ' ml-auto'}>
             Mở
           </Link>
@@ -2991,6 +2994,27 @@ function MateDoc({ task: x }: { task: TeamTaskView }) {
       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{x.member}</span>
       <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} docStage={mateStage(x)} />
       <span className="text-[12px] text-ink-3">{x.member} đang làm — xem hoặc nhận làm tiếp ở «Member khác đang làm» bên dưới</span>
+    </span>
+  )
+}
+
+/** Who works the task between machines: a teammate on this machine's task (or gave it back), or this machine gave it back. */
+function HoldChip({ task: t }: { task: TaskView }) {
+  if (t.handedBack)
+    return (
+      <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-2" title="Agent ở máy này không chạy nữa — mở task, bấm «Nhận lại» nếu cần">
+        đã trả lại cho {t.handedBack.to}
+      </span>
+    )
+  const h = t.mateHold
+  if (!h || h.resumed) return null
+  return h.handedBack ? (
+    <span className="rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good" title="Mở task, bấm «Làm tiếp» để nhận code / tài liệu, kết quả và trao đổi gần nhất của họ">
+      {h.member} đã trả lại — mở để làm tiếp
+    </span>
+  ) : (
+    <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] text-warn" title="Tránh chạy agent cùng lúc ở hai máy">
+      {h.member} đang làm tiếp
     </span>
   )
 }
@@ -3059,6 +3083,7 @@ function DocsPanel({ feature: f, tasks, team = [], noTdd = {} }: { feature: Feat
             {t ? (
               <>
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
+                <HoldChip task={t} />
                 {t.publish?.url && (
                   <a href={t.publish.url} target="_blank" rel="noreferrer" className="text-[12px] text-accent-ink hover:underline">
                     Confluence ↗
