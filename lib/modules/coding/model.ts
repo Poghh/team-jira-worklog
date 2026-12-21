@@ -278,6 +278,8 @@ export interface AgentResult {
   testGuide: TestGuide | null
   /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
   requests: Array<{ key: string; text: string }>
+  /** TDD turns: what this TDD needs the other repo's TDD to answer or add — the app sends it to that TDD's agent itself. */
+  peerAsks: Array<{ repo: string; text: string }>
   /** Investigation only: the report (markdown) and the block to paste into the Jira ticket. */
   report: string
   jira: string
@@ -563,6 +565,12 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       }
       return guide.about || guide.data.length || guide.terms.length ? guide : null
     })(),
+    peerAsks: Array.isArray(r.peer_asks)
+      ? (r.peer_asks as Array<Record<string, unknown>>)
+          .map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim() }))
+          .filter((x) => x.repo && x.text)
+          .slice(0, 5)
+      : [],
     requests: Array.isArray(r.requests)
       ? (r.requests as Array<Record<string, unknown>>)
           .map((x) => ({ key: String(x?.key ?? '').trim().toUpperCase(), text: String(x?.text ?? '').trim() }))
@@ -763,9 +771,24 @@ export function parseReviewResult(raw: unknown): ReviewResult | null {
 export const mustFix = (r: ReviewResult) => r.findings.filter((f) => f.severity === 'blocker' || f.severity === 'major')
 
 /** Writing a document (TDD) for one repo: read-only on code; the text comes back here and the app saves it. */
+/** A TDD's questions to the TDD of another repo of the same work (SDK ⇄ app): sent there by the app, the answer comes back. */
+export const PEER_ASKS = {
+  type: 'array',
+  description: 'Chỉ TDD. Điều TDD của REPO KHÁC trong việc này phải trả lời / bổ sung / sửa cho hai bên khớp (API, kiểu lỗi, ai xử lý gì, luồng gọi) mà bạn KHÔNG tự tìm được câu trả lời trong TDD + code của repo đó. App tự gửi sang agent của TDD kia và chuyển câu trả lời về — KHÔNG ghi những điều này thành câu hỏi mở trong tài liệu. Không có thì để trống.',
+  items: {
+    type: 'object',
+    properties: {
+      repo: { type: 'string', description: 'Tên repo có TDD cần hỏi, đúng như danh sách (vd "SDK Lite").' },
+      text: { type: 'string', description: 'Câu hỏi / yêu cầu cụ thể, đủ ngữ cảnh để agent kia trả lời không cần đọc tài liệu của bạn (nêu mục, API, tình huống).' },
+    },
+    required: ['repo', 'text'],
+  },
+} as const
+
 export const DOC_SCHEMA = {
   type: 'object',
   properties: {
+    peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = tài liệu viết xong · question = cần người cung cấp / quyết định thêm · blocked = không viết được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: lượt này viết / sửa gì.' },
     reply: { type: 'string', description: 'Trả lời ngắn (tiếng Việt) cho góp ý theo phần vừa nhận — đã sửa gì, hoặc vì sao giữ nguyên; trống nếu không có.' },
@@ -907,6 +930,7 @@ export const PLAN_SCHEMA = {
 export const SECTION_SCHEMA = {
   type: 'object',
   properties: {
+    peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Một câu: đã sửa phần nào.' },
     reply: { type: 'string', description: 'Trả lời ngắn (tiếng Việt) cho góp ý: đã sửa gì, hoặc vì sao giữ nguyên / trả lời câu hỏi.' },
@@ -1387,6 +1411,17 @@ export const REQUEST_STATE_LABEL: Record<RequestState['state'], string> = { open
 /** Requests are numbered REQ-1, REQ-2…: no Jira ticket behind them. */
 export const isRequestKey = (key: string) => /^REQ-\d+$/.test(key)
 
+/** One answer to a teammate's agent question, carried to their machine by this member's status file. */
+export interface MateAnswer {
+  /** Whose task asked. */
+  member: string
+  taskId: number
+  /** The question it answers (the asking turn's time, epoch s): a newer question is not answered by it. */
+  askAt: number
+  text: string
+  at: string
+}
+
 export interface FeatureSteps {
   request?: RequestState
   approvedAnalysis?: { at: string; by: string }
@@ -1410,6 +1445,12 @@ export interface FeatureSteps {
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
   picks?: Record<string, { at: string }>
+  /** Answers this member gave to a teammate's agent question (equal rights): their machine runs its agent with it. */
+  mateAnswers?: MateAnswer[]
+  /** This member left the work (came to help, done): its handover note. Cleared on «Vào lại». */
+  left?: { at: string; note: string }
+  /** Teammates' leaving seen here: member → the `left.at` read (their handover banner goes). */
+  leftSeen?: Record<string, string>
   /** Breakdown proposals (subtask rewrites) decided on this machine, applied on Jira or dropped: "<item id>@<proposed at>" → what / when / who.
    *  Teammates' apps drop them too; the one holding the breakdown takes the change into its batch. */
   planDone?: Record<string, { apply: boolean; at: string; by: string }>

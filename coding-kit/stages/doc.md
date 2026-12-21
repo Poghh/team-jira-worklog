@@ -74,6 +74,9 @@ Bạn viết (hoặc sửa) TDD cho MỘT repo của việc này, theo đúng m�
   - **Truy vết yêu cầu:** chỉ BR / AC sinh ra code. Không giải thích vì sao bỏ cái khác.
   - **Tái sử dụng hiện có:** cột "File: symbol" có cả tên file lẫn tên hàm. Cột kết luận chỉ icon + trạng thái (`✅ tái sử dụng`, `🟡 phải sửa`, `🔴 viết mới`) kèm số mục. Một cách diễn đạt cho cả bảng.
   - **Thay đổi theo tầng:** mỗi dòng một file, ghi việc tính năng này làm ở file đó — không ghi vai trò của file. Protocol khai trong cùng file thì gộp vào dòng của file.
+    - **File nằm ở đúng tầng của đường dẫn**: `Services/…` → Services, `Screens/…` → Screens, `FlowCoordinators/…` → Flow coordinators, `Application/…` (kể cả `AppSettings`) → Application / Lưu trữ & cấu hình, `NSE/…` → tầng của NSE theo mẫu. Mỗi file chỉ xuất hiện MỘT lần trong cả mục.
+    - **Ô «Thay đổi» tối đa hai câu**: tên symbol đổi / thêm + làm gì. Không chép hành vi chi tiết, điều kiện, timeout, edge case, lý do vào ô. Signature API, invariant, DI, concurrency vào đúng bảng con mẫu yêu cầu cho tầng đó; tình huống lỗi / biên vào mục Edge case; chi tiết hành vi đã có ở mô tả chức năng thì không viết lại.
+    - Review đòi thêm chi tiết: đặt vào bảng con / mục mẫu dành cho nó, không nối dài ô «Thay đổi».
   - **Luồng dữ liệu / Luồng & trạng thái:** một sơ đồ (loại nào dễ hiểu nhất — xem quy tắc vẽ sơ đồ ở trên), hết. Không bảng trạng thái, không văn xuôi kể lại sơ đồ.
   - **Bảng tổng hợp file:** chỉ file người đọc cần mở. Bỏ file sinh tự động, file project, fixture của mock, thay đổi chỉ do formatter.
   - **Ảnh hưởng tới chức năng đang có:** hành vi user thấy được. Không ảnh hưởng thì không thêm dòng nào.

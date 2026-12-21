@@ -33,14 +33,14 @@ import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId, teamPublishes } from '@/lib/modules/coding/team'
-import { type PlanEdit, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, askOf, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
 import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, closeDocRound, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates } from '@/lib/modules/coding/runner'
-import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
+import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates, SWEEP_TAG } from '@/lib/modules/coding/runner'
+import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage, listTasksOf } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { isPointAsk } from '@/lib/modules/coding/point-talks'
 import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
@@ -1065,6 +1065,10 @@ async function heldBlocks(folder: string, what: string): Promise<string> {
   return n ? `Còn ${n} thay đổi tài liệu đang chờ gửi gộp (chốt lúc làm mockup) — tài liệu chưa phải bản cuối. Gửi gộp trên trang việc, áp dụng xong rồi mới ${what}.` : ''
 }
 
+/** The agent is writing or reviewing this document now (a merge of the page pulled back, too): not final, not published. */
+const agentOnDoc = (t: { state: string }) => t.state === 'running' || t.state === 'reviewing'
+const AGENT_ON_DOC = 'Agent đang sửa / review tài liệu này — chờ xong rồi đăng.'
+
 /**
  * Versions of this page put there for this document: this machine's last publish, and a teammate's (the same document,
  * taken over either way — their text is in the shared folder). Any other version is someone's edit on Confluence.
@@ -1080,6 +1084,7 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
   if (typeof r === 'string') return { ok: false, message: r }
   const { view } = r
   if (!view.text) return { ok: false, message: 'Chưa có tài liệu.' }
+  if (agentOnDoc(r.t)) return { ok: false, message: AGENT_ON_DOC }
   const heldP = await heldBlocks(r.f.folder, 'đăng Confluence')
   if (heldP) return { ok: false, message: heldP }
   if (!view.reviewed) return { ok: false, message: 'Chưa đăng được: bản tài liệu hiện tại chưa qua tự review sạch. Trên trang task — review còn điểm cần sửa thì bấm «Cho agent sửa theo review»; chưa review / review cũ (tài liệu đổi sau đó) thì bấm «Review & xác nhận»; đang review thì chờ xong.' }
@@ -1129,6 +1134,7 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   const r = await readDoc(taskId)
   if (typeof r === 'string') return { ok: false, message: r }
   const { t, f, view } = r
+  if (agentOnDoc(t)) return { ok: false, message: AGENT_ON_DOC }
   if (!view.reviewed) return { ok: false, message: 'Tài liệu đã đổi sau lần review sạch gần nhất — review lại trước khi đăng.' }
   if (view.published && !again) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
   const held = await heldBlocks(f.folder, 'đăng Confluence')
@@ -1281,7 +1287,8 @@ export interface SectionView extends DocSection {
   /** The reviewer is reading this part alone right now ("Góp ý phần này"). */
   reviewing?: boolean
   /** An edit of another part (`from`) touches this one: now in conflict, no longer needed, or to update. */
-  impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number }>
+  /** `asked`: the agent was already asked to fix it (queued or at work, from any screen) — not to be sent again. */
+  impacts?: Array<{ key: string; from: string[]; kind: 'conflict' | 'unneeded' | 'update'; why: string; at: number; asked?: boolean }>
   /**
    * The document was put on Confluence and this part reads differently now: the part as published ('' = not on the
    * page then), and when — what a new publish brings, shown in the part like any other diff.
@@ -1635,9 +1642,13 @@ function withImpacts(taskId: number, parts: SectionView[]): SectionView[] {
   const impacts = new Map<string, NonNullable<SectionView['impacts']>>()
   // What the user asked of each part since the last agent turn (the turn that answers them).
   let asks = new Map<string, string[]>()
+  // …and those no turn has finished yet (queued, or the turn at work now): cleared only by a turn that ended.
+  let open = new Map<string, string[]>()
   for (const m of listMessages(taskId)) {
     const sec = m.role === 'user' ? parseSectionMessage(m.body) : null
     if (sec) asks.set(sec.title, [...(asks.get(sec.title) ?? []), sec.text])
+    if (sec) open.set(sec.title, [...(open.get(sec.title) ?? []), sec.text])
+    if (m.role === 'agent' && m.state !== 'running') open = new Map()
     // The user put the part back: what warned about it no longer reads on the text.
     const undone = m.role === 'user' && m.state === 'done' ? parseSectionMessage(m.body) : null
     if (undone && undone.text.startsWith(UNDO_TAG)) {
@@ -1674,7 +1685,9 @@ function withImpacts(taskId: number, parts: SectionView[]): SectionView[] {
   }
   const seen = new Set(impactSeenOf(taskId))
   return parts.map((p) => {
-    const warn = (impacts.get(p.title) ?? []).filter((x) => !seen.has(x.key))
+    // Asks no agent turn has answered yet (queued or running): the warnings they name are on their way.
+    const pending = (open.get(p.title) ?? []).filter(impactAsked)
+    const warn = (impacts.get(p.title) ?? []).filter((x) => !seen.has(x.key)).map((x) => (pending.some((t) => t.includes(x.why)) ? { ...x, asked: true } : x))
     return warn.length ? { ...p, impacts: warn } : p
   })
 }
@@ -2110,7 +2123,6 @@ function sentEverywhere(taskId: number): number[] {
   }
 }
 
-const SWEEP_TAG = '[Áp dụng góp ý cho cả tài liệu]'
 
 /** The turns a rule sent to every document of this kind (applyEverywhereAction): where each one is. */
 function sweepsOf(taskId: number, rule: string): Array<{ title: string; state: 'queued' | 'running' | 'done' | 'failed'; reply: string }> {
@@ -3092,6 +3104,41 @@ export async function mockupsAction(featureId: number): Promise<Result & { files
   return { ok: true, message: '', files, versions: await fileVersions(dir, files) }
 }
 
+/**
+ * Screenshots to prove a UI PR (Git & PR → Soạn PR): the final images of the UI-mockup task on that branch, screen
+ * by screen with each state's title — pasted into the PR description on GitHub.
+ */
+export async function prEvidenceAction(github: string, head: string): Promise<Result & { task?: { id: number; title: string }; items?: Array<{ screen: string; file: string; label: string; url: string }> }> {
+  if (!on()) return OFF
+  const want = github.trim().toLowerCase()
+  const t = listTasksOf(listFeatures('all').map((f) => f.id)).find(
+    (x) => x.mode === 'code' && x.uiMockup && x.branch === head && (!want || (getRepo(x.repoId)?.githubRepo ?? '').trim().toLowerCase() === want),
+  )
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f?.folder) return { ok: true, message: '', items: [] }
+  const dir = path.join(f.folder, 'docs', 'mockups')
+  const files = (await fs.readdir(dir).catch(() => [] as string[])).filter((n) => /\.(png|jpe?g)$/i.test(n)).sort()
+  const vers = await fileVersions(dir, files)
+  // A turn that only fixed code lists no screens: the screens of every turn of the task, the latest naming each.
+  const opts = [...listMessages(t.id), { result: JSON.stringify(t.result ?? null) }]
+    .flatMap((m) => {
+      try {
+        return parseAgentResult(JSON.parse(m.result || 'null'))?.mockupOptions ?? []
+      } catch {
+        return []
+      }
+    })
+    .filter((o) => o.slug)
+  const { shotLabel } = await import('./shot-label')
+  const items: Array<{ screen: string; file: string; label: string; url: string }> = []
+  for (const [slug, screen] of new Map(opts.map((o) => [o.slug, o.screen]))) {
+    // The chosen design's own shots (an option's are `<slug>--<x>…`): what the PR ships.
+    for (const n of files.filter((x) => !x.includes('--') && (x.startsWith(`${slug}.`) || x.startsWith(`${slug}_`))))
+      items.push({ screen, file: n, label: shotLabel(n, opts).title, url: `/api/coding/file?featureId=${f.id}&rel=${encodeURIComponent(`docs/mockups/${n}`)}${vers[n] ? `&v=${vers[n]}` : ''}` })
+  }
+  return { ok: true, message: '', task: { id: t.id, title: t.title }, items }
+}
+
 /** The screen the booted iOS simulator shows now, saved as docs/mockups/<name>.png. */
 export async function simScreenshotAction(featureId: number, name: string): Promise<Result & { file?: string }> {
   if (!on()) return OFF
@@ -3419,7 +3466,7 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
       envs.push({ branch: env, has })
     }
     const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: fr.baseRef, base: target })
-    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
+    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/pr?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
   }
   return { ok: true, message: '', rows }
 }
@@ -3439,6 +3486,8 @@ export interface SyncRow {
   move?: boolean
   /** Origin's task branch was rewritten elsewhere (rebased, force-pushed): the app's worktree still holds these commits of the old history. */
   stale?: string[]
+  /** A teammate's task branch (their status file): told here too, the sync is theirs to run. */
+  member?: string
 }
 
 /** A task moved to its parent task's branch while its code still sits on the branch it was cut from. */
@@ -3544,6 +3593,9 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
   if (kind === 'investigate' || f.status === 'released') return { ok: true, message: '', rows: [] }
   const tasks = listTasks(f.id).filter((t) => t.mode === 'code' && t.branch && !t.uiMockup)
   const rows: SyncRow[] = []
+  // Teammates' task branches not taken over here: the same check, read from origin (where their pushes are).
+  const team = await readTeam(f.folder).catch(() => [])
+  const here = new Set(listTasks(f.id).flatMap((t) => [t.handedBack ? '' : t.fromTeam, t.branch]).filter(Boolean))
   for (const fr of featureRepos(f)) {
     const repo = getRepo(fr.repoId)
     if (!repo) continue
@@ -3602,9 +3654,43 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
         if (parentAhead === null) continue
         rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
       }
+      for (const m of team)
+        for (const t of m.tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.branch && x.state !== 'merged' && x.repo === repo.name && x.baseRef === w.baseRef && !here.has(`${m.member}:${x.id}`) && !here.has(x.branch) && remotes.includes(x.branch))) {
+          const parentAhead = await aheadCount(repo.localPath, `refs/remotes/origin/${t.branch}`, parentRef)
+          if (parentAhead === null) continue
+          rows.push({ repo: repo.name, branch: t.branch, level: 'task', parent: label, member: m.member, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+        }
     }
   }
   return { ok: true, message: '', rows }
+}
+
+/** Where a teammate's code task stands in git (origin, as last fetched — no fetch, no API): its commits, the last one, what its parent got since. */
+export interface MateBranch {
+  commits: number
+  last: { sha: string; subject: string; at: number } | null
+  /** Commits on the parent branch the task branch does not have (a rebase / merge waiting). */
+  behind: number
+}
+
+export async function mateBranchesAction(featureId: number): Promise<Result & { branches?: Record<string, MateBranch> }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const { lastCommit } = await import('@/lib/modules/coding/git')
+  const out: Record<string, MateBranch> = {}
+  for (const m of await readTeam(f.folder).catch(() => []))
+    for (const t of m.tasks.filter((x) => x.mode === 'code' && x.branch && x.baseRef)) {
+      const repoId = localRepoId(t.repo)
+      const repo = repoId ? getRepo(repoId) : undefined
+      if (!repo?.localPath || out[t.branch]) continue
+      const ref = `refs/remotes/origin/${t.branch}`
+      const parent = `refs/remotes/origin/${t.baseRef}`
+      const last = await lastCommit(repo.localPath, ref)
+      if (!last) continue
+      out[t.branch] = { commits: (await aheadCount(repo.localPath, parent, ref)) ?? 0, last, behind: (await aheadCount(repo.localPath, ref, parent)) ?? 0 }
+    }
+  return { ok: true, message: '', branches: out }
 }
 
 /** A read-only scan of master's new commits against this work in one repo (a new scan each time). */
@@ -4284,6 +4370,88 @@ export async function takeOverAction(featureId: number, member: string, theirId:
 }
 
 /**
+ * This member leaves the work (came to help — a bug, some UI, cover while the lead was away — and is done). Code
+ * must be pushed first; tasks taken over from a teammate go back to them; the work is put away on this machine
+ * (its agents stop) and the status file says who left, when and the handover note — teammates see it.
+ */
+export async function leaveFeatureAction(featureId: number, note: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (!isShared(getCodingConfig(), f.folder)) return { ok: false, message: 'Việc này chưa chung với team — không có ai để bàn giao.' }
+  const tasks = listTasks(f.id)
+  const busy = tasks.filter((t) => t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length)
+  if (busy.length) return { ok: false, message: `Agent còn đang chạy / chờ chạy: ${busy.map((t) => t.jiraKey || t.title).join(', ')} — dừng hoặc đợi xong rồi rời.` }
+  const left: string[] = []
+  for (const t of tasks.filter((x) => x.mode === 'code' && x.state !== 'merged' && x.worktree && !x.handedBack)) {
+    if (!(await folderExists(t.worktree))) continue
+    const dirty = (await changes(t.worktree).catch(() => [])).length
+    const ahead = (await unpushed(t.worktree, t.branch, t.baseRef).catch(() => [])).length
+    if (dirty || ahead) left.push(`${t.jiraKey || t.title}: ${dirty ? `${dirty} thay đổi chưa commit` : `${ahead} commit chưa push`}`)
+  }
+  if (left.length) return { ok: false, message: `Còn code chưa lên origin — người làm tiếp không thấy: ${left.join(' · ')}. Commit và push trước khi rời.` }
+  const at = new Date().toISOString()
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  // Tasks taken over from a teammate: theirs again.
+  for (const t of tasks.filter((x) => x.fromTeam && !x.handedBack)) patchBasis(t.id, { handedBack: { to: t.fromTeam.split(':')[0], at } })
+  const steps = parseSteps(f.steps)
+  patchFeature(f.id, { status: 'archived', steps: JSON.stringify({ ...steps, left: { at, note: note.trim() } }) })
+  await refreshStatus(f.id)
+  revalidatePath('/m/coding')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã rời việc. Team thấy bạn đã rời, kèm ghi chú và các task bạn làm; bấm «Vào lại» khi cần.' }
+}
+
+/** Back on a work this member left: active again here, no longer shown as left. */
+export async function rejoinFeatureAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  delete steps.left
+  patchFeature(f.id, { status: 'active', steps: JSON.stringify(steps) })
+  await refreshStatus(f.id)
+  revalidatePath('/m/coding')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã vào lại việc.' }
+}
+
+/** A teammate's leaving read here: their handover banner goes (it comes back if they leave again later). */
+export async function seenLeftAction(featureId: number, member: string, at: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, leftSeen: { ...(steps.leftSeen ?? {}), [member]: at } }) })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '' }
+}
+
+/**
+ * Answer a teammate's agent question from this machine (same rights as them): the answer goes in this member's
+ * status file; their machine runs its agent with it when Drive syncs. Refused when the question changed meanwhile.
+ */
+export async function answerMateAction(featureId: number, member: string, taskId: number, askAt: number, text: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const said = text.trim()
+  if (!said) return { ok: false, message: 'Chưa có câu trả lời.' }
+  const t = (await readTeam(f.folder).catch(() => [])).find((m) => m.member === member)?.tasks.find((x) => x.id === taskId)
+  const asked = t ? askOf(t) : undefined
+  if (!asked) return { ok: false, message: `Agent của ${member} không còn chờ câu trả lời (file trạng thái mới nhất).` }
+  if (asked.at !== askAt) return { ok: false, message: `Agent của ${member} vừa hỏi câu khác — tải lại trang để xem câu mới.` }
+  const steps = parseSteps(getFeature(f.id)!.steps)
+  const prev = steps.mateAnswers ?? []
+  if (prev.some((a) => a.member === member && a.taskId === taskId && a.askAt === askAt)) return { ok: false, message: 'Đã trả lời câu này rồi — đợi máy họ chạy agent.' }
+  const answers = [...prev, { member, taskId, askAt, text: said, at: new Date().toISOString() }].slice(-50)
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, mateAnswers: answers }) })
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã gửi câu trả lời. Máy ${member} chạy agent với câu trả lời này khi Drive đồng bộ file trạng thái.` }
+}
+
+/**
  * Done helping on a teammate's task: give it back. Their copy is theirs again (it leaves «đã nhận làm tiếp» on
  * every machine), this one stays as a record and its agent does not run until taken again. Code must be pushed
  * first — the owner carries on from origin.
@@ -4592,7 +4760,7 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
     pr,
     target,
     squash: msg ? { ...msg, commits: subjects.length } : null,
-    compose: `/m/code-review?${q}`,
+    compose: `/m/pr?${q}`,
     compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
   }
 }

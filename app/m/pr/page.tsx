@@ -75,7 +75,10 @@ export default async function PrPage({
      (`?repo=&head=&base=`) — dòng đó có thể không nằm trong hai nhóm trên
      (PR đã merge, nhánh cũ), nên dựng riêng. */
   let initial: PrEntry | null = null;
-  const repo = one(sp.repo);
+  /* `repo` là tên GitHub (owner/name) hoặc id repo khai ở Code review — trang
+     task của module Coding mở bằng id. */
+  const rawRepo = one(sp.repo);
+  const repo = getReviewConfig().repos.find((r) => r.id === rawRepo)?.githubRepo.trim() || rawRepo;
   const cardId = Number(one(sp.card)) || 0;
   const wantBase = one(sp.base);
   if (cardId) {
