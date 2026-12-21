@@ -391,6 +391,26 @@ function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has man
                 )}
               </div>
             ))}
+          {show && own && t.guide && t.coded && !casesBusy(t) && (
+            <div className="flex flex-wrap items-center gap-2 text-[12px]">
+              <button
+                type="button"
+                className={BTN_GHOST + ' !py-0.5 text-[12px]'}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const r = await caseAgentAction(t.taskId, '', 'guide')
+                    setMsg(r.ok ? 'Đã gửi — agent đang viết lại mô tả.' : r.message)
+                    onChanged()
+                  })
+                }
+              >
+                Nhờ agent viết lại mô tả
+              </button>
+              <Help text="Mô tả khó hiểu (không rõ một tên là gì, tạo ra sao): agent viết lại theo mẫu — mỗi tên nói trước nó là gì trên app, rồi cách tạo từng bước. Một lượt agent (tốn token), không sửa code, không đổi case nào." />
+              {msg && <span className="text-ink-3">{msg}</span>}
+            </div>
+          )}
         </section>
       )}
       {own && !t.guide && t.coded && !casesBusy(t) && (
