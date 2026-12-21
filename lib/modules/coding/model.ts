@@ -268,6 +268,8 @@ export interface AgentResult {
   selftest: string[]
   /** Code tasks: the test cases of this task (step Testing) — what the agent ran itself, what the user has to check by hand. */
   cases: AgentCase[]
+  /** Titles of earlier cases no longer true (the code they check changed / went): dropped from the list. Unnamed earlier cases stay. */
+  dropCases: string[]
   /** The description that goes with the manual cases; null = none written. */
   testGuide: TestGuide | null
   /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
@@ -327,7 +329,9 @@ export const TEST_GUIDE_RULE = [
 /** How a manual case is written: short, one action a line with what is seen after it; the tester reads no code or spec. */
 export const MANUAL_CASE_RULE = [
   'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',
-  '- Mỗi case kiểm MỘT ý, tối đa khoảng 6 bước. Dài hơn hoặc có nhiều phần (A / B) thì tách thành nhiều case, mỗi case tự làm được riêng.',
+  '- CHỈ viết case người test làm được và nhìn thấy được trên app (thao tác trên màn hình, kết quả hiện trên màn hình). Điều chỉ kiểm được bằng code, log, database, server hay công cụ dev thì để case auto (unit / integration test) hoặc bỏ — không viết thành case manual.',
+  '- Case manual để tự kiểm (self check) trước khi giao QC, không phải bộ test đầy đủ: GOM các ý cùng màn, cùng dữ liệu chuẩn bị vào một case (mỗi case một luồng, khoảng 4-8 bước), không tách mỗi chi tiết một case. Cả task thường khoảng 10-20 case manual; nhiều hơn thì gom tiếp.',
+  '- Một case có nhiều phần rời nhau (A / B, cần chuẩn bị khác nhau) thì tách, mỗi case tự làm được riêng.',
   '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Thư mục 1` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
   '- `steps`: đánh số «1. …», mỗi bước MỘT dòng, một câu ngắn: bấm / chọn / nhập gì, đúng chữ trên nút trong «». Bước 1 nói vào màn nào. Không giải thích lý do, không ghi kết quả ở đây.',
   '- `expect`: mỗi bước có thứ cần nhìn là một dòng «Bước N: …» (N đúng số ở `steps`; trang ghép dòng này ngay dưới bước đó), một câu ngắn nói thấy gì: chữ nào, dòng nào mờ / ẩn / hiện, số mấy. Bước chỉ để đi tiếp thì không cần dòng. Dễ nhầm thì thêm một dòng cuối «Fail nếu …».',
@@ -410,7 +414,7 @@ export const AGENT_SCHEMA = {
     cases: {
       type: 'array',
       description:
-        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.\n' + MANUAL_CASE_RULE,
+        'Khi status = done: các case test của task (bước Testing, chặn PR tới khi pass hết). Danh sách case ĐÃ CÓ được app GIỮ: chỉ liệt kê case MỚI, và case cũ cần sửa (đúng tên cũ = thay case đó). Case cũ không còn đúng thì ghi tên vào `drop_cases`, không lặng lẽ bỏ. `auto` = bạn đã tự chạy được (unit / integration test, lệnh) — ghi `command` và `result`; `manual` = người dùng phải tự làm trên máy / simulator / app, cụ thể theo màn hình. Case cần code của task khác (vd task SDK cần task iOS dùng API mới, task iOS cần task SDK) ghi mã Jira của task đó vào `needs` — chỉ mã có trong danh sách task của việc.\n' + MANUAL_CASE_RULE,
       items: {
         type: 'object',
         properties: {
@@ -427,6 +431,11 @@ export const AGENT_SCHEMA = {
         },
         required: ['title', 'kind'],
       },
+    },
+    drop_cases: {
+      type: 'array',
+      description: 'Tên (đúng từng chữ) các case đã có mà nay không còn đúng — code nó kiểm đã đổi / bỏ, hoặc đã gom vào case khác. App bỏ chúng khỏi danh sách. Không có thì để trống.',
+      items: { type: 'string' },
     },
     test_guide: {
       type: 'object',
@@ -569,6 +578,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           // A dropped case is never tested and holds nothing: the cap only guards against a runaway answer.
           .slice(0, 200)
       : [],
+    dropCases: strs(r.drop_cases),
     report: String(r.report ?? '').trim(),
     jira: String(r.jira ?? '').trim(),
     answerDraft: String(r.answer_draft ?? '').trim(),

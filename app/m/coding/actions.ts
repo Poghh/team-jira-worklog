@@ -4827,7 +4827,7 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   if (kind === 'detail') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent').map((x, i) => `${i + 1}. [${x.kind}] ${x.title}${x.setup ? `\n   Chuẩn bị: ${x.setup}` : ''}${x.steps ? `\n   Bước: ${x.steps}` : ''}${x.expect ? `\n   Mong đợi: ${x.expect}` : ''}${x.kind === 'manual' && caseGaps(x).length ? `\n   → CẦN BỔ SUNG: ${caseGaps(x).join('; ')}` : ''}`)
     const text = [
-      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho gọn, đủ ý, để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại và `test_guide`, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề); tách case thì phần đầu giữ tiêu đề cũ, phần còn lại là case mới tiêu đề mới (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
+      CASES_ONLY_TAG + ' Viết lại danh sách case test (`cases`) của task này cho gọn, đủ ý, để người test làm theo được mà không cần đọc code. KHÔNG sửa code, KHÔNG chạy lại test; chỉ trả kết quả với `cases` viết lại và `test_guide`, GIỮ NGUYÊN từng chữ `title` của mọi case (kết quả người dùng đã test gắn theo tiêu đề); tách case thì phần đầu giữ tiêu đề cũ, phần còn lại là case mới tiêu đề mới; gom nhiều case thành một thì case gom giữ tiêu đề của một case cũ và ghi tên các case đã gom vào `drop_cases`; case manual không test được trên app thì chuyển auto hoặc ghi vào `drop_cases` (giữ `commits` như lượt trước nếu còn thay đổi chưa commit).',
       note.trim() ? `${CASES_NOTE_HEAD}\n${note.trim()}` : '',
       MANUAL_CASE_RULE,
       TEST_GUIDE_RULE,

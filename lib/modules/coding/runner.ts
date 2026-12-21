@@ -155,10 +155,10 @@ function casesPrevFor(task: { state: string; basis: string | null }, asks: strin
 }
 
 /** The rewritten cases over the ones the task had: one left out of the answer stays, an auto case keeps its run. */
-function mergeCases(old: AgentResult['cases'], now: AgentResult['cases']): AgentResult['cases'] {
+function mergeCases(old: AgentResult['cases'], now: AgentResult['cases'], drop: string[] = []): AgentResult['cases'] {
   const key = (t: string) => t.trim().toLowerCase()
   const had = new Map(old.map((c) => [key(c.title), c]))
-  const got = new Set(now.map((c) => key(c.title)))
+  const got = new Set([...now.map((c) => key(c.title)), ...drop.map(key)])
   return [
     ...now.map((c) => {
       const o = had.get(key(c.title))
@@ -845,7 +845,7 @@ async function finalize(m: MessageRow) {
     const had = parseAgentResult(JSON.parse(task.result || 'null'))
     const testGuide = mergeGuide(had?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
     patchBasis(task.id, { casesPrev: '' })
-    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases), testGuide } : out), costUsd: task.costUsd + cost })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases, out.dropCases), testGuide } : out), costUsd: task.costUsd + cost })
     await refreshStatus(task.featureId)
     if (queuedMessages(task.id).length) await startTurn(task.id)
     return
@@ -880,7 +880,10 @@ async function finalize(m: MessageRow) {
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
   // Asked about cases along with other work: the answer may hold only the case asked about.
-  if (mode === 'code' && out.cases.length && asksOf(m).some((x) => x.body.startsWith(CASES_ONLY_TAG))) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases)
+  // The cases written before stay: a turn lists the new / changed ones and names the ones to drop (a code fix used to
+  // answer with only the cases about that fix, and the rest of the list was lost).
+  if (mode === 'code' && (out.cases.length || out.dropCases.length)) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases, out.dropCases)
+  else if (mode === 'code' && !out.cases.length) out.cases = parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? []
   // A turn that says nothing of the test description leaves it as it was.
   if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
