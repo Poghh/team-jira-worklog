@@ -70,6 +70,20 @@ export interface TeamFile {
   /** Shared document key ('analysis' or the doc's path) → part id → review. */
   reviews: Record<string, Record<string, SectionReview>>
   tasks: TeamTask[]
+  /** One branch per parent task (FeatureSteps.split), branches by repo name; an empty list = turned off. The newest wins. */
+  split?: { parents: Array<{ key: string; title: string; kind: 'feature' | 'bugfix'; branches: Record<string, string> }>; at: string; by: string }
+}
+
+function parseSplit(v: unknown): TeamFile['split'] {
+  const x = v as TeamFile['split']
+  if (!x || typeof x !== 'object' || !Array.isArray(x.parents) || typeof x.at !== 'string') return undefined
+  return {
+    at: x.at,
+    by: String(x.by ?? ''),
+    parents: x.parents
+      .filter((p) => p && typeof p.key === 'string' && p.branches && typeof p.branches === 'object')
+      .map((p) => ({ key: p.key, title: String(p.title ?? ''), kind: p.kind === 'feature' ? 'feature' : 'bugfix', branches: Object.fromEntries(Object.entries(p.branches).filter(([, b]) => typeof b === 'string' && b)) })),
+  }
 }
 
 export function parseTeamFile(raw: string): TeamFile | null {
@@ -94,6 +108,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       planDone: v.planDone && typeof v.planDone === 'object' ? v.planDone : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
+      split: parseSplit(v.split),
     }
   } catch {
     return null

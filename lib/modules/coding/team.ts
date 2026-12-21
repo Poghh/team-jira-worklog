@@ -6,10 +6,10 @@ import path from 'node:path'
 import { getReviewConfig } from '../code-review/config'
 import { getCodingConfig, memberSlug } from './config'
 import { folderExists } from './drive'
-import { featureRepos, parseSteps } from './model'
+import { type SplitBranches, featureRepos, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import type { SectionReview } from './sections'
-import { getFeature, getTaskRow, listMessages, listTasks } from './store'
+import { getFeature, getTaskRow, listMessages, listTasks, patchFeature } from './store'
 import { TEAM_VERSION, type TeamFile, type TeamTask, mergeReviews, parseTeamFile } from './team-model'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
@@ -60,6 +60,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     ...(steps.picks ? { picks: steps.picks } : {}),
     ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,
+    ...(steps.split ? { split: { at: steps.split.at, by: steps.split.by, parents: steps.split.parents.map((p) => ({ ...p, branches: Object.fromEntries(Object.entries(p.branches).map(([id, b]) => [repoName(id), b])) })) } } : {}),
     tasks: tasks
       .filter((t) => t.mode !== 'impact')
       .map(
@@ -132,4 +133,22 @@ export async function reviewsFor(f: FeatureRow, localKey: string, sharedKey: str
   return mergeReviews(mine, ...team.map((t) => t.reviews[sharedKey]))
 }
 
-
+/**
+ * "One branch per parent task" set (or turned off) by a teammate later than here: taken in, repo names mapped to
+ * this machine's repos (a repo this machine lacks is left out). Tasks here keep their parent branch; the user moves
+ * them in the box. True when the local copy changed.
+ */
+export function absorbTeamSplit(f: FeatureRow, team: TeamFile[]): boolean {
+  const steps = parseSteps(f.steps)
+  const newest = team.map((m) => m.split).filter((x): x is NonNullable<TeamFile['split']> => Boolean(x)).sort((a, b) => b.at.localeCompare(a.at))[0]
+  if (!newest || (steps.split && steps.split.at >= newest.at)) return false
+  const split: SplitBranches = {
+    at: newest.at,
+    by: newest.by,
+    parents: newest.parents
+      .map((p) => ({ ...p, branches: Object.fromEntries(Object.entries(p.branches).flatMap(([name, b]) => (localRepoId(name) ? [[localRepoId(name), b]] : []))) }))
+      .filter((p) => Object.keys(p.branches).length),
+  }
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, split }) })
+  return true
+}

@@ -10,7 +10,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useRef, useState, useTransition } from 'react'
 
 import { isTaskBranch } from '@/lib/modules/coding/guard'
-import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitle, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
+import { REF_ACCEPT, REF_FORMATS, REQUEST_STATE_LABEL, isRefTextCopy, mockupTitle, parentOfBranch, type SplitBranches, parentRule, type FeatureSteps, type ItemKind, KIND_LABEL, isLibraryRepo, SKIPPABLE, STEP_LABEL, STEPS_OF, type SourceRef, type StepId, type StepStatus, UNMERGED, blockersOf, currentStep, prTarget, suggestBranch } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
@@ -30,6 +30,7 @@ import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
 import { TaskCases, caseCounts, casesBusy } from '../testing-view'
 import { DepsPanel } from '../deps-view'
+import { SplitButton } from './split'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 export interface FeatureInfo {
@@ -51,6 +52,8 @@ export interface FeatureInfo {
   cost: number
   /** Documents in docs/refs/ (Confluence pages saved, notes). */
   refs: number
+  /** One branch per parent task (a batch of unrelated fixes), when turned on. */
+  split?: SplitBranches
 }
 
 export type TeamTaskView = TeamTask & { member: string; repoId: string; /** Taken over: '' by this machine, else by that member. */ takenBy?: string }
@@ -410,7 +413,7 @@ export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?
           {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
         </span>
         <span className="min-w-0 flex-1 truncate">
-          <b>{r.repo}</b> <span className="font-mono text-[12px] text-ink-2">{r.branch}</span> <span className="text-ink-2">— có code mới cần đồng bộ</span>
+          <b>{r.repo}</b> {r.parent && <span className="text-ink-2">· {r.parent} ·</span>} <span className="font-mono text-[12px] text-ink-2">{r.branch}</span> <span className="text-ink-2">— {r.move ? 'cần chuyển code sang nhánh task cha' : 'có code mới cần đồng bộ'}</span>
         </span>
         {r.advice.commands && (
           <button type="button" aria-expanded={open} className={BTN + ' shrink-0 !py-1 text-[12px]'} onClick={() => setOpen(!open)}>
@@ -532,7 +535,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
       return (
         <>
           <DepsPanel featureId={f.id} />
-          <TasksStep feature={f} tasks={tasks} unmerged={unmerged} />
+          <TasksStep feature={f} tasks={tasks} unmerged={unmerged} skipped={steps.skipped ?? {}} />
         </>
       )
     case 'testing':
@@ -1114,6 +1117,23 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
     void prReviewFlagsAction(f.id).then(setFlags)
   }, [f.id, prKey])
   const tasks = !split || view === 'all' ? all : view === 'mockup' ? mocks : codes
+  // One branch per parent task: rows grouped under their parent task (its branches), then the repos' shared branch.
+  const parents = f.split?.parents ?? []
+  const groups: Array<{ key: string; head: React.ReactNode; tasks: TaskView[] }> = !parents.length
+    ? [{ key: '', head: null, tasks }]
+    : [
+        ...parents.map((p) => ({
+          key: p.key,
+          head: (
+            <span className="min-w-0 truncate" title={Object.entries(p.branches).map(([id, b]) => `${f.repos.find((r) => r.repoId === id)?.name ?? id}: ${b}`).join('\n')}>
+              <span className="mr-1 rounded bg-accent-soft px-1.5 text-[11px] font-medium text-accent-ink">{p.kind}</span>
+              <b className="font-mono">{p.key}</b> {p.title} · <span className="font-mono text-ink-3">{[...new Set(Object.values(p.branches))].join(', ')}</span>
+            </span>
+          ),
+          tasks: tasks.filter((t) => parentOfBranch(f.split, t.repoId, t.baseRef)?.key === p.key),
+        })),
+        { key: '~shared', head: <span className="text-ink-2">Nhánh chung · <span className="font-mono text-ink-3">{[...new Set(f.repos.map((r) => r.baseRef))].join(', ')}</span></span>, tasks: tasks.filter((t) => !parentOfBranch(f.split, t.repoId, t.baseRef)) },
+      ].filter((g) => g.tasks.length || g.key !== '~shared')
   // «Open in» buttons per row: the editor found on this Mac, and which tasks are Xcode projects (local files only).
   const [openers, setOpeners] = useState<Openers>(NO_OPENERS)
   const withTree = all.filter((t) => t.worktree).map((t) => t.id).join(',')
@@ -1153,7 +1173,16 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
             <span>Kiểm tra</span>
             <span />
           </div>
-          {tasks.map((t) => (
+          {groups.map((g) => [
+            g.head && (
+              <div key={`g:${g.key}`} className="flex flex-wrap items-center gap-2 border-t border-line bg-surface-2 px-4 py-1.5 text-[12px] first:border-t-0">
+                {g.head}
+                <span className="ml-auto text-ink-3">
+                  {g.tasks.length} task{g.tasks.some((t) => t.state === 'merged') ? ` · ${g.tasks.filter((t) => t.state === 'merged').length} đã merge` : ''}
+                </span>
+              </div>
+            ),
+            ...g.tasks.map((t) => (
             <div key={t.id} className="grid grid-cols-[minmax(260px,1fr)_150px_170px_210px] items-center gap-3.5 border-t border-line px-4 py-3 first:border-t-0">
               <div className="min-w-0">
                 {/* Title first (up to two lines), then keys · repo · branch in small: the title is what a row is read by. */}
@@ -1201,7 +1230,8 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
                 </Link>
               </span>
             </div>
-          ))}
+            )),
+          ])}
         </div>
       )}
     </section>
@@ -1713,7 +1743,7 @@ function ConflictsPanel({ featureId }: { featureId: number }) {
   )
 }
 
-function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; tasks: TaskView[]; unmerged: TaskView[] }) {
+function TasksStep({ feature: f, tasks, unmerged, skipped }: { feature: FeatureInfo; tasks: TaskView[]; unmerged: TaskView[]; skipped: NonNullable<FeatureSteps['skipped']> }) {
   const router = useRouter()
   const code = tasks.filter((t) => t.mode === 'code')
   const investigating = f.kind === 'investigate'
@@ -1726,6 +1756,7 @@ function TasksStep({ feature: f, tasks, unmerged }: { feature: FeatureInfo; task
       <div className="flex flex-wrap items-center gap-2">
         <h2 className="text-[14px] font-semibold">{investigating ? 'Lượt điều tra' : 'Task'} · {code.length}</h2>
         <span className="ml-auto" />
+        {!investigating && <SplitButton featureId={f.id} kind={f.kind} split={f.split} skipped={skipped} />}
         {!investigating && <ImportBranches featureId={f.id} />}
         {!adding && (
           <>
@@ -1807,9 +1838,15 @@ function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
         <span className="text-[12.5px] text-ink-3">{msg || 'Đang đọc nhánh…'}</span>
       ) : (
         rows.map((r) => (
-          <div key={r.repoId} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0 text-[12.5px]">
+          <div key={`${r.repoId} ${r.base}`} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0 text-[12.5px]">
             <div className="flex flex-wrap items-center gap-2">
               <span className="font-medium">{r.repo}</span>
+              {f.split?.parents.length ? (
+                <span className="min-w-0 truncate text-ink-2" title={`${r.parent ? `${r.parent.key} ${r.parent.title}\n` : ''}${r.base}`}>
+                  {r.parent ? <><span className="font-mono">{r.parent.key}</span> {r.parent.title} · </> : 'nhánh chung · '}
+                  <span className="font-mono text-[12px]">{r.base}</span>
+                </span>
+              ) : null}
               {r.pr ? (
                 <a href={r.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
                   PR #{r.pr.number} → {r.target} · {r.pr.merged ? 'đã merge' : r.pr.state === 'open' ? 'đang mở' : 'đã đóng'}
@@ -3072,9 +3109,15 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
     const q = new URLSearchParams(window.location.search).get('repo')
     if (q && f.repos.some((r) => r.repoId === q)) setRepoId(q)
   }, [f.repos])
-  const base = f.repos.find((r) => r.repoId === repoId)?.baseRef ?? f.baseRef
-  // One chunk at a time per repo: only this repo's unmerged tasks hold the new branch back.
-  const unmerged = unmergedAll.filter((t) => t.repoId === repoId)
+  const shared = f.repos.find((r) => r.repoId === repoId)?.baseRef ?? f.baseRef
+  // One branch per parent task: the parent task's branch it hangs off ('' = the repo's shared branch).
+  const [parentBase, setParentBase] = useState('')
+  const [parentTouched, setParentTouched] = useState(false)
+  const parentChoices = (f.split?.parents ?? []).filter((p) => p.branches[repoId])
+  const base = parentChoices.some((p) => p.branches[repoId] === parentBase) ? parentBase : shared
+  const baseOf = (t: TaskView) => (parentOfBranch(f.split, t.repoId, t.baseRef) ? t.baseRef : (f.repos.find((r) => r.repoId === t.repoId)?.baseRef ?? t.baseRef))
+  // One chunk at a time per parent branch: only its unmerged tasks hold the new branch back.
+  const unmerged = unmergedAll.filter((t) => t.repoId === repoId && baseOf(t) === base)
   const waitRows = splitKeys(waitFor).map((k) => ({ key: k, task: tasks.find((t) => t.mode === 'code' && t.keys.includes(k)) }))
   // The repo's own branch prefix (iOS Classic: none → task/…); ctalk/ always allowed.
   const prefix = f.repos.find((r) => r.repoId === repoId)?.prefix ?? 'ctalk/'
@@ -3099,6 +3142,12 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
     }, 500)
     return () => clearTimeout(id)
   }, [key])
+  // The ticket's parent task has its own branch here: hang the task off it (until the user picks another).
+  useEffect(() => {
+    if (parentTouched || !f.split) return
+    const p = f.split.parents.find((x) => x.branches[repoId] && (x.key === parent?.key || x.key === key))
+    setParentBase(p ? p.branches[repoId] : '')
+  }, [parent, key, repoId, parentTouched, f.split])
   // Task branches already on origin (as of the last fetch): a teammate's branch to carry on.
   const [remote, setRemote] = useState<string[]>([])
   useEffect(() => {
@@ -3129,7 +3178,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith), mergeInto: owner?.id })
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith), mergeInto: owner?.id, baseRef: base === shared ? '' : base })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -3243,12 +3292,34 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
           )}
           {onOrigin && <span className="text-[11.5px] text-good">✓ Nhánh này đã có trên origin — agent làm tiếp từ code đã push trên đó (không tách nhánh mới, không phải đợi task khác merge).</span>}
         </label>
-        <div className="flex flex-col gap-1">
-          <span className="text-[12px] text-ink-2">Tách từ (cố định) → PR vào</span>
-          <span className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 font-mono text-[12px]">
-            {base} → {prTarget(f.kind, base)}
-          </span>
-        </div>
+        {parentChoices.length > 0 ? (
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] text-ink-2">Thuộc task cha (tách từ nhánh của nó → PR về đó)</span>
+            <select
+              value={base === shared ? '' : base}
+              onChange={(e) => {
+                setParentBase(e.target.value)
+                setParentTouched(true)
+              }}
+              className={INPUT + ' font-mono text-[12px]'}
+            >
+              {parentChoices.map((p) => (
+                <option key={p.key} value={p.branches[repoId]}>
+                  {p.key} · {p.branches[repoId]}
+                </option>
+              ))}
+              <option value="">Nhánh chung · {shared}</option>
+            </select>
+            {parent && !parentChoices.some((p) => p.key === parent.key) && <span className="text-[11.5px] text-warn">Task cha {parent.key} chưa có nhánh riêng ở repo này — thêm ở «Nhánh theo task cha», hoặc chọn tay.</span>}
+          </label>
+        ) : (
+          <div className="flex flex-col gap-1">
+            <span className="text-[12px] text-ink-2">Tách từ (cố định) → PR vào</span>
+            <span className="rounded-md border border-line bg-surface-2 px-2.5 py-1.5 font-mono text-[12px]">
+              {base} → {prTarget(f.kind, base)}
+            </span>
+          </div>
+        )}
       </div>
       )}
       <label className="flex flex-col gap-1">

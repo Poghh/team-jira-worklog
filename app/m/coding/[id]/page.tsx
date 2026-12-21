@@ -9,7 +9,7 @@ import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
-import { localRepoId, readTeam } from '@/lib/modules/coding/team'
+import { absorbTeamSplit, localRepoId, readTeam } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
@@ -43,7 +43,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   // Teammates' status files: their approvals and skipped steps count here too, their tasks show beside ours.
   const team = await readTeam(f.folder)
   // Breakdown proposals a teammate decided: taken in here first.
-  const own = absorbTeamPlanDone(f.id, parseSteps(f.steps), team) ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
+  const splitTaken = absorbTeamSplit(f, team)
+  const own = absorbTeamPlanDone(f.id, parseSteps(getFeature(f.id)!.steps), team) || splitTaken ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
   const steps = {
     ...own,
     approvedAnalysis: own.approvedAnalysis ?? team.map((t) => t.approvedAnalysis).find(Boolean),
@@ -99,7 +100,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         steps={steps}
         status={status}
         reached={reached}
-        feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs }}
+        feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs, split: own.split?.parents.length ? own.split : undefined }}
         tasks={tasks.map((t) => {
           if (t.mode !== 'doc' || !t.fromTeam || t.publish?.pageId || t.docStage !== 'published') return t
           const [by, id] = t.fromTeam.split(':')
