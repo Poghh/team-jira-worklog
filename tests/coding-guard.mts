@@ -35,6 +35,14 @@ eq(blocked(['cherry-pick', '-x', 'HEAD~1'], { commit: 'ctalk/task/VT-1_x' }), tr
 eq(blocked(['cherry-pick', 'abc1234'], { commit: 'ctalk/task/VT-1_x' }), true, 'cherry-pick without -x')
 eq(blocked(['cherry-pick', '-x', '--strategy=ours', 'abc1234'], { commit: 'ctalk/task/VT-1_x' }), true, 'cherry-pick with options')
 
+// Reset (the user's «Đưa worktree về bản origin»): only approved, a task branch, only to its own origin copy.
+eq(blocked(['reset', '--hard', 'refs/remotes/origin/ctalk/task/VT-1_x']), true, 'reset without approval')
+eq(blocked(['reset', '--hard', 'refs/remotes/origin/ctalk/task/VT-1_x'], { commit: 'ctalk/task/VT-1_x' }), false, 'reset approved')
+eq(blocked(['reset', '--hard', 'refs/remotes/origin/master'], { commit: 'ctalk/task/VT-1_x' }), true, 'reset to another branch')
+eq(blocked(['reset', '--hard', 'refs/remotes/origin/master'], { commit: 'master' }), true, 'reset master')
+eq(blocked(['reset', '--soft', 'refs/remotes/origin/ctalk/task/VT-1_x'], { commit: 'ctalk/task/VT-1_x' }), true, 'reset soft')
+eq(blocked(['reset', '--hard', 'HEAD~3'], { commit: 'ctalk/task/VT-1_x' }), true, 'reset to a commit')
+
 // Reads and worktrees pass.
 eq(blocked(['status', '--porcelain=v1']), false, 'status')
 eq(blocked(['diff', '--no-index', '--', '/dev/null', 'a.swift']), false, 'diff new file')

@@ -22,7 +22,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -3086,6 +3086,81 @@ function staleAdvice(branch: string, worktree: string, lost: string[]): SyncAdvi
     text: `Nhánh ${branch} trên origin đã được rebase ở nơi khác (push --force), worktree của app vẫn giữ lịch sử cũ: agent, test, build chạy trên code cũ và push từ app sẽ bị từ chối.${list} Đưa worktree về bản trên origin (worktree phải sạch — git status không còn gì).`,
     commands: [`cd ${worktree || '<worktree của task>'}`, 'git fetch origin', 'git status', `git reset --hard origin/${branch}`].join('\n'),
   }
+}
+
+/** What «Đưa worktree về bản origin» would do to a task: what would be dropped, whether its agent would be stopped. */
+export interface ResetPreview {
+  /** Commits only in the worktree (origin no longer has them, not even by subject). */
+  lost: string[]
+  /** Uncommitted files in the worktree. */
+  dirty: string[]
+  /** The task's agent / self-review is running now (stopped first). */
+  running: boolean
+}
+
+async function resetCheck(taskId: number): Promise<{ ok: false; message: string } | { ok: true; t: NonNullable<ReturnType<typeof getTaskRow>>; repoPath: string; preview: ResetPreview }> {
+  const t = getTaskRow(taskId)
+  const repo = t ? getRepo(t.repoId) : undefined
+  if (!t || !repo?.localPath) return { ok: false, message: 'Không thấy task.' }
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: false, message: 'Task chưa có worktree.' }
+  await fetchOrigin(repo.localPath).catch(() => {})
+  const tb = await taskBranchRef(repo.localPath, t.branch)
+  const local = (await refLine(repo.localPath, `refs/heads/${t.branch}`)).sha
+  const remote = (await refLine(repo.localPath, `refs/remotes/origin/${t.branch}`)).sha
+  // Only when origin is the copy to trust: rebased elsewhere (diverged) or simply ahead — never over unpushed work.
+  if (!remote || tb.ref !== `refs/remotes/origin/${t.branch}` || local === remote) return { ok: false, message: 'Worktree đã giống bản trên origin (hoặc còn commit chưa push) — không cần đưa về.' }
+  const dirty = (await changes(t.worktree).catch(() => [])).map((c) => c.path)
+  const running = listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
+  return { ok: true, t, repoPath: repo.localPath, preview: { lost: tb.stale ?? [], dirty, running } }
+}
+
+/** Before the click: what the reset would drop (read only, one fetch). */
+export async function resetPreviewAction(taskId: number): Promise<Result & { preview?: ResetPreview }> {
+  if (!on()) return OFF
+  const c = await resetCheck(taskId)
+  return c.ok ? { ok: true, message: '', preview: c.preview } : c
+}
+
+/**
+ * The user's click «Đưa worktree về bản origin» (the task branch rebased on another machine and force-pushed): the
+ * agent stopped if it runs, the worktree reset to origin's copy, and the new history taken note of — the agent's next
+ * turn reads it. Done by the app, no agent turn.
+ */
+export async function resetWorktreeAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const c = await resetCheck(taskId)
+  if (!c.ok) return c
+  const { t, preview } = c
+  if (preview.running) {
+    await stopAgent(t.id)
+    // Its build / test processes end on SIGTERM; let them let go of the files first.
+    await new Promise((r) => setTimeout(r, 3000))
+  }
+  try {
+    await resetToOrigin(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+  } catch (err) {
+    return { ok: false, message: `Không reset được: ${String((err as { stderr?: string }).stderr || (err as Error).message).slice(-300)}` }
+  }
+  const { acknowledgeOutside } = await import('@/lib/modules/coding/outside')
+  await acknowledgeOutside(t.id).catch(() => null)
+  const h = await refLine(t.worktree, 'HEAD')
+  const head = `${h.sha.slice(0, 9)} ${h.subject}`
+  insertMessage({
+    taskId: t.id,
+    role: 'app',
+    body: [
+      `Đã đưa worktree về bản trên origin (nhánh đã rebase ở nơi khác): HEAD = ${head}.`,
+      preview.running ? 'Agent đang chạy đã được dừng.' : '',
+      preview.dirty.length ? `Bỏ ${preview.dirty.length} file chưa commit: ${preview.dirty.slice(0, 15).join(', ')}${preview.dirty.length > 15 ? '…' : ''}.` : '',
+      preview.lost.length ? `Commit chỉ có ở bản cũ (không còn trên origin): ${preview.lost.join(' · ')}.` : '',
+    ]
+      .filter(Boolean)
+      .join('\n'),
+    state: 'done',
+  })
+  revalidatePath(`/m/coding/t/${t.id}`)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: `Đã đưa worktree về bản origin (${head.split(' ')[0]}).${preview.running ? ' Agent đã dừng — giao lại việc khi cần.' : ''}` }
 }
 
 /** Where master (and each parent) moved on past the work's branches, and what the rules say to do. Reads only. */

@@ -103,6 +103,13 @@ export async function taskBranchRef(repoPath: string, branch: string): Promise<{
   return { ref: remote, stale }
 }
 
+/** The user's click: the task branch checked out in `dir` moved to origin's copy (rebased elsewhere); uncommitted edits dropped. */
+export async function resetToOrigin(dir: string, branch: string, prefixes?: string[]): Promise<void> {
+  const at = await currentBranch(dir)
+  if (at !== branch) throw new Error(`Worktree đang ở nhánh "${at}", không phải "${branch}".`)
+  await git(dir, ['reset', '--hard', `refs/remotes/origin/${branch}`], { approved: { commit: branch, prefixes }, timeout: 180_000 })
+}
+
 /** Where the task branch exists already: on this machine, on origin, or nowhere yet. */
 export async function branchWhere(repoPath: string, branch: string): Promise<'local' | 'remote' | 'new'> {
   if (await refExists(repoPath, `refs/heads/${branch}`)) return 'local'
@@ -132,6 +139,12 @@ export async function ensureDetachedWorktree(repoPath: string, root: string, nam
 
 export async function currentBranch(dir: string): Promise<string> {
   return (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+}
+
+/** A ref's commit and subject ('' when it is missing). */
+export async function refLine(dir: string, ref: string): Promise<{ sha: string; subject: string }> {
+  const out = (await git(dir, ['log', '-1', '--format=%H%x09%s', ref]).catch(() => '')).trim()
+  return { sha: out.split('\t')[0] ?? '', subject: out.split('\t').slice(1).join('\t') }
 }
 
 export async function headSha(dir: string): Promise<string> {

@@ -1273,7 +1273,7 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   if (!row) return null
   return (
     <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5" title="Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh (--force-with-lease) — nút push của app không push force.">
-      <SyncLine row={{ ...row, repo: 'Nhánh task' }} />
+      <SyncLine row={{ ...row, repo: 'Nhánh task' }} onChanged={() => setRow(null)} />
     </div>
   )
 }

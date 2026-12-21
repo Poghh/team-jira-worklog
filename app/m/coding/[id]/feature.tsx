@@ -15,7 +15,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
@@ -387,7 +387,7 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
     // One line per repo; the commands open on demand.
     <section aria-label="Có code mới cần đồng bộ" className="flex flex-col gap-1 rounded-[10px] border border-warn/40 bg-warn-soft px-3.5 py-2">
       {todo.map((r) => (
-        <SyncLine key={`${r.repo}-${r.branch}`} row={r} busy={busy} onScan={r.level === 'parent' ? () => start(async () => { const res = await impactAction(f.id, repoId(r.repo)); if (res.taskId) router.push(`/m/coding/t/${res.taskId}`); else setMsg(res.message) }) : undefined} />
+        <SyncLine key={`${r.repo}-${r.branch}-${r.stale ? 'stale' : r.level}`} row={r} busy={busy} onChanged={() => void load(true)} onScan={r.level === 'parent' ? () => start(async () => { const res = await impactAction(f.id, repoId(r.repo)); if (res.taskId) router.push(`/m/coding/t/${res.taskId}`); else setMsg(res.message) }) : undefined} />
       ))}
       <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
         <span className="min-w-0 flex-1 truncate" title="App không tự rebase / merge hay push force — bạn chạy lệnh trong repo. Sync và push xong thì app tự nhận ra (khoảng 1 phút) rồi tự quét ảnh hưởng; các repo còn code mới thì chờ sync hết để quét một lượt.">
@@ -403,8 +403,68 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
   )
 }
 
+/** «Đưa worktree về bản origin»: the task branch was rebased elsewhere — the app resets its worktree after the user confirms what is dropped. */
+function ResetWorktreeButton({ taskId, branch, onDone }: { taskId: number; branch: string; onDone?: () => void }) {
+  const router = useRouter()
+  const [preview, setPreview] = useState<ResetPreview | null>(null)
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  const open = () =>
+    start(async () => {
+      setErr('')
+      const r = await resetPreviewAction(taskId)
+      if (!r.ok || !r.preview) return setErr(r.message)
+      setPreview(r.preview)
+    })
+  const warnings = preview
+    ? [
+        preview.running ? 'Agent của task đang chạy — sẽ bị dừng, phần đang làm dở bị bỏ.' : '',
+        preview.dirty.length ? `${preview.dirty.length} file chưa commit sẽ bị bỏ.` : '',
+        preview.lost.length ? `${preview.lost.length} commit chỉ có ở bản cũ (origin không còn) sẽ không còn trên nhánh — cần giữ thì cherry-pick sau.` : '',
+      ].filter(Boolean)
+    : []
+  return (
+    <>
+      <button type="button" className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={open}>
+        {busy && !preview ? 'Đang kiểm tra…' : 'Đưa về bản origin…'}
+      </button>
+      <Help text="App fetch rồi reset worktree của task về đúng nhánh trên origin (bản đã rebase). Mở hộp xác nhận trước: liệt kê file chưa commit và commit sẽ bị bỏ; agent đang chạy thì dừng. Không tốn chi phí agent." />
+      {err && !preview && <span className="shrink-0 text-[12px] text-crit">{err}</span>}
+      {preview && (
+        <ConfirmDialog
+          title="Đưa worktree về bản trên origin"
+          intro={`Nhánh ${branch} đã được rebase ở nơi khác. App sẽ reset worktree của task về origin/${branch}; lượt sau agent đọc lịch sử mới.`}
+          rows={[
+            ...(preview.dirty.length ? [{ label: 'File chưa commit (bỏ)', value: preview.dirty.slice(0, 12).join(', ') + (preview.dirty.length > 12 ? '…' : ''), mono: true }] : []),
+            ...(preview.lost.length ? [{ label: 'Commit chỉ ở bản cũ', value: preview.lost.join(' · ') }] : []),
+          ]}
+          warnings={warnings}
+          notes={warnings.length ? [] : ['Worktree sạch, mọi commit đều đã có trên origin — không mất gì.']}
+          error={err}
+          busy={busy}
+          actions={[
+            {
+              label: preview.running ? 'Dừng agent và đưa về' : 'Đưa về bản origin',
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const r = await resetWorktreeAction(taskId)
+                  if (!r.ok) return setErr(r.message)
+                  setPreview(null)
+                  onDone?.()
+                  router.refresh()
+                }),
+            },
+          ]}
+          onClose={() => (setPreview(null), setErr(''))}
+        />
+      )}
+    </>
+  )
+}
+
 /** A branch to sync, in one line: repo, branch, what to do; the advice in the tooltip, the commands on demand. */
-export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?: boolean; onScan?: () => void }) {
+export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: SyncRow; busy?: boolean; onScan?: () => void; onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="flex flex-col gap-1.5 text-[13px]">
@@ -420,6 +480,7 @@ export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?
             {open ? 'Ẩn lệnh' : 'Lệnh'}
           </button>
         )}
+        {r.stale && r.taskId && <ResetWorktreeButton taskId={r.taskId} branch={r.branch} onDone={onChanged} />}
         {onScan && (
           <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Agent chỉ đọc: code mới đụng tới chỗ việc này đang làm không (trước khi sync)" onClick={onScan}>
             Quét trước
