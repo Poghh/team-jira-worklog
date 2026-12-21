@@ -5,7 +5,7 @@ import { getReviewConfig } from '@/lib/modules/code-review/config'
 import { codingTick, ensureCodingTicker, refreshStatus } from '@/lib/modules/coding/runner'
 import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
 import { getBatch } from '@/lib/batch/store'
-import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
+import { branchPrefixOf, getCodingConfig, isShared, memberSlug } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
 import { featureCost, getFeature, getTaskRow, listTasks, patchFeature } from '@/lib/modules/coding/store'
@@ -23,6 +23,7 @@ import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 import { FeatureView } from './feature'
+import type { LeftMate } from './leave'
 
 export default async function FeaturePage({ params }: { params: Promise<{ id: string }> }) {
   await connection()
@@ -59,6 +60,19 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
     noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
   }
+  // Teammates who left the work since this machine last looked: their handover and what they worked on.
+  const me = memberSlug(getCodingConfig().member)
+  const leftMates: LeftMate[] = team
+    .filter((m) => m.left && own.leftSeen?.[m.member] !== m.left.at)
+    .map((m) => ({
+      member: m.member,
+      at: m.left!.at,
+      note: m.left!.note,
+      tasks: m.tasks
+        // Scans and change requests are app bookkeeping; a task taken from a third member went back to them.
+        .filter((t) => t.mode !== 'impact' && t.mode !== 'change' && (!t.fromTeam || t.fromTeam.startsWith(`${me}:`)))
+        .map((t) => ({ id: t.id, title: t.title, jiraKey: t.jiraKey, mode: t.mode, state: t.state, branch: t.branch, summary: t.summary, repoId: localRepoId(t.repo), ...(t.fromTeam ? { mine: Number(t.fromTeam.slice(me.length + 1)) } : {}) })),
+    }))
   // This machine's tasks a teammate took over (or gave back): shown on their rows.
   const holds = mateHolds(team, tasks.map((t) => ({ id: t.id, basis: getTaskRow(t.id)?.basis })))
   // Teammates' tasks as their files say, taken over or not: their status keeps showing here.
@@ -117,6 +131,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
           return page ? { ...t, mateDoc: { by, ...page } } : t
         })}
         teamTasks={teamTasks}
+        leftMates={leftMates}
         stale={stale}
         chain={chain}
         mockupGaps={gaps}

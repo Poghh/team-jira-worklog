@@ -273,6 +273,9 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const t = getTaskRow(taskId)
   if (!t) return { ok: false, message: 'Không thấy task.' }
   if (rows(taskId).some((m) => m.state === 'running')) return { ok: false, message: 'Claude đang trả lời tin trước — đợi chút hoặc bấm Dừng.' }
+  const { agentBlocked } = await import('./runner')
+  const blocked = await agentBlocked(taskId)
+  if (blocked) return { ok: false, message: blocked }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
 

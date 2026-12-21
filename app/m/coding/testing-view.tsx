@@ -470,7 +470,7 @@ function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; 
       >
         {thin ? `Nhờ agent viết lại cả danh sách (${thin} case chưa đủ chi tiết)` : 'Nhờ agent viết lại cả danh sách'}
       </button>
-      <Help text="Mở ô để ghi bạn muốn viết lại thế nào, rồi gửi. Một lượt agent (tốn token), không sửa code. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi. Lượt này không xoá case nào — case không cần thì bấm «Bỏ qua». Chỉ một case chưa ưng thì mở case đó → «Trao đổi / nhờ viết lại case này»." />
+      <Help text="Mở ô để ghi bạn muốn viết lại thế nào, rồi gửi. Một lượt agent (tốn token), không sửa code. Kết quả test đã ghi của case giữ nguyên nếu tiêu đề không đổi. Case cũ được giữ, trừ case agent gom vào case khác hoặc thấy không test được trên app (agent ghi tên từng case bỏ); case không cần thì cũng bấm «Bỏ qua» được. Chỉ một case chưa ưng thì mở case đó → «Trao đổi / nhờ viết lại case này»." />
     </span>
   )
 }

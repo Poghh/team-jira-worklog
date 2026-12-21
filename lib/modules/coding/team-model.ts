@@ -6,6 +6,7 @@
  * folder; reviews keep the hash of the text they approved. Pure.
  */
 
+import type { MateAnswer } from './model'
 import type { SectionReview } from './sections'
 
 export const TEAM_VERSION = 1
@@ -45,6 +46,8 @@ export interface TeamTask {
   reclaimedAt?: string
   /** A taken-over task: when this member took it (or took it again, ISO) — the owner's copy stops after that. */
   takenAt?: string
+  /** The agent's open question (state question): teammates can answer it from their machine. `at`: the asking turn (epoch s). */
+  ask?: { text: string; options: string[]; at: number }
   /** Code tasks: every Jira key it does (one task can do several subtasks together). */
   keys?: string[]
   /** Recent turns, short — enough to carry on. */
@@ -71,6 +74,10 @@ export interface TeamFile {
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** The Jira breakdown of the work as it stands on this member's machine (who split it), keys once created. */
   jiraPlan?: { rows: PlanRow[]; /** Created subtasks the breakdown agent proposes to rewrite, not applied / dropped yet (older files: absent). */ edits?: PlanEdit[] }
+  /** This member left the work (helped, done): when, and their handover note. Their tasks stay listed for the others to take on. */
+  left?: { at: string; note: string }
+  /** Answers this member gave to teammates' agent questions: each machine runs its own agent with the ones for it. */
+  mateAnswers?: MateAnswer[]
   /** Subtasks this member picked to do: Jira key → when. */
   picks?: Record<string, { at: string }>
   /** Breakdown proposals this member decided (FeatureSteps.planDone). */
@@ -133,6 +140,17 @@ export function mergeReviews(...all: Array<Record<string, SectionReview> | undef
     }
   }
   return out
+}
+
+/**
+ * A teammate's open agent question: from their file's `ask`, or — files from apps before it — the agent's last turn.
+ * undefined when the task is not waiting on one.
+ */
+export function askOf(t: Pick<TeamTask, 'state' | 'ask' | 'recent'>): { text: string; options: string[]; at: number } | undefined {
+  if (t.state !== 'question') return undefined
+  if (t.ask) return t.ask
+  const last = t.recent.findLast((r) => r.role === 'agent')
+  return last ? { text: last.text, options: [], at: last.at } : undefined
 }
 
 /** Teammates' tasks still theirs: not taken over by this machine, nor by anyone else whose file shows it. */
