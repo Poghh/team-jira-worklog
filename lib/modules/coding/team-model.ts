@@ -163,14 +163,15 @@ export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<Team
  * showing on the machine that took it (or saw someone else take it). `takenBy`: who took it over — `''` for
  * this machine, the member's name for someone else; absent when nobody did.
  */
-export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; takenBy?: string }> {
+/** `fileAt`: when the member's status file was last written (epoch s) — an old one means their changes are not reaching the shared folder. */
+export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; fileAt: number; takenBy?: string }> {
   const here = new Set(takenHere)
   const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam && !t.handedBack).map((t) => [t.fromTeam, m.member] as const)))
   return team.flatMap((m) =>
     m.tasks.filter((t) => !t.handedBack).map((t) => {
       const key = `${m.member}:${t.id}`
       const takenBy = here.has(key) ? '' : by.get(key)
-      return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
+      return { ...t, member: m.member, fileAt: Math.floor(Date.parse(m.updatedAt) / 1000) || 0, ...(takenBy !== undefined ? { takenBy } : {}) }
     }),
   )
 }

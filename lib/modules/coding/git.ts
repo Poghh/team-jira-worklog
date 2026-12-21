@@ -288,6 +288,16 @@ export async function taskBranchesOf(repoPath: string, parent: string, mainline:
 }
 
 /** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
+/** The last commit on a ref: short sha, subject, when (epoch s); null when the ref is not there. */
+export async function lastCommit(repoPath: string, ref: string): Promise<{ sha: string; subject: string; at: number } | null> {
+  try {
+    const [sha, at, ...rest] = (await git(repoPath, ['log', '-1', '--format=%h%x00%ct%x00%s', ref])).trim().split('\0')
+    return sha ? { sha, subject: rest.join(' '), at: Number(at) || 0 } : null
+  } catch {
+    return null
+  }
+}
+
 export async function aheadCount(repoPath: string, a: string, b: string): Promise<number | null> {
   try {
     return Number((await git(repoPath, ['rev-list', '--count', `${a}..${b}`])).trim()) || 0

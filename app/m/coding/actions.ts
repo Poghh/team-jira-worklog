@@ -42,7 +42,7 @@ import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, SWEEP_TAG } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
@@ -1015,6 +1015,10 @@ async function heldBlocks(folder: string, what: string): Promise<string> {
   return n ? `Còn ${n} thay đổi tài liệu đang chờ gửi gộp (chốt lúc làm mockup) — tài liệu chưa phải bản cuối. Gửi gộp trên trang việc, áp dụng xong rồi mới ${what}.` : ''
 }
 
+/** The agent is writing or reviewing this document now (a merge of the page pulled back, too): not final, not published. */
+const agentOnDoc = (t: { state: string }) => t.state === 'running' || t.state === 'reviewing'
+const AGENT_ON_DOC = 'Agent đang sửa / review tài liệu này — chờ xong rồi đăng.'
+
 /**
  * Versions of this page put there for this document: this machine's last publish, and a teammate's (the same document,
  * taken over either way — their text is in the shared folder). Any other version is someone's edit on Confluence.
@@ -1030,6 +1034,7 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
   if (typeof r === 'string') return { ok: false, message: r }
   const { view } = r
   if (!view.text) return { ok: false, message: 'Chưa có tài liệu.' }
+  if (agentOnDoc(r.t)) return { ok: false, message: AGENT_ON_DOC }
   const heldP = await heldBlocks(r.f.folder, 'đăng Confluence')
   if (heldP) return { ok: false, message: heldP }
   if (!view.reviewed) return { ok: false, message: 'Chưa đăng được: bản tài liệu hiện tại chưa qua tự review sạch. Trên trang task — review còn điểm cần sửa thì bấm «Cho agent sửa theo review»; chưa review / review cũ (tài liệu đổi sau đó) thì bấm «Review lại»; đang review thì chờ xong.' }
@@ -1079,6 +1084,7 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
   const r = await readDoc(taskId)
   if (typeof r === 'string') return { ok: false, message: r }
   const { t, f, view } = r
+  if (agentOnDoc(t)) return { ok: false, message: AGENT_ON_DOC }
   if (!view.reviewed) return { ok: false, message: 'Tài liệu đã đổi sau lần review sạch gần nhất — review lại trước khi đăng.' }
   if (view.published && !again) return { ok: false, message: 'Bản này đã có trên Confluence — không có gì mới để đăng.' }
   const held = await heldBlocks(f.folder, 'đăng Confluence')
@@ -3058,7 +3064,7 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
       envs.push({ branch: env, has })
     }
     const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: fr.baseRef, base: target })
-    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
+    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/pr?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
   }
   return { ok: true, message: '', rows }
 }
@@ -3078,6 +3084,8 @@ export interface SyncRow {
   move?: boolean
   /** Origin's task branch was rewritten elsewhere (rebased, force-pushed): the app's worktree still holds these commits of the old history. */
   stale?: string[]
+  /** A teammate's task branch (their status file): told here too, the sync is theirs to run. */
+  member?: string
 }
 
 /** A task moved to its parent task's branch while its code still sits on the branch it was cut from. */
@@ -3183,6 +3191,9 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
   if (kind === 'investigate' || f.status === 'released') return { ok: true, message: '', rows: [] }
   const tasks = listTasks(f.id).filter((t) => t.mode === 'code' && t.branch && !t.uiMockup)
   const rows: SyncRow[] = []
+  // Teammates' task branches not taken over here: the same check, read from origin (where their pushes are).
+  const team = await readTeam(f.folder).catch(() => [])
+  const here = new Set(listTasks(f.id).flatMap((t) => [t.handedBack ? '' : t.fromTeam, t.branch]).filter(Boolean))
   for (const fr of featureRepos(f)) {
     const repo = getRepo(fr.repoId)
     if (!repo) continue
@@ -3241,9 +3252,43 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
         if (parentAhead === null) continue
         rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
       }
+      for (const m of team)
+        for (const t of m.tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.branch && x.state !== 'merged' && x.repo === repo.name && x.baseRef === w.baseRef && !here.has(`${m.member}:${x.id}`) && !here.has(x.branch) && remotes.includes(x.branch))) {
+          const parentAhead = await aheadCount(repo.localPath, `refs/remotes/origin/${t.branch}`, parentRef)
+          if (parentAhead === null) continue
+          rows.push({ repo: repo.name, branch: t.branch, level: 'task', parent: label, member: m.member, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+        }
     }
   }
   return { ok: true, message: '', rows }
+}
+
+/** Where a teammate's code task stands in git (origin, as last fetched — no fetch, no API): its commits, the last one, what its parent got since. */
+export interface MateBranch {
+  commits: number
+  last: { sha: string; subject: string; at: number } | null
+  /** Commits on the parent branch the task branch does not have (a rebase / merge waiting). */
+  behind: number
+}
+
+export async function mateBranchesAction(featureId: number): Promise<Result & { branches?: Record<string, MateBranch> }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const { lastCommit } = await import('@/lib/modules/coding/git')
+  const out: Record<string, MateBranch> = {}
+  for (const m of await readTeam(f.folder).catch(() => []))
+    for (const t of m.tasks.filter((x) => x.mode === 'code' && x.branch && x.baseRef)) {
+      const repoId = localRepoId(t.repo)
+      const repo = repoId ? getRepo(repoId) : undefined
+      if (!repo?.localPath || out[t.branch]) continue
+      const ref = `refs/remotes/origin/${t.branch}`
+      const parent = `refs/remotes/origin/${t.baseRef}`
+      const last = await lastCommit(repo.localPath, ref)
+      if (!last) continue
+      out[t.branch] = { commits: (await aheadCount(repo.localPath, parent, ref)) ?? 0, last, behind: (await aheadCount(repo.localPath, ref, parent)) ?? 0 }
+    }
+  return { ok: true, message: '', branches: out }
 }
 
 /** A read-only scan of master's new commits against this work in one repo (a new scan each time). */
@@ -4310,7 +4355,7 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
     pr,
     target,
     squash: msg ? { ...msg, commits: subjects.length } : null,
-    compose: `/m/code-review?${q}`,
+    compose: `/m/pr?${q}`,
     compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
   }
 }

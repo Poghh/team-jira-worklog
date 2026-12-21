@@ -19,6 +19,8 @@ export const MOCKUP_AGAIN = 'đang mockup lại'
 export interface StaleStep {
   count: number
   what: string[]
+  /** The document tasks to open to approve the changed parts. */
+  tasks?: number[]
 }
 
 /** Screens without a mockup into a step's flag: "missing" and "images not inserted yet" told apart. */

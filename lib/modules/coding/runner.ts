@@ -20,7 +20,7 @@ import { blankItem } from '@/lib/batch/model'
 import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
-import { readTeam, reviewsFor, sharedDocKey, writeTeamFile, heldByMate, yieldReclaimed } from './team'
+import { heldByMate, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
 import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
@@ -274,11 +274,27 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
       return { ok: true, queued: true, message: 'Agent đang làm việc khác (vd vẽ phác thảo) — tạo nhánh và bắt đầu sẽ tự chạy ngay khi xong.' }
     }
     if (!body) return { ok: false, message: 'Agent đang chạy rồi.' }
+    if (alreadyAsked(taskId, body)) return { ok: true, queued: true, message: ASKED }
     insertMessage({ taskId, role: 'user', body, state: 'queued' })
     return { ok: true, queued: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
   }
+  // Waiting in line (every agent busy): the same words are not queued twice.
+  if (body && alreadyAsked(taskId, body)) return { ok: true, queued: true, message: ASKED }
   if (body) insertMessage({ taskId, role: 'user', body, state: 'queued' })
   return startTurn(taskId)
+}
+
+const ASKED = 'Đã gửi việc này rồi — agent đang làm hoặc sẽ đọc khi xong bước hiện tại.'
+
+/**
+ * The same words are waiting in line already, or are what the running turn answers: a second click on a button
+ * («Làm theo đề xuất», «Nhờ sửa»…) while the agent works — not queued again, which would run the same job twice.
+ */
+function alreadyAsked(taskId: number, body: string): boolean {
+  const msgs = listMessages(taskId).filter((m) => m.state !== 'cancelled')
+  if (msgs.some((m) => m.role === 'user' && m.state === 'queued' && m.body === body)) return true
+  const run = msgs.findIndex((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
+  return run > 0 && msgs.slice(0, run).findLast((m) => m.role === 'user')?.body === body
 }
 
 async function startTurn(taskId: number, extra = ''): Promise<Started> {
@@ -286,6 +302,7 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   // drains (or two clicks) would otherwise both pass and start two agents on the same session — the
   // second with nothing to read, rewriting the whole document on a bare "continue".
   if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) {
+    if (extra && alreadyAsked(taskId, extra)) return { ok: true, message: ASKED }
     if (extra) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
     return { ok: true, message: 'Agent đang làm — tin nhắn sẽ được đọc khi xong bước hiện tại.' }
   }
@@ -375,6 +392,16 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
             addDirs.push(dir)
           }
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
+        // A TDD reads the other repos of the work too (SDK ⇄ app): what it would ask them is often answered in their code.
+        if (mode === 'doc' && !isSpec(task))
+          for (const fr of featureRepos(feature)) {
+            const r = getRepo(fr.repoId)
+            if (!r || r.id === repo.id) continue
+            const dir = await ensureDetachedWorktree(r.localPath, cfg.worktreeRoot, `${mode}_${task.id}_${r.id}`, fr.baseRef).catch(() => '')
+            if (!dir) continue
+            others.push({ name: r.name, dir, base: fr.baseRef })
+            addDirs.push(dir)
+          }
         if (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' || feature.kind === 'request') {
           // Every repo of the work, and the reference clones, readable side by side.
           for (const fr of featureRepos(feature)) {
@@ -400,8 +427,15 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       // long analysis session resumed (minutes and dollars to change a line).
       // Fixing a document after its self-review: the same light way, only the parts it changes.
       // …and following a change up the chain ([Đầu vào đổi]): the diff to apply, not the whole document rewritten.
-      const light = (b: string) => b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG)
-      const fixAsk = mode === 'doc' ? (light(extra) ? extra : queued.length > 0 && queued.every((q) => light(q.body)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
+      // …and a rule applied over the whole document. Part asks queued beside them ride along in the same light turn.
+      const fixAsk =
+        mode === 'doc'
+          ? isLightAsk(extra)
+            ? extra
+            : !extra && queued.some((q) => isLightAsk(q.body)) && queued.every((q) => isLightAsk(q.body) || parseSectionMessage(q.body))
+              ? queued.map((q) => q.body).join('\n\n')
+              : ''
+          : ''
       const manualAsk = mode === 'analyze' || mode === 'doc' ? (extra.startsWith(MANUAL_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(MANUAL_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const sectionTurn = Boolean(fixAsk) || Boolean(manualAsk) || (!extra && (mode === 'analyze' || mode === 'doc') && queued.length > 0 && queued.every((q) => parseSectionMessage(q.body)))
       // A UI mockup task works screen by screen: a new screen starts a fresh session (the shared rules, the
@@ -417,7 +451,11 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       })()
       const newScreen = Boolean(askScreen && askScreen !== prevScreen)
       if (askScreen) patchBasis(taskId, { sessionScreen: askScreen })
-      const resume = sectionTurn || newScreen ? '' : task.sessionId
+      // The session grew too big to carry on cheaply: a fresh one, handed the talk so far (point 3 of the cost fix).
+      const tooBig = !sectionTurn && !newScreen && Boolean(task.sessionId) && (await sessionTokens(task)) > SESSION_TOKEN_LIMIT
+      const resume = sectionTurn || newScreen || tooBig ? '' : task.sessionId
+      // Any fresh session on a task with talk behind it (too big, taken back from a teammate, the old one lost) gets that talk.
+      const handover = !resume && !sectionTurn && !newScreen && !sketchAsk ? recentTalkText(task.id, 20, '## Bàn giao từ phiên trước (app mở phiên mới — đây là trao đổi với người dùng ở các lượt trước, đã chốt ở đó; đừng làm ngược)') : ''
       const rules = task.uiMockup && !sketchAsk ? [mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n\n') : ''
       const prompt = sketchAsk
         ? await sketchPrompt(task, feature, repo.name, sketchAsk)
@@ -429,7 +467,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         ? await sectionPrompt(task, feature, mode, queued)
         : resume
           ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}`
-          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${extra ? `\n\n${extra}` : ''}`
+          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
       const lessons = !sketchAsk && (mode === 'doc' || mode === 'analyze') ? await docLessonsText(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd').catch(() => '') : ''
@@ -508,8 +546,14 @@ export function modeOf(task: { mode: string }, feature: { kind: string }): TaskM
   return isTaskMode(task.mode) ? task.mode : 'code'
 }
 
-/** Code review's document templates for the repos of this work (TDD iOS Lite, TDD SDK…); all of them when none is tied to these repos. */
+/**
+ * The TDD templates for the repos of this work (TDD iOS Lite, TDD SDK…): Code review's tied to these repos and
+ * Coding's sample pages. The functional-description template (Cấu hình → mẫu mô tả chức năng, or an FRD tied to the
+ * repo beside its TDD templates) is never one. A sample page tied to no repo counts only for a repo with no TDD template of its own — an
+ * SDK sample given to an iOS TDD beside the iOS template mixes two layouts.
+ */
 export function templatesFor(feature: Parameters<typeof featureRepos>[0], onlyRepo = ''): DocTemplate[] {
+  const cfg = getCodingConfig()
   const ids = new Set(onlyRepo ? [onlyRepo] : featureRepos(feature).map((r) => r.repoId))
   const pages = pageTemplates(getCodingConfig().templatePages.filter((p) => p.kind === 'tdd' && (!p.repoId || ids.has(p.repoId))))
   if (pages.length) return [...pages, ...getTemplates().filter((t) => t.repoIds.some((id) => ids.has(id)))]
@@ -530,6 +574,18 @@ export function specTemplates(): DocTemplate[] {
  * A published document points to these, never to the shared folder's files
  * (docs/…md, analysis, refs, mockups): those are this module's working files.
  */
+/** A TDD and the TDDs of the work's other repos: one design seen from two sides, kept in step — never a question one of them answers. */
+function peerDocLine(feature: Parameters<typeof featureRepos>[0], task: { repoId: string }, repoName: string): string {
+  const names = featureRepos(feature).filter((r) => r.repoId !== task.repoId).map((r) => getRepo(r.repoId)?.name ?? '').filter(Boolean)
+  if (!names.length) return ''
+  return [
+    `- TDD của repo khác trong việc này (cùng một thiết kế nhìn từ hai phía — phải KHỚP nhau): ${names.map((n) => `**${n}** \`${docFileFor(n)}\``).join(', ')} trong thư mục dùng chung; code của các repo đó ở danh sách repo (chỉ đọc).`,
+    '  - Chỗ hai bên gặp nhau (API / hàm gọi qua lại, kiểu dữ liệu, mã lỗi và cách map lỗi, ai làm việc gì — refresh, retry, đăng xuất…, luồng / thread / actor, thứ tự sự kiện) ghi ĐÚNG như TDD + code của repo kia; repo nào sở hữu API thì bên đó quyết, bên dùng ghi theo.',
+    `  - TRƯỚC khi ghi một câu hỏi / rủi ro về repo kia vào phần câu hỏi cần chốt: đọc TDD và code của repo đó. Đã có câu trả lời → ghi thành nội dung (dẫn "theo TDD <repo> mục …"), KHÔNG để thành câu hỏi. Chưa có → hỏi agent của TDD kia qua \`peer_asks\` (app tự chuyển, câu trả lời quay về trong lượt sau), KHÔNG ghi vào tài liệu. Phần câu hỏi cần chốt chỉ giữ điều PO / BE / khách phải quyết.`,
+    `  - Thấy TDD kia ghi khác bạn ở chỗ hai bên gặp nhau: repo kia sở hữu điểm đó thì sửa TDD ${repoName} theo; bạn sở hữu thì nêu trong \`peer_asks\` để bên kia sửa.`,
+  ].join('\n')
+}
+
 function docLinksLine(feature: Parameters<typeof featureRepos>[0] & { id: number }, task: { id: number }): string {
   const rows = listTasks(feature.id)
     .filter((t) => t.mode === 'doc' && t.id !== task.id)
@@ -598,7 +654,7 @@ async function firstPrompt(
     mode === 'code'
       ? `- Bạn đang ở worktree của task (thư mục hiện tại) — repo **${repoName}**, nhánh \`${task.branch}\` tách từ \`${base}\`. Task này chỉ sửa repo này.\n- Làm theo TDD CỦA REPO NÀY: \`${docFileFor(repoName)}\` trong thư mục dùng chung (mỗi repo kiến trúc khác nhau — đừng áp cách làm của repo khác), mục "${repoName}" trong \`docs/analysis.md\`, và \`${specFileFor(repoName)}\` (mô tả chức năng của app này — hành vi người dùng thấy).`
       : `- Bạn đang ở bản sao CHỈ ĐỌC của repo **${repoName}**, nhánh \`${base}\` (origin, mới nhất). Không sửa file nào.`
-  const repos = (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' || feature.kind === 'request') && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
+  const repos = (mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' || feature.kind === 'request' || (mode === 'doc' && !isSpec(task))) && others.length ? ['- Các repo khác của việc này (chỉ đọc):', ...others.map((o) => `  - **${o.name}** (\`${o.base}\`): ${o.dir}`)].join('\n') : ''
   const refs = mode === 'analyze' ? featureRefRepos(feature).map((id) => cfg.refRepos.find((x) => x.id === id)).filter(Boolean) : []
   const templates = mode === 'analyze' ? templatesFor(feature) : mode === 'doc' ? (isSpec(task) ? specTemplates() : templatesFor(feature, task.repoId || featureRepos(feature)[0]?.repoId || '')) : []
   return [
@@ -621,6 +677,7 @@ async function firstPrompt(
       ? [mode === 'doc' ? '- Mẫu tài liệu của team — ĐỌC KỸ, theo đúng cấu trúc mục, cách đặt tiêu đề và giọng văn của mẫu:' : '- Mẫu tài liệu của team (TDD…) — bản phân tích nêu các mục TDD cần viết theo mẫu này:', ...templates.map((t) => `  - **${t.name}**${t.note ? ` — ${t.note.replace(/\s+/g, ' ').slice(0, 300)}` : ''}: ${t.files.map((f) => f.path).join(', ')}`)].join('\n')
       : '',
     mode === 'doc' ? docLinksLine(feature, task) : '',
+    mode === 'doc' && !isSpec(task) ? peerDocLine(feature, task, repoName) : '',
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
@@ -838,6 +895,52 @@ function asksOf(m: MessageRow): MessageRow[] {
   return msgs.filter((x) => x.role === 'user' && x.id > before && x.id < m.id && x.body !== REVIEW_MARK)
 }
 
+/* ── TDDs of one work talk to each other (SDK ⇄ app) ─────────────────────────────── */
+
+const PEER_ASK = '[Hỏi từ TDD '
+const PEER_REPLY = '[Trả lời từ TDD '
+
+/** The TDD tasks of the work's other repos, here: where a question of this TDD goes. */
+function peerDocTasks(task: { id: number; featureId: number; repoId: string }) {
+  return listTasks(task.featureId).filter((t) => t.mode === 'doc' && !isSpec(t) && t.id !== task.id && t.repoId && t.repoId !== task.repoId)
+}
+
+/**
+ * After a TDD turn: what it asked the other repo's TDD (`peer_asks`) goes to that TDD's agent, once each; and a turn
+ * that answered such a question sends its answer back to the asking TDD. The two documents settle between themselves
+ * what one could answer for the other — no open question left for the user to carry across.
+ */
+async function forwardPeerAsks(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult) {
+  if (task.mode !== 'doc' || isSpec(task)) return
+  const me = getRepo(task.repoId)?.name ?? task.repoId
+  const peers = peerDocTasks(task)
+  // Answers first: this turn read a question from another TDD.
+  const reply = (out.reply || out.summary).trim()
+  for (const q of asksOf(m).filter((x) => x.body.startsWith(PEER_ASK))) {
+    const from = Number(/#(\d+)\]/.exec(q.body)?.[1])
+    if (!from || !getTaskRow(from) || !reply) continue
+    await talkToAgent(from, `${PEER_REPLY}${me} · #${task.id}] ${reply}\n\nCâu đã hỏi:\n${q.body.split('\n').slice(1).join('\n').trim()}\n\nĐọc lại \`${docFileFor(me)}\` (agent bên đó vừa cập nhật nếu cần) rồi cập nhật TDD của bạn theo câu trả lời: ghi thành nội dung, bỏ câu hỏi / rủi ro tương ứng ở phần câu hỏi cần chốt nếu đã có. Câu trả lời chưa đủ thì hỏi tiếp bằng \`peer_asks\`.`).catch((err) => console.error('[coding] peer reply', err))
+  }
+  if (!out.peerAsks.length) return
+  const b = basisOf(task.id)
+  const sent = (b.peerSent as Record<string, number> | undefined) ?? {}
+  const left: string[] = []
+  for (const a of out.peerAsks) {
+    const to = peers.find((t) => (getRepo(t.repoId)?.name ?? '').toLowerCase() === a.repo.toLowerCase())
+    if (!to) {
+      left.push(`«${a.text}» (${a.repo}: chưa có task TDD ở máy này)`)
+      continue
+    }
+    const key = `${to.id}|${a.text}`
+    if (sent[key]) continue
+    const r = await talkToAgent(to.id, `${PEER_ASK}${me} · #${task.id}]\n${a.text}\n\nTDD ${me} (\`${docFileFor(me)}\`) cần điều này để hai tài liệu khớp. Trả lời trong \`reply\` (ngắn, cụ thể: API, kiểu, ai xử lý gì); nếu TDD của bạn thiếu / sai điểm này thì sửa luôn trong tài liệu. Câu hỏi chỉ PO / BE / khách quyết được thì nói rõ là vậy.`).catch(() => null)
+    if (r?.ok) sent[key] = Math.floor(Date.now() / 1000)
+    else left.push(`«${a.text}» (${a.repo}: ${r?.message ?? 'không gửi được'})`)
+  }
+  patchBasis(task.id, { peerSent: sent })
+  if (left.length) insertMessage({ taskId: task.id, role: 'app', body: `Chưa chuyển được câu hỏi sang TDD repo kia:\n${left.map((x) => `- ${x}`).join('\n')}`, state: 'done' })
+}
+
 async function finalize(m: MessageRow) {
   if (m.role === 'review') return finalizeReview(m)
   const log = await readLog(m.logPath)
@@ -856,7 +959,11 @@ async function finalize(m: MessageRow) {
     if (cost >= before) cost -= before
   }
   // A part edit ran in a throwaway session: the document's own session stays the one to resume.
-  if (res?.session_id && !sectionTurn) patchTask(task.id, { sessionId: res.session_id })
+  if (res?.session_id && !sectionTurn) {
+    patchTask(task.id, { sessionId: res.session_id })
+    const tokens = contextTokensOf(log)
+    if (tokens) patchBasis(task.id, { sessionTokens: { id: res.session_id, tokens } })
+  }
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'agent dừng mà không trả kết quả.'
     // The session to resume is gone (made under another Claude account, or cleaned up): the same ask again, in a new session.
@@ -948,6 +1055,7 @@ async function finalize(m: MessageRow) {
   if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
+  if (mode === 'doc') await forwardPeerAsks(m, task, out).catch((err) => console.error('[coding] peer asks', err))
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
   if (queuedMessages(task.id).length && state !== 'question') {
     await startTurn(task.id)
@@ -1316,6 +1424,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '',
     `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
+    mode === 'doc' && !isSpec(task) ? peerDocLine(feature, task, getRepo(task.repoId)?.name ?? '') : '',
     '',
     '## Góp ý',
     ...asks.map((a) => `- Phần «${a.title}»: ${a.text}`),
@@ -1823,6 +1932,42 @@ const REVIEW_FIX_TAG = '[Sửa theo review]'
 export const MANUAL_TAG = '[Người dùng tự sửa]'
 /** What chain.ts sends when an input changed — for a document, also a light part-edit turn. */
 const CHAIN_TAG = '[Đầu vào đổi]'
+/** A rule the user wants applied over the whole document (applyEverywhereAction): a light turn too, edits only. */
+export const SWEEP_TAG = '[Áp dụng góp ý cho cả tài liệu]'
+/** A light turn: the document, the ask and the recent talk in a fresh session — not the long writing session resumed. */
+const isLightAsk = (b: string) => b.startsWith(REVIEW_FIX_TAG) || b.startsWith(CHAIN_TAG) || b.startsWith(SWEEP_TAG)
+
+const oneLine = (t: string, max = 220) => {
+  const x = t.replace(/\s+/g, ' ').trim()
+  return x.length > max ? `${x.slice(0, max)}…` : x
+}
+
+function basisOf(taskId: number): Record<string, unknown> {
+  try {
+    return (JSON.parse(getTaskRow(taskId)?.basis || '{}') as Record<string, unknown>) ?? {}
+  } catch {
+    return {}
+  }
+}
+
+/** Asks the app sends by itself (not words the user typed): left out of the talk carried into a fresh session. */
+const APP_ASK = /^(\[\[|\[(Đầu vào đổi|Áp dụng góp ý cho cả tài liệu|Sửa theo review|Người dùng tự sửa|Hỏi từ TDD|Trả lời từ TDD|Code review|Gửi lại chỗ sửa)\b)/
+
+/**
+ * The user's own asks on this task and the agent's answer to each, one line apiece, newest last — what a fresh
+ * session needs from the talk so it does not undo what was agreed there. '' when there is none.
+ */
+function recentTalkText(taskId: number, n = 8, head = '## Trao đổi gần đây với người dùng (đã chốt ở đây — đừng làm ngược)'): string {
+  const msgs = listMessages(taskId)
+  const pairs: string[] = []
+  msgs.forEach((m, i) => {
+    if (m.role !== 'user' || m.state !== 'done' || !m.body.trim() || APP_ASK.test(m.body.trim())) return
+    const answer = msgs.slice(i + 1).find((x) => x.role === 'agent' || x.role === 'user')
+    const reply = answer?.role === 'agent' && answer.state === 'done' ? oneLine(answer.body || answer.message, 400) : ''
+    pairs.push(`- Người dùng: ${oneLine(m.body, 500)}${reply ? `\n  Agent: ${reply}` : ''}`)
+  })
+  return pairs.length ? `${head}\n${pairs.slice(-n).join('\n')}\n` : ''
+}
 
 async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, feature: NonNullable<ReturnType<typeof getFeature>>, ask: string): Promise<string> {
   const { raw } = await docFile(feature, task, 'doc')
@@ -1830,22 +1975,39 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
   const parts = splitSections(text)
   const kept = await approvedParts(feature, task)
   const mine = userPartsOf(task.id)
-  const chain = ask.startsWith(CHAIN_TAG)
-  const points = chain ? ask : ask.split('\n').filter((l) => l.startsWith('- ')).join('\n')
+  // What the turn carries: a reviewer's points, a change up the chain, a rule for the whole document — or several
+  // of them, with part asks queued beside (then every ask is passed as written).
+  const chain = ask.includes(CHAIN_TAG)
+  const sweep = ask.includes(SWEEP_TAG)
+  const review = ask.includes(REVIEW_FIX_TAG)
+  const mixed = [chain, sweep, review].filter(Boolean).length > 1 || ask.split(/\n{2,}/).some((b) => parseSectionMessage(b))
+  const points = review && !mixed ? ask.split('\n').filter((l) => l.startsWith('- ')).join('\n') : ask
   const fence = '"""'
   return [
-    chain ? `# Cập nhật theo thay đổi phía trước — tài liệu "${task.title}" của ${feature.jiraKey}` : `# Sửa theo review — tài liệu "${task.title}" của ${feature.jiraKey}`,
+    mixed
+      ? `# Xử lý các yêu cầu dưới đây — tài liệu "${task.title}" của ${feature.jiraKey}`
+      : chain
+        ? `# Cập nhật theo thay đổi phía trước — tài liệu "${task.title}" của ${feature.jiraKey}`
+        : sweep
+          ? `# Áp dụng một quy tắc cho cả tài liệu — tài liệu "${task.title}" của ${feature.jiraKey}`
+          : `# Sửa theo review — tài liệu "${task.title}" của ${feature.jiraKey}`,
     '',
-    chain
-      ? 'Tài liệu phía trước (bản phân tích / mô tả chức năng) vừa đổi — chỗ đổi ở dưới. Cập nhật các phần của tài liệu này bị ảnh hưởng: sửa nhỏ trả trong `edits`, phần viết lại phần lớn trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn. Không ảnh hưởng thì để trống cả hai.'
-      : 'Một reviewer (phiên Claude khác, chỉ đọc) nêu các điểm còn mở dưới đây. Sửa những điểm bạn đồng ý: sửa nhỏ (một AC, một câu, một dòng bảng) trả trong `edits`, chỉ phần viết lại phần lớn mới trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn.',
+    mixed
+      ? 'Có nhiều yêu cầu cùng lúc (mỗi khối dưới đây mở đầu bằng loại của nó: `[Đầu vào đổi]` — tài liệu phía trước vừa đổi; `[Áp dụng góp ý cho cả tài liệu]` — quy tắc rà cả tài liệu; `[Sửa theo review]` — điểm reviewer nêu; `[Phần «…»]` — góp ý của người dùng cho đúng phần đó). Xử lý từng yêu cầu theo đúng lời của nó: sửa nhỏ trả trong `edits`, phần viết lại phần lớn trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn.'
+      : chain
+        ? 'Tài liệu phía trước (bản phân tích / mô tả chức năng) vừa đổi — chỗ đổi ở dưới. Cập nhật các phần của tài liệu này bị ảnh hưởng: sửa nhỏ trả trong `edits`, phần viết lại phần lớn trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn. Không ảnh hưởng thì để trống cả hai.'
+        : sweep
+          ? 'Người dùng chốt một quy tắc chung cho tài liệu (ở dưới). Rà TOÀN BỘ tài liệu, sửa mọi chỗ chưa theo quy tắc bằng `edits` (đoạn chép nguyên văn → đoạn mới); `parts` để trống trừ khi phải viết lại phần lớn. Không có chỗ nào thì để trống cả hai và nói rõ trong `reply`.'
+          : 'Một reviewer (phiên Claude khác, chỉ đọc) nêu các điểm còn mở dưới đây. Sửa những điểm bạn đồng ý: sửa nhỏ (một AC, một câu, một dòng bảng) trả trong `edits`, chỉ phần viết lại phần lớn mới trả trong `parts` — app tự ghép, các phần khác giữ nguyên văn.',
     `Bạn ở bản sao CHỈ ĐỌC của repo (và thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (decisions/, docs/analysis.md, vài file code) — KHÔNG viết lại tài liệu từ đầu. Mỗi lần gọi Bash một lệnh.`,
+    !isSpec(task) ? peerDocLine(feature, task, getRepo(task.repoId)?.name ?? '') : '',
     '',
-    chain ? '## Thay đổi' : '## Điểm còn mở',
+    mixed ? '## Yêu cầu' : chain ? '## Thay đổi' : sweep ? '## Quy tắc cần áp dụng' : '## Điểm còn mở',
     points,
     '',
+    recentTalkText(task.id),
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — của NGƯỜI DÙNG (họ tự sửa / nhờ sửa theo ý họ): KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì hỏi lại họ trong `reply`: "Rn: … — đề xuất …, bạn muốn sửa không?"' : kept.includes(p.title) ? ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${mine.includes(p.title) ? ' — của NGƯỜI DÙNG (họ tự sửa / nhờ sửa theo ý họ): KHÔNG được đổi (có trả lại cũng bị bỏ); điểm về phần này thì hỏi lại họ trong `reply`: "Rn: … — đề xuất …, bạn muốn sửa không?"' : kept.includes(p.title) ? (sweep ? ' — người dùng ĐÃ DUYỆT: vẫn sửa nếu vi phạm quy tắc' : ' — người dùng ĐÃ DUYỆT: chỉ đổi khi điểm review là lỗi thật') : ''}`),
     '',
     workScope(feature),
     '',
@@ -1853,8 +2015,10 @@ async function reviewFixPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>,
     '- Sửa vài câu / AC / dòng bảng: trả `edits` — `find` chép NGUYÊN VĂN đoạn cũ (đủ dài để chỉ khớp một chỗ trong phần), `replace` là đoạn mới. KHÔNG chép lại cả phần chỉ để đổi vài dòng.',
     '- `parts[].markdown` (chỉ khi viết lại phần lớn) là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có. Giữ ngôn ngữ, văn phong, định dạng. Viết theo trạng thái hiện tại, không ghi lịch sử thay đổi.',
     chain
-      ? '- `reply`: mở đầu bằng `[Không ảnh hưởng]`, `[Đã cập nhật]` hoặc `[Cần bạn quyết]` (chưa sửa vì cần người dùng quyết), rồi nói ngắn đã sửa phần nào, vì sao / điểm cần quyết.'
-      : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
+      ? `- \`reply\`: mở đầu bằng \`[Không ảnh hưởng]\`, \`[Đã cập nhật]\` hoặc \`[Cần bạn quyết]\` (chưa sửa vì cần người dùng quyết), rồi nói ngắn đã sửa phần nào, vì sao / điểm cần quyết.${mixed ? ' Sau đó nói ngắn từng yêu cầu còn lại đã xử lý thế nào.' : ''}`
+      : sweep || mixed
+        ? '- `reply`: ngắn — từng yêu cầu đã sửa ở đâu / vì sao giữ nguyên.'
+        : '- `reply`: trả lời TỪNG điểm theo id — "R3: đã sửa ở …" hoặc "R5: không đồng ý vì … (dẫn quyết định / UI thật)". Vòng review sau đọc câu trả lời này.',
     '',
     '## Tài liệu hiện tại',
     fence,
@@ -1943,6 +2107,46 @@ function mapOfScreens(basis: string): Record<string, string> {
 }
 
 /** Per Claude session, the total it reported at its last turn (its cost so far). */
+/**
+ * A session past this many tokens of context is not resumed: every turn on it re-reads (and, once the cache is cold,
+ * re-writes) all of it — dollars for a one-line answer. The next turn starts fresh with a handover from the talk.
+ */
+const SESSION_TOKEN_LIMIT = 200_000
+
+/** The context the last model call of a turn carried (input + cache), from its stream log; 0 when unknown. */
+function contextTokensOf(log: string): number {
+  const lines = log.split('\n')
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const l = lines[i]!.trim()
+    if (!l.startsWith('{"type":"assistant"')) continue
+    try {
+      const u = (JSON.parse(l) as { message?: { usage?: Record<string, number> } }).message?.usage
+      if (u) return (u.input_tokens ?? 0) + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+    } catch {}
+  }
+  return 0
+}
+
+/** The same, for a session from before it was recorded: read off the last turn's log that ran on it. */
+async function sessionTokens(task: { id: number; basis: string; sessionId: string }): Promise<number> {
+  const known = sessionTokensOf(task.basis, task.sessionId)
+  if (known) return known
+  const last = listMessages(task.id).findLast((m) => m.role === 'agent' && m.logPath && !m.logPath.endsWith(`${SECTION_LOG}.jsonl`) && !m.logPath.endsWith(`${SKETCH_LOG}.jsonl`))
+  if (!last) return 0
+  const log = await readLog(last.logPath).catch(() => '')
+  return log.includes(task.sessionId) ? contextTokensOf(log) : 0
+}
+
+/** How big the task's resumable session has grown (tokens of context at its last turn). */
+function sessionTokensOf(basis: string, sessionId: string): number {
+  try {
+    const t = (JSON.parse(basis || '{}') as { sessionTokens?: { id: string; tokens: number } }).sessionTokens
+    return t && t.id === sessionId ? t.tokens : 0
+  } catch {
+    return 0
+  }
+}
+
 function sessionCostOf(basis: string): Record<string, number> {
   try {
     return (JSON.parse(basis || '{}') as { sessionCost?: Record<string, number> }).sessionCost ?? {}
@@ -2116,6 +2320,7 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   // Back to where it was (reported analysis / ready document); a document changed this way needs a new review before publishing.
   patchTask(task.id, { state: mode === 'analyze' ? 'reported' : 'ready', costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
+  if (mode === 'doc') await forwardPeerAsks(m, task, out).catch((err) => console.error('[coding] peer asks', err))
   if (queuedMessages(task.id).length) {
     await startTurn(task.id)
     return
@@ -2784,18 +2989,35 @@ async function savePlan(feature: NonNullable<ReturnType<typeof getFeature>>, pla
           if (changed) edits[same.id] = { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, why: summary, at }
           continue
         }
+        // Proposed by an earlier split and not created on Jira yet: that row takes the new content (its tick kept) —
+        // not a second copy of it on every split.
+        const pending = items
+          .filter((i) => i.parentId !== null && !i.key && (!sub.repo || !repoByItem[i.id] || repoByItem[i.id] === sub.repo))
+          .map((i) => ({ i, s: norm(i.title) === norm(sub.title) ? 1 : like(i.title, sub.title) }))
+          .filter((x) => x.s >= 0.8)
+          .sort((x, y) => y.s - x.s)[0]?.i
+        if (pending) {
+          items[items.indexOf(pending)] = { ...pending, title: sub.title, description: sub.description, dod: sub.dod, points: sub.points ?? pending.points }
+          if (sub.repo) repoByItem[pending.id] = sub.repo
+          if (sub.ref) idOf.set(sub.ref, pending.id)
+          continue
+        }
         let parent = parentItem ?? items.find((i) => i.parentId === null && t.title && norm(i.title) === norm(t.title))
         if (!parent) {
           parent = blankItem(null, { title: t.existingKey ? '' : t.title, existingKey: t.existingKey || null, description: t.description, dod: t.dod, source: t.title })
           items.push(parent)
         }
         const child = blankItem(parent.id, { title: sub.title, description: sub.description, dod: sub.dod, points: sub.points, source: sub.title })
-        items.push(child)
+        // Under its own task in the list (rows show in this order), not at the end below another task.
+        const pid = parent.id
+        const last = items.reduce((n, i, k) => (i.id === pid || i.parentId === pid ? k : n), -1)
+        if (last >= 0) items.splice(last + 1, 0, child)
+        else items.push(child)
         if (sub.repo) repoByItem[child.id] = sub.repo
         if (sub.ref) idOf.set(sub.ref, child.id)
       }
     }
-    if (items.length !== prev.items.length) saveBatch({ id: prev.id, name: prev.name, source: prev.source, items, settings: prev.settings })
+    if (items.length !== prev.items.length || items.some((i, k) => i !== prev.items[k])) saveBatch({ id: prev.id, name: prev.name, source: prev.source, items, settings: prev.settings })
     const waitByItem = { ...(plan0.waitByItem ?? {}) }
     for (const [k, v] of Object.entries(waits(idOf))) if (!prev.items.some((i) => i.id === k)) waitByItem[k] = v
     patchFeature(feature.id, { steps: JSON.stringify({ ...steps, jiraPlan: { ...plan0, repoByItem, waitByItem, edits } }) })
