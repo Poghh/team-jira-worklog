@@ -20,7 +20,7 @@ import { blankItem } from '@/lib/batch/model'
 import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { docFingerprint, folderExists, writeStatus } from './drive'
-import { readTeam, reviewsFor, sharedDocKey, writeTeamFile } from './team'
+import { readTeam, reviewsFor, sharedDocKey, writeTeamFile, heldByMate, yieldReclaimed } from './team'
 import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
@@ -47,6 +47,7 @@ import {
   getFeature,
   getTaskRow,
   casesPrevOf,
+  handedBackOf,
   insertMessage,
   listFeatures,
   listMessages,
@@ -193,6 +194,13 @@ function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide']
 export async function talkToAgent(taskId: number, text: string, branchConfirmed = false): Promise<Started> {
   const task = getTaskRow(taskId)
   if (!task) return { ok: false, message: 'Không thấy task.' }
+  // Given back to its owner (or the owner took it back): two machines must not both run it.
+  if (task.fromTeam && (await yieldReclaimed(task.id).catch(() => false))) void refreshStatus(task.featureId).catch(() => {})
+  const back = task.fromTeam ? handedBackOf(getTaskRow(taskId)?.basis) : undefined
+  if (back) return { ok: false, message: `Task này đã trả lại cho ${back.to} — bấm «Nhận lại» nếu cần làm tiếp ở máy này.` }
+  // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
+  const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
+  if (holder) return { ok: false, message: `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.` }
   const owner = getFeature(task.featureId)
   const investigating = owner ? modeOf(task, owner) !== 'code' : false
   // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
