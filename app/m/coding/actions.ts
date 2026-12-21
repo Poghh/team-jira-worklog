@@ -36,7 +36,7 @@ import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
 import { readTeam, reviewsFor, sharedDocKey, localRepoId, teamPublishes } from '@/lib/modules/coding/team'
-import { type PlanEdit, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, askOf, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
 import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
@@ -3920,6 +3920,88 @@ export async function takeOverAction(featureId: number, member: string, theirId:
   await refreshStatus(f.id)
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: `Đã nhận task của ${member}. Máy ${member} tự dừng agent của task đó khi Drive đồng bộ file trạng thái (app bản cũ thì nhắn ${member} dừng).`, id }
+}
+
+/**
+ * This member leaves the work (came to help — a bug, some UI, cover while the lead was away — and is done). Code
+ * must be pushed first; tasks taken over from a teammate go back to them; the work is put away on this machine
+ * (its agents stop) and the status file says who left, when and the handover note — teammates see it.
+ */
+export async function leaveFeatureAction(featureId: number, note: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  if (!isShared(getCodingConfig(), f.folder)) return { ok: false, message: 'Việc này chưa chung với team — không có ai để bàn giao.' }
+  const tasks = listTasks(f.id)
+  const busy = tasks.filter((t) => t.state === 'running' || t.state === 'reviewing' || queuedMessages(t.id).length)
+  if (busy.length) return { ok: false, message: `Agent còn đang chạy / chờ chạy: ${busy.map((t) => t.jiraKey || t.title).join(', ')} — dừng hoặc đợi xong rồi rời.` }
+  const left: string[] = []
+  for (const t of tasks.filter((x) => x.mode === 'code' && x.state !== 'merged' && x.worktree && !x.handedBack)) {
+    if (!(await folderExists(t.worktree))) continue
+    const dirty = (await changes(t.worktree).catch(() => [])).length
+    const ahead = (await unpushed(t.worktree, t.branch, t.baseRef).catch(() => [])).length
+    if (dirty || ahead) left.push(`${t.jiraKey || t.title}: ${dirty ? `${dirty} thay đổi chưa commit` : `${ahead} commit chưa push`}`)
+  }
+  if (left.length) return { ok: false, message: `Còn code chưa lên origin — người làm tiếp không thấy: ${left.join(' · ')}. Commit và push trước khi rời.` }
+  const at = new Date().toISOString()
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  // Tasks taken over from a teammate: theirs again.
+  for (const t of tasks.filter((x) => x.fromTeam && !x.handedBack)) patchBasis(t.id, { handedBack: { to: t.fromTeam.split(':')[0], at } })
+  const steps = parseSteps(f.steps)
+  patchFeature(f.id, { status: 'archived', steps: JSON.stringify({ ...steps, left: { at, note: note.trim() } }) })
+  await refreshStatus(f.id)
+  revalidatePath('/m/coding')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã rời việc. Team thấy bạn đã rời, kèm ghi chú và các task bạn làm; bấm «Vào lại» khi cần.' }
+}
+
+/** Back on a work this member left: active again here, no longer shown as left. */
+export async function rejoinFeatureAction(featureId: number): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  delete steps.left
+  patchFeature(f.id, { status: 'active', steps: JSON.stringify(steps) })
+  await refreshStatus(f.id)
+  revalidatePath('/m/coding')
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Đã vào lại việc.' }
+}
+
+/** A teammate's leaving read here: their handover banner goes (it comes back if they leave again later). */
+export async function seenLeftAction(featureId: number, member: string, at: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, leftSeen: { ...(steps.leftSeen ?? {}), [member]: at } }) })
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '' }
+}
+
+/**
+ * Answer a teammate's agent question from this machine (same rights as them): the answer goes in this member's
+ * status file; their machine runs its agent with it when Drive syncs. Refused when the question changed meanwhile.
+ */
+export async function answerMateAction(featureId: number, member: string, taskId: number, askAt: number, text: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const said = text.trim()
+  if (!said) return { ok: false, message: 'Chưa có câu trả lời.' }
+  const t = (await readTeam(f.folder).catch(() => [])).find((m) => m.member === member)?.tasks.find((x) => x.id === taskId)
+  const asked = t ? askOf(t) : undefined
+  if (!asked) return { ok: false, message: `Agent của ${member} không còn chờ câu trả lời (file trạng thái mới nhất).` }
+  if (asked.at !== askAt) return { ok: false, message: `Agent của ${member} vừa hỏi câu khác — tải lại trang để xem câu mới.` }
+  const steps = parseSteps(getFeature(f.id)!.steps)
+  const prev = steps.mateAnswers ?? []
+  if (prev.some((a) => a.member === member && a.taskId === taskId && a.askAt === askAt)) return { ok: false, message: 'Đã trả lời câu này rồi — đợi máy họ chạy agent.' }
+  const answers = [...prev, { member, taskId, askAt, text: said, at: new Date().toISOString() }].slice(-50)
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, mateAnswers: answers }) })
+  await refreshStatus(f.id)
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: `Đã gửi câu trả lời. Máy ${member} chạy agent với câu trả lời này khi Drive đồng bộ file trạng thái.` }
 }
 
 /**

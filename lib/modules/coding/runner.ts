@@ -73,7 +73,7 @@ const LOG_DIR = path.join(process.cwd(), 'data', 'coding', 'logs')
 const SUPERVISOR = path.join(process.cwd(), 'lib/modules/code-review/supervise.mjs')
 const KIT = path.join(process.cwd(), 'coding-kit')
 
-const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number>; __planSigs?: Map<number, string>; __prPolled?: Map<number, number> }
+const g = globalThis as unknown as { __codingTimer?: NodeJS.Timeout; __codingTimerOwner?: symbol; __codingTicking?: boolean; __codingPreparing?: Set<number>; __planSigs?: Map<number, string>; __prPolled?: Map<number, number>; __mateAnswersAt?: number }
 const preparing = (g.__codingPreparing ??= new Set())
 /** This copy of the module: after a hot reload the timer must call the new code, not the old closure. */
 const OWNER = Symbol('coding-runner')
@@ -103,6 +103,8 @@ export async function codingTick() {
         return t && f?.folder ? fs.readFile(docPath(f, t), 'utf8') : ''
       },
     )
+    // Teammates' answers to this machine's agent questions (their status files): the agent carries on with them.
+    await takeMateAnswers().catch(() => {})
     // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
     await drainQueue()
     // Change-request items for code tasks held until the task's documents are approved again.
@@ -181,6 +183,64 @@ function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide']
 }
 
 /**
+ * Why no agent may run on this task from this machine now ('' = it may): this member left the work (until «Vào
+ * lại»), the task was given back to its owner (or the owner took it back), or a teammate took this machine's task
+ * over. Every start of an agent turn, self-review or talk checks it — so a change to the work does not wake it.
+ */
+export async function agentBlocked(taskId: number): Promise<string> {
+  const task = getTaskRow(taskId)
+  const feature = task ? getFeature(task.featureId) : undefined
+  if (!task || !feature) return ''
+  if (parseSteps(feature.steps).left) return 'Bạn đã rời việc này — bấm «Vào lại» trên trang việc rồi mới chạy agent.'
+  // Given back to its owner (or the owner took it back): two machines must not both run it.
+  if (task.fromTeam && (await yieldReclaimed(task.id).catch(() => false))) void refreshStatus(task.featureId).catch(() => {})
+  const back = task.fromTeam ? handedBackOf(getTaskRow(taskId)?.basis) : undefined
+  if (back) return `Task này đã trả lại cho ${back.to} — bấm «Nhận lại» nếu cần làm tiếp ở máy này.`
+  // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
+  const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
+  if (holder) return `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.`
+  return ''
+}
+
+/** Marks a teammate's answer sent to this machine's agent (see takeMateAnswers). */
+const MATE_ANSWER_TAG = '[Trả lời từ '
+
+/**
+ * Teammates answer this machine's agent questions from theirs (equal rights): each answer for a task still asking
+ * that same question goes to its agent once. Reads the local status files only; at most every 30 s.
+ */
+async function takeMateAnswers() {
+  const now = Date.now()
+  if (now - (g.__mateAnswersAt ?? 0) < 30_000) return
+  g.__mateAnswersAt = now
+  const me = memberSlug(getCodingConfig().member)
+  if (!me) return
+  const { askAtOf } = await import('./team')
+  for (const f of listFeatures('active')) {
+    if (!f.folder) continue
+    for (const m of await readTeam(f.folder).catch(() => []))
+      for (const a of m.mateAnswers ?? []) {
+        if (a.member !== me) continue
+        const t = getTaskRow(a.taskId)
+        if (!t || t.featureId !== f.id) continue
+        let basis: { mateAnswered?: string[] } = {}
+        try {
+          basis = JSON.parse(t.basis || '{}')
+        } catch {}
+        const key = `${m.member}@${a.at}`
+        if (basis.mateAnswered?.includes(key)) continue
+        patchBasis(t.id, { mateAnswered: [...(basis.mateAnswered ?? []), key].slice(-50) })
+        // Answered a question the agent no longer asks: kept in the talk for the user to read, not run.
+        if (t.state !== 'question' || askAtOf(t.id) !== a.askAt) {
+          insertMessage({ taskId: t.id, role: 'app', body: `${m.member} đã trả lời câu hỏi trước của agent (không chạy vì agent đã sang bước khác): ${a.text}`, state: 'done' })
+          continue
+        }
+        await talkToAgent(t.id, `${MATE_ANSWER_TAG}${m.member}] ${a.text}\n\n(${m.member} cùng làm việc này, trả lời thay từ máy họ — coi như câu trả lời của người dùng.)`).catch(() => null)
+      }
+  }
+}
+
+/**
  * The user's message to the task's agent (or none: start / continue). While
  * the agent is busy the message waits and goes with the next turn. The first
  * turn creates the branch and its worktree — only once the user confirmed
@@ -189,13 +249,8 @@ function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide']
 export async function talkToAgent(taskId: number, text: string, branchConfirmed = false): Promise<Started> {
   const task = getTaskRow(taskId)
   if (!task) return { ok: false, message: 'Không thấy task.' }
-  // Given back to its owner (or the owner took it back): two machines must not both run it.
-  if (task.fromTeam && (await yieldReclaimed(task.id).catch(() => false))) void refreshStatus(task.featureId).catch(() => {})
-  const back = task.fromTeam ? handedBackOf(getTaskRow(taskId)?.basis) : undefined
-  if (back) return { ok: false, message: `Task này đã trả lại cho ${back.to} — bấm «Nhận lại» nếu cần làm tiếp ở máy này.` }
-  // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
-  const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
-  if (holder) return { ok: false, message: `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.` }
+  const blocked = await agentBlocked(task.id)
+  if (blocked) return { ok: false, message: blocked }
   const owner = getFeature(task.featureId)
   const investigating = owner ? modeOf(task, owner) !== 'code' : false
   // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
@@ -247,6 +302,9 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature) return { ok: false, message: 'Không thấy task.' }
+  // Every way a turn starts (a click, the queue, a change up the chain…) passes here.
+  const blocked = await agentBlocked(task.id)
+  if (blocked) return { ok: false, message: blocked }
   const cfg = getCodingConfig()
   const scope = taskScope(task, feature)
   const repo = scope.repo
@@ -429,6 +487,8 @@ async function drainQueue() {
     const task = getTaskRow(id)
     const feature = task ? getFeature(task.featureId) : undefined
     if (!task || !feature || feature.status === 'released') continue
+    // Left the work / given back / held by a teammate: waits there (it runs once back), the rest of the queue goes on.
+    if (await agentBlocked(id)) continue
     const q = queuedMessages(id)
     if (modeOf(task, feature) === 'code' && !(task.uiMockup && q.length && q.every((m) => m.body.startsWith(SKETCH_TAG))) && !(task.worktree && (await folderExists(task.worktree)))) continue
     if (q.length && q.every((m) => m.body === REVIEW_MARK)) {
@@ -2323,6 +2383,8 @@ export async function startReview(taskId: number, o: { part?: string } = {}): Pr
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature || !task.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  const blocked = await agentBlocked(task.id)
+  if (blocked) return { ok: false, message: blocked }
   if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {

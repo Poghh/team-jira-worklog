@@ -58,6 +58,8 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     noTdd: steps.noTdd,
     ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
+    ...(steps.mateAnswers?.length ? { mateAnswers: steps.mateAnswers } : {}),
+    ...(steps.left ? { left: steps.left } : {}),
     ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,
     ...(steps.split ? { split: { at: steps.split.at, by: steps.split.by, parents: steps.split.parents.map((p) => ({ ...p, branches: Object.fromEntries(Object.entries(p.branches).map(([id, b]) => [repoName(id), b])) })) } } : {}),
@@ -87,6 +89,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
           ...(t.handedBack ? { handedBack: t.handedBack.at } : {}),
           ...(t.reclaimedAt ? { reclaimedAt: t.reclaimedAt } : {}),
           ...(t.fromTeam ? { takenAt: takenAtOf(t.id) } : {}),
+          ...(t.state === 'question' && t.result?.question ? { ask: { text: t.result.question, options: t.result.options ?? [], at: askAtOf(t.id) } } : {}),
           ...(t.mode === 'code' && t.keys.length ? { keys: t.keys } : {}),
           recent: listMessages(t.id)
             .filter((m) => (m.role === 'user' || m.role === 'agent') && m.state !== 'running' && (m.body || m.message))
@@ -163,6 +166,11 @@ export async function yieldReclaimed(taskId: number, team?: TeamFile[]): Promise
   patchTask(t.id, { basis: JSON.stringify({ src: {}, ...basis, handedBack: { to: owner, at } }) })
   insertMessage({ taskId: t.id, role: 'app', body: `${owner} đã nhận lại task này về máy họ — agent ở máy này dừng. Cần làm tiếp thì bấm «Nhận lại» (báo ${owner} trước).`, state: 'done' })
   return true
+}
+
+/** The turn that asked the task's open question (epoch s): an answer names it, so a newer question is not answered by an old one. */
+export function askAtOf(taskId: number): number {
+  return listMessages(taskId).findLast((m) => m.role === 'agent' && m.state === 'done')?.createdAt ?? 0
 }
 
 /** When this machine took a teammate's task (or took it back again after giving it back). */
