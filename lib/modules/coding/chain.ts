@@ -12,7 +12,7 @@ import { type StepId, featureRepos, parsePublish } from './model'
 import { docPath, talkToAgent } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
-import { reviewsFor } from './team'
+import { reviewsFor, teamPublishes } from './team'
 import { mockupCodeFor } from './mockup-code'
 import { listChanges } from './changes'
 import { heldOf } from './held-changes'
@@ -114,7 +114,8 @@ async function inputsOf(f: FeatureRow, tasks: TaskView[]): Promise<Map<string, I
     if (!text) continue
     const fp = await docFingerprint(f.folder, text)
     const idle = t.state !== 'running' && t.state !== 'reviewing' && !queuedMessages(t.id).length
-    const settled = idle && (fp === t.publish?.reviewedHash || fp === t.publish?.hash)
+    // Reviewed and published here — or published by a teammate (a document taken over either way): the same text.
+    const settled = idle && (fp === t.publish?.reviewedHash || fp === t.publish?.hash || (await teamPublishes(f.folder, t)).some((x) => x.hash === fp))
     const kind = t.docKind === 'spec' ? 'spec' : 'tdd'
     const name = `${kind === 'spec' ? 'Mô tả chức năng' : 'TDD'} ${repos.get(t.repoId) ?? ''}`.trim()
     const history = path.basename(file, '.md')
