@@ -99,15 +99,22 @@ export function SyncsScreen({ feature: f, entries }: { feature: { id: number; ji
                   </div>
                 )}
                 {e.checks.length > 0 && (
-                  <div className="flex flex-col gap-1 text-[12.5px]">
+                  <div className="flex flex-col gap-2.5 text-[12.5px]">
                     <b>Task code kiểm tra lại sau khi rebase</b>
                     {e.checks.map((c) => (
-                      <div key={`${c.taskId}-${c.at}`} className="flex flex-wrap items-baseline gap-2">
-                        <Link href={`/m/coding/t/${c.taskId}`} className="font-medium underline-offset-2 hover:underline">
-                          {c.title}
-                        </Link>
-                        <span className={'font-semibold ' + CHECK[c.verdict].cls}>{CHECK[c.verdict].text}</span>
-                        {c.summary && <span className="min-w-0 flex-1 text-ink-2">{c.summary}</span>}
+                      // Title and verdict on one line, the summary under them at full width (a long title left it a thin column).
+                      <div key={`${c.taskId}-${c.at}`} className="flex min-w-0 flex-col gap-0.5">
+                        <div className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+                          <Link href={`/m/coding/t/${c.taskId}`} className="min-w-0 font-medium underline-offset-2 hover:underline">
+                            {c.title}
+                          </Link>
+                          <span className={'shrink-0 font-semibold ' + CHECK[c.verdict].cls}>{CHECK[c.verdict].text}</span>
+                        </div>
+                        {c.summary && (
+                          <div className="min-w-0 break-words text-ink-2">
+                            <Markdown text={c.summary} />
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
