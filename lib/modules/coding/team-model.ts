@@ -39,6 +39,12 @@ export interface TeamTask {
   updatedAt: number
   /** "<member>:<id>" when this task was taken over from someone. */
   fromTeam: string
+  /** Taken over, then given back to its owner (ISO time): no longer this member's — the owner carries on. */
+  handedBack?: string
+  /** The owner's own task: taken back from whoever carried it (ISO) — their copy stops by itself. */
+  reclaimedAt?: string
+  /** A taken-over task: when this member took it (or took it again, ISO) — the owner's copy stops after that. */
+  takenAt?: string
   /** Code tasks: every Jira key it does (one task can do several subtasks together). */
   keys?: string[]
   /** Recent turns, short — enough to carry on. */
@@ -131,8 +137,9 @@ export function mergeReviews(...all: Array<Record<string, SectionReview> | undef
 
 /** Teammates' tasks still theirs: not taken over by this machine, nor by anyone else whose file shows it. */
 export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string }> {
-  const taken = new Set([...takenHere, ...team.flatMap((m) => m.tasks.map((t) => t.fromTeam).filter(Boolean))])
-  return team.flatMap((m) => m.tasks.filter((t) => !taken.has(`${m.member}:${t.id}`)).map((t) => ({ ...t, member: m.member })))
+  const taken = new Set([...takenHere, ...team.flatMap((m) => m.tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean))])
+  // A copy given back to its owner is the owner's task again: shown there, not as this member's.
+  return team.flatMap((m) => m.tasks.filter((t) => !t.handedBack && !taken.has(`${m.member}:${t.id}`)).map((t) => ({ ...t, member: m.member })))
 }
 
 /**
@@ -142,9 +149,9 @@ export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<Team
  */
 export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; takenBy?: string }> {
   const here = new Set(takenHere)
-  const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam).map((t) => [t.fromTeam, m.member] as const)))
+  const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam && !t.handedBack).map((t) => [t.fromTeam, m.member] as const)))
   return team.flatMap((m) =>
-    m.tasks.map((t) => {
+    m.tasks.filter((t) => !t.handedBack).map((t) => {
       const key = `${m.member}:${t.id}`
       const takenBy = here.has(key) ? '' : by.get(key)
       return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
@@ -224,6 +231,6 @@ export function subtaskHolders(team: TeamFile[]): Record<string, { member: strin
   for (const m of team) for (const [k] of Object.entries(m.picks ?? {})) out[k] ??= { member: m.member }
   for (const m of team)
     for (const t of m.tasks)
-      if (t.mode === 'code' && !t.uiMockup) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state, taskId: t.id }
+      if (t.mode === 'code' && !t.uiMockup && !t.handedBack) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state, taskId: t.id }
   return out
 }

@@ -33,7 +33,7 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   }
   const repos = getReviewConfig().repos
   const localRepoId = (name: string) => repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.id ?? ''
-  const theirs = openTeamTasks(team, tasks.map((t) => t.fromTeam).filter(Boolean)).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
+  const theirs = openTeamTasks(team, tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean)).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))

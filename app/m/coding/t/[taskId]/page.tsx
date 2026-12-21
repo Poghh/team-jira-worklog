@@ -27,9 +27,17 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   if (row.mode === 'impact' && row.state === 'reported' && !/"seen":true/.test(row.basis)) patchBasis(row.id, { seen: true })
   const f = getFeature(row.featureId)
   if (!f) notFound()
+  // Taken over here, and its owner took it back meanwhile: given back by itself.
+  if (row.fromTeam && (await (await import('@/lib/modules/coding/team')).yieldReclaimed(row.id).catch(() => false))) {
+    const { refreshStatus } = await import('@/lib/modules/coding/runner')
+    void refreshStatus(f.id).catch(() => {})
+  }
+  // A teammate took this task over: their copy (still theirs, or given back) — read from the shared status files.
+  const { mateHolds, readTeam } = await import('@/lib/modules/coding/team')
+  const hold = row.fromTeam ? null : (mateHolds(await readTeam(f.folder).catch(() => []), [row])[row.id] ?? null)
   return (
     <ModuleGate id="coding">
-      <TaskScreen sdkRepo={!!row.worktree && row.mode === 'code' && !row.uiMockup && isRustSdk(row.worktree)} remock={row.uiMockup ? (await import('@/lib/modules/coding/chain').then((m) => m.scanChain(f, false)).catch(() => [])).some((c) => c.taskId === row.id && c.what.includes('đang mockup lại')) : false} feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} openTab={(await searchParams).tab} back={backOf((await searchParams).from)} />
+      <TaskScreen sdkRepo={!!row.worktree && row.mode === 'code' && !row.uiMockup && isRustSdk(row.worktree)} remock={row.uiMockup ? (await import('@/lib/modules/coding/chain').then((m) => m.scanChain(f, false)).catch(() => [])).some((c) => c.taskId === row.id && c.what.includes('đang mockup lại')) : false} feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(getTaskRow(row.id) ?? row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} openTab={(await searchParams).tab} back={backOf((await searchParams).from)} hold={hold} />
     </ModuleGate>
   )
 }

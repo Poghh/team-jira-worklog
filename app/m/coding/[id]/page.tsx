@@ -2,14 +2,14 @@ import { notFound } from 'next/navigation'
 import { connection } from 'next/server'
 
 import { getReviewConfig } from '@/lib/modules/code-review/config'
-import { codingTick, ensureCodingTicker } from '@/lib/modules/coding/runner'
+import { codingTick, ensureCodingTicker, refreshStatus } from '@/lib/modules/coding/runner'
 import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
 import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
 import { syncMockupPrs, syncTaskPrSoft } from '@/lib/modules/coding/pr'
-import { featureCost, getFeature, listTasks, patchFeature } from '@/lib/modules/coding/store'
-import { absorbTeamSplit, localRepoId, readTeam } from '@/lib/modules/coding/team'
+import { featureCost, getFeature, getTaskRow, listTasks, patchFeature } from '@/lib/modules/coding/store'
+import { absorbTeamSplit, localRepoId, mateHolds, readTeam, yieldReclaimed } from '@/lib/modules/coding/team'
 import { listChanges } from '@/lib/modules/coding/changes'
 import { planCounts, teamPlan, teamTaskViews } from '@/lib/modules/coding/team-model'
 import { staleSteps } from '@/lib/modules/coding/stale'
@@ -37,11 +37,18 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   await syncMockupPrs(listTasks(f.id))
   // Documents a teammate may have published (taken over either way): on Confluence when the text is their version.
   await Promise.all(listTasks(f.id).filter((t) => t.mode === 'doc').map((t) => refreshDocStage(t.id).catch(() => null)))
-  const tasks = listTasks(f.id)
+  let tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'
   // Teammates' status files: their approvals and skipped steps count here too, their tasks show beside ours.
   const team = await readTeam(f.folder)
+  // Tasks taken over here that their owner took back meanwhile: given back by themselves.
+  let yielded = false
+  for (const t of tasks.filter((x) => x.fromTeam && !x.handedBack)) if (await yieldReclaimed(t.id, team).catch(() => false)) yielded = true
+  if (yielded) {
+    tasks = listTasks(f.id)
+    void refreshStatus(f.id).catch(() => {})
+  }
   // Breakdown proposals a teammate decided: taken in here first.
   const splitTaken = absorbTeamSplit(f, team)
   const own = absorbTeamPlanDone(f.id, parseSteps(getFeature(f.id)!.steps), team) || splitTaken ? parseSteps(getFeature(f.id)!.steps) : parseSteps(f.steps)
@@ -52,10 +59,12 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
     noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
   }
+  // This machine's tasks a teammate took over (or gave back): shown on their rows.
+  const holds = mateHolds(team, tasks.map((t) => ({ id: t.id, basis: getTaskRow(t.id)?.basis })))
   // Teammates' tasks as their files say, taken over or not: their status keeps showing here.
   const teamTasks = teamTaskViews(
     team,
-    tasks.map((t) => t.fromTeam).filter(Boolean),
+    tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean),
   ).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   // The Jira batch: how many rows, how many already created.
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
@@ -101,7 +110,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
         status={status}
         reached={reached}
         feature={{ id: f.id, status: f.status, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ ...r, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId, prefix: branchPrefixOf(getCodingConfig(), r.repoId) })), sources: featureSources(f), jiraKey: f.jiraKey, title: f.title, repo: repo?.name ?? f.repoId, repoId: f.repoId, baseRef: f.baseRef, folder: f.folder, shared: isShared(getCodingConfig(), f.folder), canShare: Boolean(getCodingConfig().driveRoot), cost: featureCost(f.id), refs, split: own.split?.parents.length ? own.split : undefined }}
-        tasks={tasks.map((t) => {
+        tasks={tasks.map((t) => (holds[t.id] ? { ...t, mateHold: holds[t.id] } : t)).map((t) => {
           if (t.mode !== 'doc' || !t.fromTeam || t.publish?.pageId || t.docStage !== 'published') return t
           const [by, id] = t.fromTeam.split(':')
           const page = team.find((m) => m.member === by)?.tasks.find((x) => String(x.id) === id)?.publishPage
