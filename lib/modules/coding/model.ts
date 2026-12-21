@@ -322,7 +322,7 @@ export const GUIDE_ASK_HEAD = `${CASES_ONLY_TAG} Viết mô tả để test`
 export const TEST_GUIDE_RULE = [
   'Mô tả để test (`test_guide`) hiện ngay trên danh sách case manual, cho người CHƯA biết gì về tính năng này. Có case manual thì phải có; đổi case thì cập nhật theo.',
   '- `about`: 2-4 câu ngắn: tính năng làm gì, nằm ở màn nào, lần này kiểm những gì.',
-  '- `data`: MỌI tên dữ liệu mẫu dùng trong các case (nhóm, thư mục, tài khoản, file, đơn hàng… tuỳ tính năng), mỗi tên một dòng: `name` đúng từng chữ như trong case, `what` là gì / đóng vai gì, `how` cách có được (tự tạo thế nào, hay nhờ ai). Trạng thái khác nhau theo từng case thì để ở `setup` của case. Xếp thứ dùng nhiều lên trước.',
+  '- `data`: MỌI tên dữ liệu mẫu dùng trong các case (nhóm, thư mục, tài khoản, file, đơn hàng… tuỳ tính năng), mỗi tên một dòng: `name` đúng từng chữ như trong case; `what` mở đầu bằng NÓ LÀ CÁI GÌ trên app, nói thẳng đó là tên đặt cho thứ gì (vd «Tên một phòng chat nhóm (group chat) bạn tự tạo», «Tên một thư mục chat», «Một tài khoản test khác để gửi tin vào phòng»), rồi mới tới vai trò trong case; `how` các bước tạo trên app (màn nào, bấm gì, mời ai, đặt tên gì) và vì sao cần thứ kèm theo — KHÔNG viết «tạo giống X», «như trên»: mỗi dòng tự đọc là làm được. Trạng thái khác nhau theo từng case thì để ở `setup` của case. Xếp thứ dùng nhiều lên trước.',
   '- `terms`: từ riêng của tính năng hoặc của app mà người mới dễ không hiểu, giải thích bằng lời thường. Không có thì để trống.',
 ].join('\n')
 
