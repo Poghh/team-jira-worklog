@@ -352,7 +352,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
           {working ? (
             <>
               <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
-              {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} />}
+              {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} stamp={`${t.state}-${running}-${t.updatedAt}`} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}

@@ -35,8 +35,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   // PRs into the feature branch: merged ones unlock the next task branch.
   await Promise.all(listTasks(f.id).filter((t) => t.state === 'pushed' || t.state === 'pr').map((t) => syncTaskPrSoft(t.id)))
   await syncMockupPrs(listTasks(f.id))
-  // Documents taken over from a teammate: on Confluence when the text is the version they published (their status file).
-  await Promise.all(listTasks(f.id).filter((t) => t.mode === 'doc' && t.fromTeam && !t.publish?.pageId).map((t) => refreshDocStage(t.id).catch(() => null)))
+  // Documents a teammate may have published (taken over either way): on Confluence when the text is their version.
+  await Promise.all(listTasks(f.id).filter((t) => t.mode === 'doc').map((t) => refreshDocStage(t.id).catch(() => null)))
   const tasks = listTasks(f.id)
   const refs = await countRefs(f.folder)
   const kind = isItemKind(f.kind) ? f.kind : 'feature'

@@ -181,6 +181,16 @@ export async function outsideView(taskId: number, fetch: 'auto' | 'force' | 'no'
     () => true,
     () => false,
   ))
+  // Rewritten to exactly what origin has (the branch rebased on another machine, then the worktree brought to it):
+  // nothing of anyone's here to review — taken note of at once, and the agent told the history changed.
+  if (rewritten && !edited.length) {
+    const origin = (await git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${t.branch}`]).catch(() => '')).trim()
+    if (origin === head) {
+      const note: OutsideCommit = { sha: head.slice(0, 9), subject: 'nhánh đã rebase ở nơi khác — worktree đưa về đúng bản trên origin (lịch sử mới)', author: 'ngoài module', at: Math.floor(Date.now() / 1000), files: [] }
+      patchBasis(t.id, { appHead: head, outside: [], tree, outsideAgent: [...(b.outsideAgent ?? []), note] })
+      return { local: [], remote: [], rewritten: false, files: [], outdated: [], dirty: Object.keys(tree).length > 0, edited: [] }
+    }
+  }
   const localShas = rewritten ? [] : await revs(dir, `${b.appHead}..HEAD`)
   const kept = (b.outside ?? []).filter((s) => !localShas.includes(s))
   const local = await describe(dir, [...kept, ...localShas])

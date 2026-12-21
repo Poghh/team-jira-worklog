@@ -9,7 +9,7 @@ import type { StepId } from './model'
 import { docPath } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, type getFeature, getTaskRow } from './store'
-import { readTeam, reviewsFor, sharedDocKey } from './team'
+import { readTeam, reviewsFor, sharedDocKey, teamPublishes } from './team'
 
 type FeatureRow = NonNullable<ReturnType<typeof getFeature>>
 
@@ -63,7 +63,9 @@ export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnaly
     const file = docPath(f, t as never)
     const text = stripFrontMatter(await fs.readFile(file, 'utf8').catch(() => '')).trim()
     if (!text) continue
-    if ((await docFingerprint(f.folder, text)) === hash) continue
+    const now = await docFingerprint(f.folder, text)
+    // A teammate who took the document over (or its owner) published this very text since.
+    if (now === hash || (await teamPublishes(f.folder, t)).some((x) => x.hash === now)) continue
     const reviews = await reviewsFor(f, `doc:${t.id}`, sharedDocKey(f, file))
     const parts = splitSections(text).filter((p) => sectionState(p, reviews[p.id]) !== 'ok')
     const step: StepId = t.docKind === 'spec' ? 'spec' : 'tdd'
