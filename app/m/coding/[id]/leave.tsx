@@ -6,7 +6,7 @@ import { useState, useTransition } from 'react'
 
 import { TASK_STATE_LABEL, type TaskState } from '@/lib/modules/coding/model'
 
-import { Ago, BTN, BTN_LG, BTN_PRI, INPUT } from '../../code-review/ui'
+import { Ago, BTN, BTN_LG, BTN_PRI, INPUT, Markdown } from '../../code-review/ui'
 import { leaveFeatureAction, rejoinFeatureAction, seenLeftAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 
@@ -50,6 +50,7 @@ export function LeaveButton({ featureId }: { featureId: number }) {
           intro="Dùng khi bạn vào hỗ trợ (sửa bug, code UI, làm thay lúc người làm chính nghỉ…) và đã xong."
           rows={[]}
           notes={[
+            'Agent soạn bàn giao từ những gì máy bạn đã làm: từng task, commit trên origin, file đã đổi, tài liệu đã đăng, quyết định bạn ghi, trao đổi gần nhất (mất khoảng một phút, tốn ít token). Soạn không được thì chưa rời.',
             'Code phải đã commit và push hết — người làm tiếp chỉ thấy code trên origin.',
             'Task bạn nhận làm tiếp của đồng đội tự trả lại cho họ. Task bạn tạo vẫn hiện cho team, kèm kết quả và trao đổi gần nhất, để họ nhận làm tiếp.',
             'Việc được cất khỏi danh sách đang làm ở máy bạn (agent dừng). Jira giữ nguyên. Cần quay lại thì mở việc, bấm «Vào lại».',
@@ -58,9 +59,8 @@ export function LeaveButton({ featureId }: { featureId: number }) {
           error={err}
           actions={[
             {
-              label: 'Rời việc',
+              label: busy ? 'Agent đang soạn bàn giao…' : 'Rời việc',
               primary: true,
-              disabled: !note.trim(),
               onClick: () =>
                 start(async () => {
                   const r = await leaveFeatureAction(featureId, note)
@@ -73,11 +73,11 @@ export function LeaveButton({ featureId }: { featureId: number }) {
           onClose={() => setOpen(false)}
         >
           <label className="flex flex-col gap-1 text-[12.5px]">
-            <span className="font-medium">Bàn giao cho người làm chính</span>
+            <span className="font-medium">Ghi thêm cho người làm chính (không bắt buộc)</span>
             <textarea
               autoFocus
-              className={INPUT + ' min-h-[96px]'}
-              placeholder="Đã làm gì, còn dở gì, cần ai quyết gì… (vd: Đã xong VT-7630, PR #607 chờ review; VT-7635 đang chờ gói SDK 2026.12.18)"
+              className={INPUT + ' min-h-[72px]'}
+              placeholder="Điều agent không tự biết: đã hẹn ai, việc nói miệng… Phần đã làm agent tự ghi."
               value={note}
               onChange={(e) => setNote(e.target.value)}
             />
@@ -95,7 +95,13 @@ export function LeftBanner({ featureId, left }: { featureId: number; left: { at:
   return (
     <section className="flex flex-wrap items-center gap-2 rounded-[10px] border border-line bg-surface-2 px-3.5 py-2 text-[12.5px]">
       <span className="min-w-0 flex-1">
-        Bạn đã rời việc này <Ago epoch={epoch(left.at)} /> — agent ở máy này không chạy. {left.note && <span className="text-ink-2">Bàn giao: {left.note}</span>}
+        Bạn đã rời việc này <Ago epoch={epoch(left.at)} /> — agent ở máy này không chạy.
+        {left.note && (
+          <details className="mt-1">
+            <summary className="cursor-pointer text-ink-2">Bàn giao đã gửi</summary>
+            <Markdown text={left.note} />
+          </details>
+        )}
       </span>
       <button
         type="button"
@@ -145,9 +151,9 @@ export function LeftMatesBanner({ featureId, mates, onTake }: { featureId: numbe
             </button>
           </div>
           {m.note && (
-            <div className="whitespace-pre-wrap rounded border border-line bg-surface px-2.5 py-1.5">
-              <span className="text-ink-3">Bàn giao: </span>
-              {m.note}
+            <div className="rounded border border-line bg-surface px-2.5 py-1.5">
+              <div className="mb-1 text-[11.5px] font-semibold text-ink-3">Bàn giao (agent soạn từ việc {m.member} đã làm)</div>
+              <Markdown text={m.note} />
             </div>
           )}
           {m.tasks.length > 0 && <div className="text-[12px] font-medium text-ink-2">{m.member} đã làm:</div>}

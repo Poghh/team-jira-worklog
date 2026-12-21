@@ -4331,7 +4331,8 @@ export async function takeOverAction(featureId: number, member: string, theirId:
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
   const team = await readTeam(f.folder)
-  const t = team.find((m) => m.member === member)?.tasks.find((x) => x.id === theirId)
+  const mate = team.find((m) => m.member === member)
+  const t = mate?.tasks.find((x) => x.id === theirId)
   if (!t) return { ok: false, message: 'Không thấy task này trong file trạng thái của member (Drive chưa đồng bộ xong?).' }
   const repoId = localRepoId(t.repo)
   const fr = featureRepos(f).find((r) => r.repoId === repoId)
@@ -4346,6 +4347,8 @@ export async function takeOverAction(featureId: number, member: string, theirId:
     `Tiếp tục việc ${member} đang làm (trạng thái: ${t.state}${t.branch ? `, nhánh ${t.branch} — code đã push là điểm bắt đầu` : ''}${t.doc ? `, tài liệu ${t.doc} trong thư mục chung` : ''}).`,
     t.summary ? `Kết quả gần nhất của ${member}: ${t.summary}` : '',
     t.recent.length ? `Trao đổi gần nhất:\n${t.recent.map((r) => `- ${r.role === 'user' ? member : 'agent'}: ${r.text}`).join('\n')}` : '',
+    // They left the work: the handover their agent wrote covers the whole work, this task included.
+    mate?.left?.note ? `Bàn giao khi ${member} rời việc (agent của ${member} soạn):\n${mate.left.note}` : '',
   ]
     .filter(Boolean)
     .join('\n\n')
@@ -4374,7 +4377,7 @@ export async function takeOverAction(featureId: number, member: string, theirId:
  * must be pushed first; tasks taken over from a teammate go back to them; the work is put away on this machine
  * (its agents stop) and the status file says who left, when and the handover note — teammates see it.
  */
-export async function leaveFeatureAction(featureId: number, note: string): Promise<Result> {
+export async function leaveFeatureAction(featureId: number, extra = ''): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -4390,16 +4393,25 @@ export async function leaveFeatureAction(featureId: number, note: string): Promi
     if (dirty || ahead) left.push(`${t.jiraKey || t.title}: ${dirty ? `${dirty} thay đổi chưa commit` : `${ahead} commit chưa push`}`)
   }
   if (left.length) return { ok: false, message: `Còn code chưa lên origin — người làm tiếp không thấy: ${left.join(' · ')}. Commit và push trước khi rời.` }
+  // The handover is written by an agent from what this machine did (tasks, commits on origin, documents, decisions),
+  // not typed: what was changed is all in it. The member's own words only add to it.
+  let note: string
+  try {
+    const { writeHandover } = await import('@/lib/modules/coding/handover')
+    note = await writeHandover(f.id, extra)
+  } catch (err) {
+    return { ok: false, message: `Agent chưa soạn được bàn giao nên chưa rời việc: ${err instanceof Error ? err.message : String(err)}` }
+  }
   const at = new Date().toISOString()
   const { patchBasis } = await import('@/lib/modules/coding/runner')
   // Tasks taken over from a teammate: theirs again.
   for (const t of tasks.filter((x) => x.fromTeam && !x.handedBack)) patchBasis(t.id, { handedBack: { to: t.fromTeam.split(':')[0], at } })
   const steps = parseSteps(f.steps)
-  patchFeature(f.id, { status: 'archived', steps: JSON.stringify({ ...steps, left: { at, note: note.trim() } }) })
+  patchFeature(f.id, { status: 'archived', steps: JSON.stringify({ ...steps, left: { at, note } }) })
   await refreshStatus(f.id)
   revalidatePath('/m/coding')
   revalidatePath(`/m/coding/${f.id}`)
-  return { ok: true, message: 'Đã rời việc. Team thấy bạn đã rời, kèm ghi chú và các task bạn làm; bấm «Vào lại» khi cần.' }
+  return { ok: true, message: 'Đã rời việc. Team thấy bàn giao agent soạn và các task bạn làm; bấm «Vào lại» khi cần.' }
 }
 
 /** Back on a work this member left: active again here, no longer shown as left. */
