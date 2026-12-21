@@ -1318,6 +1318,17 @@ export const REQUEST_STATE_LABEL: Record<RequestState['state'], string> = { open
 /** Requests are numbered REQ-1, REQ-2…: no Jira ticket behind them. */
 export const isRequestKey = (key: string) => /^REQ-\d+$/.test(key)
 
+/** One answer to a teammate's agent question, carried to their machine by this member's status file. */
+export interface MateAnswer {
+  /** Whose task asked. */
+  member: string
+  taskId: number
+  /** The question it answers (the asking turn's time, epoch s): a newer question is not answered by it. */
+  askAt: number
+  text: string
+  at: string
+}
+
 export interface FeatureSteps {
   request?: RequestState
   approvedAnalysis?: { at: string; by: string }
@@ -1341,6 +1352,12 @@ export interface FeatureSteps {
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
   picks?: Record<string, { at: string }>
+  /** Answers this member gave to a teammate's agent question (equal rights): their machine runs its agent with it. */
+  mateAnswers?: MateAnswer[]
+  /** This member left the work (came to help, done): its handover note. Cleared on «Vào lại». */
+  left?: { at: string; note: string }
+  /** Teammates' leaving seen here: member → the `left.at` read (their handover banner goes). */
+  leftSeen?: Record<string, string>
   /** Breakdown proposals (subtask rewrites) decided on this machine, applied on Jira or dropped: "<item id>@<proposed at>" → what / when / who.
    *  Teammates' apps drop them too; the one holding the breakdown takes the change into its batch. */
   planDone?: Record<string, { apply: boolean; at: string; by: string }>

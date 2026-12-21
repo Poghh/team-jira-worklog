@@ -15,8 +15,9 @@ import type { TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { answerMateAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
+import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
 import { AnalysisCard } from '../t/[taskId]/task'
 import { DocSections } from '../sections'
@@ -24,7 +25,7 @@ import { HistoryPanel } from './changes'
 import { usePoll } from '../use-poll'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
-import type { PlanEdit, TeamTask } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, type TeamTask, askOf } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
@@ -62,6 +63,7 @@ export function FeatureView({
   feature: f,
   tasks,
   teamTasks = [],
+  leftMates = [],
   changesPending = 0,
   stale = {},
   chain = [],
@@ -76,6 +78,8 @@ export function FeatureView({
   feature: FeatureInfo
   tasks: TaskView[]
   teamTasks?: TeamTaskView[]
+  /** Teammates who left the work since this machine last looked (handover banner). */
+  leftMates?: LeftMate[]
   /** Items of change requests not applied yet. */
   changesPending?: number
   /** Steps done once whose document changed since: to review again. */
@@ -155,6 +159,7 @@ export function FeatureView({
               Lịch sử
             </button>
             {!f.shared && f.canShare && <ShareButton featureId={f.id} />}
+            {f.shared && !steps.left && f.status !== 'released' && <LeaveButton featureId={f.id} />}
             <span className="inline-flex items-center gap-1.5">
               <button type="button" className={BTN_LG} onClick={() => void openFolderAction(f.id)}>
                 {f.shared ? 'Mở thư mục Drive' : 'Mở thư mục'}
@@ -184,6 +189,17 @@ export function FeatureView({
           {f.status === 'released' && <span className="text-good">Đã release</span>}
         </div>
       </header>
+      {steps.left && <LeftBanner featureId={f.id} left={steps.left} />}
+      <LeftMatesBanner
+        featureId={f.id}
+        mates={leftMates}
+        onTake={(member, id) =>
+          void takeOverAction(f.id, member, id).then((r) => {
+            if (r.ok && r.id) router.push(`/m/coding/t/${r.id}`)
+            else window.alert(r.message)
+          })
+        }
+      />
       <HeldChanges featureId={f.id} />
 
       {Object.keys(stale).length > 0 && (
@@ -637,7 +653,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
       <h3 id="team-h" className="text-[13.5px] font-semibold">
         Member khác đang làm · {tasks.length}
       </h3>
-      <p className="text-[12px] text-ink-3">Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Chỉ xem — agent, commit, push chạy trên máy người làm.</p>
+      <p className="text-[12px] text-ink-3">Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Agent, commit, push chạy trên máy người làm; câu agent của họ đang hỏi thì bạn trả lời thay được ngay ở đây.</p>
       {tasks.map((t) => (
         <div key={`${t.member}-${t.id}`} className="flex flex-col gap-1 border-t border-line pt-2 text-[12.5px] first:border-t-0 first:pt-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -662,6 +678,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
             {t.doc ? ` · ${t.doc}` : ''}
           </div>
           {t.summary && <div className="line-clamp-3 text-ink-2">{t.summary}</div>}
+          {askOf(t) && t.takenBy === undefined && <MateAsk featureId={f.id} task={t} />}
         </div>
       ))}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -2334,8 +2351,24 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{holderOf(r.key)!.member}</span>
                       {holderOf(r.key)!.state ? <StatePill s={holderOf(r.key)!.state as TaskView['state']} mode="code" /> : <span className="text-ink-3">đã nhận</span>}
                       {holderOf(r.key)!.state !== 'merged' && (
-                        <button type="button" disabled={busy} onClick={() => takeOverRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Nhận thay ${holderOf(r.key)!.member} (vd khi họ vắng): gán cho bạn trên Jira và làm tiếp`}>
+                        <button type="button" disabled={busy} onClick={() => takeOverRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Nhận thay ${holderOf(r.key)!.member} (vd khi họ vắng): làm tiếp ở máy bạn, Jira vẫn giao cho họ`}>
                           Nhận thay
+                        </button>
+                      )}
+                      {holderOf(r.key)!.state === 'question' && holderOf(r.key)!.taskId && (
+                        <button
+                          type="button"
+                          className={BTN_GHOST + ' !px-1.5 text-[11.5px]'}
+                          title={`Xem câu agent của ${holderOf(r.key)!.member} đang hỏi và trả lời thay (mục «Member khác đang làm»)`}
+                          onClick={() => {
+                            // Teammates' code tasks show at step 6: go there, to the question.
+                            const id = `mate-ask-${holderOf(r.key)!.member}-${holderOf(r.key)!.taskId}`
+                            const el = document.getElementById(id)
+                            if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' })
+                            else window.location.href = `/m/coding/${f.id}?step=tasks#${id}`
+                          }}
+                        >
+                          Trả lời
                         </button>
                       )}
                     </span>
@@ -2995,6 +3028,55 @@ function MateDoc({ task: x }: { task: TeamTaskView }) {
       <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} docStage={mateStage(x)} />
       <span className="text-[12px] text-ink-3">{x.member} đang làm — xem hoặc nhận làm tiếp ở «Member khác đang làm» bên dưới</span>
     </span>
+  )
+}
+
+/**
+ * A teammate's agent waits on a question: answered from here as they would (same rights). The answer reaches their
+ * machine through this member's status file; their agent carries on with it.
+ */
+function MateAsk({ featureId, task: t }: { featureId: number; task: TeamTaskView }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [text, setText] = useState('')
+  const [msg, setMsg] = useState('')
+  const id = `mate-ask-${t.member}-${t.id}`
+  // Opened from the breakdown's «Trả lời»: brought into view once the list is drawn.
+  useEffect(() => {
+    if (window.location.hash === `#${id}`) document.getElementById(id)?.scrollIntoView({ block: 'center' })
+  }, [id])
+  const ask = askOf(t)
+  if (!ask) return null
+  const send = (said: string) => {
+    if (!window.confirm(`Trả lời thay ${t.member}?\n\n«${said}»\n\nAgent của ${t.member} chạy tiếp với câu trả lời này khi Drive đồng bộ (máy ${t.member} cần app bản có tính năng này). Câu trả lời ghi trong trao đổi của task bên ${t.member}.`)) return
+    start(async () => {
+      const r = await answerMateAction(featureId, t.member, t.id, ask.at, said)
+      setMsg(r.message)
+      if (r.ok) setText('')
+      router.refresh()
+    })
+  }
+  return (
+    <div id={id} className="flex scroll-mt-24 flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2">
+      <div className="text-[12px] font-semibold text-warn">Agent của {t.member} đang hỏi — bạn trả lời thay được</div>
+      <Markdown text={ask.text} />
+      {ask.options.length > 0 && (
+        <div className="flex flex-wrap gap-1.5">
+          {ask.options.map((o) => (
+            <button key={o} type="button" className={BTN} disabled={busy} onClick={() => send(o)}>
+              {o}
+            </button>
+          ))}
+        </div>
+      )}
+      <div className="flex items-start gap-1.5">
+        <textarea className={INPUT + ' min-h-[56px] flex-1'} placeholder={`Câu trả lời của bạn (thay ${t.member})…`} value={text} onChange={(e) => setText(e.target.value)} />
+        <button type="button" className={BTN_PRI} disabled={busy || !text.trim()} onClick={() => send(text.trim())}>
+          Trả lời thay {t.member}
+        </button>
+      </div>
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
+    </div>
   )
 }
 
