@@ -35,7 +35,7 @@ import { markdownToStorageDoc, stripFrontMatter } from '@/lib/modules/coding/doc
 import type { ConfluenceRef } from '@/lib/modules/code-review/model'
 import { type TaskPr, syncTaskPr, syncTaskPrSoft, unmergedTasks } from '@/lib/modules/coding/pr'
 import { fileVersions } from '@/lib/modules/coding/file-versions'
-import { readTeam, reviewsFor, sharedDocKey, localRepoId } from '@/lib/modules/coding/team'
+import { readTeam, reviewsFor, sharedDocKey, localRepoId, teamPublishes } from '@/lib/modules/coding/team'
 import { type PlanEdit, planEditKey, planGraph, subtaskHolders, teamPlan } from '@/lib/modules/coding/team-model'
 import { absorbTeamPlanDone, openPlanEdits, planRows } from '@/lib/modules/coding/plan-rows'
 import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
@@ -1015,6 +1015,15 @@ async function heldBlocks(folder: string, what: string): Promise<string> {
   return n ? `Còn ${n} thay đổi tài liệu đang chờ gửi gộp (chốt lúc làm mockup) — tài liệu chưa phải bản cuối. Gửi gộp trên trang việc, áp dụng xong rồi mới ${what}.` : ''
 }
 
+/**
+ * Versions of this page put there for this document: this machine's last publish, and a teammate's (the same document,
+ * taken over either way — their text is in the shared folder). Any other version is someone's edit on Confluence.
+ */
+async function knownVersions(folder: string, t: { id: number; fromTeam: string }, own: DocPublish | null | undefined, pageId: string, host: string): Promise<number[]> {
+  const team = (await teamPublishes(folder, t)).filter((x) => x.page && parsePageUrl(x.page.url, host) === pageId).map((x) => x.page!.version)
+  return [...(own?.pageId === pageId ? [own.version] : []), ...team]
+}
+
 export async function publishPlanAction(taskId: number, target: { mode: 'create' | 'update'; url: string; title: string }): Promise<Result & { plan?: PublishPlan }> {
   if (!on()) return OFF
   const r = await readDoc(taskId)
@@ -1034,7 +1043,8 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
     if (target.mode === 'create') {
       return { ok: true, message: '', plan: { mode: 'create', title: target.title.trim() || view.title, currentTitle: '', pageId: '', parentId: page.id, spaceId: page.spaceId, version: 0, editedBy: page.editedBy, editedAt: page.editedAt, url: page.url, takeOver: false, conflict: false } }
     }
-    const mine = view.publish?.pageId === page.id
+    const known = await knownVersions(r.f.folder, r.t, view.publish, page.id, host)
+    const mine = known.length > 0
     return {
       ok: true,
       message: '',
@@ -1050,7 +1060,7 @@ export async function publishPlanAction(taskId: number, target: { mode: 'create'
         editedAt: page.editedAt,
         url: page.url,
         takeOver: !mine,
-        conflict: mine && page.version !== view.publish!.version,
+        conflict: mine && !known.includes(page.version),
       },
     }
   } catch (err) {
@@ -1113,8 +1123,9 @@ export async function publishAction(taskId: number, plan: PublishPlan, takeOverC
     } else {
       const now = await pageState(plan.pageId)
       if (now.version !== plan.version) return { ok: false, message: `Trang vừa được ${now.editedBy || 'người khác'} sửa (bản ${now.version}) sau khi bạn xem — không ghi đè. Xem lại rồi thử lại.` }
-      const mine = view.publish?.pageId === plan.pageId
-      if (mine && now.version !== view.publish!.version) return { ok: false, message: `Trang đã được ${now.editedBy || 'người khác'} sửa sau lần đăng trước — không ghi đè. Kéo bản trên Confluence về để agent gộp vào trước.` }
+      const known = await knownVersions(f.folder, t, view.publish, plan.pageId, confluenceHost())
+      const mine = known.length > 0
+      if (mine && !known.includes(now.version)) return { ok: false, message: `Trang đã được ${now.editedBy || 'người khác'} sửa sau lần đăng trước — không ghi đè. Kéo bản trên Confluence về để agent gộp vào trước.` }
       if (!mine && !takeOverConfirmed) return { ok: false, message: 'Trang này chưa từng được app đăng — cần xác nhận thay nội dung hiện có.' }
       await attach(plan.pageId)
       // Attaching may itself bump the page's version: the body update goes on top of what this app just did.

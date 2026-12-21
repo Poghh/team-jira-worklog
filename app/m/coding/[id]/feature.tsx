@@ -646,7 +646,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
               {t.jiraKey && <span className="font-mono font-normal text-ink-3">{t.jiraKey} </span>}
               {t.title}
             </span>
-            <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} />
+            <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} docStage={mateStage(t)} />
             {t.updatedAt > 0 && <Ago epoch={t.updatedAt} />}
             {t.takenBy !== undefined && <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-2">{t.takenBy ? `${t.takenBy} đã nhận làm tiếp` : 'bạn đã nhận làm tiếp'}</span>}
             {t.state !== 'merged' && t.takenBy === undefined && (
@@ -2980,11 +2980,16 @@ function UiMockupForm({ feature: f, tasks, preset }: { feature: FeatureInfo; tas
  * A document of this repo a teammate is writing (their status file): theirs, not one more to start here — who and
  * where it stands; taking it over is in «Member khác đang làm» below.
  */
+/** A teammate's document on Confluence (their status file): shown as published, not as waiting for approval. */
+function mateStage(x: Pick<TeamTaskView, 'mode' | 'published'>): string | undefined {
+  return x.mode === 'doc' && x.published ? 'published' : undefined
+}
+
 function MateDoc({ task: x }: { task: TeamTaskView }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-2">
       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{x.member}</span>
-      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} />
+      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} docStage={mateStage(x)} />
       <span className="text-[12px] text-ink-3">{x.member} đang làm — xem hoặc nhận làm tiếp ở «Member khác đang làm» bên dưới</span>
     </span>
   )
@@ -2997,7 +3002,7 @@ function OwnerOf({ task: t, team }: { task: TaskView; team: TeamTaskView[] }) {
   return (
     <span className="inline-flex flex-wrap items-center gap-1.5" title={`Bản của ${x.member} (file trạng thái của họ) — máy này đã nhận làm tiếp`}>
       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{x.member}</span>
-      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} />
+      <StatePill s={x.state as TaskView['state']} mode={x.mode as TaskView['mode']} docStage={mateStage(x)} />
       {x.updatedAt > 0 && <Ago epoch={x.updatedAt} />}
     </span>
   )
