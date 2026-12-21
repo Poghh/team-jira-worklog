@@ -102,14 +102,19 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
   await fs.rename(`${file}.tmp`, file)
 }
 
-/** Teammates' files for this work (not this member's own, unless `all`). */
-/** A document taken over from a teammate (fromTeam "member:id"): the version they published, as their status file says. */
-export async function mateDoc(folder: string, fromTeam: string): Promise<{ by: string; hash: string; page?: TeamTask['publishPage'] } | undefined> {
-  const [by, id] = fromTeam.split(':')
-  const x = (await readTeam(folder).catch(() => [])).find((m) => m.member === by)?.tasks.find((t) => String(t.id) === id)
-  return x?.publishHash ? { by, hash: x.publishHash, page: x.publishPage } : undefined
+/**
+ * Versions of a document teammates published (their status files): its owner's when this machine took it over, and
+ * theirs when a teammate took over this machine's — the same text as one of them is on Confluence, at that page version.
+ */
+export async function teamPublishes(folder: string, t: { id: number; fromTeam: string }): Promise<Array<{ by: string; hash: string; page?: { url: string; version: number } }>> {
+  const me = memberSlug(getCodingConfig().member)
+  const [owner, id] = t.fromTeam ? t.fromTeam.split(':') : ['', '']
+  return (await readTeam(folder).catch(() => [])).flatMap((m) =>
+    m.tasks.filter((x) => x.publishHash && ((m.member === owner && String(x.id) === id) || x.fromTeam === `${me}:${t.id}`)).map((x) => ({ by: m.member, hash: x.publishHash!, page: x.publishPage })),
+  )
 }
 
+/** Teammates' files for this work (not this member's own, unless `all`). */
 export async function readTeam(folder: string, all = false): Promise<TeamFile[]> {
   if (!folder) return []
   const me = all ? '\u0000' : memberSlug(getCodingConfig().member)

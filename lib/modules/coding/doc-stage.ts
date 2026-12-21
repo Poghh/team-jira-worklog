@@ -7,7 +7,7 @@ import { type DocStage, parsePublish } from './model'
 import { docPath, patchBasis } from './runner'
 import { sectionState, splitSections } from './sections'
 import { getFeature, getTaskRow } from './store'
-import { mateDoc, reviewsFor, sharedDocKey } from './team'
+import { reviewsFor, sharedDocKey, teamPublishes } from './team'
 
 /**
  * Where a document task is between "written" and "on Confluence", kept in its basis for the status pill:
@@ -22,9 +22,8 @@ export async function refreshDocStage(taskId: number): Promise<DocStage | null> 
   if (text) {
     const hash = await docFingerprint(f.folder, text)
     const pub = parsePublish(t.publish)
-    // Taken over and not published from here: the teammate's published version counts (same text = on Confluence).
-    const mate = !pub?.pageId && t.fromTeam ? await mateDoc(f.folder, t.fromTeam) : undefined
-    if (pub?.hash === hash || mate?.hash === hash) stage = 'published'
+    // Published from here, or by a teammate (taken over either way): the same text is on Confluence.
+    if (pub?.hash === hash || (await teamPublishes(f.folder, t)).some((x) => x.hash === hash)) stage = 'published'
     else if (!(pub?.reviewedHash === hash || docReviewState(pub))) stage = 'review'
     else {
       const file = docPath(f, t)

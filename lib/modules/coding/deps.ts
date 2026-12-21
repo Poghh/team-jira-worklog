@@ -4,7 +4,7 @@ import { getBatch } from '@/lib/batch/store'
 import { getRepo } from '@/lib/modules/code-review/config'
 
 import { type TaskState, parseSteps } from './model'
-import { type TaskView, getFeature, listTasks } from './store'
+import { type TaskView, getFeature, listMessages, listTasks } from './store'
 
 /*
  * How the code tasks of a work hang together:
@@ -64,7 +64,12 @@ export function featureDeps(featureId: number): FeatureDeps {
   const head = (t: TaskView) => t.keys[0] || `#${t.id}`
   const taskOf = (key: string) => tasks.find((t) => t.keys.includes(key) || head(t) === key)
   const nodes = new Map<string, DepNode>()
-  for (const t of tasks) nodes.set(head(t), { key: head(t), taskId: t.id, title: t.title, repoName: repoName(t.repoId), state: t.state, cases: !!t.casesPrev, branch: t.branch, worktree: t.worktree, createHref: '' })
+  // A turn running on a task that waits for commit (a question, a fix, a test run): the task is busy, not waiting.
+  const live = (t: TaskView): TaskState => {
+    const run = listMessages(t.id).find((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
+    return run ? (run.role === 'review' ? 'reviewing' : 'running') : t.state
+  }
+  for (const t of tasks) nodes.set(head(t), { key: head(t), taskId: t.id, title: t.title, repoName: repoName(t.repoId), state: live(t), cases: !!t.casesPrev, branch: t.branch, worktree: t.worktree, createHref: '' })
   const node = (key: string, pairWith?: string): string => {
     const t = taskOf(key)
     if (t) return head(t)
