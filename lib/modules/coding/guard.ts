@@ -100,6 +100,14 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     if (!(rest.length >= 2 && rest[0] === '-x' && rest.slice(1).every((a) => /^[0-9a-f]{7,40}$/.test(a)))) throw new ForbiddenAction('Chặn "git cherry-pick" ngoài dạng "-x <sha>…" / "--abort".')
     return
   }
+  if (cmd === 'reset') {
+    // The user's click «Đưa worktree về bản origin»: the task branch rebased on another machine and force-pushed — the
+    // worktree's own copy moved to exactly what origin has. Nothing else: no other ref, no soft / mixed reset.
+    if (!approved.commit) throw new ForbiddenAction('Chặn "git reset" — chỉ chạy khi bạn bấm đưa worktree về bản origin.')
+    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn reset "${approved.commit}" — chỉ nhánh ${allowed(approved.prefixes)}.`)
+    if (!(args.length === 3 && args[1] === '--hard' && args[2] === `refs/remotes/origin/${approved.commit}`)) throw new ForbiddenAction('Chặn "git reset" ngoài dạng "--hard refs/remotes/origin/<nhánh task>".')
+    return
+  }
   if (cmd === 'push') {
     if (!approved.push) throw new ForbiddenAction('Chặn "git push" — chỉ chạy khi bạn duyệt.')
     // push -u origin <branch>:<branch> — the approved branch, nothing else.

@@ -55,6 +55,7 @@ export function ConfirmDialog({
           {title}
         </h2>
         {intro && <div className="text-[13px] text-ink-2">{intro}</div>}
+        {rows.length > 0 && (
         <dl className="grid grid-cols-[140px_minmax(0,1fr)] gap-x-3 gap-y-2 rounded-md bg-surface-2 px-3 py-2.5 text-[12.5px]">
           {rows.map((r) => (
             <div key={r.label} className="contents">
@@ -63,6 +64,7 @@ export function ConfirmDialog({
             </div>
           ))}
         </dl>
+        )}
         {children}
         {notes.map((n) => (
           <p key={n} className="text-[12px] text-ink-3">

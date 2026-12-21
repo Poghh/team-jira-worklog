@@ -1415,6 +1415,59 @@ export interface FeatureSteps {
   planDone?: Record<string, { apply: boolean; at: string; by: string }>
   /** Steps that were done once: they stay open (warned, not locked) when an earlier step changes or runs again. */
   reached?: StepId[]
+  /** Each parent task on its own branch (a batch of unrelated fixes, e.g. one crash per parent task): released one by one. */
+  split?: SplitBranches
+}
+
+/** One parent task of the work on its own feature / bugfix branch: its subtasks split from it and PR back into it. */
+export interface ParentBranch {
+  /** The parent task's Jira key. */
+  key: string
+  title: string
+  kind: 'feature' | 'bugfix'
+  /** Repo id → the branch in that repo (only the repos this parent touches). Team files carry repo names instead. */
+  branches: Record<string, string>
+}
+
+export interface SplitBranches {
+  parents: ParentBranch[]
+  at: string
+  by: string
+}
+
+/** The work's parent branches, one row per repo and per parent task when split (the repo's own branch otherwise). */
+export function workBranches(f: { repos: string; repoId: string; baseRef: string; steps: string }): Array<FeatureRepo & { parent?: ParentBranch }> {
+  const repos = featureRepos(f)
+  const split = parseSteps(f.steps).split
+  if (!split?.parents.length) return repos
+  const out: Array<FeatureRepo & { parent?: ParentBranch }> = []
+  for (const r of repos) {
+    const mine = split.parents.filter((p) => p.branches[r.repoId])
+    for (const p of mine) out.push({ ...r, baseRef: p.branches[r.repoId], parent: p })
+    // The repo's shared branch stays while tasks still hang off it (cut before the split).
+    out.push(r)
+  }
+  return out
+}
+
+/** The parent task whose branch this is, in a split work. */
+export function parentOfBranch(split: SplitBranches | undefined, repoId: string, baseRef: string): ParentBranch | undefined {
+  return baseRef ? split?.parents.find((p) => p.branches[repoId] === baseRef) : undefined
+}
+
+/** A started task moved to another parent branch: the branch its code was cut from ('' = not moved). */
+export function taskMoveFrom(basis: string | undefined): string {
+  try {
+    const v = JSON.parse(basis || '{}') as { moveFrom?: unknown }
+    return typeof v.moveFrom === 'string' ? v.moveFrom : ''
+  } catch {
+    return ''
+  }
+}
+
+/** Name for a parent task's branch, by the team's rules (the user creates it): ctalk/bugfix/<KEY>, ctalk/feature/<KEY>_<mo-ta>. */
+export function parentBranchName(kind: 'feature' | 'bugfix', key: string, title: string, prefix = 'ctalk/'): string {
+  return parentRule(kind, prefix).suggest(key, title)
 }
 
 export function parseSteps(raw: string): FeatureSteps {

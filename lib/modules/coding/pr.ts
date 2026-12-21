@@ -131,7 +131,10 @@ export async function unmergedTasks(featureId: number, exceptTaskId: number): Pr
     const mine = [self.jiraKey, ...taskLinks(self.basis).extraKeys].filter(Boolean)
     const declared = taskLinks(self.basis).waitFor
     const parallel = parallelOf(self.basis)
-    const held = code.filter((x) => x.repoId === self.repoId && (UNMERGED.includes(x.state) || (x.state === 'new' && x.worktree)))
+    // Split per parent task: only tasks on the same parent branch stack on each other.
+    const f = getFeature(featureId)
+    const sameBase = (x: (typeof tasks)[number]) => !f || taskScope(x, f).base === taskScope(self, f).base
+    const held = code.filter((x) => x.repoId === self.repoId && sameBase(x) && (UNMERGED.includes(x.state) || (x.state === 'new' && x.worktree)))
     const apart = held.length ? await independence(featureId, [...mine, ...held.flatMap((x) => x.keys)]) : () => false
     for (const t of held) {
       if (t.keys.some((k) => declared.includes(k))) {

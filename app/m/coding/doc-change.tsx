@@ -14,24 +14,36 @@ import { Help } from './help'
  * go back through the change flow. With `suggestion` (the agent said so) it is
  * a warning line; without, a quiet button for the user to start one.
  */
-export function DocChange({ featureId, taskId, source, suggestion, done }: { featureId: number; taskId: number; source: string; suggestion?: string; done?: { id: string; base: string } }) {
+export function DocChange({ featureId, taskId, source, suggestion, done, mockup = true }: { featureId: number; taskId: number; source: string; suggestion?: string; done?: { id: string; base: string }; /** A mockup / sketch talk (its agent follows held changes at once); false = a code task's talk. */ mockup?: boolean }) {
   const router = useRouter()
   const [open, setOpen] = useState(false)
+  /** Which the form leads with: remember for later (gather several), or a change request now. */
+  const [mode, setMode] = useState<'hold' | 'now'>('hold')
+  const holdTitle = mockup ? 'Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.' : 'Chưa sửa tài liệu ngay: ghi nhớ vào danh sách chờ gửi, gom với các thay đổi khác rồi gửi một yêu cầu thay đổi sau.'
+  const holdHelp = mockup
+    ? 'Chưa tạo yêu cầu thay đổi: ghi thay đổi này vào danh sách chờ gửi (thư mục chung), agent mockup làm theo ngay. Xong mockup thì gửi gộp một lần — một lượt sửa tài liệu, một lượt duyệt. Tài liệu chưa sửa nên chưa xuất bản Confluence / chia task được tới khi gửi.'
+    : 'Chưa tạo yêu cầu thay đổi: ghi nhớ thay đổi này vào danh sách chờ gửi (thư mục chung, khung «thay đổi tài liệu chờ gửi» ở trang việc và trang task). Gom đủ các thay đổi (vd nhiều điểm lúc sửa review) rồi bấm «Gửi gộp» — một yêu cầu thay đổi, một lượt sửa tài liệu, một lượt duyệt. Không chạy agent nào lúc ghi nhớ.'
   const [text, setText] = useState(suggestion ?? '')
   const [msg, setMsg] = useState('')
+  const [kept, setDone] = useState('')
   const [busy, start] = useTransition()
   // Kept for one change request once the mockups are done (held-changes.ts): the turns meanwhile follow it.
   const hold = (body: string) =>
     start(async () => {
       const r = await holdChangeAction(taskId, source, body)
       if (!r.ok) return setMsg(r.message)
+      // The held list on the page reads again; a new note from the quiet button says it was kept.
+      window.dispatchEvent(new Event('held-changed'))
+      setMsg('')
+      setDone(r.message)
+      if (!suggestion) setText('')
       setOpen(false)
       router.refresh()
     })
   if (done?.id === 'HELD')
     return (
       <div className="flex flex-wrap items-center gap-2 self-start rounded-md border border-blue/40 bg-blue-soft px-2.5 py-1 text-[12px] text-blue-ink">
-        <span>⏸ Đã ghi lại — chờ gửi gộp với các thay đổi khác. Agent mockup đã làm theo thay đổi này.</span>
+        <span>⏸ Đã ghi nhớ — chờ gửi gộp với các thay đổi khác.{mockup ? ' Agent mockup đã làm theo thay đổi này.' : ''}</span>
         <Link href={`/m/coding/${featureId}#held-changes`} className="underline-offset-2 hover:underline">
           Danh sách chờ gửi →
         </Link>
@@ -52,13 +64,13 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
         <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => setOpen(false)}>
           Huỷ
         </button>
-        <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy || text.trim().length < 10} onClick={() => hold(text)} title="Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.">
-          Ghi lại, gửi sau
+        <button type="button" className={(mode === 'hold' ? BTN_PRI : BTN) + ' !py-1 text-[12px]'} disabled={busy || text.trim().length < 10} onClick={() => hold(text)} title={holdTitle}>
+          Ghi nhớ, gửi sau
         </button>
-        <Help text="Chưa tạo yêu cầu thay đổi: ghi thay đổi này vào danh sách chờ gửi (thư mục chung), agent mockup làm theo ngay. Xong mockup thì gửi gộp một lần — một lượt sửa tài liệu, một lượt duyệt. Tài liệu chưa sửa nên chưa xuất bản Confluence / chia task được tới khi gửi." />
+        <Help text={holdHelp} />
         <button
           type="button"
-          className={BTN_PRI + ' !py-1 text-[12px]'}
+          className={(mode === 'now' ? BTN_PRI : BTN) + ' !py-1 text-[12px]'}
           disabled={busy || text.trim().length < 10}
           onClick={() =>
             start(async () => {
@@ -78,9 +90,16 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
     return open ? (
       form
     ) : (
-      <button type="button" className={BTN_GHOST + ' self-start !px-1 text-[12px]'} onClick={() => setOpen(true)} title="Trao đổi ở đây làm tài liệu phải đổi: tạo yêu cầu thay đổi, quay lại bước cập nhật tài liệu">
-        + Tạo yêu cầu thay đổi tài liệu…
-      </button>
+      <span className="flex flex-wrap items-center gap-1 self-start">
+        {kept && <span className="text-[12px] text-blue-ink">⏸ {kept}</span>}
+        <button type="button" className={BTN_GHOST + ' !px-1 text-[12px]'} onClick={() => (setMode('hold'), setDone(''), setOpen(true))} title={holdTitle}>
+          + Ghi nhớ thay đổi tài liệu…
+        </button>
+        <Help text={holdHelp} />
+        <button type="button" className={BTN_GHOST + ' !px-1 text-[12px]'} onClick={() => (setMode('now'), setOpen(true))} title="Trao đổi ở đây làm tài liệu phải đổi: tạo yêu cầu thay đổi ngay, quay lại bước cập nhật tài liệu">
+          + Tạo yêu cầu thay đổi ngay…
+        </button>
+      </span>
     )
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
@@ -91,11 +110,11 @@ export function DocChange({ featureId, taskId, source, suggestion, done }: { fea
         </span>
         {!open && (
           <div className="flex flex-wrap items-center gap-1.5">
-            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => hold(suggestion)} title="Chưa sửa tài liệu ngay: ghi vào danh sách chờ, gửi gộp một yêu cầu thay đổi khi xong mockup. Agent mockup làm theo ngay.">
-              Ghi lại, gửi sau
+            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => hold(suggestion)} title={holdTitle}>
+              Ghi nhớ, gửi sau
             </button>
-            <Help text="Chưa tạo yêu cầu thay đổi: ghi thay đổi này vào danh sách chờ gửi (thư mục chung), agent mockup làm theo ngay. Xong mockup thì gửi gộp một lần — một lượt sửa tài liệu, một lượt duyệt. Tài liệu chưa sửa nên chưa xuất bản Confluence / chia task được tới khi gửi." />
-            <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => setOpen(true)}>
+            <Help text={holdHelp} />
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} onClick={() => (setMode('now'), setOpen(true))}>
               Tạo yêu cầu thay đổi ngay
             </button>
           </div>
@@ -152,8 +171,8 @@ export function AnswerQuestions({ questions, busy, onSend, redrawLabel = 'Trả 
 }
 
 /**
- * Document changes held while mocking up, to be sent as ONE change request
- * once the screens are done. Shown on the work page (and above a screen's
+ * Document changes held (while mocking up, or while fixing code / a review), to be sent as ONE change request
+ * once gathered. Shown on the work page (and above a screen's
  * mockup page); nothing when there are none.
  */
 export function HeldChanges({ featureId, compact = false }: { featureId: number; compact?: boolean }) {
@@ -169,6 +188,10 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
     })
   useEffect(() => {
     void load()
+    // A change just held on this page (DocChange): read the list again.
+    const again = () => void load()
+    window.addEventListener('held-changed', again)
+    return () => window.removeEventListener('held-changed', again)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [featureId])
   if (!held?.length) return null
@@ -177,8 +200,8 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
     <section id="held-changes" aria-label="Thay đổi chờ gửi" className="flex scroll-mt-4 flex-col gap-2 rounded-lg border-2 border-blue/50 bg-blue-soft px-4 py-3 text-[12.5px]">
       <div className="flex flex-wrap items-center gap-2">
         <b className="text-[13.5px] text-blue-ink">⏸ {held.length} thay đổi tài liệu chờ gửi</b>
-        <span className="min-w-0 grow basis-64 text-ink-2">
-          Chốt trong lúc làm mockup, agent mockup đã làm theo. Tài liệu chưa sửa: chưa xuất bản Confluence / chia task Jira được cho tới khi gửi. Xong mockup thì gửi gộp — chỉ một lượt sửa tài liệu, một lượt duyệt.
+        <span className={'min-w-0 grow basis-64 text-ink-2' + (compact ? ' hidden' : '')}>
+          Ghi nhớ lúc làm mockup / sửa code (mockup thì agent đã làm theo). Tài liệu chưa sửa: chưa xuất bản Confluence / chia task Jira được cho tới khi gửi. Gom đủ thì gửi gộp — chỉ một lượt sửa tài liệu, một lượt duyệt.
         </span>
         {mine.length > 0 && (
           <span className="inline-flex items-center gap-1.5">
@@ -196,7 +219,7 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
           >
             {busy ? 'Đang gửi…' : `Gửi gộp ${mine.length} thay đổi thành 1 yêu cầu thay đổi`}
           </button>
-          <Help text="Gộp các thay đổi chờ gửi của bạn thành MỘT yêu cầu thay đổi (thư mục chung) và chạy agent thay đổi sửa tài liệu — một lượt sửa, một lượt duyệt. Chỉ gửi thay đổi của bạn; của member khác giữ nguyên. Dùng khi đã xong mockup." />
+          <Help text="Gộp các thay đổi chờ gửi của bạn thành MỘT yêu cầu thay đổi (thư mục chung) và chạy agent thay đổi sửa tài liệu — một lượt sửa, một lượt duyệt. Chỉ gửi thay đổi của bạn; của member khác giữ nguyên. Dùng khi đã gom đủ (xong mockup / xong lượt sửa review)." />
           </span>
         )}
       </div>
@@ -228,7 +251,7 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
                   >
                     Bỏ
                   </button>
-                  <Help text="Xoá thay đổi này khỏi danh sách chờ gửi — nó sẽ không vào yêu cầu thay đổi gộp. Những gì agent mockup đã làm theo không tự quay lại." />
+                  <Help text="Xoá thay đổi này khỏi danh sách chờ gửi — nó sẽ không vào yêu cầu thay đổi gộp. Những gì agent đã làm theo không tự quay lại." />
                   </span>
                 )}
               </div>

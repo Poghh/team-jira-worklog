@@ -17,7 +17,7 @@ import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { ImpactApply } from '../../impact-apply'
-import { DocChange } from '../../doc-change'
+import { DocChange, HeldChanges } from '../../doc-change'
 import { type AgentActivity, DocSections } from '../../sections'
 import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
@@ -1310,7 +1310,7 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   if (!row) return null
   return (
     <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5" title="Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh (--force-with-lease) — nút push của app không push force.">
-      <SyncLine row={{ ...row, repo: 'Nhánh task' }} />
+      <SyncLine row={{ ...row, repo: 'Nhánh task' }} onChanged={() => setRow(null)} />
     </div>
   )
 }
@@ -1973,7 +1973,7 @@ function Chat({
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">
-                      <DocChange featureId={t.featureId} taskId={t.id} source={`msg:${m.id}`} suggestion={m.result.docChange} done={t.docCrs[`msg:${m.id}`]} />
+                      <DocChange featureId={t.featureId} taskId={t.id} source={`msg:${m.id}`} suggestion={m.result.docChange} done={t.docCrs[`msg:${m.id}`]} mockup={t.uiMockup} />
                     </div>
                   )}
                 </>
@@ -1994,7 +1994,8 @@ function Chat({
       </div>
       {/* The reply area never takes the whole window: long quick answers scroll inside it, the messages above stay scrollable. */}
       <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto border-t [&>*]:shrink-0 border-line px-4 py-3">
-      {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" />}
+      {turns.length > 0 && t.mode === 'code' && !t.uiMockup && <HeldChanges featureId={t.featureId} compact />}
+      {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" mockup={t.uiMockup} />}
 
       {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
       {question && question.options.length > 0 && (
