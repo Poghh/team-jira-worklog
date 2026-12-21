@@ -22,7 +22,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -3065,6 +3065,8 @@ export interface SyncRow {
   parent?: string
   /** The task moved to its parent task's branch; its code is still on the old one. */
   move?: boolean
+  /** Origin's task branch was rewritten elsewhere (rebased, force-pushed): the app's worktree still holds these commits of the old history. */
+  stale?: string[]
 }
 
 /** A task moved to its parent task's branch while its code still sits on the branch it was cut from. */
@@ -3073,6 +3075,16 @@ function moveAdvice(branch: string, from: string, to: string, foreign: number): 
     action: 'rebase',
     text: `Task đã chuyển sang nhánh task cha ${to} nhưng code vẫn tách từ ${from} (mang theo ${foreign} commit của nhánh đó). Chuyển code: rebase --onto chỉ mang commit của task sang ${to}, rồi đổi base PR (nếu đã có PR) sang ${to}. Dùng --force-with-lease, không dùng --force.`,
     commands: ['git fetch origin', `git checkout ${branch}`, `git rebase --onto origin/${to} origin/${from}`, 'git push --force-with-lease', `gh pr edit ${branch} --base ${to}`].join('\n'),
+  }
+}
+
+/** Origin's task branch was rebased on another machine: the worktree is moved to it (after checking nothing of its own is lost). */
+function staleAdvice(branch: string, worktree: string, lost: string[]): SyncAdvice {
+  const list = lost.length ? ` Các commit chỉ còn trong worktree (origin không còn, kể cả theo tên): ${lost.map((x) => `«${x}»`).join(', ')} — nếu cần giữ thì cherry-pick sang nhánh mới trước.` : ' Mọi commit trong worktree đều đã có trên origin.'
+  return {
+    action: 'wait',
+    text: `Nhánh ${branch} trên origin đã được rebase ở nơi khác (push --force), worktree của app vẫn giữ lịch sử cũ: agent, test, build chạy trên code cũ và push từ app sẽ bị từ chối.${list} Đưa worktree về bản trên origin (worktree phải sạch — git status không còn gì).`,
+    commands: [`cd ${worktree || '<worktree của task>'}`, 'git fetch origin', 'git status', `git reset --hard origin/${branch}`].join('\n'),
   }
 }
 
@@ -3101,12 +3113,11 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
       const prs = await pullsForHead(repo.githubRepo, branch, integration).catch(() => [])
       return prs.some((p) => p.merged)
     }
-    const ref = async (b: string) => ((await branchWhere(repo.localPath, b)) === 'local' ? `refs/heads/${b}` : `refs/remotes/origin/${b}`)
     const mine = tasks.filter((t) => t.repoId === fr.repoId)
     if (kind === 'improve') {
       // Each improve task is a working branch of its own, split from master.
       for (const t of mine.filter((x) => x.state !== 'merged')) {
-        const nm = await newOnMaster(repo.localPath, await ref(t.branch), fromRef)
+        const nm = await newOnMaster(repo.localPath, (await taskBranchRef(repo.localPath, t.branch)).ref, fromRef)
         if (!nm) continue
         const ahead = nm.files.length ? nm.commits || 1 : 0
         rows.push({ repo: repo.name, branch: t.branch, level: 'parent', taskId: t.id, advice: parentSyncAdvice({ branch: t.branch, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(t.branch) : false, openSubtasks: 0, integration, from: sync.from, how: sync.how }) })
@@ -3126,7 +3137,10 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
         rows.push({ repo: repo.name, branch: w.baseRef, level: 'parent', parent: label, advice: parentSyncAdvice({ branch: w.baseRef, masterAhead: ahead, files: nm.files.length, mergedToIntegration: ahead && sync.how === 'rule' ? await everMerged(w.baseRef) : false, openSubtasks: open, integration, from: sync.from, how: sync.how }) })
       }
       for (const t of onIt.filter((x) => x.state !== 'merged' && (x.worktree || x.state !== 'new'))) {
-        const tref = await ref(t.branch)
+        // Origin's copy when the worktree is only behind it or was rebased elsewhere: that is what the PR and the parent see.
+        const tb = await taskBranchRef(repo.localPath, t.branch)
+        const tref = tb.ref
+        if (tb.stale) rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, stale: tb.stale, advice: staleAdvice(t.branch, t.worktree, tb.stale) })
         // Moved to its parent task's branch after its code was cut from another: rebase --onto, then the PR's base.
         const from = taskMoveFrom(getTaskRow(t.id)?.basis)
         if (from && from !== w.baseRef && remotes.includes(from)) {

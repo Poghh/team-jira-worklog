@@ -410,10 +410,10 @@ export function SyncLine({ row: r, busy = false, onScan }: { row: SyncRow; busy?
     <div className="flex flex-col gap-1.5 text-[13px]">
       <div className="flex items-center gap-2" title={r.advice.text}>
         <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (r.advice.action === 'wait' ? 'bg-surface-2 text-ink-2' : 'bg-crit-soft text-crit')}>
-          {r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
+          {r.stale ? 'WORKTREE CŨ' : r.advice.action === 'rebase' ? 'REBASE' : r.advice.action === 'merge' ? 'MERGE' : 'CHƯA SYNC'}
         </span>
         <span className="min-w-0 flex-1 truncate">
-          <b>{r.repo}</b> {r.parent && <span className="text-ink-2">· {r.parent} ·</span>} <span className="font-mono text-[12px] text-ink-2">{r.branch}</span> <span className="text-ink-2">— {r.move ? 'cần chuyển code sang nhánh task cha' : 'có code mới cần đồng bộ'}</span>
+          <b>{r.repo}</b> {r.parent && <span className="text-ink-2">· {r.parent} ·</span>} <span className="font-mono text-[12px] text-ink-2">{r.branch}</span> <span className="text-ink-2">— {r.stale ? 'origin đã rebase, worktree của app còn bản cũ' : r.move ? 'cần chuyển code sang nhánh task cha' : 'có code mới cần đồng bộ'}</span>
         </span>
         {r.advice.commands && (
           <button type="button" aria-expanded={open} className={BTN + ' shrink-0 !py-1 text-[12px]'} onClick={() => setOpen(!open)}>

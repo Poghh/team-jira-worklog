@@ -82,6 +82,27 @@ export async function ensureWorktree(repoPath: string, root: string, name: strin
   })
 }
 
+/**
+ * Which copy of a task branch says where its code stands: the local one (worktree) or origin's. Origin's when the
+ * local one is only behind it, or when origin was rewritten elsewhere (rebased on another machine, then
+ * force-pushed) — `stale` then lists the subjects of local commits origin no longer has, to tell the user that the
+ * app's worktree still holds the old history. The local one when it has commits not pushed yet.
+ */
+export async function taskBranchRef(repoPath: string, branch: string): Promise<{ ref: string; stale?: string[] }> {
+  const local = `refs/heads/${branch}`
+  const remote = `refs/remotes/origin/${branch}`
+  if (!(await refExists(repoPath, local))) return { ref: remote }
+  if (!(await refExists(repoPath, remote))) return { ref: local }
+  if (await contains(repoPath, remote, local)) return { ref: remote }
+  if (await contains(repoPath, local, remote)) return { ref: local }
+  // Diverged: a commit counts as kept when origin has it by content (--cherry-pick) or by subject (a rebase that
+  // resolved conflicts changes the patch, not the message).
+  const theirs = new Set((await git(repoPath, ['log', '--format=%s', `${local}..${remote}`]).catch(() => '')).split('\n').filter(Boolean))
+  const mine = (await git(repoPath, ['log', '--right-only', '--cherry-pick', '--no-merges', '--format=%s', `${remote}...${local}`]).catch(() => '')).split('\n').filter(Boolean)
+  const stale = mine.filter((x) => !theirs.has(x))
+  return { ref: remote, stale }
+}
+
 /** Where the task branch exists already: on this machine, on origin, or nowhere yet. */
 export async function branchWhere(repoPath: string, branch: string): Promise<'local' | 'remote' | 'new'> {
   if (await refExists(repoPath, `refs/heads/${branch}`)) return 'local'
@@ -298,16 +319,19 @@ export async function mergeBase(repoPath: string, a: string, b: string): Promise
 }
 
 /**
- * Commits of `theirs` (a UI-mockup branch) whose change is not in `ours` yet
- * (patch-equivalent ones count as in: picked before, then merged), oldest first.
+ * Commits of `theirs` (a UI-mockup branch) whose change is not in `ours` yet, oldest first. In already: a
+ * patch-equivalent commit (picked before, then merged), or one of the same subject — a rebase that resolved
+ * conflicts, or the task's own code on top, changes the patch and the sha but keeps the message.
  */
 export async function commitsToPick(repoPath: string, ours: string, theirs: string): Promise<Array<{ sha: string; subject: string }> | null> {
   try {
     const out = await git(repoPath, ['log', '--no-merges', '--cherry-pick', '--right-only', '--reverse', '--format=%H%x09%s', `${ours}...${theirs}`])
+    const have = new Set((await git(repoPath, ['log', '--no-merges', '--left-only', '--format=%s', `${ours}...${theirs}`])).split('\n').filter(Boolean))
     return out
       .split('\n')
       .filter(Boolean)
       .map((l) => ({ sha: l.split('\t')[0], subject: l.split('\t').slice(1).join('\t') }))
+      .filter((c) => !have.has(c.subject))
   } catch {
     return null
   }
