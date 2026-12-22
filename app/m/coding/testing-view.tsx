@@ -593,7 +593,7 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
           >
             Chạy «Test toàn bộ» SDK
           </button>
-          <Help align="left" text="App chạy toàn bộ test của SDK trong worktree trên máy bạn (không tốn token, mất vài phút). Xong mà pass thì các case này tự chuyển Pass. Theo dõi ở tab «Test & build SDK»." />
+          <Help align="left" text="App chạy toàn bộ test của SDK trong worktree trên máy bạn (không tốn token, mất vài phút). Xong mà pass thì các case này tự chuyển Pass. Theo dõi ở bước «Chạy lại test»." />
         </div>
       )}
       {byAgent.length > 0 && (

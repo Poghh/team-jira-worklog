@@ -29,7 +29,8 @@ import { SdkLocalPanel } from './sdk-local'
 import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { HandBackBanner } from './hand-back'
-import { CodeChanges, TaskProgress, type WorkTab } from './work-view'
+import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import { currentJob } from '@/lib/modules/coding/turn-job'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
@@ -125,6 +126,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     if (r.ok) setTesting(r.data ?? null)
   }, [codeTask, initial.task?.id])
   const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
+  const testLeft = testing && testing.coded ? [...testing.cases, ...testing.foreign].filter((c) => c.kind === 'auto' ? c.state !== 'pass' && c.state !== 'skip' : c.state === 'fail').length : 0
   /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
   const goTab = (x: WorkTab) => setTab(x === 'test' ? 'testing' : x)
   useEffect(() => {
@@ -368,20 +370,23 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} stamp={`${t.state}-${running}-${t.updatedAt}`} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
-              <TaskProgress
-                task={t}
-                running={running}
-                review={lastReview}
-                sdk={sdk}
-                testing={testing}
-                sdkRepo={sdkRepo}
+              <WorkTabs
                 tab={tab}
-                lead={[{ id: 'diff', icon: '⇄', label: 'Thay đổi code' }, ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : [])]}
-                onGo={goTab}
+                onTab={goTab}
+                tabs={[
+                  // Most used first: the PR's review, the code, the commit; tests folded; the agent's log last.
+                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : []),
+                  { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
+                  { id: 'self', icon: '◎', label: 'Tự review', badge: lastReview && mustFix(lastReview).length ? `${mustFix(lastReview).length} phải sửa` : undefined, tone: 'warn' },
+                  { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
+                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testing?.rerun ? `đang chạy ${testing.rerun.count} case` : testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testing?.rerun || testLeft ? ('warn' as const) : ('good' as const) }] : []),
+                  { id: 'result', icon: running ? '●' : '≡', label: running ? 'Agent đang làm' : 'Nhật ký agent', badge: running ? currentJob(data.turns).now.replace(/^đang /, '') : undefined, quiet: !running },
+                ]}
               />
               <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
@@ -463,9 +468,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               </div>
               {!t.uiMockup && (
                 <div className={tab === 'testing' ? 'flex flex-col gap-4' : 'hidden'}>
-                  <section className={CARD + ' flex flex-col gap-2'}>
+                  <section id="step-cases" className={CARD + ' flex scroll-mt-24 flex-col gap-2'}>
                     <div className="flex items-center gap-2">
-                      <h2 className="text-[14px] font-semibold">Testing</h2>
+                      <h2 className="text-[14px] font-semibold">Case cần kiểm</h2>
                       <Help text="Case test của task: Auto (agent / app chạy) và Manual (bạn test trên máy). Case test chung với task khác (vd SDK + iOS) hiện ở cả hai task. Push và PR Draft cần mọi case Auto đã Pass hoặc bỏ qua có lý do; chuyển PR sang Ready for review cần cả case Manual. Toàn bộ task của việc: bước Testing ở trang việc." align="left" />
                       <Link href={`/m/coding/${feature.id}?step=testing`} className="ml-auto text-[12px] text-accent-ink hover:underline">
                         Testing cả việc →
@@ -3398,7 +3403,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
         />
         )}
         <Check ok={c.secrets.length ? (secretsOk ? true : false) : true} title="Không lộ bí mật" note={c.secrets.length ? `${c.secrets.length} dòng nghi là token / key` : 'không thấy token / key'} />
-        {!mock && <Check ok={testing ? !held : null} title="Testing" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
+        {!mock && <Check ok={testing ? !held : null} title="Case cần kiểm" note={testing ? (held ? 'còn case chưa pass — chưa push được' : `đủ test${testing.cases.length + testing.foreign.length ? ` · ${testing.cases.length + testing.foreign.length} case` : ''}`) : 'đang đọc…'} />}
         <Check
           ok={review ? mustFix(review).length === 0 : null}
           title="Tự review"
@@ -3497,7 +3502,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
 
       {!mock && testing && (testing.cases.length > 0 || testing.foreign.length > 0) && (
         <div className={CARD + ' flex flex-wrap items-center gap-2 text-[12.5px]'}>
-          <h3 className="text-[13.5px] font-semibold">Testing</h3>
+          <h3 className="text-[13.5px] font-semibold">Case cần kiểm</h3>
           <span className="text-ink-2">{caseCounts([...testing.cases, ...testing.foreign])}</span>
           {testing.pushBlocked ? (
             <span className="w-full text-warn">🔒 Chưa push / tạo PR draft được: {testing.pushBlocked}</span>
@@ -3516,7 +3521,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
             </span>
           )}
           <button type="button" className={BTN + ' ml-auto !py-0.5 text-[12px]'} onClick={onGoTesting}>
-            Mở tab Testing
+            Mở tab Test
           </button>
         </div>
       )}
@@ -3528,7 +3533,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
         </span>
         {held && (
           <button type="button" className="text-[12px] text-warn underline" onClick={onGoTesting} title={held}>
-            🔒 Push chờ Testing xong — xem cần chạy gì →
+            🔒 Push chờ «Case cần kiểm» xong — xem cần chạy gì →
           </button>
         )}
         <div className="ml-auto flex flex-wrap gap-2">
