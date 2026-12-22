@@ -140,7 +140,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
           ) : (
             <ul className="flex flex-col gap-2">
               {shown.filter((c) => all_ || open(c)).map((c) => (
-                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
+                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} agentBusy={t.agentBusy} onChanged={onChanged} />
               ))}
             </ul>
           )}
@@ -309,7 +309,7 @@ function ManualGroups({ cases, showDone, t, featureId, onChanged }: { cases: Cas
               (list.length ? (
                 <ul className="flex flex-col gap-2 p-2">
                   {list.map((c) => (
-                    <CaseRow key={keyOf(c)} c={c} next={keyOf(c) === next} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
+                    <CaseRow key={keyOf(c)} c={c} next={keyOf(c) === next} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} agentBusy={t.agentBusy} onChanged={onChanged} />
                   ))}
                 </ul>
               ) : (
@@ -516,7 +516,7 @@ function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void })
   )
 }
 
-/** The next step to a PR, one click away: push first (task page), else the PR composer (Code review) on this branch. */
+/** The next step to a PR, one click away: push first (task page), else the PR composer (Git & PR) on this branch. */
 export function PrQuick({ t }: { t: TaskTesting }) {
   if (t.state === 'merged' || t.state === 'pr' || !t.coded || t.pushBlocked) return null
   // The PR is there already (the task went back to «ready» while fixing review points): push the fix, the PR follows.
@@ -547,7 +547,7 @@ export function PrQuick({ t }: { t: TaskTesting }) {
     )
   const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: t.prBase, ...(draft ? { draft: '1' } : {}) })
   return (
-    <Link href={`/m/code-review?${q}`} className={BTN_PRI + ' !py-0.5 text-[12px]'} title={`Mở Soạn PR (Code review) với nhánh ${t.branch} → ${t.prBase}: tiêu đề, mô tả, label theo quy tắc; rồi bấm tạo trên GitHub${draft ? ' dạng Draft' : ''}. App không tự tạo PR.`}>
+    <Link href={`/m/pr?${q}`} className={BTN_PRI + ' !py-0.5 text-[12px]'} title={`Mở Soạn PR (Git & PR) với nhánh ${t.branch} → ${t.prBase}: tiêu đề, mô tả, label theo quy tắc; rồi bấm tạo trên GitHub${draft ? ' dạng Draft' : ''}. App không tự tạo PR.`}>
       {draft ? 'Soạn PR Draft →' : 'Soạn PR →'}
     </Link>
   )
@@ -593,7 +593,7 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
           >
             Chạy «Test toàn bộ» SDK
           </button>
-          <Help align="left" text="App chạy toàn bộ test của SDK trong worktree trên máy bạn (không tốn token, mất vài phút). Xong mà pass thì các case này tự chuyển Pass. Theo dõi ở tab «Test & build SDK»." />
+          <Help align="left" text="App chạy toàn bộ test của SDK trong worktree trên máy bạn (không tốn token, mất vài phút). Xong mà pass thì các case này tự chuyển Pass. Theo dõi ở bước «Chạy lại test»." />
         </div>
       )}
       {byAgent.length > 0 && (
@@ -779,7 +779,7 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
   )
 }
 
-function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; onChanged: () => void }) {
+function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], agentBusy = false, onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; /** The task's agent is at work: a request to it waits until it is done. */ agentBusy?: boolean; onChanged: () => void }) {
   const manual = c.kind === 'manual'
   const pairs = manual ? pairSteps(c) : null
   const [toggled, setToggled] = useState<boolean | null>(null)
@@ -947,11 +947,11 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
               {agents.map((a) => (
                 <span key={a.id} className="inline-flex items-center gap-1.5">
                   {c.log?.file && (
-                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('log', a.id)}>
+                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || agentBusy} onClick={() => agent('log', a.id)}>
                       Nhờ agent {a.label} đọc log
                     </button>
                   )}
-                  <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('debug', a.id)}>
+                  <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy || agentBusy} onClick={() => agent('debug', a.id)}>
                     Nhờ agent {a.label} gắn log debug
                   </button>
                 </span>

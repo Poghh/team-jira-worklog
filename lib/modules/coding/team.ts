@@ -104,8 +104,13 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
   await fs.mkdir(path.join(f.folder, 'status'), { recursive: true })
   const file = path.join(f.folder, 'status', `${me}.json`)
   // Write then rename: Drive never syncs a half-written file.
-  await fs.writeFile(`${file}.tmp`, JSON.stringify(body, null, 2))
-  await fs.rename(`${file}.tmp`, file)
+  // A temp name per write: two writes at once (several refreshes) each rename their own file, never the other's.
+  const tmp = `${file}.${process.pid}-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.tmp`
+  await fs.writeFile(tmp, JSON.stringify(body, null, 2))
+  await fs.rename(tmp, file).catch(async (err) => {
+    await fs.rm(tmp, { force: true }).catch(() => {})
+    throw err
+  })
 }
 
 /**

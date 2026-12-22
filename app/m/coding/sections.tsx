@@ -99,7 +99,8 @@ export function DocSections({
     if (wasBusy.current && !busyNow) setBust((b) => b + 1)
     wasBusy.current = busyNow
   }, [busyNow])
-  const images = imageBase && bust ? imageBase.replace(/([?&])rel=/, `$1v=${bust}&rel=`) : imageBase
+  // The part's last drawing time counts too: with turns queued back to back the agent is never «done» in between.
+  const imagesOf = (p: SectionView) => (imageBase && (bust || p.drawnAt) ? imageBase.replace(/([?&])rel=/, `$1v=${bust}-${p.drawnAt ?? 0}&rel=`) : imageBase)
   const was = useRef(false)
   useEffect(() => {
     if (was.current && !editing) onAgentDone?.()
@@ -241,7 +242,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={imagesOf(p)} talkAt={talkAt} />
       ))}
     </div>
   )
@@ -252,6 +253,7 @@ const IMPACT_KIND = { conflict: 'đang mâu thuẫn', unneeded: 'có thể khôn
 /** Another part was just edited and this one no longer fits: shown until the user edits / approves it, asks the agent, or closes it. */
 /** `busy`: the agent is at work — an ask sent now waits in its queue (read when the step it is on is done). */
 function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: SectionTarget; part: SectionView; busy: boolean; reload: () => Promise<void>; onStarted?: () => void }) {
+  const running = p.thread.some((x) => x.running)
   // Asked already (sent, waiting or being done): the warning stays until the part changes, but is not sent twice.
   const [sent, setSent] = useState<string[]>([])
   const [pending, setPending] = useState('')
@@ -264,8 +266,10 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
     await reload()
     if (r.ok) onStarted?.()
   }
+  // Asked here or from another screen (the server knows the asks no turn answered yet): not sent twice.
+  const isSent = (x: NonNullable<SectionView['impacts']>[number]) => x.asked || sent.includes(x.key)
   // Not asked yet: what "sửa tất cả" sends.
-  const waiting = p.impacts!.filter((x) => !sent.includes(x.key))
+  const waiting = p.impacts!.filter((x) => !isSent(x))
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]" role="status">
       {waiting.length > 1 && (
@@ -295,7 +299,7 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
           <span className="flex shrink-0 gap-1">
             <button
               type="button"
-              disabled={Boolean(pending) || sent.includes(x.key)}
+              disabled={Boolean(pending) || isSent(x)}
               className={BTN + ' !py-0.5 text-[12px]'}
               title={busy ? 'Agent đang làm việc khác — yêu cầu này xếp hàng, agent làm khi xong' : 'Nhờ agent sửa phần này cho khớp (chỉ phần này)'}
               onClick={() =>
@@ -306,7 +310,7 @@ function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: 
                 })
               }
             >
-              {pending === x.key ? 'Đang gửi…' : sent.includes(x.key) ? (busy ? 'Đã xếp hàng' : 'Đã gửi') : x.kind === 'unneeded' ? 'Nhờ AI xem bỏ / gọn lại' : busy ? 'Nhờ AI sửa (xếp hàng)' : 'Nhờ AI sửa cho khớp'}
+              {pending === x.key ? 'Đang gửi…' : isSent(x) ? (running ? 'Agent đang sửa…' : busy ? 'Đã xếp hàng' : 'Đã gửi') : x.kind === 'unneeded' ? 'Nhờ AI xem bỏ / gọn lại' : busy ? 'Nhờ AI sửa (xếp hàng)' : 'Nhờ AI sửa cho khớp'}
             </button>
             <button type="button" disabled={Boolean(pending)} className={BTN_GHOST + ' !py-0.5 text-[12px]'} title="Bạn đã xem — không cần sửa" onClick={() => run(x.key + ':x', () => dismissImpactAction(target, p.title, x.key))}>
               Bỏ qua
@@ -641,7 +645,7 @@ function Part({
         ) : null}
         {p.impacts?.length ? (
           <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={p.impacts.map((x) => `Do sửa «${x.from.join('», «')}»: ${x.why}`).join('\n')}>
-            ⚠ {IMPACT_KIND[p.impacts[0].kind]}
+            {p.impacts.every((x) => x.asked) ? `↻ đã nhờ sửa: ${IMPACT_KIND[p.impacts[0].kind]}` : `⚠ ${IMPACT_KIND[p.impacts[0].kind]}`}
           </span>
         ) : null}
         <span className={'rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (p.reviewing && !running ? 'bg-accent-soft text-accent-ink' : pill.cls)}>{running ? 'Agent đang sửa…' : p.reviewing ? 'Reviewer đang góp ý…' : p.state === 'ok' && p.reviewedBy ? `${pill.label} · ${p.reviewedBy}` : pill.label}</span>

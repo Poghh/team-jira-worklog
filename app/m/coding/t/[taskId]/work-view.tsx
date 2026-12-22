@@ -44,15 +44,18 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   const r = t.result
   const steps: Step[] = []
   steps.push(
-    running
-      ? { title: 'Agent', status: t.state === 'reviewing' ? 'đang tự review' : t.casesPrev ? 'đang viết lại case test (không đụng code)' : 'đang làm', tone: 'run', tab: 'result' }
+    running && t.state !== 'reviewing'
+      ? // Written already: the turn running now is said on the agent's tab, not the task back at step 1.
+        r
+        ? { title: 'Code', status: 'đã có code — agent đang sửa thêm', tone: 'good', tab: 'result' }
+        : { title: 'Code', status: 'agent đang viết', tone: 'run', tab: 'result' }
       : t.state === 'new'
-        ? { title: 'Agent', status: 'chưa chạy', tone: 'idle', tab: 'result' }
+        ? { title: 'Code', status: 'chưa làm', tone: 'idle', tab: 'result' }
         : t.state === 'question'
-          ? { title: 'Agent', status: 'đang hỏi bạn', tone: 'warn', tab: 'result' }
+          ? { title: 'Code', status: 'agent đang hỏi bạn', tone: 'warn', tab: 'result' }
           : t.state === 'failed'
-            ? { title: 'Agent', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
-            : { title: 'Agent', status: 'đã code xong', tone: 'good', tab: 'result' },
+            ? { title: 'Code', status: r?.status === 'blocked' ? 'bị vướng' : 'lỗi', tone: 'crit', tab: 'result' }
+            : { title: 'Code', status: 'đã code xong', tone: 'good', tab: 'result' },
   )
   // The app ran the whole suite again after the agent, on the current code, and all passed: the agent's failures
   // (a port taken on the Mac…) are settled — nothing to run again.
@@ -60,35 +63,37 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   // A UI mockup is only looked at and chosen: no test — no step for it.
   if (!t.uiMockup) steps.push(
     r?.tests && r.tests.failed && fullOk
-      ? { title: 'Test (agent chạy)', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
+      ? { title: 'Agent tự test', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
       : r?.tests && !r.tests.failed && testing?.cases.some((c) => c.kind === 'auto' && c.source === 'agent' && c.state === 'stale')
-      ? { title: 'Test (agent chạy)', status: 'code đổi sau lần chạy — chạy lại', tone: 'warn', tab: 'testing' }
+      ? { title: 'Agent tự test', status: 'code đổi sau lần chạy — chạy lại', tone: 'warn', tab: 'testing' }
       : r?.tests
-      ? { title: 'Test (agent chạy)', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
-      : { title: 'Test (agent chạy)', status: 'chưa báo', tone: 'idle', tab: 'result' },
+      ? { title: 'Agent tự test', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
+      : { title: 'Agent tự test', status: 'chưa báo', tone: 'idle', tab: 'result' },
   )
-  if (sdkWait) steps.push({ title: 'Test (app chạy)', status: LOADING, tone: 'idle', tab: 'test' })
+  if (sdkWait) steps.push({ title: 'Chạy lại test', status: LOADING, tone: 'idle', tab: 'test' })
   if (sdk?.supported) {
     const j = [sdk.jobs.test, sdk.jobs.testAll].filter(Boolean).sort((a, b) => b!.startedAt - a!.startedAt)[0]
     steps.push(
       !j
-        ? { title: 'Test (app chạy)', status: 'chưa chạy', tone: 'idle', tab: 'test' }
+        ? { title: 'Chạy lại test', status: 'chưa chạy', tone: 'idle', tab: 'test' }
         : j.state === 'running'
-          ? { title: 'Test (app chạy)', status: 'đang chạy', tone: 'run', tab: 'test' }
+          ? { title: 'Chạy lại test', status: 'đang chạy', tone: 'run', tab: 'test' }
           : sdk.codeChangedAt > j.startedAt
-            ? { title: 'Test (app chạy)', status: 'code đã sửa sau lần chạy — chạy lại', tone: 'warn', tab: 'test' }
+            ? { title: 'Chạy lại test', status: 'code đã sửa sau lần chạy — chạy lại', tone: 'warn', tab: 'test' }
             : j.tests && j.tests.failed === 0 && j.state === 'ok' && j.skipped.some((x) => x.reason === 'port')
-              ? { title: 'Test (app chạy)', status: `${j.tests.passed} pass · ${j.skipped.filter((x) => x.reason === 'port').length} test chưa chạy`, tone: 'warn', tab: 'test' }
+              ? { title: 'Chạy lại test', status: `${j.tests.passed} pass · ${j.skipped.filter((x) => x.reason === 'port').length} test chưa chạy`, tone: 'warn', tab: 'test' }
               : j.tests && j.tests.failed === 0 && j.state === 'ok'
-              ? { title: 'Test (app chạy)', status: `pass hết · ${j.tests.passed} test${j.skipped.length ? ` · bỏ ${j.skipped.length} trybuild` : ''}`, tone: 'good', tab: 'test' }
+              ? { title: 'Chạy lại test', status: `pass hết · ${j.tests.passed} test${j.skipped.length ? ` · bỏ ${j.skipped.length} trybuild` : ''}`, tone: 'good', tab: 'test' }
               : j.tests && j.tests.failed > 0
-                ? { title: 'Test (app chạy)', status: `chưa pass · ${j.tests.failed} test lỗi`, tone: 'crit', tab: 'test' }
-                : { title: 'Test (app chạy)', status: 'không chạy được — xem log', tone: 'crit', tab: 'test' },
+                ? { title: 'Chạy lại test', status: `chưa pass · ${j.tests.failed} test lỗi`, tone: 'crit', tab: 'test' }
+                : { title: 'Chạy lại test', status: 'không chạy được — xem log', tone: 'crit', tab: 'test' },
     )
   }
   // A UI mockup is not reviewed after each round (it is redrawn many times): only when the user asks.
   steps.push(
-    review
+    t.state === 'reviewing'
+      ? { title: 'Tự review', status: 'đang review', tone: 'run', tab: 'self' }
+      : review
       ? mustFix(review).length
         ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'self' }
         : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'self' }
@@ -109,24 +114,24 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
             : { title: 'Build SDK local', status: 'chưa build', tone: 'idle', tab: 'test' },
     )
   }
-  if (!t.uiMockup && !testing && t.mode === 'code') steps.push({ title: 'Testing', status: LOADING, tone: 'idle', tab: 'testing' })
+  if (!t.uiMockup && !testing && t.mode === 'code') steps.push({ title: 'Case cần kiểm', status: LOADING, tone: 'idle', tab: 'testing' })
   if (!t.uiMockup && testing) {
     const all = [...testing.cases, ...testing.foreign]
     const n = (...s: string[]) => all.filter((c) => s.includes(c.state)).length
     steps.push(
       t.state === 'merged'
-        ? { title: 'Testing', status: 'đã xong', tone: 'good', tab: 'testing' }
+        ? { title: 'Case cần kiểm', status: 'đã xong', tone: 'good', tab: 'testing' }
         : !all.length
-          ? { title: 'Testing', status: testing.coded ? 'agent chưa ghi case' : 'chờ code xong', tone: 'idle', tab: 'testing' }
+          ? { title: 'Case cần kiểm', status: testing.coded ? 'agent chưa ghi case' : 'chờ code xong', tone: 'idle', tab: 'testing' }
           : n('fail')
-            ? { title: 'Testing', status: `${n('fail')} case fail`, tone: 'crit', tab: 'testing' }
+            ? { title: 'Case cần kiểm', status: `${n('fail')} case fail`, tone: 'crit', tab: 'testing' }
             : n('running')
-              ? { title: 'Testing', status: `đang chạy ${n('running')} case`, tone: 'run', tab: 'testing' }
+              ? { title: 'Case cần kiểm', status: `đang chạy ${n('running')} case`, tone: 'run', tab: 'testing' }
             : testing.casesTurn?.state === 'running'
-              ? { title: 'Testing', status: testing.casesTurn.guideOnly ? 'đang viết mô tả để test' : testing.casesTurn.title ? 'agent đang xem 1 case' : 'đang viết lại case test', tone: 'run', tab: 'testing' }
+              ? { title: 'Case cần kiểm', status: testing.casesTurn.guideOnly ? 'đang viết mô tả để test' : testing.casesTurn.title ? 'agent đang xem 1 case' : 'đang viết lại case test', tone: 'run', tab: 'testing' }
             : testing.prBlocked
-              ? { title: 'Testing', status: [n('todo', 'stale') ? `${n('todo', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
-              : { title: 'Testing', status: `đủ test · ${n('pass')} pass${n('skip') ? ` · ${n('skip')} bỏ qua` : ''}`, tone: 'good', tab: 'testing' },
+              ? { title: 'Case cần kiểm', status: [n('todo', 'stale') ? `${n('todo', 'stale')} chưa test` : '', n('blocked') ? `${n('blocked')} chờ task khác` : ''].filter(Boolean).join(' · ') || 'chưa xong', tone: 'warn', tab: 'testing' }
+              : { title: 'Case cần kiểm', status: `đủ test · ${n('pass')} pass${n('skip') ? ` · ${n('skip')} bỏ qua` : ''}`, tone: 'good', tab: 'testing' },
     )
   }
   const git: Record<string, [string, Tone]> = {
@@ -139,6 +144,14 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   const g = git[t.casesPrev ?? t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
+  // Several steps share the tab «Test»: a click goes to the step's own part of it.
+  const go = (s: Step) => {
+    onGo(s.tab)
+    requestAnimationFrame(() => {
+      const el = document.getElementById(s.tab === 'test' ? (s.title === 'Build SDK local' ? 'step-sdk-build' : 'step-sdk-test') : s.tab === 'testing' ? 'step-cases' : '')
+      if (el && (s.tab === 'test' || el.getBoundingClientRect().top < 0)) el.scrollIntoView({ behavior: 'smooth', block: 'start' })
+    })
+  }
   // One slim bar: a done step is its name with ✓ (its status on hover); a step that needs a look says why.
   return (
     <nav aria-label="Tiến độ task" className="flex flex-wrap items-center gap-y-1 rounded-md border border-line bg-surface px-1.5 py-1 text-[12.5px]">
@@ -147,8 +160,8 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
           {i > 0 && <span className="px-0.5 text-ink-3/60" aria-hidden>›</span>}
           <button
             type="button"
-            onClick={() => onGo(s.tab)}
-            title={`${i + 1} · ${s.title}: ${s.status}`}
+            onClick={() => go(s)}
+            title={`${i + 1} · ${s.title}: ${s.status}${HINT[s.title] ? `\n${HINT[s.title]}` : ''}`}
             className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (s.tone === 'good' || s.tone === 'idle' ? '' : CHIP[s.tone])}
           >
             <span className={'flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none ' + MARK[s.tone]}>{s.tone === 'good' ? '✓' : s.tone === 'warn' || s.tone === 'crit' ? '!' : s.tone === 'run' ? '' : i + 1}</span>
@@ -161,7 +174,13 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   )
 }
 
-const SHORT: Record<string, string> = { 'Test (agent chạy)': 'Test agent', 'Test (app chạy)': 'Test app', 'Build SDK local': 'Build SDK', 'Commit → PR → merge': 'Commit · PR' }
+const SHORT: Record<string, string> = { 'Build SDK local': 'Build SDK', 'Commit → PR → merge': 'Commit · PR' }
+/** Three steps about tests: who runs each, said on hover. */
+const HINT: Record<string, string> = {
+  'Agent tự test': 'Test tự động agent chạy trong lượt code, kết quả do agent báo.',
+  'Chạy lại test': 'App chạy lại test độc lập khi bạn bấm, không dựa vào lời agent.',
+  'Case cần kiểm': 'Danh sách case của task: Auto (agent / app chạy) và Manual (bạn thử trên máy).',
+}
 const CHIP: Record<Tone, string> = { good: '', idle: '', warn: 'bg-warn-soft/60', crit: 'bg-crit-soft/60', run: 'bg-accent-soft/60' }
 const MARK: Record<Tone, string> = { good: 'bg-good-soft text-good', warn: 'bg-warn text-ground', crit: 'bg-crit text-ground', run: 'bg-accent animate-pulse', idle: 'border border-line-strong text-ink-3' }
 

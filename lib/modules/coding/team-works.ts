@@ -24,7 +24,8 @@ export interface TeamWork {
   name: string
   key: string
   title: string
-  members: Array<{ member: string; updatedAt: string; tasks: number }>
+  /** `left`: when that member left the work (it is no longer theirs to carry). */
+  members: Array<{ member: string; updatedAt: string; tasks: number; left?: string }>
   repos: Array<{ name: string; scope?: string }>
   progress: { current: StepId; index: number; total: number; state: StepStatus; steps?: Partial<Record<StepId, StepStatus>> } | null
   code: { merged: number; total: number }
@@ -33,6 +34,8 @@ export interface TeamWork {
   updatedAt: string
   /** This machine has joined it: its local id. */
   localId: number | null
+  /** This machine joined it, then left it. */
+  localLeft: boolean
 }
 
 const KINDS = Object.keys(KIND_DIR) as ItemKind[]
@@ -103,13 +106,14 @@ export async function listTeamWorks(): Promise<TeamWork[]> {
         name: e.name,
         key,
         title,
-        members: files.map((f) => ({ member: f.member, updatedAt: f.updatedAt, tasks: f.tasks.length })),
+        members: files.map((f) => ({ member: f.member, updatedAt: f.updatedAt, tasks: f.tasks.length, left: f.left?.at })),
         repos: (files.find((f) => f.repos.length)?.repos ?? []).map((r) => ({ name: r.name, scope: r.scope })),
         progress: await teamProgress(kind, folder, files),
         code: { merged: code.filter((t) => t.state === 'merged').length, total: code.length },
         changes,
         updatedAt: files.map((f) => f.updatedAt).sort().pop() || (st ? new Date(st.mtimeMs).toISOString() : ''),
         localId: mine?.id ?? null,
+        localLeft: mine?.status === 'archived',
       })
     }
   }

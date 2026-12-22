@@ -35,7 +35,9 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
   const localRepoId = (name: string) => repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.id ?? ''
   const theirs = openTeamTasks(team, tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean)).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
-  const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
+  // A subtask whose parent task is left out cannot be made (no parent on Jira): not counted as waiting either.
+  const off = new Set((batch?.items ?? []).filter((i) => !i.include).map((i) => i.id))
+  const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey) && !(i.parentId && off.has(i.parentId)))
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f as never, tasks, steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)

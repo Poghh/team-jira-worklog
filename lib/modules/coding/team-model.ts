@@ -124,6 +124,9 @@ export function parseTeamFile(raw: string): TeamFile | null {
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
       split: parseSplit(v.split),
+      // Kept, not dropped: who left (banner, holders, agents stopped) and answers given for a teammate's agent.
+      ...(v.left && typeof v.left === 'object' && typeof v.left.at === 'string' ? { left: { at: v.left.at, note: String(v.left.note ?? '') } } : {}),
+      ...(Array.isArray(v.mateAnswers) ? { mateAnswers: v.mateAnswers.filter((a) => a && typeof a.member === 'string' && typeof a.taskId === 'number' && typeof a.text === 'string') } : {}),
     }
   } catch {
     return null
@@ -165,16 +168,25 @@ export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<Team
  * showing on the machine that took it (or saw someone else take it). `takenBy`: who took it over — `''` for
  * this machine, the member's name for someone else; absent when nobody did.
  */
-export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; takenBy?: string }> {
+/** `fileAt`: when the member's status file was last written (epoch s) — an old one means their changes are not reaching the shared folder. */
+export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; fileAt: number; takenBy?: string; left?: string }> {
   const here = new Set(takenHere)
   const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam && !t.handedBack).map((t) => [t.fromTeam, m.member] as const)))
   return team.flatMap((m) =>
     m.tasks.filter((t) => !t.handedBack).map((t) => {
       const key = `${m.member}:${t.id}`
       const takenBy = here.has(key) ? '' : by.get(key)
-      return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
+      return { ...t, member: m.member, fileAt: Math.floor(Date.parse(m.updatedAt) / 1000) || 0, ...(takenBy !== undefined ? { takenBy } : {}), ...(m.left ? { left: m.left.at } : {}) }
     }),
   )
+}
+
+/**
+ * A task of a member who left, with nothing in it left to take over: someone carries it on already, it was taken from
+ * someone (it went back to them), it never started, or it is merged. Off the list of teammates' tasks.
+ */
+export function settledOfLeft(t: { left?: string; takenBy?: string; fromTeam?: string; state: string }): boolean {
+  return Boolean(t.left) && (t.takenBy !== undefined || Boolean(t.fromTeam) || t.state === 'new' || t.state === 'merged')
 }
 
 /** One row of a Jira breakdown (a parent task or a subtask), as the step shows it and the team file carries it. */
@@ -244,11 +256,13 @@ export function teamPlan(team: TeamFile[]): { member: string; rows: PlanRow[]; e
  * Who holds each subtask among teammates: a code task doing it (their file), else their pick. Taken-over tasks
  * count for whoever has them now.
  */
-export function subtaskHolders(team: TeamFile[]): Record<string, { member: string; state?: string; taskId?: number }> {
-  const out: Record<string, { member: string; state?: string; taskId?: number }> = {}
-  for (const m of team) for (const [k] of Object.entries(m.picks ?? {})) out[k] ??= { member: m.member }
+export function subtaskHolders(team: TeamFile[]): Record<string, { member: string; state?: string; taskId?: number; left?: string }> {
+  const out: Record<string, { member: string; state?: string; taskId?: number; left?: string }> = {}
+  // `left`: the holder left the work — their agent no longer runs; the state is where they stopped.
+  const left = (m: TeamFile) => (m.left ? { left: m.left.at } : {})
+  for (const m of team) for (const [k] of Object.entries(m.picks ?? {})) out[k] ??= { member: m.member, ...left(m) }
   for (const m of team)
     for (const t of m.tasks)
-      if (t.mode === 'code' && !t.uiMockup && !t.handedBack) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state, taskId: t.id }
+      if (t.mode === 'code' && !t.uiMockup && !t.handedBack) for (const k of new Set([t.jiraKey, ...(t.keys ?? [])].filter(Boolean))) out[k] = { member: m.member, state: t.state, taskId: t.id, ...left(m) }
   return out
 }

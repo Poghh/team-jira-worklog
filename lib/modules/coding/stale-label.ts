@@ -19,6 +19,8 @@ export const MOCKUP_AGAIN = 'đang mockup lại'
 export interface StaleStep {
   count: number
   what: string[]
+  /** The document tasks to open to approve the changed parts. */
+  tasks?: number[]
 }
 
 /** Screens without a mockup into a step's flag: "missing" and "images not inserted yet" told apart. */
@@ -56,6 +58,11 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
   const remock = n((w) => w.startsWith(MARK.updating) && w.includes(MOCKUP_AGAIN))
   const updating = n((w) => w.startsWith(MARK.updating)) - remock
   const wait = n((w) => w.startsWith(MARK.wait))
+  // «Chờ bước khác» is three things (chain.ts): an agent busy with its turn, earlier steps still moving, or documents
+  // not approved yet. Said as what it is — a step waiting on a busy agent is not waiting on any approval.
+  const waitBusy = n((w) => w.startsWith(MARK.wait) && w.includes('agent của task đang bận'))
+  const waitHold = n((w) => w.startsWith(MARK.wait) && w.includes('đợi các bước trước xong hết'))
+  const waitDocs = wait - waitBusy - waitHold
   const manual = n((w) => w.includes('sửa tay chưa nhờ agent check'))
   const republish = n((w) => w.includes('chưa đăng lại Confluence') && !w.includes('phần chưa duyệt lại'))
   const review = what.length - missing - unplaced - act - updating - remock - wait - manual - republish
@@ -69,7 +76,9 @@ export function staleLabel(what: string[]): { label: string; loud: boolean } {
     unplaced ? `${unplaced} màn có ảnh chưa chèn` : '',
     manual ? 'sửa tay chưa nhờ agent check' : '',
     republish ? 'chưa đăng lại Confluence' : '',
-    wait ? 'chờ tài liệu bước trước duyệt lại' : '',
+    waitDocs ? 'chờ tài liệu bước trước duyệt lại' : '',
+    waitHold ? 'chờ các bước trước cập nhật xong' : '',
+    waitBusy ? 'agent đang bận — xong lượt app tự gửi thay đổi' : '',
     updating ? 'agent đang cập nhật' : '',
   ].filter(Boolean)
   return { label: parts.slice(0, 2).join(' · ') || 'cần xem lại', loud: Boolean(act || review || missing || unplaced || manual || republish) }

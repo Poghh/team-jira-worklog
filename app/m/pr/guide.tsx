@@ -25,6 +25,7 @@ import {
   checklistProgress,
 } from "@/lib/modules/pr/checklist";
 import { cleanSummary, isBugType, suggestPrBody } from "@/lib/modules/pr/suggest";
+import { prEvidenceAction } from "@/app/m/coding/actions";
 
 /** Repo khai ở Code review: id ở đó ↔ tên GitHub — để soạn PR theo quy tắc (đọc clone dưới máy). */
 export interface RepoPresetLite {
@@ -453,6 +454,98 @@ const KIND_LABEL: Record<ComposedPr["plan"]["kind"], string> = {
  * đã chốt từ review của nhánh, commit squash, PR đã mở, checklist soát PR.
  * Gắn `key` theo cặp nhánh + ngôn ngữ để đổi là soạn lại từ đầu.
  */
+interface Shot {
+  screen: string;
+  file: string;
+  label: string;
+  url: string;
+}
+
+const SHOT_HEADS = ["## Ảnh chụp", "## Screenshots"];
+const SHOT_EMPTY = /^\s*(<!--[^>]*-->\s*)?$/;
+
+/**
+ * Mục ảnh của mô tả: một dòng cho mỗi ảnh (màn — trạng thái) với chỗ dán ảnh. Chỉ điền khi mục còn trống
+ * (hoặc khi bấm điền lại — `force`); mô tả không có mục ảnh thì thêm vào cuối.
+ */
+function withShotSlots(body: string, shots: Shot[], force = false): string {
+  const lines = shots.map((s) => `**${s.screen} — ${s.label}**\n<!-- dán ảnh ${s.file} vào đây -->\n`).join("\n");
+  const head = SHOT_HEADS.find((h) => body.includes(h));
+  if (!head) return `${body.trimEnd()}\n\n## Ảnh chụp\n${lines}`;
+  const at = body.indexOf(head) + head.length;
+  const next = body.slice(at).search(/\n## /);
+  const end = next < 0 ? body.length : at + next;
+  if (!force && !SHOT_EMPTY.test(body.slice(at, end))) return body;
+  return `${body.slice(0, at)}\n${lines}${body.slice(end)}`;
+}
+
+/** Ảnh lên clipboard dạng PNG (clipboard chỉ nhận PNG) — dán thẳng vào ô mô tả trên GitHub, GitHub tự tải lên. */
+async function copyImage(url: string): Promise<void> {
+  const blob = await (await fetch(url)).blob();
+  const png =
+    blob.type === "image/png"
+      ? blob
+      : await (async () => {
+          const bmp = await createImageBitmap(blob);
+          const c = document.createElement("canvas");
+          c.width = bmp.width;
+          c.height = bmp.height;
+          c.getContext("2d")!.drawImage(bmp, 0, 0);
+          return await new Promise<Blob>((ok, no) => c.toBlob((b) => (b ? ok(b) : no(new Error("png"))), "image/png"));
+        })();
+  await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+}
+
+/** Ảnh chụp màn hình làm bằng chứng cho PR UI, theo màn: copy từng ảnh rồi dán vào đúng dòng trên GitHub. */
+function Evidence({ shots, onSlots }: { shots: Shot[]; onSlots: () => void }) {
+  const [copied, setCopied] = useState("");
+  const [err, setErr] = useState("");
+  const screens = [...new Set(shots.map((s) => s.screen))];
+  const copy = (s: Shot) =>
+    void copyImage(s.url).then(
+      () => (setCopied(s.file), setErr("")),
+      (e: unknown) => setErr(`Không copy được ảnh: ${e instanceof Error ? e.message : String(e)}`),
+    );
+  return (
+    <section aria-label="Ảnh chụp màn hình" className="flex flex-col gap-2 rounded-md border border-line px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <span className="text-[13px] font-semibold">Ảnh chụp màn hình · {shots.length}</span>
+        <span className="text-[12px] text-ink-3">ảnh chốt của task Code UI mockup — bằng chứng cho PR UI</span>
+        <button type="button" className={BTN + " ml-auto !py-0.5 text-[12px]"} onClick={onSlots}>
+          Điền lại mục ảnh
+        </button>
+      </div>
+      <p className="text-[12px] text-ink-2">
+        Mô tả đã có một dòng cho mỗi ảnh. Trên GitHub: bấm <b>Copy ảnh</b> ở đây, đặt con trỏ vào dòng <code className="font-mono">{"<!-- dán ảnh … -->"}</code> tương ứng rồi
+        <kbd className="mx-1 rounded border border-line px-1 font-mono text-[11px]">⌘V</kbd>— GitHub tự tải ảnh lên.
+      </p>
+      {err && <p className="text-[12px] text-crit">{err}</p>}
+      {screens.map((screen) => (
+        <div key={screen} className="flex flex-col gap-1.5">
+          <span className="text-[12.5px] font-medium">{screen}</span>
+          <div className="grid grid-cols-[repeat(auto-fill,minmax(120px,1fr))] gap-2">
+            {shots
+              .filter((s) => s.screen === screen)
+              .map((s) => (
+                <figure key={s.file} className="flex flex-col gap-1">
+                  <a href={s.url} target="_blank" rel="noreferrer" title="Mở ảnh cỡ thật">
+                    <img src={s.url} alt={s.label} className="h-[180px] w-full rounded-md border border-line bg-white object-contain" />
+                  </a>
+                  <figcaption className="line-clamp-2 text-[11.5px] leading-snug text-ink-2" title={s.file}>
+                    {s.label}
+                  </figcaption>
+                  <button type="button" className={BTN + " !py-0.5 text-[11.5px]"} onClick={() => copy(s)}>
+                    {copied === s.file ? "✓ Đã copy" : "Copy ảnh"}
+                  </button>
+                </figure>
+              ))}
+          </div>
+        </div>
+      ))}
+    </section>
+  );
+}
+
 function Composer({ target, preset, lang }: { target: Target; preset: RepoPresetLite | null; lang: "vi" | "en" }) {
   const [view, setView] = useState<PrGuideView | null>(null);
   const [viewErr, setViewErr] = useState("");
@@ -475,6 +568,21 @@ function Composer({ target, preset, lang }: { target: Target; preset: RepoPreset
   useEffect(() => {
     if (new URLSearchParams(window.location.search).get("draft") === "1") setDraftPr(true);
   }, []);
+  /** Ảnh chụp làm bằng chứng cho PR UI: ảnh chốt của task Code UI mockup trên nhánh này (module Coding). */
+  const [shots, setShots] = useState<Shot[]>([]);
+  useEffect(() => {
+    let live = true;
+    void prEvidenceAction(target.repo, target.branch)
+      .then((r) => live && setShots(r.items ?? []))
+      .catch(() => {});
+    return () => {
+      live = false;
+    };
+  }, [target.repo, target.branch]);
+  // Mô tả còn để trống chỗ ảnh: điền sẵn một dòng cho mỗi ảnh để dán vào trên GitHub.
+  useEffect(() => {
+    if (ready && shots.length) setBody((b) => withShotSlots(b, shots));
+  }, [ready, shots]);
 
   const input = { repoId: preset?.id ?? "", head: target.branch, base: target.base, lang };
 
@@ -704,6 +812,7 @@ function Composer({ target, preset, lang }: { target: Target; preset: RepoPreset
             Mô tả — điền các chỗ <code className="font-mono">{"<!-- … -->"}</code>
             <textarea value={body} onChange={(e) => setBody(e.target.value)} rows={Math.min(24, body.split("\n").length + 2)} className={INPUT + " font-mono text-[12px] leading-relaxed"} />
           </label>
+          {shots.length > 0 && <Evidence shots={shots} onSlots={() => setBody((b) => withShotSlots(b, shots, true))} />}
           {carry && (
             <label className="flex flex-col gap-1 text-[12px] text-ink-2">
               Đã chốt (review của nhánh này và PR trước) — nối cuối mô tả

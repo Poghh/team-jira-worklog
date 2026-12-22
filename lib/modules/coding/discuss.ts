@@ -42,7 +42,7 @@ const MAX_MESSAGE = 60_000
 /** Turns given back as a recap when the session starts afresh. */
 const RECAP_TURNS = 12
 /** The strong model, for a turn the user asks to think harder about. */
-const DEEP = { model: 'claude-opus-5-5', effort: 'high' }
+const DEEP = { model: 'claude-opus-5-6', effort: 'high' }
 
 export const ACTION_KINDS = ['assign', 'doc_part', 'pick_mockup', 'sdk_test', 'self_review', 'stop', 'open_tab'] as const
 export type DiscussActionKind = (typeof ACTION_KINDS)[number]

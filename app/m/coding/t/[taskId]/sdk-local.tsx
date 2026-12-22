@@ -147,7 +147,7 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
       )}
 
       {/* 1 · tests */}
-      <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+      <div id="step-sdk-test" className="scroll-mt-24 flex flex-col gap-2 rounded-md border border-line p-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13px] font-medium">1 · Unit test</span>
           <Help align="left" text="Chạy cargo test ngay trong worktree của task — app tự chạy, không tốn token agent. Có log đầy đủ, kết quả tách theo crate, và báo khi code đã sửa sau lần chạy." />
@@ -196,7 +196,7 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
       </div>
 
       {/* 2 · local build for iOS */}
-      <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+      <div id="step-sdk-build" className="scroll-mt-24 flex flex-col gap-2 rounded-md border border-line p-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13px] font-medium">2 · Build SDK local cho iOS</span>
           <Help align="left" text="Build MatrixSDKFFI.xcframework + Swift bindings từ code của nhánh, để gắn vào iOS Lite và thử trên app thật trước khi release gói SDK. Build xong hiện đường dẫn package và đoạn project.yml để copy." />

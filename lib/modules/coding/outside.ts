@@ -208,7 +208,7 @@ export async function outsideView(taskId: number, fetch: 'auto' | 'force' | 'no'
     const reviews = listMessages(t.id).filter((m) => m.role === 'review' && m.state === 'done')
     const lastReview = reviews[reviews.length - 1]
     if (lastReview && lastReview.createdAt < newest) outdated.push('Tự review (chạy trước các commit này)')
-    outdated.push('Test agent / app đã chạy (case auto chuyển «cần chạy lại»)')
+    outdated.push('«Agent tự test» / «Chạy lại test» đã chạy (case auto chuyển «cần chạy lại»)')
     if (/sdk/i.test(getRepo(t.repoId)?.name ?? '')) outdated.push('Bản build SDK local / bản phát hành SDK')
     if (remote.length) outdated.push('Worktree trên máy này: thiếu code mới trên origin — agent, test, build đang chạy trên code cũ; push sẽ bị từ chối')
     outdated.push('Agent chưa biết các thay đổi này (lượt sau đọc lại nếu bạn ghi nhận)')
