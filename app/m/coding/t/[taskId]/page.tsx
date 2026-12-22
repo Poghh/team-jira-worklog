@@ -20,7 +20,7 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   const id = Number((await params).taskId)
   // Nothing left to commit after the last turn: show where the branch stands, not «Chờ duyệt commit».
   const before = getTaskRow(id)
-  if (before?.state === 'ready' && before.mode === 'code') await (await import('@/lib/modules/coding/pr')).settleReady(before).catch(() => {})
+  if ((before?.state === 'ready' || before?.state === 'committed') && before.mode === 'code') await (await import('@/lib/modules/coding/pr')).settleReady(before).catch(() => {})
   const row = getTaskRow(id)
   if (!row) notFound()
   // An impact scan's result opened: read — it leaves the work page's banner.

@@ -1300,6 +1300,8 @@ export interface SectionView extends DocSection {
    * attachment as published, downloaded into docs/history/ ('' when it could not be fetched).
    */
   publishedImages?: Array<{ rel: string; old: string }>
+  /** When the agent last drew an image this part shows: part of the image URLs, so a redrawn one is fetched again. */
+  drawnAt?: number
   /** Images of this part the agent redrew since it was approved: the drawing before and now (SVG), and when it was redrawn. */
   redrawn?: Array<{ name: string; at: number; atText: string; fromText: string; before: string; after: string }>
   /** The latest review of this part alone: its points still to look at (must-fix, and suggestions). */
@@ -1407,7 +1409,8 @@ async function partsOf(r: Resolved): Promise<SectionView[]> {
   const drawings = r.taskId ? drawingsOf(r.taskId) : new Map<string, Array<{ at: number; svg: string }>>()
   const parts = splitSections(r.md).map((p) => {
     const rv = reviews[p.id]
-    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [] } as SectionView
+    const drawnAt = Math.max(0, ...drawingNames(p.body).map((n) => drawings.get(n)?.at(-1)?.at ?? 0)) || undefined
+    return { ...p, state: sectionState(p, rv), reviewedBy: rv?.by ?? '', thread: threads.get(p.title) ?? [], drawnAt } as SectionView
   })
   const redraws = (p: SectionView, since: number) => {
     const redrawn = redrawnIn(p.body, drawings, since)
@@ -1584,13 +1587,17 @@ function drawingsOf(taskId: number): Map<string, Array<{ at: number; svg: string
   return out
 }
 
+/** The drawings a part shows (docs/mockups/<name>.svg), by name. */
+function drawingNames(body: string): string[] {
+  return [...new Set([...body.matchAll(/mockups\/([^)\s"'/]+?)\.svg/g)].map((x) => x[1]))]
+}
+
 /**
  * Images of a part the agent redrew since `since` (the version the part is read against — the text that shows them
  * stays the same, so the text diff shows nothing): the drawing as it was then, and the one now.
  */
 function redrawnIn(body: string, drawings: Map<string, Array<{ at: number; svg: string }>>, since: number): NonNullable<SectionView['redrawn']> {
-  const names = [...new Set([...body.matchAll(/mockups\/([^)\s"'/]+?)\.svg/g)].map((x) => x[1]))]
-  return names.flatMap((name) => {
+  return drawingNames(body).flatMap((name) => {
     const list = drawings.get(name) ?? []
     const last = list.at(-1)
     // As it was at `since`; nothing tracked yet (no `since`): the drawing before the last.
@@ -4828,6 +4835,19 @@ export async function turnsAction(taskId: number): Promise<{ task: TaskView | nu
   const line = tasksWithQueue()
   const waiting = row && line.includes(taskId) ? line.indexOf(taskId) + 1 : 0
   return { task: row ? toTask(row) : null, turns: row ? await listTurns(taskId) : [], pendingFix: pending ? mustFix(pending).length : 0, blocked, waiting, preparing: isPreparing(taskId) }
+}
+
+/**
+ * Committed, pushed or PR'd outside the app (Terminal, VS Code…) while the task page was open: its state follows the
+ * branch. Local git only; GitHub is read once, when the state moves. True when it moved.
+ */
+export async function settleTaskAction(taskId: number): Promise<boolean> {
+  if (!on()) return false
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code' || (t.state !== 'ready' && t.state !== 'committed')) return false
+  const { settleReady } = await import('@/lib/modules/coding/pr')
+  await settleReady(t).catch(() => {})
+  return getTaskRow(taskId)?.state !== t.state
 }
 
 /** The review's points still waiting for a fix: the turn the loop would have started (after raising the cost limit, say). */

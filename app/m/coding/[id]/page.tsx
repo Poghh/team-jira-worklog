@@ -87,6 +87,8 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
   // What changed up the chain and has not reached the tasks made from it yet (chain.ts): those steps are not current either.
   const chain = await scanChain(f, false).catch(() => [])
+  // The ticker may have started a turn while this page was being read: the steps show it at work, not as it stood before.
+  tasks = listTasks(f.id)
   // Screens of the descriptions with no mockup yet: the description step is not done until they have one (or need none).
   const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)

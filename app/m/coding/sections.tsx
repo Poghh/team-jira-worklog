@@ -99,7 +99,8 @@ export function DocSections({
     if (wasBusy.current && !busyNow) setBust((b) => b + 1)
     wasBusy.current = busyNow
   }, [busyNow])
-  const images = imageBase && bust ? imageBase.replace(/([?&])rel=/, `$1v=${bust}&rel=`) : imageBase
+  // The part's last drawing time counts too: with turns queued back to back the agent is never «done» in between.
+  const imagesOf = (p: SectionView) => (imageBase && (bust || p.drawnAt) ? imageBase.replace(/([?&])rel=/, `$1v=${bust}-${p.drawnAt ?? 0}&rel=`) : imageBase)
   const was = useRef(false)
   useEffect(() => {
     if (was.current && !editing) onAgentDone?.()
@@ -241,7 +242,7 @@ export function DocSections({
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
       {parts.map((p, i) => (
-        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={images} talkAt={talkAt} />
+        <Part key={p.id} target={target} part={p} open={opened?.has(p.id) ?? i === parts.findIndex((x) => x.state !== 'ok' || x.partReview?.items.some((y) => y.state === 'open' && y.status !== 'minor'))} onToggle={() => toggle(p.id)} onApproved={() => approved(p.id)} agentBusy={agentBusy} reload={load} onStarted={() => onAgentDone?.()} onShowTalk={showTalk} onShowChange={showChange} imageBase={imagesOf(p)} talkAt={talkAt} />
       ))}
     </div>
   )

@@ -208,7 +208,7 @@ export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolea
  * commits not pushed yet → «committed»; all on origin → «pushed» (then its open PR makes it «pr»).
  */
 export async function settleReady(t: { id: number; branch: string; baseRef: string; worktree: string; state: string; uiMockup?: boolean }): Promise<void> {
-  if (t.uiMockup || t.state !== 'ready' || !t.worktree || !t.branch) return
+  if (t.uiMockup || !['ready', 'committed'].includes(t.state) || !t.worktree || !t.branch) return
   const { keep } = splitCommittable(await changes(t.worktree), false)
   if (keep.length) return
   const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
@@ -216,7 +216,7 @@ export async function settleReady(t: { id: number; branch: string; baseRef: stri
   if (onOrigin && !ahead.length) {
     patchTask(t.id, { state: 'pushed' })
     await syncTaskPr(t.id).catch(() => null)
-  } else if (onOrigin) patchTask(t.id, { state: 'committed' })
+  } else if (onOrigin && t.state !== 'committed') patchTask(t.id, { state: 'committed' })
 }
 
 async function settleMockup(t: { id: number; branch: string; baseRef: string; worktree: string }) {

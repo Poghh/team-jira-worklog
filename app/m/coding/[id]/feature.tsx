@@ -27,7 +27,7 @@ import { usePoll } from '../use-poll'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import { type PlanEdit, type TeamTask, askOf, settledOfLeft } from '@/lib/modules/coding/team-model'
-import { staleLabel } from '@/lib/modules/coding/stale-label'
+import { MOCKUP_AGAIN, staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
 import { TaskCases, caseCounts, casesBusy } from '../testing-view'
@@ -129,7 +129,10 @@ export function FeatureView({
     window.history.replaceState(null, '', `${window.location.pathname}?${q}`)
   }
   const running = tasks.some((t) => t.state === 'running' || t.state === 'reviewing')
-  usePoll(running, 5000)
+  // Sent (or about to be) to an agent whose turn has not started as this page was read: followed too, or the page would
+  // stay on «agent đang cập nhật». A mockup being drawn again waits for the user in its own task: not followed here.
+  const updating = chain.filter((c) => c.kind === 'updating' && !c.what.includes(MOCKUP_AGAIN))
+  usePoll(running || updating.length > 0, running ? 5000 : 15_000)
 
   const blockers = blockersOf(f.kind, step, status, reached)
   // Steps before this one done once and changed since: this step stays open, with a warning.
@@ -203,11 +206,26 @@ export function FeatureView({
       />
       <HeldChanges featureId={f.id} />
 
-      {Object.keys(stale).length > 0 && (
+      {/* Steps only an agent (or an earlier step) is on: told apart from what waits for the user. */}
+      {order.some((x) => stale[x] && !staleLabel(stale[x]!.what).loud) && (
+        <section aria-label="Đang tự cập nhật" className="flex flex-col gap-1 rounded-[10px] border border-blue/40 bg-blue-soft px-3.5 py-2">
+          <div className="text-[12px] font-semibold text-blue-ink">Bạn chưa cần làm gì ở các bước này</div>
+          {order
+            .filter((x) => stale[x] && !staleLabel(stale[x]!.what).loud)
+            .map((x) => (
+              <div key={x} className="flex items-center gap-2 text-[13px]" title={stale[x]!.what.join('\n')}>
+                <span aria-hidden className={'size-2 shrink-0 rounded-full bg-blue' + (updating.some((c) => c.step === x) ? ' animate-pulse' : ' opacity-40')} />
+                <b className="shrink-0">{STEP_LABEL[x]}</b>
+                <span className="min-w-0 flex-1 truncate text-ink-2">{staleLine(x, stale[x]!)}</span>
+              </div>
+            ))}
+        </section>
+      )}
+      {order.some((x) => stale[x] && staleLabel(stale[x]!.what).loud) && (
         <section aria-label="Cần xem lại" className="flex flex-col gap-1 rounded-[10px] border border-crit/40 bg-crit-soft px-3.5 py-2">
           <div className="text-[12px] font-semibold text-crit">Việc của bạn: bước nào còn phần tài liệu đã sửa chưa duyệt lại</div>
           {order
-            .filter((x) => stale[x])
+            .filter((x) => stale[x] && staleLabel(stale[x]!.what).loud)
             .map((x) => (
               // One short line per step; the details are on the step itself (and in the tooltip).
               <div key={x} className="flex items-center gap-2 text-[13px]" title={stale[x]!.what.join('\n')}>
@@ -281,7 +299,9 @@ export function FeatureView({
                     {flag ? flag.label : st === 'done' ? 'xong' : st === 'approved' ? 'đã duyệt — chưa đăng' : st === 'skipped' ? 'đã bỏ qua' : st === 'waiting' ? 'chờ bạn' : st === 'active' ? 'đang làm' : locked ? 'chưa tới' : 'chưa làm'}
                   </span>
                 </span>
-                {flag && (
+                {flag && !flag.loud && updating.some((c) => c.step === x) ? (
+                  <span aria-label={flag.label} title={flag.tip} className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" />
+                ) : flag && (
                   <span aria-label={flag.label} title={flag.tip} className={'shrink-0 text-[14px] leading-none ' + (flag.loud ? 'text-crit' : 'text-warn')}>
                     ⚠
                   </span>
@@ -301,6 +321,7 @@ export function FeatureView({
           <p className="-mt-2 text-[12.5px] text-ink-3">{STEP_HINT[step]}</p>
 
           <SyncBanner feature={f} />
+          <StepAgents items={updating.filter((c) => c.step === step)} tasks={tasks} plan={step === 'jira'} />
 
           {status[step] === 'skipped' && (
             <SkippedBanner featureId={f.id} step={step} info={steps.skipped?.[step]} />
@@ -3763,6 +3784,40 @@ function ContextPanel({ featureId, folder }: { featureId: number; folder: string
   )
 }
 
+/** The agents following a change in this step: what they follow, for how long, and where to watch them. */
+function StepAgents({ items, tasks, plan }: { items: ChainItem[]; tasks: TaskView[]; plan: boolean }) {
+  const now = useNow(1)
+  const own = plan ? tasks.find((t) => t.mode === 'plan' && t.state === 'running') : undefined
+  const rows = [
+    ...items.map((c) => ({ id: c.taskId, title: c.title, what: c.what })),
+    // The breakdown run by the user (not following a change).
+    ...(own && !items.some((c) => c.taskId === own.id) ? [{ id: own.id, title: own.title, what: 'đang chia task' }] : []),
+  ]
+  if (!rows.length) return null
+  return (
+    <div role="status" className="flex flex-col gap-1.5 rounded-md border border-blue/40 bg-blue-soft px-3 py-2 text-[12.5px]">
+      {rows.map((r) => {
+        const t = tasks.find((x) => x.id === r.id)
+        const live = t?.state === 'running' || t?.state === 'reviewing'
+        const secs = live && now ? Math.max(0, now - t!.updatedAt) : 0
+        return (
+          <div key={r.id} className="flex items-center gap-2">
+            <span aria-hidden className="size-2.5 shrink-0 animate-pulse rounded-full bg-blue" />
+            <span className="min-w-0 flex-1">
+              <b>{live ? 'Agent đang chạy' : 'App đang gửi cho agent'}</b>
+              {live && now ? ` · ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}` : ''} — {r.title}: {r.what}. Xong trang tự cập nhật.
+            </span>
+            <Link href={`/m/coding/t/${r.id}`} className={BTN + ' shrink-0 !py-1 text-[12px]'}>
+              Xem trực tiếp
+            </Link>
+          </div>
+        )
+      })}
+      <div className="h-1 w-full animate-pulse rounded-full bg-blue/70" />
+    </div>
+  )
+}
+
 /** What a step has to look at again, in a few words (the full list is in the tooltip and on the step). */
 function staleLine(step: StepId, st: { count: number; what: string[] }): string {
   void step
@@ -3904,7 +3959,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
             </a>
             {!live && (follow > 0 || (t.result?.decisions.length ?? 0) > 0 || t.impactCr) && <ImpactApply featureId={t.featureId} taskId={t.id} cr={t.impactCr} small />}
             {!live && (
-              <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(t.id); router.refresh() })}>
+              <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { try { const r = await seenTaskAction(t.id); if (!r.ok) setMsg(r.message) } catch (err) { setMsg(`Chưa ghi được «Đã xem»: ${err instanceof Error ? err.message : String(err)} — tải lại trang (Cmd+Shift+R) rồi bấm lại.`) } router.refresh() })}>
                 Đã xem
               </button>
             )}
@@ -3931,7 +3986,7 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
           <a href={`/m/coding/t/${c.taskId}`} className={c.verdict !== 'clean' ? BTN_PRI + ' shrink-0 !py-1 text-[12px]' : BTN + ' shrink-0 !py-1 text-[12px]'}>
             Mở
           </a>
-          <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await seenTaskAction(c.taskId); router.refresh() })}>
+          <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { try { const r = await seenTaskAction(c.taskId); if (!r.ok) setMsg(r.message) } catch (err) { setMsg(`Chưa ghi được «Đã xem»: ${err instanceof Error ? err.message : String(err)} — tải lại trang (Cmd+Shift+R) rồi bấm lại.`) } router.refresh() })}>
             Đã xem
           </button>
           <Help text="Đánh dấu đã đọc kết quả kiểm tra theo thay đổi này — dòng biến khỏi thanh thông báo. Không duyệt hay đổi gì trong task." />

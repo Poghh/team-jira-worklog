@@ -14,7 +14,7 @@ import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { mockupCodeAction, pickMockupAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
+import { type ChangesView, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
@@ -160,6 +160,21 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     const id = setInterval(() => void load(), running ? 2500 : grace ? 3000 : 5000)
     return () => clearInterval(id)
   }, [running, inLine, grace, load])
+  // Back on this tab: a commit, push or PR made outside the app meanwhile moves the task on.
+  const settles = codeTask && !running && (t?.state === 'ready' || t?.state === 'committed')
+  useEffect(() => {
+    if (!settles) return
+    const again = () => {
+      if (document.visibilityState !== 'visible') return
+      void settleTaskAction(initial.task?.id ?? 0).then((moved) => (moved ? load() : undefined), () => {})
+    }
+    window.addEventListener('focus', again)
+    document.addEventListener('visibilitychange', again)
+    return () => {
+      window.removeEventListener('focus', again)
+      document.removeEventListener('visibilitychange', again)
+    }
+  }, [settles, initial.task?.id, load])
 
   if (!t) return <div className={CARD}>Không thấy task.</div>
 
@@ -3361,7 +3376,14 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
         <h2 id="ap-h" className="text-[15px] font-semibold">
           {hasChanges ? 'Duyệt commit' : 'Chưa có thay đổi để commit'}
         </h2>
-        <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" onClick={() => void load()}>
+        <button
+          type="button"
+          className="ml-auto text-[12px] text-ink-3 hover:text-ink"
+          onClick={async () => {
+            await load()
+            if (await settleTaskAction(t.id).catch(() => false)) await onDone()
+          }}
+        >
           Tải lại
         </button>
       </div>
