@@ -44,7 +44,7 @@ export async function translateVi(texts: string[]): Promise<string[]> {
       '',
       JSON.stringify(todo),
     ].join('\n')
-    const { stdout } = await promisify(execFile)(bin, ['-p', prompt, '--model', 'claude-haiku-5-5', '--output-format', 'json', '--tools', ''], {
+    const { stdout } = await promisify(execFile)(bin, ['-p', prompt, '--model', 'haiku', '--output-format', 'json', '--tools', ''], {
       timeout: 120_000,
       maxBuffer: 16 << 20,
       env: withAccount(process.env, claudeAccount),

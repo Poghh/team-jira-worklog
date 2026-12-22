@@ -28,6 +28,7 @@ import { unmergedTasks } from './pr'
 import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
+import { noteModelSeen } from './model-seen'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
 import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
@@ -845,6 +846,9 @@ async function finalize(m: MessageRow) {
   const out = carryOver(parseAgentResult(res?.structured_output), allResults(log).slice(0, -1).map((r) => parseAgentResult(r.structured_output)))
   const task = getTaskRow(m.taskId)
   if (!task) return
+  // Which model the turn really ran with (a short name like «opus» resolves to the newest): shown in Settings.
+  const ownerOf = getFeature(task.featureId)
+  if (ownerOf) noteModelSeen(m.logPath.endsWith(`${SKETCH_LOG}.jsonl`) ? 'sketch' : stageOf(modeOf(task, ownerOf), task.uiMockup, m.logPath.endsWith(`${SECTION_LOG}.jsonl`)), log)
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
   const sectionTurn = m.logPath.endsWith(`${SECTION_LOG}.jsonl`)
   // A resumed session reports what the WHOLE session cost so far: only the part since its last turn is this turn's.
@@ -2515,6 +2519,8 @@ async function finalizeReview(m: MessageRow) {
   const cost = res?.total_cost_usd ?? 0
   const task = getTaskRow(m.taskId)
   if (!task) return
+  const reviewOf = getFeature(task.featureId)
+  noteModelSeen(reviewOf && modeOf(task, reviewOf) === 'doc' ? 'docReview' : 'codeReview', log)
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'reviewer dừng mà không trả kết quả.'
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {

@@ -55,6 +55,13 @@ const on = () => isModuleEnabled('coding')
 
 /* ── config ─────────────────────────────────────────────────────────────── */
 
+/** Which model each stage really ran with last (Settings, next to the model picker). Local DB only. */
+export async function modelSeenAction(): Promise<import('@/lib/modules/coding/model-seen').ModelSeen> {
+  if (!on()) return {}
+  const { getModelSeen } = await import('@/lib/modules/coding/model-seen')
+  return getModelSeen()
+}
+
 export async function saveCodingConfigAction(input: CodingConfig): Promise<Result> {
   if (!on()) return OFF
   const driveRoot = input.driveRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
