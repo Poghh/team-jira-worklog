@@ -89,6 +89,9 @@ eq(suggestBranch('ctalk/develop', '', 'Màn khôi phục', 'VT-2451'), 'ctalk/ta
 
 // The agent can edit but never commit / push.
 eq(AGENT_ALLOWED_TOOLS.some((t) => /git (commit|push|add)/.test(t)), false, 'agent allowed has no commit')
+// Simulators: list any, create only its own («Agent …»); never boot / install / erase / delete.
+eq(AGENT_ALLOWED_TOOLS.filter((t) => t.includes('simctl') && !t.includes('simctl list')).every((t) => /simctl create ["']Agent:\*\)$/.test(t)), true, 'agent simctl: create Agent only')
+eq(AGENT_ALLOWED_TOOLS.some((t) => /simctl (boot|install|erase|delete|launch)/.test(t)), false, 'agent simctl: no boot/install')
 eq(['Bash(git commit:*)', 'Bash(git push:*)', 'Bash(git add:*)', 'Bash(git reset:*)'].every((t) => AGENT_DISALLOWED_TOOLS.includes(t)), true, 'agent denied commit/push')
 
 eq(cleanCommitMessage('feat(VT-1): add x\n\nWhy it matters.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\n🤖 Generated with [Claude Code](https://claude.com/claude-code)\n'), 'feat(VT-1): add x\n\nWhy it matters.', 'strip trailers')

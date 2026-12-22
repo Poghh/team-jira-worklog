@@ -2,8 +2,9 @@
 
 import Link, { useLinkStatus } from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useEffect, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 
+import { type PauseView, pauseAllAction, pauseViewAction, resumeAllAction } from './pause-actions'
 import { refreshDataAction } from './refresh-actions'
 
 // Core stays fixed; Settings sits at the end. Enabled modules slot in between,
@@ -60,6 +61,7 @@ export function Nav({
         <div className="mt-3 hidden md:block" />
         <NavLink href="/settings" label="Settings" active={isActive('/settings')} />
       </nav>
+      {modules.some((m) => m.href.startsWith('/m/coding') || m.href.startsWith('/m/code-review')) && <PauseBox pathname={pathname} />}
     </aside>
   )
 }
@@ -109,6 +111,74 @@ function LinkSpinner() {
 }
 
 /** Drops the short Jira read cache and re-renders — the "give me live data now" button. */
+/**
+ * Pause every agent before shutting the machine down / putting it to sleep; resume later. Read on each page change
+ * (local DB only — no external call).
+ */
+function PauseBox({ pathname }: { pathname: string }) {
+  const router = useRouter()
+  const [v, setV] = useState<PauseView | null>(null)
+  const [ask, setAsk] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const [op, setOp] = useState<'pause' | 'resume'>('pause')
+  useEffect(() => {
+    void pauseViewAction().then(setV)
+  }, [pathname])
+  if (!v) return null
+  const run = (fn: typeof pauseAllAction) =>
+    start(async () => {
+      setOp(fn === resumeAllAction ? 'resume' : 'pause')
+      const r = await fn()
+      setV(r)
+      setMsg(r.message)
+      setAsk(false)
+      router.refresh()
+    })
+  const box = 'hidden flex-col gap-1.5 rounded-md border px-2.5 py-2 text-[12px] md:flex '
+  if (v.paused) {
+    const at = new Date(v.paused.at)
+    return (
+      <div role="status" className={box + 'border-warn/50 bg-warn-soft/50'}>
+        <b className="text-warn">⏸ Agent đang tạm dừng</b>
+        <span className="text-ink-2">
+          từ {at.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} {at.toLocaleDateString('vi-VN')}
+          {v.waiting > 0 ? ` · ${v.waiting} việc chờ chạy lại` : ''}
+        </span>
+        {v.paused.stopped.length > 0 && <span className="text-ink-3">Đã dừng: {v.paused.stopped.join(', ')}</span>}
+        <button type="button" disabled={busy} onClick={() => run(resumeAllAction)} className="rounded-md bg-accent px-2 py-1 font-medium text-white hover:opacity-90 disabled:opacity-60">
+          {busy && op === 'resume' ? 'Đang chạy lại…' : busy ? 'Đã tạm dừng…' : '▶ Chạy lại'}
+        </button>
+        {msg && <span className="text-ink-3">{msg}</span>}
+      </div>
+    )
+  }
+  return (
+    <div className={box + 'border-line'}>
+      {ask ? (
+        <>
+          <span className="text-ink-2">
+            {v.running > 0 ? `Dừng ${v.running} agent / review đang chạy` : 'Không có gì đang chạy'} và không cho việc nào tự chạy cho tới khi bấm «Chạy lại». Việc đang dở xếp lại hàng đợi: lượt Coding làm tiếp từ chỗ dở, vòng review chạy lại từ đầu, câu trả lời trao đổi phải gửi lại.
+          </span>
+          <div className="flex gap-1.5">
+            <button type="button" disabled={busy} onClick={() => run(pauseAllAction)} className="rounded-md border border-warn/60 bg-warn-soft px-2 py-1 font-medium text-warn disabled:opacity-60">
+              {busy ? 'Đang dừng…' : 'Tạm dừng'}
+            </button>
+            <button type="button" disabled={busy} onClick={() => setAsk(false)} className="rounded-md border border-line px-2 py-1 text-ink-3 hover:text-ink">
+              Thôi
+            </button>
+          </div>
+        </>
+      ) : (
+        <button type="button" onClick={() => (setMsg(''), setAsk(true))} title="Trước khi tắt / sleep máy: dừng mọi agent, chạy lại sau" className="text-left text-ink-3 hover:text-ink">
+          ⏸ Tạm dừng agent{v.running > 0 ? ` (${v.running} đang chạy)` : ''}
+        </button>
+      )}
+      {msg && <span className="text-ink-3">{msg}</span>}
+    </div>
+  )
+}
+
 function RefreshButton() {
   const router = useRouter()
   const [pending, startTransition] = useTransition()

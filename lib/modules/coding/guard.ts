@@ -131,6 +131,9 @@ export const AGENT_ALLOWED_TOOLS = [
   'TodoWrite',
   'Bash(xcodebuild:*)',
   'Bash(xcrun simctl list:*)',
+  // Its own extra simulators only (an iPad…): named «Agent …», never the user's.
+  'Bash(xcrun simctl create "Agent:*)',
+  "Bash(xcrun simctl create 'Agent:*)",
   'Bash(swift build:*)',
   'Bash(swift test:*)',
   'Bash(swiftc:*)',
