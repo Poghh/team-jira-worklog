@@ -16,7 +16,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { useNow } from '@/lib/use-now'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, openAsksAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
@@ -1262,6 +1262,12 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
     if (!prKey) return
     void prReviewFlagsAction(f.id).then(setFlags)
   }, [f.id, prKey])
+  // Review questions of a task's agent: they wait on the user even while it works on something else.
+  const [asks, setAsks] = useState<Record<number, number>>({})
+  const askKey = all.filter((t) => t.mode === 'code').map((t) => `${t.id}:${t.state}:${t.updatedAt}`).join(',')
+  useEffect(() => {
+    if (askKey) void openAsksAction(f.id).then(setAsks)
+  }, [f.id, askKey])
   const tasks = !split || view === 'all' ? all : view === 'mockup' ? mocks : codes
   // One branch per parent task: rows grouped under their parent task (its branches), then the repos' shared branch.
   const parents = f.split?.parents ?? []
@@ -1292,7 +1298,7 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
     void outsideFlagsAction(ids).then(setOutside)
   }, [withTree])
   const tab = (id: typeof view, label: string, list: TaskView[]) => {
-    const wait = list.filter((t) => waitsOnUser(t)).length
+    const wait = list.filter((t) => waitsOnUser(t) || asks[t.id]).length
     return (
       <button key={id} type="button" role="tab" aria-selected={view === id} onClick={() => setView(id)} className={'flex items-center gap-1.5 border-b-2 px-3 py-2 text-[12.5px] font-medium ' + (view === id ? 'border-accent text-ink' : 'border-transparent text-ink-3 hover:text-ink')}>
         {label} <span className="text-ink-3">{list.length}</span>
@@ -1363,6 +1369,7 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
               </span>
               <span className="flex flex-col text-[12px] text-ink-2">
                 <span>{[t.result?.tests && `test ${t.result.tests.passed}/${t.result.tests.passed + t.result.tests.failed}`, t.costUsd && `$${t.costUsd.toFixed(2)}`].filter(Boolean).join(' · ') || '—'}</span>
+                {asks[t.id] > 0 && <span className="font-medium text-warn">❓ {asks[t.id]} câu hỏi chờ bạn</span>}
                 {flags[t.id] && <span className={flags[t.id].tone === 'warn' ? 'text-warn' : flags[t.id].tone === 'run' ? 'text-accent-ink' : 'text-good'}>{flags[t.id].text}</span>}
                 {outside[t.id] > 0 && (
                   <span className="text-warn" title="Có commit trên nhánh làm ngoài module Coding (commit tay, push từ máy khác) — mở task để xem và ghi nhận.">
@@ -1372,8 +1379,8 @@ function TaskTable({ feature: f, tasks: all }: { feature: FeatureInfo; tasks: Ta
               </span>
               <span className="flex items-center justify-end gap-1.5">
                 {t.worktree && <OpenButtons taskId={t.id} openers={openers} single className={BTN + ' !px-2.5 text-[12px] whitespace-nowrap'} />}
-                <Link href={`/m/coding/t/${t.id}`} className={(waitsOnUser(t) ? BTN_PRI : BTN) + ' min-w-[92px] whitespace-nowrap text-center'}>
-                  {t.state === 'question' ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
+                <Link href={`/m/coding/t/${t.id}${asks[t.id] ? '?tab=review' : ''}`} className={(waitsOnUser(t) || asks[t.id] ? BTN_PRI : BTN) + ' min-w-[92px] whitespace-nowrap text-center'}>
+                  {t.state === 'question' || asks[t.id] ? 'Trả lời' : t.state === 'ready' ? 'Xem & duyệt' : t.state === 'running' || t.state === 'reviewing' ? 'Xem trực tiếp' : 'Mở'}
                 </Link>
               </span>
             </div>

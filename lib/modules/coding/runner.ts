@@ -1110,6 +1110,12 @@ async function finalize(m: MessageRow) {
   // answer with only the cases about that fix, and the rest of the list was lost).
   if (mode === 'code' && (out.cases.length || out.dropCases.length)) out.cases = mergeCases(parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? [], out.cases, out.dropCases)
   else if (mode === 'code' && !out.cases.length) out.cases = parseAgentResult(JSON.parse(task.result || 'null'))?.cases ?? []
+  // A turn answers only the points it was given (new Copilot comments…): the earlier ones still to settle stay — the
+  // questions waiting for the user, replies for the PR, points kept as they are. A fixed Code review point needs nothing.
+  if (mode === 'code') {
+    const given = new Set(out.replies.map((r) => r.commentId))
+    out.replies = [...out.replies, ...(parseAgentResult(JSON.parse(task.result || 'null'))?.replies ?? []).filter((r) => !given.has(r.commentId) && !(r.commentId < 0 && r.action === 'fixed'))]
+  }
   // A turn that says nothing of the test description leaves it as it was.
   if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })

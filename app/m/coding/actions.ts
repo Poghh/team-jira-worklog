@@ -3262,6 +3262,20 @@ export async function translateCommentsAction(taskId: number): Promise<Result> {
   }
 }
 
+const DECIDED_HEAD = 'Quyết định của người dùng cho các điểm review bạn đã hỏi:'
+
+/** Points whose answer was sent and not dealt with yet: waiting in line, or in the turn running now. */
+export async function answersInFlightAction(taskId: number): Promise<number[]> {
+  if (!on()) return []
+  const msgs = listMessages(taskId)
+  const ids = msgs
+    .filter((m) => m.role === 'user' && m.body.startsWith(DECIDED_HEAD))
+    .filter((m) => m.state === 'queued' || (m.state === 'done' && msgs.find((x) => x.role === 'agent' && x.id > m.id)?.state === 'running'))
+    // Only the points decided, not the earlier replies quoted after them.
+    .flatMap((m) => [...m.body.matchAll(/^- comment_id (-?\d+)/gm)].map((x) => Number(x[1])))
+  return [...new Set(ids)]
+}
+
 /**
  * The user's answers to the review points the agent left as `question`: one agent turn applies them (fix as it
  * proposed / do not fix / the user's own way) and returns `replies` for those points again (fixed / wontfix).
@@ -3274,8 +3288,8 @@ export async function decideQuestionsAction(taskId: number, decisions: Array<{ c
   const list = decisions.filter((d) => asked.has(d.commentId) && (d.choice !== 'other' || d.note.trim()))
   if (!list.length) return { ok: false, message: 'Chọn quyết định cho ít nhất một điểm.' }
   const lang = getReviewConfig().copilotLang === 'en' ? 'tiếng Anh' : 'tiếng Việt'
-  // The other points of the last turn (fixed / wontfix, replies maybe not sent yet) must survive this turn's result.
-  const keep = (toTask(t).result?.replies ?? []).filter((r) => !list.some((d) => d.commentId === r.commentId))
+  // The other points stay by themselves (the runner merges a turn's replies into the earlier ones): not quoted here — read
+  // after another turn, an old copy would undo what that turn settled.
   const CHOICE = { agent: 'Làm theo cách bạn đề xuất.', skip: 'Không sửa điểm này.', other: '' } as const
   const body = list
     .map((d) => {
@@ -3286,7 +3300,7 @@ export async function decideQuestionsAction(taskId: number, decisions: Array<{ c
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Quyết định của người dùng cho các điểm review bạn đã hỏi:\n\n${body}\n\nLàm theo từng quyết định (sửa thì kèm test nếu là hành vi, chạy lại test). Trả \`replies\` lại cho đúng các comment_id trên với action \`fixed\` hoặc \`wontfix\`; \`reply\` = câu trả lời ${lang} để đăng trên PR; \`point_vi\`, \`note_vi\` tiếng Việt.${keep.length ? `\nTrả kèm NGUYÊN VẸN các replies cũ sau trong \`replies\` (chưa được gửi, đừng làm mất):\n${JSON.stringify(keep.map((r) => ({ comment_id: r.commentId, action: r.action, reply: r.reply, point_vi: r.pointVi, note_vi: r.noteVi })))}` : ''} Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
+    `${DECIDED_HEAD}\n\n${body}\n\nLàm theo từng quyết định (sửa thì kèm test nếu là hành vi, chạy lại test). Trả \`replies\` lại cho đúng các comment_id trên với action \`fixed\` hoặc \`wontfix\`; \`reply\` = câu trả lời ${lang} để đăng trên PR; \`point_vi\`, \`note_vi\` tiếng Việt. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
   )
 }
 
@@ -3310,7 +3324,7 @@ const JUDGE_RULE = (lang: string) =>
     'Với TỪNG điểm: đọc code liên quan, tự kiểm điểm đó có đúng không rồi mới làm.',
     '- Đúng và cách sửa rõ, nằm trong phạm vi task → sửa code (kèm test nếu là hành vi), chạy lại test → action `fixed`.',
     '- Sai / không áp dụng / đã đúng sẵn → không sửa → action `wontfix`, nêu dẫn chứng file:dòng.',
-    '- Không chắc, hoặc cần người dùng quyết: đổi hành vi / nghiệp vụ / UI so với spec, đánh đổi lớn, đụng ngoài task (task / repo khác, Lite ⇄ Classic), hai cách đều hợp lý → KHÔNG sửa → action `question`, câu trả lời là câu hỏi cụ thể cho người dùng: vấn đề, các lựa chọn, bạn nghiêng về cách nào và vì sao.',
+    '- Không chắc, hoặc cần người dùng quyết: đổi hành vi / nghiệp vụ / UI so với spec, đánh đổi lớn, đụng ngoài task (task / repo khác, Lite ⇄ Classic), hai cách đều hợp lý → KHÔNG sửa → action `question`, câu trả lời là câu hỏi cụ thể cho người dùng: vấn đề, các lựa chọn, bạn nghiêng về cách nào và vì sao. Trình bày để app tách thành nút chọn: đoạn đầu là MỘT câu hỏi ngắn; đoạn sau là bối cảnh (tối đa 3 câu); rồi mỗi lựa chọn một dòng «A. …», «B. …»; dòng cuối «Tôi nghiêng về <chữ cái>: <lý do>».',
     `Trả \`replies\` cho MỖI điểm ở trên (comment_id đúng như đã cho): action; \`reply\` = câu trả lời ${lang} để đăng trên PR, ngắn gọn, nói đã sửa gì hoặc vì sao không sửa (action \`question\`: \`reply\` là câu hỏi cho người dùng, LUÔN tiếng Việt); \`point_vi\` và \`note_vi\` LUÔN tiếng Việt cho người dùng đọc (comment nói gì · bạn đã làm gì / vì sao không sửa). Câu trả lời chỉ được gửi khi người dùng bấm. Kết thúc như thường lệ (commits phủ toàn bộ thay đổi chưa commit).`,
   ].join('\n')
 
@@ -3359,7 +3373,11 @@ async function skippedPoints(taskId: number): Promise<Set<number>> {
   if (!pr) return out
   const { findPrItem, listItemFindings } = await import('@/lib/modules/code-review/store')
   const item = findPrItem(scope.repo.id, pr.number)
-  const all = item ? listItemFindings(item.id) : []
+  return item ? dismissedIds(listItemFindings(item.id)) : out
+}
+
+function dismissedIds(all: Array<{ id: number; status: string; prevId: number | null; ghCommentId: number | null }>): Set<number> {
+  const out = new Set<number>()
   const byId = new Map(all.map((x) => [x.id, x]))
   // Skipped in a later round counts for the same point in the rounds before it (the agent may have answered those).
   for (const d of all)
@@ -6012,6 +6030,31 @@ export async function prReviewFlagsAction(featureId: number): Promise<Record<num
     const done = lastDoneRound(item.id)
     const open = done ? openFindings(done.id).filter((x) => x.status !== 'dismissed' && x.status !== 'fixed').length : 0
     out[t.id] = !done ? { text: '⚠ Code review chưa có vòng nào xong', tone: 'warn' } : open ? { text: `⚠ còn ${open} điểm review chưa xử lý`, tone: 'warn' } : { text: '✓ review xong, không còn điểm mở', tone: 'good' }
+  }
+  return out
+}
+
+/** Per task of a feature: how many review questions of its agent wait on the user. Local DB only (no GitHub call). */
+export async function openAsksAction(featureId: number): Promise<Record<number, number>> {
+  if (!on()) return {}
+  const { db } = await import('@/lib/db')
+  const { reviewItems } = await import('@/lib/db/schema')
+  const { and, eq } = await import('drizzle-orm')
+  const { listItemFindings } = await import('@/lib/modules/code-review/store')
+  const out: Record<number, number> = {}
+  for (const t of listTasks(featureId)) {
+    if (t.mode !== 'code' || t.uiMockup || !t.branch || t.state === 'merged') continue
+    const asks = (t.result?.replies ?? []).filter((r) => r.action === 'question').map((r) => r.commentId)
+    if (!asks.length) continue
+    const item = db
+      .select()
+      .from(reviewItems)
+      .where(and(eq(reviewItems.repoId, t.repoId), eq(reviewItems.headRef, t.branch), eq(reviewItems.status, 'open')))
+      .all()
+      .at(-1)
+    const settled = new Set([...(await answersInFlightAction(t.id)), ...(await selfSettledAction(t.id)), ...(item ? dismissedIds(listItemFindings(item.id)) : [])])
+    const n = asks.filter((id) => !settled.has(id)).length
+    if (n) out[t.id] = n
   }
   return out
 }
