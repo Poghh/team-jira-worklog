@@ -7,14 +7,14 @@ import { useCallback, useEffect, useState, useTransition } from 'react'
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
-import { EFFORTS, MODELS, STAGES, modelLabel } from '@/lib/modules/coding/stages'
+import { EFFORTS, MODELS, STAGES, modelLabel, modelName } from '@/lib/modules/coding/stages'
 import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
 import { usePoll } from './use-poll'
@@ -1708,11 +1708,19 @@ function TeamWorksList() {
 /** Model / effort per kind of agent turn: strong where a mistake spreads, cheaper where the work is narrow. */
 function StageModels({ value, onChange }: { value: Record<string, { model: string; effort: string }>; onChange: (v: Record<string, { model: string; effort: string }>) => void }) {
   const put = (id: string, k: 'model' | 'effort', v: string) => onChange({ ...value, [id]: { model: value[id]?.model ?? '', effort: value[id]?.effort ?? '', [k]: v } })
+  const [seen, setSeen] = useState<Awaited<ReturnType<typeof modelSeenAction>>>({})
+  useEffect(() => {
+    void modelSeenAction().then(setSeen)
+  }, [])
   return (
     <div className="flex flex-col gap-1.5">
       <h3 className="text-[13px] font-semibold">Model theo từng khâu</h3>
       <p className="text-[12px] text-ink-3">
-        Giá / 1 triệu token (vào / ra): {MODELS.map((m) => `${m.label} ${m.price}`).join(' · ')}. Effort quyết định agent nghĩ và đi bao nhiêu bước — thường ảnh hưởng chi phí nhiều như đổi model. Để «Mặc định» là theo cột gợi ý.
+        Mặc định mọi khâu dùng bản mới nhất của từng loại (Opus / Sonnet / Haiku): Claude CLI có model mới là agent dùng luôn. «Đang chạy» là model thật của lượt gần nhất ở khâu đó. Muốn giữ bản cũ thì chọn bản «cố định». Giá / 1 triệu token (vào / ra) của bản cố định:{' '}
+        {MODELS.filter((m) => m.price)
+          .map((m) => `${m.label.replace(' (cố định)', '')} ${m.price}`)
+          .join(' · ')}
+        ; bản mới hơn có thể giá khác. Effort quyết định agent nghĩ và đi bao nhiêu bước — thường ảnh hưởng chi phí nhiều như đổi model. Để «Mặc định» là theo cột gợi ý.
       </p>
       <div className="overflow-x-auto">
         <table className="w-full text-[12.5px]">
@@ -1737,6 +1745,11 @@ function StageModels({ value, onChange }: { value: Record<string, { model: strin
                       </option>
                     ))}
                   </select>
+                  {seen[st.id] && (
+                    <div className="mt-0.5 text-[11.5px] text-ink-3" title={`${seen[st.id]!.model} — từ ${new Date(seen[st.id]!.at * 1000).toLocaleString('vi-VN')}`}>
+                      Đang chạy: {modelName(seen[st.id]!.model)}
+                    </div>
+                  )}
                 </td>
                 <td className="py-1.5 pr-2">
                   <select value={value[st.id]?.effort ?? ''} onChange={(e) => put(st.id, 'effort', e.target.value)} className={INPUT + ' !py-1'}>
