@@ -55,6 +55,8 @@ export interface TaskView {
   casesPrev: TaskState | null
   /** Code tasks: every Jira issue it does — its own key first, then the subtasks folded into it. */
   keys: string[]
+  /** Taken over from a teammate: original subtask key → the like subtask made for this member on Jira. */
+  jiraMine?: Record<string, string>
   /** Code tasks: Jira keys of the tasks (any repo) that must be merged before its branch is cut. */
   waitFor: string[]
   /** Code tasks: Jira keys of the tasks it is built and tested with before merging (declared on either side). */
@@ -136,6 +138,7 @@ export function toTask(r: TaskRow): TaskView {
     costUsd: r.costUsd,
     updatedAt: r.updatedAt,
     fromTeam: r.fromTeam,
+    ...(r.fromTeam && r.basis?.includes('"jiraMine"') ? { jiraMine: Object.fromEntries(Object.entries((JSON.parse(r.basis) as { jiraMine?: Record<string, string> }).jiraMine ?? {}).filter(([k, v]) => v && v !== k)) } : {}),
     ...(r.fromTeam && handedBackOf(r.basis) ? { handedBack: handedBackOf(r.basis) } : {}),
     ...(/"reclaimedAt":"([^"]+)"/.exec(r.basis ?? '') ? { reclaimedAt: /"reclaimedAt":"([^"]+)"/.exec(r.basis ?? '')![1] } : {}),
     seen: /"seen":true/.test(r.basis ?? ''),

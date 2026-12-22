@@ -34,10 +34,13 @@ export default async function TaskPage({ params, searchParams }: { params: Promi
   }
   // A teammate took this task over: their copy (still theirs, or given back) — read from the shared status files.
   const { mateHolds, readTeam } = await import('@/lib/modules/coding/team')
-  const hold = row.fromTeam ? null : (mateHolds(await readTeam(f.folder).catch(() => []), [row])[row.id] ?? null)
+  const team = await readTeam(f.folder).catch(() => [])
+  const hold = row.fromTeam ? null : (mateHolds(team, [row])[row.id] ?? null)
+  // Taken over from someone who has since left the work: it is this member's now — nothing to give back.
+  const ownerLeft = Boolean(row.fromTeam && team.find((m) => m.member === row.fromTeam.split(':')[0])?.left)
   return (
     <ModuleGate id="coding">
-      <TaskScreen sdkRepo={!!row.worktree && row.mode === 'code' && !row.uiMockup && isRustSdk(row.worktree)} remock={row.uiMockup ? (await import('@/lib/modules/coding/chain').then((m) => m.scanChain(f, false)).catch(() => [])).some((c) => c.taskId === row.id && c.what.includes('đang mockup lại')) : false} feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(getTaskRow(row.id) ?? row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} openTab={(await searchParams).tab} back={backOf((await searchParams).from)} hold={hold} />
+      <TaskScreen sdkRepo={!!row.worktree && row.mode === 'code' && !row.uiMockup && isRustSdk(row.worktree)} remock={row.uiMockup ? (await import('@/lib/modules/coding/chain').then((m) => m.scanChain(f, false)).catch(() => [])).some((c) => c.taskId === row.id && c.what.includes('đang mockup lại')) : false} feature={{ id: f.id, jiraKey: f.jiraKey, title: f.title, kind: isItemKind(f.kind) ? f.kind : 'feature', repos: featureRepos(f).map((r) => ({ repoId: r.repoId, name: getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? r.repoId })) }} initial={{ task: toTask(getTaskRow(row.id) ?? row), turns: await listTurns(row.id) }} shownTitle={row.uiMockup ? mockupTitle(toTask(row), listTasks(f.id), getReviewConfig().repos.find((x) => x.id === row.repoId)?.name ?? '') : ''} autoStart={(await searchParams).start === '1'} openTab={(await searchParams).tab} back={backOf((await searchParams).from)} hold={hold} ownerLeft={ownerLeft} />
     </ModuleGate>
   )
 }

@@ -254,11 +254,14 @@ export function CodingHome({
   const running = tasks.some((t) => t.state === 'running')
   usePoll(running, 5000)
 
-  const [show, setShow] = useState<'active' | 'released' | 'team'>('active')
-  const shown = features.filter((f) => (show === 'released' ? f.status === 'released' : f.status !== 'released'))
+  const [show, setShow] = useState<'active' | 'released' | 'left' | 'team'>('active')
+  // Left (archived): the member came to help and is done — not theirs to carry, so out of «Đang làm» and «Chờ bạn».
+  const inShow = (k: 'active' | 'released' | 'left', f: (typeof features)[number]) => (k === 'released' ? f.status === 'released' : k === 'left' ? f.status === 'archived' : f.status !== 'released' && f.status !== 'archived')
+  const shown = show === 'team' ? [] : features.filter((f) => inShow(show, f))
+  const leftIds = new Set(features.filter((f) => f.status === 'archived').map((f) => f.id))
   const needsConfig = !(config.driveRoot || config.localRoot) || !config.member || !repos.length
   // Waiting on the user, and turns that stopped on an error / the agent stuck (to send again or unblock).
-  const waiting = tasks.filter((t) => waitsOnUser(t) || t.state === 'failed')
+  const waiting = tasks.filter((t) => !leftIds.has(t.featureId) && (waitsOnUser(t) || t.state === 'failed'))
   const byFeature = (id: number) => tasks.filter((t) => t.featureId === id)
 
   return (
@@ -340,7 +343,7 @@ export function CodingHome({
           )}
 
           <div className="flex gap-2">
-            {(['active', 'released'] as const).map((k) => (
+            {(leftIds.size ? (['active', 'released', 'left'] as const) : (['active', 'released'] as const)).map((k) => (
               <button
                 key={k}
                 type="button"
@@ -348,7 +351,7 @@ export function CodingHome({
                 onClick={() => setShow(k)}
                 className={'h-[30px] rounded-full border px-3 text-[12.5px] ' + (show === k ? 'border-accent bg-accent-soft font-semibold text-accent-ink' : 'border-line text-ink-2')}
               >
-                {k === 'active' ? 'Đang làm' : 'Đã release'} {features.filter((f) => (k === 'released' ? f.status === 'released' : f.status !== 'released')).length}
+                {k === 'active' ? 'Đang làm' : k === 'left' ? 'Đã rời' : 'Đã release'} {features.filter((f) => inShow(k, f)).length}
               </button>
             ))}
             {config.driveRoot && (
@@ -1658,7 +1661,15 @@ function TeamWorksList() {
                     {r.scope ? ' *' : ''}
                   </span>
                 ))}
-                {w.localId ? <span className="ml-1 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">Bạn đã tham gia</span> : null}
+                {w.localId ? (
+                  w.localLeft ? (
+                    <span className="ml-1 rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2" title="Bạn đã rời việc này — mở việc và bấm «Vào lại» nếu cần làm tiếp">
+                      Bạn đã rời
+                    </span>
+                  ) : (
+                    <span className="ml-1 rounded bg-good-soft px-1.5 py-[1px] text-[11px] font-semibold text-good">Bạn đã tham gia</span>
+                  )
+                ) : null}
               </span>
             </div>
             <div className="flex min-w-0 flex-col gap-1 text-[12px]">
@@ -1679,7 +1690,8 @@ function TeamWorksList() {
               {w.members.length ? (
                 w.members.map((m) => (
                   <span key={m.member} className="truncate">
-                    <span className="font-medium">{m.member}</span> <span className="text-ink-3">· {m.tasks} việc · {m.updatedAt ? new Date(m.updatedAt).toLocaleDateString('vi-VN') : ''}</span>
+                    <span className={'font-medium' + (m.left ? ' text-ink-3 line-through' : '')}>{m.member}</span>{' '}
+                    <span className="text-ink-3">· {m.left ? `đã rời ${new Date(m.left).toLocaleDateString('vi-VN')}` : `${m.tasks} việc · ${m.updatedAt ? new Date(m.updatedAt).toLocaleDateString('vi-VN') : ''}`}</span>
                   </span>
                 ))
               ) : (

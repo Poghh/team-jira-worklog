@@ -4114,7 +4114,8 @@ export async function jiraBatchAction(featureId: number): Promise<Result & { bat
  * This member takes subtasks of the work to do: assigned to them on Jira, and marked theirs in the team file so
  * teammates see them taken. Refused when a teammate already holds one.
  */
-export async function pickSubtasksAction(featureId: number, keys: string[], takeOver = false): Promise<Result & { taskId?: number }> {
+/** `takeOver`: carry on a teammate's subtask here (Jira unchanged); with `mirror`, also make like subtasks for this member. */
+export async function pickSubtasksAction(featureId: number, keys: string[], takeOver = false, mirror = false): Promise<Result & { taskId?: number }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -4124,8 +4125,7 @@ export async function pickSubtasksAction(featureId: number, keys: string[], take
   const taken = want.filter((k) => holders[k])
   // Held by a teammate: only when the user chose to take it over (e.g. its owner is away).
   if (taken.length && !takeOver) return { ok: false, message: taken.map((k) => `${k} đã có ${holders[k].member} nhận`).join(' · ') }
-  // Taking over a teammate's subtask is helping on it: Jira stays theirs (their worklog is on it). Only a free
-  // subtask is assigned to this member.
+  // A free subtask is assigned to this member. Taking over a teammate's: see takeOverOnJira (after the code task).
   if (!takeOver) {
     try {
       const accountId = (await getMyself()).accountId
@@ -4139,16 +4139,39 @@ export async function pickSubtasksAction(featureId: number, keys: string[], take
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, picks: { ...(steps.picks ?? {}), ...Object.fromEntries(want.map((k) => [k, { at }])) } }) })
   // A teammate's code task doing it: carried on here (same branch, their summary and talk), as «Nhận làm tiếp».
   const theirs = taken.map((k) => holders[k]).find((h) => h.taskId)
+  const jiraNote = (j: Awaited<ReturnType<typeof takeOverOnJira>>) =>
+    [j.made.length ? `tạo subtask của bạn ${j.made.join(', ')} (link với bản gốc)` : '', j.failed.length ? `chưa xong: ${j.failed.join(' · ')}` : ''].filter(Boolean).join('; ')
   if (takeOver && theirs?.taskId) {
     const r = await takeOverAction(f.id, theirs.member, theirs.taskId)
     if (!r.ok && !r.message.includes('rồi')) return { ok: false, message: `Chưa nhận được task code của ${theirs.member}: ${r.message}` }
+    const id = r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id
+    const row = id ? getTaskRow(id) : undefined
+    // Every subtask their code task did together, not only the row clicked.
+    const all = row ? toTask(row).keys.filter((k) => !Object.values(jiraMineOf(row.basis)).includes(k)) : want
+    if (!mirror) {
+      await refreshStatus(f.id).catch(() => {})
+      revalidatePath(`/m/coding/${f.id}`)
+      return { ok: true, message: `Đã nhận làm tiếp ${all.join(', ')} từ ${theirs.member} — Jira không đổi.`, taskId: id }
+    }
+    const j = await takeOverOnJira(f.id, all, jiraMineOf(row?.basis)).catch((err) => ({ mine: {}, made: [], failed: [String(err instanceof Error ? err.message : err)] }))
+    if (id && Object.keys(j.mine).length) {
+      const { patchBasis } = await import('@/lib/modules/coding/runner')
+      patchBasis(id, { jiraMine: j.mine, extraKeys: [...new Set([...taskLinks(getTaskRow(id)?.basis).extraKeys, ...Object.values(j.mine)])] })
+    }
     await refreshStatus(f.id).catch(() => {})
     revalidatePath(`/m/coding/${f.id}`)
-    return { ok: true, message: `Đã nhận làm tiếp ${want.join(', ')} từ ${theirs.member} — Jira vẫn giao cho ${theirs.member}.`, taskId: r.id ?? listTasks(f.id).find((t) => t.fromTeam === `${theirs.member}:${theirs.taskId}`)?.id }
+    return { ok: !j.failed.length || j.made.length > 0, message: `Làm tiếp ${all.join(', ')} từ ${theirs.member}. Jira: ${jiraNote(j) || 'các subtask đã có bản của bạn'}.`, taskId: id }
+  }
+  if (takeOver) {
+    // Only picked by a teammate (no code task yet).
+    const j = mirror ? await takeOverOnJira(f.id, taken).catch((err) => ({ mine: {}, made: [], failed: [String(err instanceof Error ? err.message : err)] })) : null
+    await refreshStatus(f.id).catch(() => {})
+    revalidatePath(`/m/coding/${f.id}`)
+    return { ok: true, message: `Đã nhận ${want.join(', ')}.${j ? ` Jira: ${jiraNote(j)}.` : ' Jira không đổi.'}` }
   }
   await refreshStatus(f.id).catch(() => {})
   revalidatePath(`/m/coding/${f.id}`)
-  return { ok: true, message: takeOver ? `Đã nhận làm tiếp ${want.join(', ')} — Jira vẫn giao cho người đang giữ.` : `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
+  return { ok: true, message: `Đã nhận ${want.join(', ')} — gán cho bạn trên Jira.` }
 }
 
 /** Give a picked subtask back (no code task made for it yet): teammates can take it. Jira's assignee stays as it is. */
@@ -4366,10 +4389,72 @@ export async function takeOverAction(featureId: number, member: string, theirId:
     uiMockup: t.uiMockup,
     bug: t.bug,
     fromTeam: `${member}:${theirId}`,
+    // Every subtask their task did together (VT-7630..7633): all of them are carried on here, not only the first.
+    ...(t.keys?.length ? { basis: JSON.stringify(cleanLinks(t.jiraKey, t.keys, [])) } : {}),
   })
   await refreshStatus(f.id)
   revalidatePath(`/m/coding/${f.id}`)
   return { ok: true, message: `Đã nhận task của ${member}. Máy ${member} tự dừng agent của task đó khi Drive đồng bộ file trạng thái (app bản cũ thì nhắn ${member} dừng).`, id }
+}
+
+/**
+ * «Tạo subtask tương tự» on a teammate's subtasks: theirs stay theirs on Jira (their worklog), and a like subtask is
+ * made for this member (same parent, title, description, DoD and prefixes as the original; no points), linked «relates to» the original. Once per key (`done` skips). Returns original → new key, and what failed.
+ */
+async function takeOverOnJira(featureId: number, keys: string[], done: Record<string, string> = {}): Promise<{ mine: Record<string, string>; made: string[]; failed: string[] }> {
+  const out = { mine: { ...done }, made: [] as string[], failed: [] as string[] }
+  const todo = keys.filter((k) => !done[k])
+  if (!todo.length) return out
+  const { jiraFetch } = await import('@/lib/jira/client')
+  const f = getFeature(featureId)
+  const steps = f ? parseSteps(f.steps) : null
+  const b = steps?.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
+  const keyOf = (i: { key?: string | null; existingKey?: string | null } | undefined) => i?.key ?? i?.existingKey ?? ''
+  let ctx: { type: string; prefixes: string[]; team: string | null } | null = null
+  for (const k of todo) {
+    try {
+      const item = b?.items.find((i) => i.parentId && keyOf(i) === k)
+      const parentKey = keyOf(b?.items.find((i) => i.id === item?.parentId))
+      if (!b || !item || !parentKey) throw new Error('không thấy trong lô Jira của việc')
+      if (!ctx) {
+        const { getProjectMeta } = await import('@/lib/jira/meta')
+        const { getTeamScope } = await import('@/lib/settings')
+        const type = (await getProjectMeta()).issueTypes.find((x) => x.subtask)
+        if (!type) throw new Error('project không có loại Subtask')
+        // The same prefixes as the originals (the work's batch), nothing added: a subtask takes its sprint from the parent.
+        ctx = { type: type.id, prefixes: b.settings.prefixes, team: getTeamScope().prefix }
+      }
+      const { createIssue } = await import('@/lib/jira/create')
+      const { composeSummary } = await import('@/lib/batch/model')
+      const created = await createIssue({
+        issueTypeId: ctx.type,
+        summary: composeSummary(`${item.title} (làm tiếp ${k})`, ctx.prefixes, ctx.team),
+        description: item.description,
+        dod: item.dod,
+        parentKey,
+        sprintId: null,
+        // No points: the estimate is the original's (already counted on the parent); this one only carries the time.
+        storyPoints: null,
+        assignToMe: true,
+      })
+      out.mine[k] = created.key
+      out.made.push(`${created.key} ← ${k}`)
+      await jiraFetch('/rest/api/3/issueLink', { method: 'POST', body: { type: { name: 'Relates' }, inwardIssue: { key: created.key }, outwardIssue: { key: k } } }).catch(() => out.failed.push(`link ${created.key} ↔ ${k}`))
+    } catch (err) {
+      out.failed.push(`${k}: ${err instanceof Error ? err.message : String(err)}`)
+    }
+  }
+  return out
+}
+
+/** basis.jiraMine: a taken-over task's original key → the like subtask made for this member (a key mapped to itself: none). */
+function jiraMineOf(basis: string | null | undefined): Record<string, string> {
+  try {
+    const v = (JSON.parse(basis || '{}') as { jiraMine?: unknown }).jiraMine
+    return v && typeof v === 'object' ? Object.fromEntries(Object.entries(v as Record<string, string>).filter(([k, x]) => x && x !== k)) : {}
+  } catch {
+    return {}
+  }
 }
 
 /**
@@ -4388,9 +4473,11 @@ export async function leaveFeatureAction(featureId: number, extra = ''): Promise
   const left: string[] = []
   for (const t of tasks.filter((x) => x.mode === 'code' && x.state !== 'merged' && x.worktree && !x.handedBack)) {
     if (!(await folderExists(t.worktree))) continue
-    const dirty = (await changes(t.worktree).catch(() => [])).length
-    const ahead = (await unpushed(t.worktree, t.branch, t.baseRef).catch(() => [])).length
-    if (dirty || ahead) left.push(`${t.jiraKey || t.title}: ${dirty ? `${dirty} thay đổi chưa commit` : `${ahead} commit chưa push`}`)
+    // A check that fails is not a clean tree: leaving on it once lost a member's unpushed day of work.
+    const dirty = await changes(t.worktree).then((c) => c.length, () => -1)
+    const ahead = await unpushed(t.worktree, t.branch, t.baseRef).then((c) => c.length, () => -1)
+    if (dirty < 0 || ahead < 0) left.push(`${t.jiraKey || t.title}: không kiểm tra được git ở ${t.worktree}`)
+    else if (dirty || ahead) left.push(`${t.jiraKey || t.title}: ${dirty ? `${dirty} thay đổi chưa commit` : `${ahead} commit chưa push`}`)
   }
   if (left.length) return { ok: false, message: `Còn code chưa lên origin — người làm tiếp không thấy: ${left.join(' · ')}. Commit và push trước khi rời.` }
   // The handover is written by an agent from what this machine did (tasks, commits on origin, documents, decisions),

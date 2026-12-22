@@ -26,7 +26,7 @@ import { HistoryPanel } from './changes'
 import { usePoll } from '../use-poll'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
-import { type PlanEdit, type TeamTask, askOf } from '@/lib/modules/coding/team-model'
+import { type PlanEdit, type TeamTask, askOf, settledOfLeft } from '@/lib/modules/coding/team-model'
 import { staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
@@ -58,7 +58,7 @@ export interface FeatureInfo {
   split?: SplitBranches
 }
 
-export type TeamTaskView = TeamTask & { member: string; repoId: string; /** When their status file was last written (epoch s). */ fileAt: number; /** Taken over: '' by this machine, else by that member. */ takenBy?: string }
+export type TeamTaskView = TeamTask & { member: string; repoId: string; /** When their status file was last written (epoch s). */ fileAt: number; /** Taken over: '' by this machine, else by that member. */ takenBy?: string; /** The member left the work (when): their agent no longer runs. */ left?: string }
 
 export function FeatureView({
   feature: f,
@@ -339,7 +339,7 @@ export function FeatureView({
           ) : (
             <>
               <StepBody step={step} feature={f} tasks={tasks} steps={steps} goTo={setStep} gaps={mockupGaps} activity={mockupActivity} team={teamTasks} remock={chain.flatMap((c) => (c.kind === 'act' && c.mockupChange ? c.mockupChange.screens.map((s) => ({ repoId: c.mockupChange!.repoId, screen: s })) : []))} />
-              <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t))} />
+              <TeamTasks feature={f} tasks={teamTasks.filter((t) => TEAM_STEP[step]?.(t) && !settledOfLeft(t) && !(t.left && t.mode === 'analyze' && steps.approvedAnalysis))} />
             </>
           )}
 
@@ -674,13 +674,14 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
     void mateBranchesAction(f.id).then((r) => setGit(r.branches ?? {}))
   }, [f.id, stamp])
   if (!tasks.length) return null
+  const allLeft = tasks.every((t) => t.left)
   return (
     <section aria-labelledby="team-h" className={CARD + ' flex flex-col gap-2'}>
       <h3 id="team-h" className="text-[13.5px] font-semibold">
-        Member khác đang làm · {tasks.length}
+        {allLeft ? 'Việc member đã rời để lại' : 'Member khác đang làm'} · {tasks.length}
       </h3>
-      <p className="text-[12px] text-ink-3">Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Agent, commit, push chạy trên máy người làm; câu agent của họ đang hỏi thì bạn trả lời thay được ngay ở đây.</p>
-      <MateFiles tasks={tasks} />
+      <p className="text-[12px] text-ink-3">{allLeft ? 'Chưa ai làm tiếp các task này. Bấm «Nhận làm tiếp» để làm tiếp trên máy bạn.' : 'Đọc từ file trạng thái của từng member trong thư mục Drive (cập nhật khi máy họ có thay đổi). Agent, commit, push chạy trên máy người làm; câu agent của họ đang hỏi thì bạn trả lời thay được ngay ở đây.'}</p>
+      {!allLeft && <MateFiles tasks={tasks} />}
       {tasks.map((t) => (
         <div key={`${t.member}-${t.id}`} className="flex flex-col gap-1 border-t border-line pt-2 text-[12.5px] first:border-t-0 first:pt-0">
           <div className="flex flex-wrap items-center gap-2">
@@ -689,7 +690,13 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
               {t.jiraKey && <span className="font-mono font-normal text-ink-3">{t.jiraKey} </span>}
               {t.title}
             </span>
-            <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} docStage={mateStage(t)} who={t.member} />
+            {t.left ? (
+              <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2" title={`Trạng thái lúc ${t.member} rời: ${t.state}`}>
+                {t.member} đã rời
+              </span>
+            ) : (
+              <StatePill s={t.state as TaskView['state']} mode={t.mode as TaskView['mode']} docStage={mateStage(t)} who={t.member} />
+            )}
             {t.updatedAt > 0 && <Ago epoch={t.updatedAt} />}
             {t.takenBy !== undefined && <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] text-ink-2">{t.takenBy ? `${t.takenBy} đã nhận làm tiếp` : 'bạn đã nhận làm tiếp'}</span>}
             {t.state !== 'merged' && t.takenBy === undefined && (
@@ -718,7 +725,7 @@ function TeamTasks({ feature: f, tasks }: { feature: FeatureInfo; tasks: TeamTas
             </div>
           )}
           {t.summary && <div className="line-clamp-3 text-ink-2">{t.summary}</div>}
-          {askOf(t) && t.takenBy === undefined && <MateAsk featureId={f.id} task={t} />}
+          {askOf(t) && t.takenBy === undefined && !t.left && <MateAsk featureId={f.id} task={t} />}
         </div>
       ))}
       {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -2157,15 +2164,23 @@ function PlanEdits({ featureId, edits, from, onDone }: { featureId: number; edit
 
 function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView[] }) {
   const router = useRouter()
-  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[]; from?: string; holders: Record<string, { member: string; state?: string; taskId?: number }>; mine: string[]; assignees: Record<string, string> } | null>(null)
+  const [data, setData] = useState<{ batchId?: number; rows: JiraRow[]; hasWaits?: boolean; edits: PlanEdit[]; from?: string; holders: Record<string, { member: string; state?: string; taskId?: number; left?: string }>; mine: string[]; assignees: Record<string, string> } | null>(null)
   /** Subtasks ticked to be done together in one code task (one branch, one PR). */
   const [pick, setPick] = useState<Set<string>>(new Set())
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const plan = tasks.find((t) => t.mode === 'plan')
+  // The table comes from the server (batch, team files on Drive, assignees on Jira): said while it loads, and when it fails.
+  const [loadErr, setLoadErr] = useState('')
   const load = useCallback(async () => {
-    const r = await jiraBatchAction(f.id)
-    setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [], from: r.from, holders: r.holders ?? {}, mine: r.mine ?? [], assignees: r.assignees ?? {} })
+    try {
+      const r = await jiraBatchAction(f.id)
+      if (!r.ok) setLoadErr(r.message || 'Không đọc được bảng chia task.')
+      else setLoadErr('')
+      setData({ batchId: r.batchId, rows: r.rows ?? [], hasWaits: r.hasWaits, edits: r.edits ?? [], from: r.from, holders: r.holders ?? {}, mine: r.mine ?? [], assignees: r.assignees ?? {} })
+    } catch (err) {
+      setLoadErr(`Không đọc được bảng chia task: ${err instanceof Error ? err.message : String(err)} — tải lại trang (Cmd+Shift+R) rồi thử lại.`)
+    }
   }, [f.id])
   useEffect(() => {
     void load()
@@ -2185,11 +2200,13 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
   const holderOf = (key: string | null) => (key && !taskOf(key) ? data?.holders[key] : undefined)
   const minePick = (key: string | null) => Boolean(key && data?.mine.includes(key))
   /** Take the subtasks (assigned on Jira, marked in the team file) — those not taken yet — then open the task form. */
-  const take = (rows: JiraRow[], takeOver = false) =>
+  const take = (rows: JiraRow[], takeOver = false, mirror = false) =>
     start(async () => {
       const keys = rows.map((r) => r.key!).filter((k) => k && (takeOver || !minePick(k)))
       if (keys.length) {
-        const r = await pickSubtasksAction(f.id, keys, takeOver)
+        const r = await pickSubtasksAction(f.id, keys, takeOver, mirror)
+        // Made on Jira: said before leaving the page (keys made, links, what failed).
+        if (mirror && r.message) window.alert(r.message)
         if (!r.ok) {
           setMsg(r.message)
           await load()
@@ -2203,12 +2220,20 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
       }
       window.location.href = addHref(rows)
     })
-  /** A subtask a teammate holds, taken over while they are away: asked first (it moves their work here). */
+  /** A subtask a teammate holds, carried on here while they are away: asked first (it moves their work here). Jira unchanged. */
   const takeOverRow = (r: JiraRow) => {
     const h = holderOf(r.key)
     if (!h) return
     const what = h.taskId ? `task code của ${h.member} (cùng nhánh, kèm tóm tắt và trao đổi gần nhất)` : `subtask ${h.member} đã nhận`
-    if (window.confirm(`Nhận thay ${r.key} từ ${h.member}?\n\nApp nhận làm tiếp ${what} ở máy bạn. Jira vẫn giao cho ${h.member} (giữ worklog của họ), không đổi người được giao. Máy ${h.member} tự dừng agent của task này khi Drive đồng bộ để hai máy không cùng sửa.`)) take([r], true)
+    if (window.confirm(`Làm tiếp ${r.key} từ ${h.member}?\n\nApp nhận ${what} về máy bạn; máy ${h.member} tự dừng agent của task này khi Drive đồng bộ để hai máy không cùng sửa.\n\nJira không đổi gì. Cần log work phần bạn làm thì bấm «Tạo subtask tương tự».`)) take([r], true)
+  }
+  /** Like subtasks for this member (under the same parent, linked to the originals), carrying the task on here if not yet. */
+  const mirrorRow = (r: JiraRow) => {
+    const t = taskOf(r.key)
+    const h = holderOf(r.key)
+    const who = h?.member ?? t?.fromTeam.split(':')[0] ?? ''
+    const keys = t ? t.keys.filter((k) => !Object.values(t.jiraMine ?? {}).includes(k) && !t.jiraMine?.[k]) : [r.key!]
+    if (window.confirm(`Tạo subtask tương tự cho ${h?.taskId || t ? `các subtask của task đó (${keys.join(', ') || r.key})` : r.key}?\n\nMỗi subtask gốc vẫn giao cho ${who} (giữ worklog của họ). App tạo trên Jira, cho từng cái, một subtask giao cho bạn: cùng task cha, tiêu đề «… (làm tiếp VT-xxxx)», mô tả, DoD; point để trống; link «relates to» với bản gốc. Mã mới gắn vào task code của bạn để log work.${t ? '' : `\n\nChưa nhận thì app cũng nhận làm tiếp task code của ${who} về máy bạn.`}`)) take([r], true, true)
   }
   const giveBack = (key: string) =>
     start(async () => {
@@ -2298,6 +2323,15 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
         </div>
       )}
       {plan?.result?.summary && plan.state !== 'running' && <p className="text-[12.5px] text-ink-2">{plan.result.summary}</p>}
+      {!data && !loadErr && <div className="text-[12.5px] text-ink-3">Đang tải bảng chia task…</div>}
+      {loadErr && (
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-crit">
+          {loadErr}
+          <button type="button" className={BTN} onClick={() => void load()}>
+            Thử lại
+          </button>
+        </div>
+      )}
       {data && data.edits.length > 0 && <PlanEdits featureId={f.id} edits={data.edits} from={plan ? undefined : data.from} onDone={load} />}
       {pick.size > 0 && (
         // Ticked subtasks: one code task for all of them — said where the ticks are, not under the table.
@@ -2382,20 +2416,46 @@ function JiraStep({ feature: f, tasks }: { feature: FeatureInfo; tasks: TaskView
                   <span className="truncate text-ink-3">{r.repo || '—'}</span>
                   {taskOf(r.key) ? (
                     // Already a code task for this subtask (alone or done together with others): open it instead of making another.
-                    <Link href={`/m/coding/t/${taskOf(r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
-                      Mở task
-                    </Link>
+                    <span className="inline-flex items-center gap-1.5 whitespace-nowrap">
+                      <Link href={`/m/coding/t/${taskOf(r.key)!.id}`} className={BTN_GHOST + ' text-center'}>
+                        Mở task
+                      </Link>
+                      {taskOf(r.key)!.fromTeam && !taskOf(r.key)!.jiraMine?.[r.key!] && !Object.values(taskOf(r.key)!.jiraMine ?? {}).includes(r.key!) && (
+                        <button type="button" disabled={busy} onClick={() => mirrorRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title="Tạo subtask tương tự giao cho bạn (link với bản gốc) để log work phần bạn làm">
+                          Tạo subtask tương tự
+                        </button>
+                      )}
+                      {taskOf(r.key)!.jiraMine?.[r.key!] && (
+                        <span className="font-mono text-[11.5px] text-accent-ink" title={`${r.key} đã có log work của người cũ nên vẫn giao cho họ; phần bạn làm log vào ${taskOf(r.key)!.jiraMine![r.key!]} (đã link với ${r.key})`}>
+                          bạn: {taskOf(r.key)!.jiraMine![r.key!]}
+                        </span>
+                      )}
+                    </span>
                   ) : holderOf(r.key) ? (
                     // A teammate holds it: who, and how far (their code task's state when they have one).
                     <span className="inline-flex flex-wrap items-center gap-1.5 whitespace-nowrap text-[12px]">
                       <span className="rounded bg-blue-soft px-1.5 py-[1px] text-[11px] font-semibold text-blue-ink">{holderOf(r.key)!.member}</span>
-                      {holderOf(r.key)!.state ? <StatePill s={holderOf(r.key)!.state as TaskView['state']} mode="code" who={holderOf(r.key)!.member} /> : <span className="text-ink-3">đã nhận</span>}
-                      {holderOf(r.key)!.state !== 'merged' && (
-                        <button type="button" disabled={busy} onClick={() => takeOverRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Nhận thay ${holderOf(r.key)!.member} (vd khi họ vắng): làm tiếp ở máy bạn, Jira vẫn giao cho họ`}>
-                          Nhận thay
-                        </button>
+                      {holderOf(r.key)!.left ? (
+                        // Left the work: their agent stopped for good — nothing to wait on or answer there, carry it on here.
+                        <span className="rounded bg-surface-2 px-1.5 py-[1px] text-[11px] font-semibold text-ink-2" title={`Trạng thái lúc ${holderOf(r.key)!.member} rời: ${holderOf(r.key)!.state ?? 'đã nhận'}`}>
+                          đã rời
+                        </span>
+                      ) : holderOf(r.key)!.state ? (
+                        <StatePill s={holderOf(r.key)!.state as TaskView['state']} mode="code" who={holderOf(r.key)!.member} />
+                      ) : (
+                        <span className="text-ink-3">đã nhận</span>
                       )}
-                      {holderOf(r.key)!.state === 'question' && holderOf(r.key)!.taskId && (
+                      {holderOf(r.key)!.state !== 'merged' && (
+                        <>
+                          <button type="button" disabled={busy} onClick={() => takeOverRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Làm tiếp phần của ${holderOf(r.key)!.member} ở máy bạn (cùng nhánh). Jira không đổi.`}>
+                            Làm tiếp
+                          </button>
+                          <button type="button" disabled={busy} onClick={() => mirrorRow(r)} className={BTN_GHOST + ' !px-1.5 text-[11.5px]'} title={`Làm tiếp, và tạo subtask tương tự giao cho bạn (link với bản gốc) để log work — bản gốc vẫn của ${holderOf(r.key)!.member}`}>
+                            Tạo subtask tương tự
+                          </button>
+                        </>
+                      )}
+                      {holderOf(r.key)!.state === 'question' && !holderOf(r.key)!.left && holderOf(r.key)!.taskId && (
                         <button
                           type="button"
                           className={BTN_GHOST + ' !px-1.5 text-[11.5px]'}
