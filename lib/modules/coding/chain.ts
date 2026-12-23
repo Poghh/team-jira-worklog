@@ -87,7 +87,8 @@ export interface ChainItem {
 const parseBasis = (s: string): Basis => {
   try {
     const v = JSON.parse(s) as Basis
-    return v && typeof v.src === 'object' ? v : { src: {} }
+    // No `src` yet: the other fields (extraKeys, jiraMine…) are kept — the whole basis is written back.
+    return v && typeof v === 'object' ? { ...v, src: v.src && typeof v.src === 'object' ? v.src : {} } : { src: {} }
   } catch {
     return { src: {} }
   }

@@ -1455,6 +1455,8 @@ export interface FeatureSteps {
   noTdd?: Record<string, { reason: string; at: string; by: string }>
   /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
   picks?: Record<string, { at: string }>
+  /** The next stage of a teammate's finished work on Jira: their parent task → this member's, their subtask → this member's. */
+  nextStage?: { parents: Record<string, string>; subtasks: Record<string, string> }
   /** Answers this member gave to a teammate's agent question (equal rights): their machine runs its agent with it. */
   mateAnswers?: MateAnswer[]
   /** This member left the work (came to help, done): its handover note. Cleared on «Vào lại». */
