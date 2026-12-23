@@ -5677,3 +5677,50 @@ async function reReviewAfterPush(taskId: number): Promise<string> {
   insertMessage({ taskId, role: 'app', body: `Đã push bản sửa — tự yêu cầu Code review chạy vòng mới cho ${pts.open.length} điểm còn mở.`, state: 'done' })
   return ` Đã yêu cầu Code review chạy lại cho ${pts.open.length} điểm còn mở.`
 }
+
+/* ── worktree folder: picked in Finder, or one of the drives plugged in ── */
+
+export interface FolderOption {
+  path: string
+  label: string
+  /** Free space on that disk, bytes. */
+  free: number
+}
+
+/** Places a worktree folder can go: the Mac's disk and each external drive plugged in now. */
+export async function worktreeRootOptionsAction(): Promise<FolderOption[]> {
+  const os = await import('node:os')
+  const { isMounted } = await import('@/lib/storage')
+  const freeOf = async (p: string) => {
+    try {
+      const st = await fs.statfs(p)
+      return st.bavail * st.bsize
+    } catch {
+      return 0
+    }
+  }
+  const out: FolderOption[] = [{ path: path.join(os.homedir(), 'jira-logwork-coding'), label: 'Ổ máy', free: await freeOf(os.homedir()) }]
+  for (const name of await fs.readdir('/Volumes').catch(() => [] as string[])) {
+    const mount = `/Volumes/${name}`
+    // System volumes (Recovery, Preboot…) and read-only disks are no place for worktrees.
+    if (!isMounted(mount) || /^(Recovery|Preboot|VM|Update|xarts|iSCPreboot|Hardware)$/i.test(name)) continue
+    if (!(await fs.access(mount, (await import('node:fs')).constants.W_OK).then(() => true, () => false))) continue
+    out.push({ path: `${mount}/jira-logwork-coding`, label: `Ổ rời «${name}»`, free: await freeOf(mount) })
+  }
+  return out
+}
+
+/** Opens the macOS folder chooser on this machine (the server runs here). null when the user cancels. */
+export async function chooseFolderAction(start: string): Promise<string | null> {
+  if (process.platform !== 'darwin') return null
+  const from = (await fs.stat(start).then((x) => x.isDirectory(), () => false)) ? start : (await import('node:os')).homedir()
+  const script = `tell application "System Events" to activate
+set f to choose folder with prompt "Chọn thư mục worktree cho Coding" default location (POSIX file ${JSON.stringify(from)})
+return POSIX path of f`
+  try {
+    const { stdout } = await run('osascript', ['-e', script], { timeout: 10 * 60_000 })
+    return stdout.trim().replace(/\/$/, '') || null
+  } catch {
+    return null
+  }
+}

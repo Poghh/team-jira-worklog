@@ -7,7 +7,7 @@ import { ADVICE, ALL_READONLY, type Advice, type OutsidePart, type StorageItem, 
 
 import { BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton } from '../../m/code-review/ui'
 import { ConfirmDialog } from '../../m/coding/confirm'
-import { type EjectCheck, type StorageView, autoCleanNowAction, cleanAction, ejectAction, measureAction, prepareEjectAction, setAutoCleanAction, storageViewAction } from './actions'
+import { type EjectCheck, type StorageView, autoCleanNowAction, moveAllAction, cleanAction, ejectAction, measureAction, prepareEjectAction, setAutoCleanAction, storageViewAction } from './actions'
 
 const GB = 1024 ** 3
 const size = (b: number) => (b >= GB ? `${(b / GB).toFixed(b >= 10 * GB ? 0 : 1)} GB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB` : b > 0 ? `${Math.round(b / 1024)} KB` : '—')
@@ -31,12 +31,15 @@ export function StorageManager({ initial }: { initial: StorageView }) {
   const [open, setOpen] = useState<Record<string, boolean>>({})
   const r = v.report
 
-  // Only while a measure runs, every 15 s (local disk only).
+  // Only while a measure or a move runs, every 15 s (local disk only).
+  const moving = !!v.move?.running
   useEffect(() => {
-    if (!v.measuring) return
+    if (!v.measuring && !moving) return
     const t = setInterval(() => void storageViewAction().then(setV), 15_000)
     return () => clearInterval(t)
-  }, [v.measuring])
+  }, [v.measuring, moving])
+  const toMove = (r?.items ?? []).filter((x) => x.action === 'move')
+  const moveBytes = toMove.reduce((a, x) => a + x.bytes, 0)
 
   const measure = () => start(async () => setV(await measureAction()))
   const clean = (it: StorageItem) =>
@@ -122,6 +125,46 @@ export function StorageManager({ initial }: { initial: StorageView }) {
       <AutoCard v={v} onChange={setV} />
 
       {r && <DriveCard root={r.root} drive={r.drive} />}
+
+      {(toMove.length > 0 || v.move) && (
+        <section className={CARD + ' flex flex-col gap-2 text-[13px]'} aria-live="polite">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="text-[15px] font-semibold">Chuyển worktree sang thư mục mới</h2>
+            {toMove.length > 0 && !moving && (
+              <button
+                type="button"
+                className={BTN_PRI + ' ml-auto'}
+                disabled={busy}
+                onClick={() =>
+                  start(async () => {
+                    const res = await moveAllAction()
+                    setV(res)
+                    setMsg(res.message)
+                  })
+                }
+              >
+                Chuyển tất cả ({toMove.length}{moveBytes ? ` · ${size(moveBytes)}` : ''})
+              </button>
+            )}
+          </div>
+          {toMove.length > 0 && !moving && (
+            <p className="text-ink-2">
+              {toMove.length} worktree của task đang làm còn ở chỗ cũ (ổ máy). Chuyển = chép code, cả file chưa commit, sang <span className="font-mono text-[12px]">{r?.root}</span>, kiểm tra git ở chỗ mới khớp rồi mới xoá chỗ cũ — trả lại dung lượng ổ máy. Build Xcode / Rust không chép (lần build sau build lại). Trong lúc chuyển, agent tạm dừng; xong tự chạy lại. Worktree của task đã xong thì gỡ luôn ở mục bên dưới, không cần chuyển.
+            </p>
+          )}
+          {moving && (
+            <span className="text-ink-2">
+              Đang chuyển {v.move!.moved.length + v.move!.failed.length + 1}/{v.move!.total}: <b>{v.move!.current}</b> — agent đang tạm dừng.
+            </span>
+          )}
+          {v.move && !moving && (v.move.moved.length > 0 || v.move.failed.length > 0) && (
+            <span className="text-[12.5px]">
+              Lần chuyển {new Date(v.move.at).toLocaleString('vi-VN')}: <span className="text-good">đã chuyển {v.move.moved.length}</span>
+              {v.move.failed.length > 0 && <span className="text-warn"> · không chuyển được: {v.move.failed.join(' · ')}</span>}
+            </span>
+          )}
+        </section>
+      )}
 
       {r && byGroup.length > 0 && (
         <section className={CARD + ' flex flex-col gap-2'} aria-labelledby="sum-h">
@@ -259,7 +302,7 @@ function DriveCard({ root, drive }: { root: string; drive: { name: string; mount
         Worktree của task và build Xcode / Rust của nó (phần nặng nhất) nằm ở đây. Muốn để trên <b>ổ cứng rời</b>: đặt «Thư mục worktree» thành một thư mục trên ổ đó (vd <span className="font-mono">/Volumes/TenO/jira-logwork-coding</span>). Sau đó:
       </p>
       <ul className="ml-4 list-disc text-ink-2">
-        <li>Worktree cũ hiện ở nhóm «Worktree và build của task» với nút «Chuyển sang thư mục mới»: gỡ ở chỗ cũ (nhánh giữ nguyên), lượt agent sau app tạo lại trên ổ rời.</li>
+        <li>Worktree cũ của task đang làm: bấm «Chuyển tất cả» ở khung «Chuyển worktree sang thư mục mới» — chép code (cả file chưa commit) sang chỗ mới rồi xoá chỗ cũ. Task đã xong: gỡ luôn.</li>
         <li>Rút ổ: bấm «Chuẩn bị rút ổ» bên dưới — app tạm dừng mọi agent, kiểm còn chương trình nào mở file trên ổ, rồi tháo ổ an toàn. Cắm lại: app tự chạy tiếp. (Rút ngang không bấm: app cũng tự tạm dừng, nhưng build / agent đang chạy dở có thể hỏng file trên ổ.)</li>
         <li>Database, log và cache của app vẫn ở trên máy — chúng nhỏ, và app cần chúng cả khi không cắm ổ.</li>
         <li>Xcode DerivedData của bạn (không phải của agent) chuyển được trong Xcode → Settings → Locations → Derived Data → Custom; rút ổ thì Xcode tự build lại ở chỗ mặc định.</li>

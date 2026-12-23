@@ -1,26 +1,28 @@
 'use server'
 
-import { type AutoClean, type Holder, type StorageReport, autoClean, cleanItem, runAutoClean, setAutoClean, driveHolders, driveOf, ejectDrive, lastReport, measuring, startMeasure } from '@/lib/storage'
+import { type AutoClean, type Holder, type MoveJob, type StorageReport, autoClean, moveJob, startMoveAll, cleanItem, runAutoClean, setAutoClean, driveHolders, driveOf, ejectDrive, lastReport, measuring, startMeasure } from '@/lib/storage'
 
 export interface StorageView {
   report: StorageReport | null
   auto: AutoClean
   /** When the measuring now under way started (ms); 0 = none. */
   measuring: number
+  /** Worktrees being moved to the folder now set (or the last such run). */
+  move: MoveJob | null
 }
 
 export async function storageViewAction(): Promise<StorageView> {
-  return { report: lastReport(), measuring: measuring(), auto: autoClean() }
+  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
 }
 
 export async function measureAction(): Promise<StorageView> {
   startMeasure()
-  return { report: lastReport(), measuring: measuring(), auto: autoClean() }
+  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
 }
 
 export async function cleanAction(id: string): Promise<StorageView & { ok: boolean; message: string }> {
   const r = await cleanItem(id)
-  return { ...r, report: lastReport(), measuring: measuring(), auto: autoClean() }
+  return { ...r, report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
 }
 
 export interface EjectCheck {
@@ -60,11 +62,16 @@ export async function ejectAction(): Promise<EjectCheck> {
 
 export async function setAutoCleanAction(patch: { on?: boolean; minFreeGb?: number }): Promise<StorageView> {
   setAutoClean({ ...(patch.on !== undefined ? { on: patch.on } : {}), ...(patch.minFreeGb ? { minFreeGb: Math.max(5, Math.min(500, Math.round(patch.minFreeGb))) } : {}) })
-  return { report: lastReport(), measuring: measuring(), auto: autoClean() }
+  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
 }
 
 export async function autoCleanNowAction(): Promise<StorageView & { message: string }> {
   const r = await runAutoClean()
   const GB = 1024 ** 3
-  return { report: lastReport(), measuring: measuring(), auto: autoClean(), message: r.items.length ? `Đã dọn ${r.items.length} mục, khoảng ${(r.bytes / GB).toFixed(1)} GB.${r.failed.length ? ` Không dọn được: ${r.failed.join(' · ')}` : ''}` : 'Không có mục nào «Dọn được ngay».' }
+  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob(), message: r.items.length ? `Đã dọn ${r.items.length} mục, khoảng ${(r.bytes / GB).toFixed(1)} GB.${r.failed.length ? ` Không dọn được: ${r.failed.join(' · ')}` : ''}` : 'Không có mục nào «Dọn được ngay».' }
+}
+
+export async function moveAllAction(): Promise<StorageView & { message: string }> {
+  const message = await startMoveAll()
+  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob(), message }
 }

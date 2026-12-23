@@ -99,7 +99,7 @@ export function driveOf(root: string): DriveState {
   return { name: m[1], mounted: isMounted(`/Volumes/${m[1]}`) }
 }
 
-function isMounted(mount: string): boolean {
+export function isMounted(mount: string): boolean {
   try {
     // A folder left in /Volumes by an unplugged drive sits on the Mac's own disk: same device as /.
     return existsSync(mount) && statSync(mount).dev !== statSync('/').dev
@@ -237,7 +237,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
     }
     const outside = rootOk && path.resolve(path.dirname(wt)) !== path.resolve(root)
     let dirty = ''
-    if (!live && (done || outside)) {
+    if (!live && done) {
       const ch = await changes(wt).catch(() => null)
       dirty = ch === null ? 'Không đọc được git status' : ch.length ? `Còn ${ch.length} file chưa commit — commit hoặc bỏ trước` : ''
     }
@@ -245,14 +245,15 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
       id: `worktree:${t.id}`,
       group: 'task',
       label: `${label} · worktree${outside ? ' (chỗ cũ)' : ''}`,
-      detail: outside
-        ? `${where}. Nằm ngoài thư mục worktree hiện tại (${root}). Chuyển = gỡ ở đây (nhánh giữ nguyên trong repo); lượt agent sau app tạo lại ở thư mục mới (xác nhận tạo worktree, build đầu chậm).`
-        : `${where}. Gỡ worktree và build của nó — nhánh vẫn còn trong repo / origin.`,
+      detail:
+        outside && !done
+          ? `${where}. Nằm ngoài thư mục worktree hiện tại (${root}). Chuyển = chép code (cả file chưa commit) sang ${root} rồi xoá ở đây; build Xcode / Rust không chép (build lại lần sau).`
+          : `${where}. Gỡ worktree và build của nó — nhánh vẫn còn trong repo / origin.`,
       paths: [wt],
       bytes: 0,
-      action: outside ? 'move' : 'worktree',
-      actionLabel: outside ? 'Chuyển sang thư mục mới' : 'Gỡ worktree',
-      locked: live || (outside || done ? dirty : 'Task chưa merge — còn dùng'),
+      action: outside && !done ? 'move' : 'worktree',
+      actionLabel: outside && !done ? `Chuyển sang ${driveOf(root).name ? `ổ «${driveOf(root).name}»` : 'thư mục mới'}` : 'Gỡ worktree',
+      locked: live || (done ? dirty : outside ? '' : 'Task chưa merge — còn dùng'),
     })
     // The mainline worktree beside it («So với master»).
     const cmp = `${wt.replace(/\/+$/, '')}-${syncOf(cfg, t.repoId).from.replace(/[^A-Za-z0-9._-]+/g, '_')}`
@@ -453,6 +454,8 @@ export async function cleanItem(id: string): Promise<{ ok: boolean; message: str
   if (!it) return { ok: false, message: id === ALL_READONLY ? 'Không còn worktree đọc nào dọn được.' : 'Mục này không còn (đã dọn hoặc đã đổi) — đo lại.' }
   if (it.locked) return { ok: false, message: `Chưa dọn được: ${it.locked}.` }
   if (!it.action) return { ok: false, message: 'Mục này app chỉ hiển thị, không dọn.' }
+  // A move copies gigabytes: in the background, agents paused meanwhile.
+  if (it.action === 'move') return { ok: true, message: await startMoveAll([Number(it.id.split(':')[1])]) }
   const failed: string[] = []
   for (const x of picked) {
     const r = await cleanOne(x, owned)
@@ -482,8 +485,11 @@ async function cleanOne(it: StorageItem, owned: string[]): Promise<string> {
       case 'cargo':
         for (const p of it.paths) await rmOwned(p, owned)
         break
-      case 'worktree':
       case 'move': {
+        const taskId = Number(it.id.split(':')[1])
+        return await moveTaskWorktree(taskId)
+      }
+      case 'worktree': {
         const taskId = Number(it.id.split(':')[1])
         const t = db.select().from(codingTasks).where(eq(codingTasks.id, taskId)).get()
         const repo = t ? getRepo(t.repoId) : undefined
@@ -768,4 +774,120 @@ async function outsideParts(id: string, dir: string): Promise<OutsidePart[]> {
     parts.push({ label: 'Toàn bộ cache', bytes, advice: bytes > 5 * 1024 ** 3 ? 'now' : 'later', note: 'Cache gói npm — npm install sau tải lại.', cmd: 'npm cache clean --force' })
   }
   return parts.sort((a, b) => b.bytes - a.bytes)
+}
+
+/* ── moving a task's worktree into the current worktree folder (e.g. onto the external drive) ── */
+
+/**
+ * Copies the worktree (code and uncommitted files, not the build output: its absolute paths would make Xcode / cargo
+ * build again anyway) to the worktree folder now set, points git at the new place (`git worktree repair`), checks
+ * it, then removes the old one with its builds. The «so với nhánh chính» worktree beside it moves the same way.
+ * '' when done, else why not (the old one is then left as it was).
+ */
+export async function moveTaskWorktree(taskId: number): Promise<string> {
+  const { getRepo } = await import('@/lib/modules/code-review/config')
+  const { getCodingConfig, syncOf } = await import('@/lib/modules/coding/config')
+  const { listMessages, patchTask } = await import('@/lib/modules/coding/store')
+  const t = db.select().from(codingTasks).where(eq(codingTasks.id, taskId)).get()
+  const repo = t ? getRepo(t.repoId) : undefined
+  if (!t?.worktree || !repo) return 'Không thấy task / repo của worktree này.'
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return 'Agent đang chạy trong worktree này.'
+  const cfg = getCodingConfig()
+  const root = cfg.worktreeRoot
+  const why = rootProblem(root)
+  if (why) return why
+  const old = t.worktree
+  if (path.resolve(path.dirname(old)) === path.resolve(root)) return ''
+  const oldRoot = path.dirname(old)
+  const cmpOld = `${old.replace(/\/+$/, '')}-${syncOf(cfg, t.repoId).from.replace(/[^A-Za-z0-9._-]+/g, '_')}`
+  const pairs: Array<[string, string]> = [[old, path.join(root, path.basename(old))]]
+  if (await exists(cmpOld)) pairs.push([cmpOld, path.join(root, path.basename(cmpOld))])
+  await fs.mkdir(root, { recursive: true })
+  for (const [from, to] of pairs) {
+    if (await exists(to)) return `Ở thư mục mới đã có ${path.basename(to)} — đổi tên / xoá nó trước.`
+    const excludes = (await cargoTargets(from)).map((tg) => `--exclude=/${path.relative(from, tg)}/`)
+    try {
+      await run('rsync', ['-a', ...excludes, `${from}/`, `${to}/`], { timeout: 60 * 60_000, maxBuffer: 16 << 20 })
+      await run('git', ['-C', repo.localPath, 'worktree', 'repair', to], { timeout: 60_000 })
+      // The copy must answer as the same checkout before the old one goes.
+      const a = (await run('git', ['-C', from, 'rev-parse', 'HEAD'])).stdout.trim()
+      const b = (await run('git', ['-C', to, 'rev-parse', 'HEAD'])).stdout.trim()
+      const top = (await run('git', ['-C', to, 'rev-parse', '--show-toplevel'])).stdout.trim()
+      if (a !== b || path.resolve(top) !== path.resolve(to)) throw new Error('bản chép không khớp bản cũ')
+    } catch (err) {
+      await fs.rm(to, { recursive: true, force: true }).catch(() => {})
+      // Put git back on the old place.
+      await run('git', ['-C', repo.localPath, 'worktree', 'repair', from]).catch(() => {})
+      return `Chép ${path.basename(from)} không được: ${err instanceof Error ? err.message.split('\n')[0] : err}`
+    }
+  }
+  if (path.resolve(old) === path.resolve(t.worktree)) patchTask(taskId, { worktree: pairs[0][1] })
+  // Old copies and their builds: only inside the old worktree folder.
+  for (const [from] of pairs) {
+    await rmOwned(from, [oldRoot]).catch(() => {})
+    const d = derivedOf(from)
+    if (await exists(d)) await rmOwned(d, [oldRoot]).catch(() => {})
+    const setup = path.join(oldRoot, `.setup-${path.basename(from)}`)
+    if (await exists(setup)) await rmOwned(setup, [oldRoot]).catch(() => {})
+  }
+  await run('git', ['-C', repo.localPath, 'worktree', 'prune']).catch(() => {})
+  return ''
+}
+
+const MOVE_KEY = 'app:storageMove'
+
+export interface MoveJob {
+  at: number
+  running: boolean
+  /** What is being copied now. */
+  current: string
+  moved: string[]
+  failed: string[]
+  total: number
+}
+
+export function moveJob(): MoveJob | null {
+  try {
+    const v = db.select().from(settings).where(eq(settings.key, MOVE_KEY)).get()?.value
+    return v ? (JSON.parse(v) as MoveJob) : null
+  } catch {
+    return null
+  }
+}
+
+function saveMoveJob(j: MoveJob) {
+  const value = JSON.stringify(j)
+  db.insert(settings).values({ key: MOVE_KEY, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
+}
+
+/**
+ * Moves the given (or every) old-place worktree in the background, agents paused meanwhile so none starts in a
+ * worktree half copied. Resumes afterwards unless they were paused before.
+ */
+export async function startMoveAll(only?: number[]): Promise<string> {
+  const j = moveJob()
+  if (j?.running && Date.now() - j.at < 3 * 3600_000) return 'Đang chuyển rồi — đợi xong.'
+  const { items } = await buildItems()
+  const picked = items.filter((x) => x.action === 'move' && !x.locked && (!only || only.includes(Number(x.id.split(':')[1]))))
+  if (!picked.length) return 'Không có worktree nào cần chuyển (hoặc agent đang chạy trong đó).'
+  const job: MoveJob = { at: Date.now(), running: true, current: '', moved: [], failed: [], total: picked.length }
+  saveMoveJob(job)
+  void (async () => {
+    const { pauseEverything, pauseState, resumeEverything } = await import('@/lib/pause')
+    const wasPaused = !!pauseState()
+    try {
+      if (!wasPaused) await pauseEverything({ reason: 'Đang chuyển worktree sang thư mục mới — xong tự chạy lại.' })
+      for (const it of picked) {
+        saveMoveJob({ ...job, current: it.label })
+        const why = await moveTaskWorktree(Number(it.id.split(':')[1])).catch((err) => String(err))
+        if (why) job.failed.push(`${it.label}: ${why}`)
+        else job.moved.push(it.label)
+      }
+    } finally {
+      saveMoveJob({ ...job, running: false, current: '' })
+      if (!wasPaused && pauseState()?.reason?.startsWith('Đang chuyển worktree')) await resumeEverything().catch(() => {})
+      startMeasure()
+    }
+  })()
+  return `Đang chuyển ${picked.length} worktree — agent tạm dừng tới khi xong.`
 }

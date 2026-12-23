@@ -29,11 +29,15 @@ export function Nav({
     href === '/' ? pathname === '/' : pathname.startsWith(href)
 
   return (
-    <aside className="flex flex-row items-center gap-5 border-b border-line bg-surface px-3 py-4 md:sticky md:top-0 md:h-screen md:flex-col md:items-stretch md:border-b-0 md:border-r">
-      <div className="flex items-center gap-2 px-2">
+    <aside className="flex flex-row items-center gap-5 border-b border-line bg-surface px-3 py-4 md:gap-3 md:py-3 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:pb-20 md:flex-col md:items-stretch md:border-b-0 md:border-r">
+      <div className="flex items-center gap-1 px-2">
         <div className="min-w-0 flex-1">
-          <b className="block text-[15px] font-semibold tracking-tight">Jira Logwork</b>
-          {label && <span className="font-mono text-[10.5px] text-ink-3">{label}</span>}
+          <b className="block truncate whitespace-nowrap text-[14px] font-semibold tracking-tight">Jira Logwork</b>
+          {label && (
+            <span className="block truncate whitespace-nowrap font-mono text-[10px] text-ink-3" title={label}>
+              {label}
+            </span>
+          )}
         </div>
         {/* Beside the brand rather than pinned to the bottom: with `mt-auto` on a
             full-height column it drifted to the end of a long board, out of reach
@@ -151,25 +155,30 @@ function StatusBox({ pathname, agents }: { pathname: string; agents: boolean }) 
   const h = v.server
   const heavy = h.memBytes >= RESTART_AT
   const idle = h.busy.length === 0
-  const box = 'hidden flex-col gap-1.5 rounded-md border px-2.5 py-2 text-[12px] md:flex '
+  const box = 'hidden shrink-0 flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] md:flex '
 
   const server = (
     <>
-      <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} title="Server của app: RAM, có khởi động lại được ngay không" className="flex items-center gap-1.5 text-left">
+      <button
+        type="button"
+        onClick={() => setOpen((x) => !x)}
+        aria-expanded={open}
+        title={`Server ${gib(h.memBytes)} RAM${heavy ? ' (cao — nên khởi động lại)' : ''} · ${idle ? 'không có việc nào chạy, khởi động lại được ngay' : `${h.busy.length} việc đang chạy`}`}
+        className="flex items-center gap-1.5 whitespace-nowrap text-left"
+      >
         <span className={'size-2 shrink-0 rounded-full ' + (heavy ? 'bg-warn' : idle ? 'bg-good' : 'bg-accent')} aria-hidden />
-        <span className={heavy ? 'text-warn' : 'text-ink-2'}>
-          Server {gib(h.memBytes)} · {idle ? 'khởi động lại được' : `${h.busy.length} việc đang chạy`}
-        </span>
-        <span className="ml-auto text-ink-3">{open ? '▴' : '▾'}</span>
+        <span className="text-ink-2">Server</span>
+        <b className={'font-mono font-medium ' + (heavy ? 'text-warn' : 'text-ink')}>{gib(h.memBytes)}</b>
+        <span className="min-w-0 truncate text-ink-3">· {idle ? 'rảnh' : `${h.busy.length} việc`}</span>
+        <span className="ml-auto text-[10px] text-ink-3">{open ? '▴' : '▾'}</span>
       </button>
       {open && (
-        <div className="flex flex-col gap-1.5 border-t border-line pt-1.5 text-ink-2">
-          {heavy && <span className="text-warn">RAM đã cao — nên khởi động lại server{idle ? '' : ' khi các việc dưới đây xong'}.</span>}
+        <div className="flex flex-col gap-1 border-t border-line pt-1.5 text-[11.5px] text-ink-2">
           {idle ? (
-            <span className="text-good">Không có việc nào đang chạy — khởi động lại được ngay.</span>
+            <span className={heavy ? 'text-warn' : 'text-good'}>{heavy ? 'RAM cao — nên khởi động lại' : '✓ Khởi động lại được'}</span>
           ) : (
             <>
-              <span>Đang chạy (khởi động lại sẽ cắt ngang):</span>
+              <span className="text-ink-3">Đang chạy{heavy ? ' · RAM cao, khởi động lại khi xong' : ''}:</span>
               {h.busy.map((b, i) => (
                 <Link key={i} href={b.href} className="truncate text-accent-ink hover:underline" title={b.label}>
                   {b.label}
@@ -177,9 +186,8 @@ function StatusBox({ pathname, agents }: { pathname: string; agents: boolean }) 
               ))}
             </>
           )}
-          <span className="text-ink-3">
-            Khởi động lại: ở terminal đang chạy server bấm <code>Ctrl+C</code> rồi chạy lại <code>{h.dev ? 'npm run dev' : 'npx next start -p 4000'}</code>
-            {h.dev ? ' (cache .next được dọn lúc này nếu đã hẹn ở Dung lượng).' : '.'}
+          <span className="text-ink-3" title={h.dev ? 'Ở terminal đang chạy server. Cache .next được dọn lúc này nếu đã hẹn ở Dung lượng.' : 'Ở terminal đang chạy server.'}>
+            <code>Ctrl+C</code> → <code>{h.dev ? 'npm run dev' : 'next start'}</code>
           </span>
         </div>
       )}
@@ -226,10 +234,10 @@ function StatusBox({ pathname, agents }: { pathname: string; agents: boolean }) 
             </div>
           </>
         ) : nothing ? (
-          <span className="text-ink-3">Không có agent nào chạy hay chờ — tắt / sleep máy được ngay.</span>
+          open && <span className="text-[11.5px] text-ink-3">Agent: không chạy</span>
         ) : (
           <button type="button" onClick={() => (setMsg(''), setAsk(true))} title="Trước khi tắt / sleep máy: dừng mọi agent, chạy lại sau" className="text-left text-ink-2 hover:text-ink">
-            ⏸ {v.running > 0 ? `Tạm dừng ${v.running} agent đang chạy` : `Giữ ${v.waiting} việc chờ (không tự chạy)`} — trước khi tắt / sleep máy
+            ⏸ {v.running > 0 ? `Tạm dừng ${v.running} agent` : `Giữ ${v.waiting} việc chờ`}
           </button>
         ))}
       {msg && <span className="text-ink-3">{msg}</span>}
@@ -254,7 +262,7 @@ function RefreshButton() {
       disabled={pending}
       title="Làm mới dữ liệu Jira"
       aria-label="Làm mới dữ liệu Jira"
-      className="grid size-7 shrink-0 place-items-center rounded-md border border-line text-ink-3 hover:border-line-strong hover:text-ink disabled:opacity-60"
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-60"
     >
       <span className={'text-[15px] leading-none ' + (pending ? 'inline-block animate-spin' : '')}>↻</span>
     </button>
@@ -291,7 +299,7 @@ function ThemeToggle() {
       onClick={toggle}
       title="Đổi nền sáng / tối"
       aria-label="Đổi nền sáng / tối"
-      className="grid size-7 shrink-0 place-items-center rounded-md border border-line text-ink-3 hover:border-line-strong hover:text-ink"
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink"
     >
       {/* sun — shown while the dark theme is on, i.e. "go light" */}
       <svg viewBox="0 0 16 16" aria-hidden className="theme-icon-dark size-[15px]" fill="none" stroke="currentColor" strokeWidth="1.3">

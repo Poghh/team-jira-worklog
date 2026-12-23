@@ -2,7 +2,7 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useState, useTransition } from 'react'
+import { Fragment, useCallback, useEffect, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
@@ -13,7 +13,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { runDestinationsAction, checkXcodeAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { chooseFolderAction, worktreeRootOptionsAction, type FolderOption, runDestinationsAction, checkXcodeAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
 import { usePoll } from './use-poll'
@@ -1271,7 +1271,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           {field('Scheme test', 'Scheme xcodebuild dùng để chạy unit test.', <input value={c.scheme} onChange={(e) => set('scheme', e.target.value)} className={INPUT} />)}
           {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 17,OS=27.2', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
-          {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất). Để trên ổ cứng rời được (vd /Volumes/TenO/jira-logwork-coding): rút ổ thì app tự tạm dừng agent, cắm lại tự chạy tiếp — xem Settings → Dung lượng.', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất). Để trên ổ cứng rời được (vd /Volumes/TenO/jira-logwork-coding): rút ổ thì app tự tạm dừng agent, cắm lại tự chạy tiếp — xem Settings → Dung lượng.', <WorktreeRootInput value={c.worktreeRoot} onChange={(x) => set('worktreeRoot', x)} />)}
           {field(
             'Trình sửa code',
             'App mở worktree của task (nút «Mở trong …» ở Task & code và trang task). Trống = tự tìm Visual Studio Code trên máy. Dùng Cursor… thì ghi đường dẫn .app. Xcode cho repo iOS chọn ở cấu hình từng repo bên dưới.',
@@ -1323,35 +1323,38 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <p className="text-[12px] text-ink-3">
           Nhánh mang code mới vào nhánh của việc (cảnh báo sync và quét ảnh hưởng dùng nhánh này). “Theo quy tắc” = §2: chưa từng merge vào ctalk/develop thì rebase, đã merge thì merge. Hiện team: iOS Lite và Lite SDK lấy từ master; iOS Classic rebase develop. Tiền tố nhánh: iOS Lite, Lite SDK dùng ctalk/ (ctalk/feature/…); iOS Classic không có tiền tố (feature/…) — nhánh ctalk/… vẫn được nhận ở mọi repo.
         </p>
-        {repos.map((r) => {
-          const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
-          const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
-          return (
-            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_140px_1fr_1fr]">
-              <span className="pb-1.5 text-[12.5px] font-medium">{r.name}</span>
-              {field(
-                'Tiền tố nhánh',
-                'ctalk/ hoặc trống',
+        <div className="grid items-center gap-x-2 gap-y-2 sm:grid-cols-[160px_200px_1fr_1fr]">
+          <span className="hidden sm:block" />
+          <span className="hidden text-[12.5px] font-medium sm:block">
+            Tiền tố nhánh <span className="font-normal text-ink-3">(ctalk/ hoặc trống)</span>
+          </span>
+          <span className="hidden text-[12.5px] font-medium sm:block">
+            Lấy code mới từ nhánh <span className="font-normal text-ink-3">(trống = master)</span>
+          </span>
+          <span className="hidden text-[12.5px] font-medium sm:block">Cách đồng bộ</span>
+          {repos.map((r) => {
+            const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
+            const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
+            return (
+              <Fragment key={r.id}>
+                <span className="pt-2 text-[12.5px] font-medium sm:pt-0">{r.name}</span>
                 <input
                   value={c.repoBranchPrefix?.[r.id] ?? 'ctalk/'}
                   onChange={(e) => set('repoBranchPrefix', { ...(c.repoBranchPrefix ?? {}), [r.id]: e.target.value })}
                   placeholder="(không có)"
+                  aria-label={`${r.name}: tiền tố nhánh`}
                   className={INPUT + ' font-mono text-[12px]'}
-                />,
-              )}
-              {field('Lấy code mới từ nhánh', 'Trống = master', <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" className={INPUT + ' font-mono text-[12px]'} />)}
-              {field(
-                'Cách đồng bộ',
-                '',
-                <select value={v.how} onChange={(e) => put({ how: e.target.value as 'rule' | 'rebase' | 'merge' })} className={INPUT}>
+                />
+                <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" aria-label={`${r.name}: lấy code mới từ nhánh`} className={INPUT + ' font-mono text-[12px]'} />
+                <select value={v.how} onChange={(e) => put({ how: e.target.value as 'rule' | 'rebase' | 'merge' })} aria-label={`${r.name}: cách đồng bộ`} className={INPUT}>
                   <option value="rule">Theo quy tắc (rebase / merge)</option>
                   <option value="rebase">Luôn rebase</option>
                   <option value="merge">Luôn merge</option>
-                </select>,
-              )}
-            </div>
-          )
-        })}
+                </select>
+              </Fragment>
+            )
+          })}
+        </div>
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>
@@ -1648,5 +1651,53 @@ function StageModels({ value, onChange }: { value: Record<string, { model: strin
         </table>
       </div>
     </div>
+  )
+}
+
+const GiB = 1024 ** 3
+
+/** Worktree folder: typed, picked in Finder, or one of the disks plugged in now (with its free space). */
+function WorktreeRootInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [opts, setOpts] = useState<FolderOption[]>([])
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void worktreeRootOptionsAction().then(setOpts, () => {})
+  }, [])
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span className="flex gap-1.5">
+        <input value={value} onChange={(e) => onChange(e.target.value)} className={INPUT + ' min-w-0 flex-1 font-mono text-[12px]'} aria-label="Thư mục worktree" />
+        <button
+          type="button"
+          className={BTN + ' shrink-0'}
+          disabled={busy}
+          onClick={(e) => {
+            e.preventDefault()
+            start(async () => {
+              const p = await chooseFolderAction(value)
+              if (p) onChange(p)
+            })
+          }}
+        >
+          {busy ? 'Đang mở Finder…' : 'Chọn thư mục…'}
+        </button>
+      </span>
+      {opts.length > 0 && (
+        <span className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <span className="text-ink-3">Gợi ý:</span>
+          {opts.map((o) => (
+            <button
+              key={o.path}
+              type="button"
+              onClick={(e) => (e.preventDefault(), onChange(o.path))}
+              title={o.path}
+              className={'rounded-full border px-2 py-[1px] ' + (value === o.path ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-2 hover:border-line-strong')}
+            >
+              {o.label} · còn {Math.round(o.free / GiB)} GB
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
   )
 }
