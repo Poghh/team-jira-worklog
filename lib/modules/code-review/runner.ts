@@ -356,7 +356,7 @@ async function prepareAndSpawn(roundId: number) {
 
       await withRepoLock(r.localPath, async () => {
         if (item.prNumber && r.githubRepo) {
-          headSha = await fetchPull(r.localPath, item.prNumber, item.baseRef)
+          headSha = await fetchPull(r.localPath, item.prNumber, item.baseRef, item.headRef)
         } else {
           await fetchAll(r.localPath)
           headSha = await revParse(r.localPath, `origin/${item.headRef}`).catch(() => {

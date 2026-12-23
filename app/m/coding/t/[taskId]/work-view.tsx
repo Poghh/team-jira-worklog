@@ -37,7 +37,7 @@ interface Step {
  * agent, by the app), the review, the local build, the user's own checks, and how far toward the feature
  * branch it has gone. Each step opens its tab; the open one is outlined.
  */
-export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, takenFrom = '', running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; /** A teammate's code is on the branch, not checked here yet. */ takenFrom?: string; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
   // Steps whose data loads after the page: shown at once ("đang tải…") so the row does not grow and shift.
   const sdkWait = !sdk && sdkRepo
   const LOADING = 'đang tải…'
@@ -50,7 +50,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
         ? { title: 'Code', status: 'đã có code — agent đang sửa thêm', tone: 'good', tab: 'result' }
         : { title: 'Code', status: 'agent đang viết', tone: 'run', tab: 'result' }
       : t.state === 'new'
-        ? { title: 'Code', status: 'chưa làm', tone: 'idle', tab: 'result' }
+        ? { title: 'Code', status: takenFrom ? `đã có code của ${takenFrom}, chờ kiểm tra` : 'chưa làm', tone: takenFrom ? 'warn' : 'idle', tab: 'result' }
         : t.state === 'question'
           ? { title: 'Code', status: 'agent đang hỏi bạn', tone: 'warn', tab: 'result' }
           : t.state === 'failed'

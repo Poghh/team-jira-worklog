@@ -6,7 +6,7 @@ import { useRouter } from 'next/navigation'
 import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 
 import { cleanCommitMessage } from '@/lib/modules/coding/guard'
-import { type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
+import { TASK_STATE_LABEL, type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TurnView } from '@/lib/modules/coding/runner'
 import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity } from '@/lib/modules/code-review/model'
 import type { MateHold, TaskView } from '@/lib/modules/coding/store'
@@ -15,7 +15,7 @@ import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyB
 import { type CompareWorktree, compareWorktreeAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { askParts } from '@/lib/modules/coding/ask-options'
-import { type ChangesView, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
+import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
@@ -69,6 +69,12 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  /** Taken over from a teammate and not started here: their pushed code and PR, read once. undefined = reading. */
+  const takenId = initial.task?.fromTeam && initial.task.mode === 'code' && !initial.task.uiMockup && initial.task.branch && !initial.task.worktree ? initial.task.id : 0
+  const [takenState, setTaken] = useState<TakenState | null | undefined>(takenId ? undefined : null)
+  useEffect(() => {
+    if (takenId) void takenStateAction(takenId).then(setTaken, () => setTaken(null))
+  }, [takenId])
   /** A code task: its work in tabs (agent result · code · SDK test & build · approve). */
   const [tab, setTab] = useState<WorkTab>(() => firstTab(initial.task, openTab))
   const [sdk, setSdk] = useState<SdkLocalView | null>(null)
@@ -119,6 +125,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const live = data.turns.find((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
   const activity: AgentActivity | null = live ? { kind: live.role === 'review' ? 'review' : 'write', since: live.createdAt } : t?.state === 'reviewing' ? { kind: 'review', since: t.updatedAt } : null
 
+  // Once it has run here, the task is as any other.
+  const taken = t && !t.worktree && t.state === 'new' ? takenState : null
   const load = useCallback(async () => setData(await turnsAction(initial.task?.id ?? 0)), [initial.task?.id])
   const codeTask = initial.task?.mode === 'code' && !initial.task?.uiMockup
   const loadTesting = useCallback(async () => {
@@ -258,7 +266,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                   })
                 }
               >
-                {changing ? 'Phân tích lại' : impacting ? 'Quét lại' : lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Chạy lại agent') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? 'Cho agent làm' : 'Cho agent làm tiếp'}
+                {changing ? 'Phân tích lại' : impacting ? 'Quét lại' : lessoning ? 'Rút bài học lại' : documenting ? (t.state === 'new' ? 'Cho agent viết' : 'Chạy lại agent') : analyzing ? (t.state === 'new' ? 'Cho agent phân tích' : 'Phân tích lại') : investigating ? (t.state === 'new' ? 'Cho agent điều tra' : 'Điều tra lại') : t.state === 'new' ? (taken?.commits ? 'Checkout & kiểm tra' : 'Cho agent làm') : 'Cho agent làm tiếp'}
               </button>
               <Help
                 text={
@@ -274,7 +282,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                             ? 'Agent đọc ticket, docs/refs và code mọi repo rồi viết bản phân tích + gợi ý chia task vào thư mục chung. Không sửa code; một lượt agent, tốn token.'
                             : investigating
                               ? 'Agent đọc ticket, thông tin bạn dán và code mới nhất trên origin rồi viết báo cáo vào thư mục chung. Không sửa code; một lượt agent, tốn token.'
-                              : 'Agent code trong worktree của task: viết test, code, chạy test rồi dừng chờ bạn duyệt — không tự commit / push. Lần đầu app hỏi xác nhận tạo nhánh + worktree. Một lượt agent, tốn token.'
+                              : taken?.commits
+                                ? `Checkout nhánh ${taken.member} đã push, rồi agent chỉ đọc: code so với TDD, comment trên PR, phần còn lại. Không sửa code; xong thì hỏi bạn làm tiếp phần nào. Một lượt agent, tốn token.`
+                                : 'Agent code trong worktree của task: viết test, code, chạy test rồi dừng chờ bạn duyệt — không tự commit / push. Lần đầu app hỏi xác nhận tạo nhánh + worktree. Một lượt agent, tốn token.'
                 }
               />
               </span>
@@ -374,7 +384,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
-              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
+              <TaskProgress task={t} takenFrom={taken?.commits ? taken.member : ''} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} stamp={`${t.state}-${running}-${t.updatedAt}`} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
@@ -438,6 +448,10 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                 <ResultCard result={result} sdk={sdk} />
               ) : lastAgent?.state === 'failed' || lastAgent?.state === 'lost' ? (
                 <div className={CARD + ' text-[12.5px] text-crit'}>{lastAgent.message || 'Agent dừng.'}</div>
+              ) : taken === undefined ? (
+                <LoadingPanel title="Tình trạng task nhận lại" lines={3} note="Đang đọc nhánh và PR của đồng đội…" />
+              ) : taken?.commits ? (
+                <TakenCard v={taken} busy={busy} onCheck={() => setBranchAsk({ text: '' })} />
               ) : (
                 <div className={CARD + ' text-[13px] text-ink-2'}>
                   {analyzing
@@ -623,6 +637,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <BranchConfirm
           taskId={t.id}
           text={branchAsk.text}
+          takenFrom={taken?.commits ? taken.member : ''}
           onClose={() => setBranchAsk(null)}
           onStarted={async (m) => {
             setBranchAsk(null)
@@ -2279,16 +2294,16 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
   const [v, setV] = useState<PrReviewView | null>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
-  const [ver, setVer] = useState(0)
   const load = useCallback(async () => {
     const r = await prReviewAction(taskId)
     if (!r.ok) return setMsg(r.message)
     setV(r.view ?? null)
-    setVer((x) => x + 1)
+    return r.view
   }, [taskId])
+  // `handled` changes when an agent turn ends with new replies: what is left is read again.
   useEffect(() => {
     void load()
-  }, [load])
+  }, [load, handled])
   useOnReviewChanged(useCallback(() => void load(), [load]))
   const live = !!v?.review?.live
   useEffect(() => {
@@ -2302,10 +2317,25 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
   const queue = () =>
     start(async () => {
       const r = await queuePrReviewAction(taskId)
-      setMsg(r.message)
-      await load()
+      const now = await load()
+      // The Code review row says it is running (also when a round was already on): nothing more to say.
+      setMsg(now?.review?.live ? '' : r.message)
     })
   const others = Math.max(0, v.open - v.copilot.open)
+  const { left } = v
+  const othersAnswered = left.answered - v.copilot.answered
+  // Said apart: nobody handled it (a turn to ask for) · the agent did, the user's move · answered, only Resolve left.
+  const fresh = left.fresh + left.freshFindings
+  const waiting = left.drafted + left.handledFindings
+  const count = (comments: number, points: number) => [comments ? `${comments} comment` : '', points ? `${points} điểm Code review` : ''].filter(Boolean).join(' + ')
+  const threadsState = (open: number, answered: number) =>
+    open > answered ? (
+      <span className="text-warn">
+        {open - answered} comment chưa trả lời{answered ? ` · ${answered} đã trả lời, chờ resolve` : ''}
+      </span>
+    ) : (
+      <span className="text-good">✓ {answered} comment đã trả lời hết · chờ resolve trên GitHub</span>
+    )
   const verdict = rv?.verdict && rv.verdict in VERDICT_VI ? VERDICT_VI[rv.verdict as keyof typeof VERDICT_VI] : rv?.verdict
   const todo = v.open > 0 || v.findings > 0
   const row = (who: string, what: string, status: React.ReactNode, actions?: React.ReactNode) => (
@@ -2344,7 +2374,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           'Copilot',
           'bot review của GitHub',
           v.copilot.reviewed ? (
-            <span className={v.copilot.open ? 'text-warn' : 'text-good'}>{v.copilot.open ? `${v.copilot.open} comment chưa xử lý` : '✓ không còn comment mở'}</span>
+            v.copilot.open ? threadsState(v.copilot.open, v.copilot.answered) : <span className="text-good">✓ không còn comment mở</span>
           ) : (
             <span className="text-ink-3">chưa review — yêu cầu trên GitHub: Reviewers → Copilot</span>
           ),
@@ -2359,7 +2389,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
             <span className="text-accent-ink">vòng {rv.round} đang review…</span>
           ) : rv.state === 'done' ? (
             <span className={v.findings ? 'text-warn' : 'text-good'}>
-              vòng {rv.round} xong{verdict ? ` · ${verdict}` : ''} · {v.findings ? `${v.findings} điểm còn mở` : '✓ không còn điểm mở'}
+              vòng {rv.round} xong{verdict ? ` · ${verdict}` : ''} · {v.findings ? `${v.findings} điểm còn mở${left.handledFindings ? ` (${left.freshFindings} chưa xử lý)` : ''}` : '✓ không còn điểm mở'}
             </span>
           ) : (
             <span className="text-warn">
@@ -2385,7 +2415,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
             )}
           </>,
         )}
-        {others > 0 && row('Người khác', 'comment trên PR', <span className="text-warn">{others} comment chưa resolve</span>)}
+        {others > 0 && row('Người khác', 'comment trên PR', threadsState(others, othersAnswered))}
       </div>
 
       {!rv && !live && (
@@ -2393,42 +2423,53 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           ⚠ PR này chưa được review bên Code review. Bấm «Yêu cầu review» ở dòng Code review trước khi chuyển PR sang Ready / merge.
         </div>
       )}
-      {/* The agent handled them already: the note below says what is left, not said twice. */}
-      {rv && !live && todo && !handled && (
+      {rv && !live && fresh > 0 && (
         <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-warn">
-          ⚠ Đã review nhưng chưa xử lý hết: {[v.open ? `${v.open} comment chưa resolve trên PR` : '', v.findings ? `${v.findings} điểm Code review còn mở` : ''].filter(Boolean).join(' · ')}. Xử lý xong (sửa + trả lời, resolve trên GitHub) rồi mới chuyển Ready / merge.
+          ⚠ Chưa xử lý: {count(left.fresh, left.freshFindings)}. Xử lý xong (sửa + trả lời, resolve trên GitHub) rồi mới chuyển Ready / merge.
         </div>
       )}
-      {/* The points stay open on GitHub / Code review until the replies are sent and the fix pushed: the agent's last
-          turn already handled them, so what is left is the user's — not another turn. */}
-      {todo && handled > 0 && (
+      {/* The points stay open on GitHub / Code review until the replies are sent and the fix pushed: the agent
+          already handled them, so what is left is the user's — not another turn. */}
+      {live && v.findings > 0 && (
         <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
-          Agent đã xử lý {handled} điểm ở lượt vừa rồi (xem «Xử lý review PR» ở trên). Các điểm vẫn tính là mở cho tới khi bạn: quyết các điểm agent hỏi, duyệt commit + push bản sửa, gửi câu trả lời lên PR (và resolve). Không cần nhờ agent xử lý lại.
+          <b>Vòng {rv?.round} đang kiểm lại {v.findings} điểm Code review bên dưới.</b> Chưa cần làm gì: xong vòng này, điểm đã sửa tự đóng, còn điểm nào thì hiện lại ở đây.
         </div>
       )}
-      {todo ? (
+      {!live && waiting > 0 && (
+        <div className="flex flex-col gap-0.5 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
+          <b>✓ Agent đã xử lý {count(left.drafted, left.handledFindings)}, không cần nhờ lại.</b>
+          {left.drafted > 0 && <span>Comment: xem và gửi câu trả lời ở «Xử lý review PR» ở trên.</span>}
+          {left.handledFindings > 0 && <span>Điểm Code review: «Đã sửa» thì tự đóng khi vòng review sau kiểm lại (push xong app tự chạy, hoặc bấm «Review lại»); «Không sửa» thì bấm «Bỏ qua» nếu đồng ý; «Agent hỏi bạn» thì trả lời ở trên.</span>}
+        </div>
+      )}
+      {left.answered > 0 && (
+        <div className="rounded-md border border-good/40 bg-good-soft/40 px-3 py-1.5 text-ink-2">
+          <b className="text-good">✓ {left.answered} comment đã xử lý và trả lời trên PR.</b> Chỉ còn bấm Resolve trên GitHub, không cần nhờ agent nữa.
+        </div>
+      )}
+      {!live && fresh > 0 ? (
         <div className="flex flex-wrap items-center gap-2">
           <button
             type="button"
-            className={handled > 0 ? BTN : BTN_PRI}
+            className={BTN_PRI}
             disabled={busy}
             onClick={() =>
               start(async () => {
-                const r = await fixFindingsAction(taskId)
+                const r = await fixFindingsAction(taskId, 'fresh')
                 setMsg(r.message)
                 await onStarted()
               })
             }
           >
-            {handled > 0 ? 'Xử lý lại từ đầu' : uiMockup ? 'Nhờ agent kiểm & soạn trả lời' : 'Nhờ agent xử lý tất cả'} ({[v.open ? `${v.open} comment` : '', v.findings ? `${v.findings} điểm Code review` : ''].filter(Boolean).join(' + ')})
+            {uiMockup ? 'Nhờ agent kiểm & soạn trả lời' : 'Nhờ agent xử lý'} ({count(left.fresh, left.freshFindings)} chưa xử lý)
           </button>
-          <Help align="left" text="Một lượt agent cho mọi thứ còn mở: comment chưa trả lời trên PR và điểm Code review còn mở. Đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết thì hỏi. Câu trả lời lên PR chỉ gửi khi bạn bấm. Tốn token." />
+          <Help align="left" text="Một lượt agent cho những điểm chưa ai xử lý: comment trên PR và điểm Code review. Phần agent đã xử lý hoặc bạn đã trả lời thì không gửi lại. Đúng thì sửa + chạy test, sai thì không sửa và giải thích, điểm cần bạn quyết thì hỏi. Câu trả lời lên PR chỉ gửi khi bạn bấm. Tốn token." />
         </div>
       ) : (
-        <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
+        !todo && <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
       )}
-      {v.findings > 0 && <ReviewPointsList key={`p${v.findings}`} taskId={taskId} onStarted={onStarted} onChanged={load} />}
-      <PrCommentsPanel key={`c${v.open}`} taskId={taskId} onStarted={onStarted} embedded />
+      {v.findings > 0 && <ReviewPointsList key={`p${rv?.round}-${v.findings}-${left.freshFindings}`} taskId={taskId} checking={live ? (rv?.round ?? 0) : 0} onStarted={onStarted} onChanged={load} />}
+      <PrCommentsPanel key={`c${v.open}-${left.answered}-${left.drafted}`} taskId={taskId} onStarted={onStarted} embedded />
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
   )
@@ -2436,9 +2477,10 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
 
 /**
  * The Code review points still open on the PR, handled from here (no trip to the Code review module): read each,
- * «Bỏ qua» it (the same as there), or send the picked ones to the task's agent.
+ * «Bỏ qua» it (the same as there), or send the picked ones to the task's agent. `checking`: the round now reading
+ * them again on the new code (0 = none) — nothing to pick or send until it is done.
  */
-function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; onStarted: () => Promise<void>; onChanged: () => Promise<void> }) {
+function ReviewPointsList({ taskId, checking, onStarted, onChanged }: { taskId: number; checking: number; onStarted: () => Promise<void>; onChanged: () => Promise<unknown> }) {
   const [pts, setPts] = useState<ReviewPointView[] | null>(null)
   const [meta, setMeta] = useState<{ round: number; itemId: number } | null>(null)
   const [pick, setPick] = useState<Set<number>>(new Set())
@@ -2450,25 +2492,28 @@ function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; on
     if (!r.ok) return setMsg(r.message)
     setPts(r.points ?? [])
     setMeta(r.round ? { round: r.round, itemId: r.itemId ?? 0 } : null)
-    setPick(new Set((r.points ?? []).map((p) => p.id)))
+    setPick(new Set((r.points ?? []).filter((p) => !p.action).map((p) => p.id)))
   }, [taskId])
   useEffect(() => {
     void load()
   }, [load])
   if (!pts?.length) return null
+  const todo = pts.filter((p) => !p.action).length
+  const again = pts.every((p) => !pick.has(p.id) || p.action)
   return (
     <details className="rounded-md border border-line px-3 py-2">
       <summary className="cursor-pointer text-[12.5px] text-ink-2 select-none">
-        Xem {pts.length} điểm Code review còn mở{meta ? ` (vòng ${meta.round})` : ''} — đọc, bỏ qua, hoặc nhờ agent xử lý từng điểm
+        Xem {pts.length} điểm Code review{meta ? ` của vòng ${meta.round}` : ''} — {checking ? `vòng ${checking} đang kiểm lại` : !todo ? 'agent đã xử lý' : `${todo} chưa xử lý${todo < pts.length ? `, ${pts.length - todo} agent đã xử lý` : ''}: đọc, bỏ qua, hoặc nhờ agent xử lý từng điểm`}
       </summary>
       <div className="mt-2 flex flex-col">
         {pts.map((p) => (
           <div key={p.id} className="flex items-start gap-2 border-t border-line py-2 first:border-t-0">
-            <input type="checkbox" className="mt-1" checked={pick.has(p.id)} onChange={() => setPick((x) => (x.has(p.id) ? new Set([...x].filter((y) => y !== p.id)) : new Set([...x, p.id])))} aria-label={`Chọn điểm #${p.id}`} />
+            {!checking && <input type="checkbox" className="mt-1" checked={pick.has(p.id)} onChange={() => setPick((x) => (x.has(p.id) ? new Set([...x].filter((y) => y !== p.id)) : new Set([...x, p.id])))} aria-label={`Chọn điểm #${p.id}`} />}
             <details className="min-w-0 flex-1">
               <summary className="flex cursor-pointer flex-wrap items-baseline gap-1.5">
                 <span className={'rounded px-1.5 text-[11px] font-medium ' + (p.severity === 'blocker' || p.severity === 'major' ? 'bg-crit-soft text-crit' : 'bg-surface-2 text-ink-2')}>{SEVERITY_LABEL[p.severity as Severity] ?? p.severity}</span>
                 {p.status !== 'open' && <span className="rounded bg-warn-soft px-1.5 text-[11px] text-warn">{FINDING_STATUS_LABEL[p.status as FindingStatus] ?? p.status}</span>}
+                {p.action && <ActionBadge action={p.action} />}
                 <span className="font-medium">{p.title}</span>
                 {p.file && (
                   <span className="font-mono text-[11.5px] text-ink-3">
@@ -2518,7 +2563,7 @@ function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; on
         ))}
       </div>
       <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-line pt-2">
-        <button
+        {!checking && (todo > 0 || pick.size > 0) && <><button
           type="button"
           className={BTN + ' !py-0.5 text-[12px]'}
           disabled={busy || pick.size === 0}
@@ -2530,9 +2575,9 @@ function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; on
             })
           }
         >
-          Nhờ agent xử lý {pick.size} điểm đã chọn
+          {pick.size > 0 && again ? 'Nhờ agent làm lại' : 'Nhờ agent xử lý'} {pick.size} điểm đã chọn
         </button>
-        <Help align="left" text="Chỉ gửi các điểm Code review đã chọn cho agent của task: đúng thì sửa + chạy test, sai thì không sửa và giải thích, cần bạn quyết thì hỏi. Một lượt agent, tốn token." />
+        <Help align="left" text="Chỉ gửi các điểm Code review đã chọn cho agent của task: đúng thì sửa + chạy test, sai thì không sửa và giải thích, cần bạn quyết thì hỏi. Một lượt agent, tốn token." /></>}
         {meta && (
           <a href={`/m/code-review/${meta.itemId}`} target="_blank" rel="noreferrer" className="ml-auto text-[12px] text-ink-3 hover:text-ink">
             Xem đầy đủ bên Code review ↗
@@ -2546,6 +2591,13 @@ function ReviewPointsList({ taskId, onStarted, onChanged }: { taskId: number; on
 
 const VERDICT_VI = { approve: 'ổn, duyệt được', request_changes: 'cần sửa', comment: 'có góp ý' } as const
 
+/** What the task's agent did about a review point. */
+function ActionBadge({ action }: { action: NonNullable<PrThread['action']> }) {
+  if (!action) return null
+  const A = { fixed: ['Đã sửa', 'bg-good-soft text-good'], wontfix: ['Không sửa (có lý do)', 'bg-surface-2 text-ink-2'], question: ['Agent hỏi bạn', 'bg-warn-soft text-warn'] } as const
+  return <span className={'shrink-0 rounded px-1.5 text-[11px] font-medium ' + A[action][1]}>{A[action][0]}</span>
+}
+
 /** Unresolved comments on the PR, picked one by one. `embedded`: folded inside the PR review card. */
 function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: number; onStarted: () => Promise<void>; embedded?: boolean }) {
   const [threads, setThreads] = useState<PrThread[] | null>(null)
@@ -2558,19 +2610,69 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
     if (!r.ok) return setMsg(r.message)
     setPrNo(r.pr?.number ?? null)
     setThreads(r.threads ?? [])
-    setPick(new Set((r.threads ?? []).filter((x) => !x.answered && !x.skipped).map((x) => x.commentId)))
+    setPick(new Set((r.threads ?? []).filter((x) => !x.answered && !x.skipped && !x.action).map((x) => x.commentId)))
   }, [taskId])
   useEffect(() => {
     void load()
   }, [load])
   if (threads === null) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : embedded ? null : <LoadingPanel title="Comment trên PR" lines={2} note="Đang đọc comment trên GitHub…" />
   if (prNo === null || threads.length === 0) return null
+  // Answered (or skipped) ones fold apart, not ticked: what is left to do is the list, not the whole PR.
+  const settled = threads.filter((th) => th.answered || th.skipped)
+  const open = threads.filter((th) => !th.answered && !th.skipped)
+  const again = [...pick].every((id) => settled.some((th) => th.commentId === id))
+  const settledFixed = settled.filter((th) => th.action === 'fixed').length
+  const settledKept = settled.filter((th) => th.action === 'wontfix').length
+  const thread = (th: PrThread) => (
+    <label key={th.commentId} className="flex items-start gap-2 text-[12.5px]">
+      <input
+        type="checkbox"
+        className="mt-1"
+        checked={pick.has(th.commentId)}
+        onChange={() =>
+          setPick((x) => {
+            const n = new Set(x)
+            if (n.has(th.commentId)) n.delete(th.commentId)
+            else n.add(th.commentId)
+            return n
+          })
+        }
+      />
+      <span className="min-w-0 flex-1">
+        <span className="font-medium">{th.author}</span>
+        {th.path && (
+          <span className="font-mono text-[11.5px] text-ink-3">
+            {' '}
+            · {th.path}
+            {th.line ? `:${th.line}` : ''}
+          </span>
+        )}
+        {th.action && <span className="ml-1"><ActionBadge action={th.action} /></span>}
+        {th.answered && <span className="ml-1 rounded bg-good-soft px-1.5 text-[11px] text-good">đã trả lời trên PR</span>}
+        {th.skipped && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3" title="Bạn đã bấm «Bỏ qua» điểm này bên Code review — không gửi cho agent; resolve thread trên GitHub nếu muốn">đã bỏ qua bên Code review</span>}
+        <a href={th.url} target="_blank" rel="noreferrer" className="ml-1 text-[11.5px] text-accent-ink">
+          ↗
+        </a>
+        <span className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-2" style={{ display: "-webkit-box" }} title={th.bodyVi ? `Bản gốc:\n${th.body}` : undefined}>
+          {th.bodyVi || th.body}
+        </span>
+        {th.note && <span className="mt-0.5 block text-ink-3">→ {th.note}</span>}
+      </span>
+    </label>
+  )
   // A plain function, not a component: a component made in render would remount (and fold) on every click.
   const wrap = (children: React.ReactNode) =>
     embedded ? (
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-[12.5px] text-ink-2 select-none">
-          Xem {threads.length} comment chưa resolve trên PR — chọn xử lý riêng từng cái
+          {open.length ? (
+            `Xem ${open.length} comment chưa trả lời trên PR — chọn xử lý riêng từng cái${settled.length ? ` · ${settled.length} đã xong, chờ resolve` : ''}`
+          ) : (
+            <>
+              <span className="font-medium text-good">✓ {settled.length} comment đã xong, chờ resolve</span>
+              {settledFixed + settledKept > 0 && ` — ${[settledFixed ? `${settledFixed} đã sửa` : '', settledKept ? `${settledKept} không sửa (có lý do)` : ''].filter(Boolean).join(' · ')}`}
+            </>
+          )}
         </summary>
         <div className="mt-2 flex flex-col gap-2.5">{children}</div>
       </details>
@@ -2608,45 +2710,18 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
           <Help align="left" text="Dịch các comment (Copilot viết tiếng Anh) bằng Claude Haiku — một lần, lưu lại, lần sau mở là có. Tốn rất ít token. Bản gốc vẫn xem được (rê chuột / link ↗)." />
         </div>
       )}
-      <p className="text-[12px] text-ink-3">Comment mới tự được giao cho agent (app kiểm PR 3 phút một lần), không cần bấm. Comment cũ hoặc muốn làm lại thì chọn rồi bấm: đúng thì sửa code (rồi bạn duyệt commit & push như thường), sai thì không sửa — mỗi comment agent soạn sẵn câu trả lời, bạn bấm mới gửi.</p>
-      <div className="flex flex-col gap-2">
-        {threads.map((th) => (
-          <label key={th.commentId} className="flex items-start gap-2 text-[12.5px]">
-            <input
-              type="checkbox"
-              className="mt-1"
-              checked={pick.has(th.commentId)}
-              onChange={() =>
-                setPick((x) => {
-                  const n = new Set(x)
-                  if (n.has(th.commentId)) n.delete(th.commentId)
-                  else n.add(th.commentId)
-                  return n
-                })
-              }
-            />
-            <span className="min-w-0 flex-1">
-              <span className="font-medium">{th.author}</span>
-              {th.path && (
-                <span className="font-mono text-[11.5px] text-ink-3">
-                  {' '}
-                  · {th.path}
-                  {th.line ? `:${th.line}` : ''}
-                </span>
-              )}
-              {th.answered && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3">đã trả lời</span>}
-              {th.skipped && <span className="ml-1 rounded bg-surface-2 px-1.5 text-[11px] text-ink-3" title="Bạn đã bấm «Bỏ qua» điểm này bên Code review — không gửi cho agent; resolve thread trên GitHub nếu muốn">đã bỏ qua bên Code review</span>}
-              <a href={th.url} target="_blank" rel="noreferrer" className="ml-1 text-[11.5px] text-accent-ink">
-                ↗
-              </a>
-              <span className="mt-0.5 line-clamp-3 whitespace-pre-wrap text-ink-2" style={{ display: "-webkit-box" }} title={th.bodyVi ? `Bản gốc:\n${th.body}` : undefined}>
-                {th.bodyVi || th.body}
-              </span>
-            </span>
-          </label>
+      {open.length > 0 && <p className="text-[12px] text-ink-3">Comment mới tự được giao cho agent (app kiểm PR 3 phút một lần), không cần bấm. Comment cũ hoặc muốn làm lại thì chọn rồi bấm: đúng thì sửa code (rồi bạn duyệt commit & push như thường), sai thì không sửa — mỗi comment agent soạn sẵn câu trả lời, bạn bấm mới gửi.</p>}
+      {open.length > 0 && <div className="flex flex-col gap-2">{open.map(thread)}</div>}
+      {settled.length > 0 &&
+        (open.length ? (
+          <details className="border-t border-line pt-2">
+            <summary className="cursor-pointer text-[12.5px] font-medium text-good select-none">✓ {settled.length} comment đã xong, chờ resolve</summary>
+            <div className="mt-2 flex flex-col gap-2">{settled.map(thread)}</div>
+          </details>
+        ) : (
+          <div className="flex flex-col gap-2">{settled.map(thread)}</div>
         ))}
-      </div>
-      <div className="flex items-center gap-2">
+      {(open.length > 0 || pick.size > 0) && <div className="flex items-center gap-2">
         <button
           type="button"
           className={embedded ? BTN : BTN_PRI}
@@ -2659,11 +2734,11 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
             })
           }
         >
-          {embedded ? `Chỉ xử lý ${pick.size} comment đã chọn` : `Nhờ agent xử lý ${pick.size} comment`}
+          {pick.size > 0 && again ? `Nhờ agent làm lại ${pick.size} comment` : embedded ? `Chỉ xử lý ${pick.size} comment đã chọn` : `Nhờ agent xử lý ${pick.size} comment`}
         </button>
         <Help align="left" text="Gửi các comment đã chọn cho agent: đúng thì sửa code + chạy lại test trong worktree, sai thì không sửa; mỗi comment agent soạn sẵn câu trả lời. Chưa commit / push hay gửi gì lên GitHub. Một lượt agent, tốn token." />
-        {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
-      </div>
+      </div>}
+      {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
     </>,
   )
 }
@@ -2897,11 +2972,18 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   const sendAll = () =>
     start(async () => {
       setErr('')
+      let failed = ''
       for (const r of toSend) {
         const res = await sendReplyAction(taskId, r.commentId, text[r.commentId] ?? '')
-        if (!res.ok) return setErr(`comment ${r.commentId}: ${res.message}`)
+        if (!res.ok) {
+          failed = `comment ${r.commentId}: ${res.message}`
+          break
+        }
         setSent((x) => ({ ...x, [r.commentId]: res.url ?? '' }))
       }
+      // The review card below counts what is answered: read again, also when only some went.
+      reviewChanged()
+      if (failed) return setErr(failed)
       setBulk(false)
     })
   const item = (r: AgentResult['replies'][number]) => (
@@ -3106,6 +3188,7 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
                   if (!r.ok) return setErr(r.message)
                   setSent((x) => ({ ...x, [ask]: r.url ?? '' }))
                   setAsk(null)
+                  reviewChanged()
                 }),
             },
           ]}
@@ -3227,7 +3310,57 @@ function OutsideBanner({ taskId, stamp, running, onChanged }: { taskId: number; 
 
 type BranchPlan = { branch: string; base: string; where: 'local' | 'remote' | 'new'; worktree: string; ruleNote: string; blockers: Array<{ id: number; jiraKey: string; title: string; label: string; otherRepo?: boolean; sameRepo?: boolean }> }
 
-function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; text: string; onClose: () => void; onStarted: (msg: string) => Promise<void> }) {
+/** A teammate's task before its first run here: what they pushed, where its PR stands, and the one way on. */
+function TakenCard({ v, busy, onCheck }: { v: TakenState; busy: boolean; onCheck: () => void }) {
+  const row = (label: string, value: React.ReactNode) => (
+    <div className="grid grid-cols-[110px_1fr] gap-x-3 border-t border-line py-1.5 first:border-t-0">
+      <span className="text-ink-3">{label}</span>
+      <span className="min-w-0">{value}</span>
+    </div>
+  )
+  return (
+    <section aria-labelledby="taken-h" className={CARD + ' flex flex-col gap-2.5 text-[12.5px]'}>
+      <h2 id="taken-h" className="text-[14px] font-semibold">
+        {v.member} đã code task này — tình trạng hiện tại
+      </h2>
+      <div className="flex flex-col rounded-md border border-line px-3">
+        {row(
+          'Code đã push',
+          <>
+            <b>{v.commits} commit</b> · {v.files} file trên <span className="font-mono">{v.branch}</span>
+            {v.behind > 0 && <span className="text-warn"> · thiếu {v.behind} commit mới của {v.base}</span>}
+          </>,
+        )}
+        {v.last && row('Commit cuối', <>{v.last.subject} <span className="text-ink-3">· {v.last.sha} · {new Date(v.last.at * 1000).toLocaleString('vi-VN')}</span></>)}
+        {row(
+          'PR',
+          v.pr ? (
+            <>
+              <a href={v.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">
+                #{v.pr.number} ↗
+              </a>{' '}
+              {v.pr.state === 'closed' ? <span className="text-warn">đã đóng, chưa merge</span> : v.pr.draft ? 'đang mở (Draft)' : 'đang mở'}
+              {!v.prError && <span className={v.pr.open ? 'text-warn' : 'text-good'}> · {v.pr.open ? `${v.pr.open} comment chưa resolve` : 'không còn comment mở'}</span>}
+            </>
+          ) : v.prError ? (
+            <span className="text-warn">không đọc được: {v.prError}</span>
+          ) : (
+            'chưa có'
+          ),
+        )}
+        {v.theirState && row(`Bên ${v.member}`, `dừng ở «${TASK_STATE_LABEL[v.theirState]}»`)}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={BTN_PRI} disabled={busy} onClick={onCheck}>
+          Checkout & kiểm tra
+        </button>
+        <span className="min-w-0 flex-1 text-ink-3">Làm tiếp trên chính nhánh này. Lượt đầu agent chỉ đọc code và comment PR, báo phần nào xong / còn thiếu, rồi hỏi bạn làm gì tiếp.</span>
+      </div>
+    </section>
+  )
+}
+
+function BranchConfirm({ taskId, text, takenFrom = '', onClose, onStarted }: { /** A teammate's task not started here: checked out and checked first, not coded. */ takenFrom?: string; taskId: number; text: string; onClose: () => void; onStarted: (msg: string) => Promise<void> }) {
   const [plan, setPlan] = useState<BranchPlan | null>(null)
   const [err, setErr] = useState('')
   const [busy, start] = useTransition()
@@ -3238,7 +3371,7 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
 
   const go = () =>
     start(async () => {
-      const r = await talkAction(taskId, text, true)
+      const r = takenFrom ? await checkTakenAction(taskId, text) : await talkAction(taskId, text, true)
       if (r.ok) await onStarted(r.message)
       else setErr(r.message)
     })
@@ -3309,6 +3442,25 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
       />
     )
   }
+  if (takenFrom)
+    return (
+      <ConfirmDialog
+        title={`Checkout nhánh của ${takenFrom} để kiểm tra`}
+        intro={`Làm tiếp trên chính nhánh ${takenFrom} đã push, không tách nhánh mới. Lượt này agent chỉ đọc: code so với TDD, comment trên PR, phần còn thiếu; rồi hỏi bạn làm gì tiếp.`}
+        rows={[
+          { label: 'Nhánh', value: plan.branch, mono: true },
+          { label: 'Lấy code từ', value: plan.where === 'local' ? `nhánh đã có trên máy (${plan.branch})` : `origin/${plan.branch}`, mono: true },
+          { label: 'Thư mục', value: plan.worktree, mono: true },
+          ...(text ? [{ label: 'Tin nhắn kèm', value: text }] : []),
+        ]}
+        notes={['Không sửa code, không commit, không push ở lượt này. Một lượt agent, tốn token.']}
+        warnings={[plan.ruleNote].filter(Boolean)}
+        error={err}
+        busy={busy}
+        actions={[{ label: 'Checkout & kiểm tra', primary: true, onClick: go }]}
+        onClose={onClose}
+      />
+    )
   return (
     <ConfirmDialog
       title="Xác nhận tạo nhánh cho agent"

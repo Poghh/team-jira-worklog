@@ -210,15 +210,27 @@ export async function fetchAll(repoPath: string) {
   await git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], 180_000)
 }
 
-/** Fetches a PR's head into a private ref; returns its sha. */
-export async function fetchPull(repoPath: string, number: number, baseRef: string): Promise<string> {
+/**
+ * Fetches a PR's head into a private ref; returns its sha. `headRef`: the PR's branch — GitHub moves `pull/N/head` a
+ * few seconds after a push, so a round queued right then would read the code from before it. When the branch on
+ * origin is already ahead of the pull ref, the branch is the PR's code. (A PR from a fork has no such branch here.)
+ */
+export async function fetchPull(repoPath: string, number: number, baseRef: string, headRef = ''): Promise<string> {
   const ref = `refs/review/pr-${number}`
   await git(
     repoPath,
     ['fetch', 'origin', `+refs/pull/${number}/head:${ref}`, `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`],
     180_000,
   )
-  return (await git(repoPath, ['rev-parse', ref])).trim()
+  const head = (await git(repoPath, ['rev-parse', ref])).trim()
+  if (!headRef) return head
+  try {
+    await git(repoPath, ['fetch', 'origin', `+refs/heads/${headRef}:${ref}-branch`], 180_000)
+    const tip = (await git(repoPath, ['rev-parse', `${ref}-branch`])).trim()
+    return tip !== head && (await isAncestor(repoPath, head, tip)) ? tip : head
+  } catch {
+    return head
+  }
 }
 
 export async function revParse(repoPath: string, rev: string): Promise<string> {
