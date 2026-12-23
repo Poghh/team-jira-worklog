@@ -62,7 +62,7 @@ export function Nav({
         <NavLink href="/settings" label="Settings" active={pathname === '/settings'} />
         <NavLink href="/settings/storage" label="Dung lượng" active={isActive('/settings/storage')} />
       </nav>
-      {modules.some((m) => m.href.startsWith('/m/coding') || m.href.startsWith('/m/code-review')) && <PauseBox pathname={pathname} />}
+      <StatusBox pathname={pathname} agents={modules.some((m) => m.href.startsWith('/m/coding') || m.href.startsWith('/m/code-review'))} />
     </aside>
   )
 }
@@ -116,15 +116,27 @@ function LinkSpinner() {
  * Pause every agent before shutting the machine down / putting it to sleep; resume later. Read on each page change
  * (local DB only — no external call).
  */
-function PauseBox({ pathname }: { pathname: string }) {
+const GiB = 1024 ** 3
+const RESTART_AT = 4 * GiB
+const gib = (n: number) => `${(n / GiB).toFixed(n >= 10 * GiB ? 0 : 1)} GB`
+
+/**
+ * App-wide: the server (memory, restart now or not) and the agents (pause before shutting the machine down).
+ * Local reads only, every 30 s while the tab is visible.
+ */
+function StatusBox({ pathname, agents }: { pathname: string; agents: boolean }) {
   const router = useRouter()
   const [v, setV] = useState<PauseView | null>(null)
   const [ask, setAsk] = useState(false)
+  const [open, setOpen] = useState(false)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const [op, setOp] = useState<'pause' | 'resume'>('pause')
   useEffect(() => {
-    void pauseViewAction().then(setV)
+    const load = () => void pauseViewAction().then(setV, () => {})
+    load()
+    const id = setInterval(() => document.visibilityState === 'visible' && load(), 30_000)
+    return () => clearInterval(id)
   }, [pathname])
   if (!v) return null
   const run = (fn: typeof pauseAllAction) =>
@@ -136,11 +148,49 @@ function PauseBox({ pathname }: { pathname: string }) {
       setAsk(false)
       router.refresh()
     })
+  const h = v.server
+  const heavy = h.memBytes >= RESTART_AT
+  const idle = h.busy.length === 0
   const box = 'hidden flex-col gap-1.5 rounded-md border px-2.5 py-2 text-[12px] md:flex '
-  if (v.paused) {
+
+  const server = (
+    <>
+      <button type="button" onClick={() => setOpen((x) => !x)} aria-expanded={open} title="Server của app: RAM, có khởi động lại được ngay không" className="flex items-center gap-1.5 text-left">
+        <span className={'size-2 shrink-0 rounded-full ' + (heavy ? 'bg-warn' : idle ? 'bg-good' : 'bg-accent')} aria-hidden />
+        <span className={heavy ? 'text-warn' : 'text-ink-2'}>
+          Server {gib(h.memBytes)} · {idle ? 'khởi động lại được' : `${h.busy.length} việc đang chạy`}
+        </span>
+        <span className="ml-auto text-ink-3">{open ? '▴' : '▾'}</span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-1.5 border-t border-line pt-1.5 text-ink-2">
+          {heavy && <span className="text-warn">RAM đã cao — nên khởi động lại server{idle ? '' : ' khi các việc dưới đây xong'}.</span>}
+          {idle ? (
+            <span className="text-good">Không có việc nào đang chạy — khởi động lại được ngay.</span>
+          ) : (
+            <>
+              <span>Đang chạy (khởi động lại sẽ cắt ngang):</span>
+              {h.busy.map((b, i) => (
+                <Link key={i} href={b.href} className="truncate text-accent-ink hover:underline" title={b.label}>
+                  {b.label}
+                </Link>
+              ))}
+            </>
+          )}
+          <span className="text-ink-3">
+            Khởi động lại: ở terminal đang chạy server bấm <code>Ctrl+C</code> rồi chạy lại <code>{h.dev ? 'npm run dev' : 'npx next start -p 4000'}</code>
+            {h.dev ? ' (cache .next được dọn lúc này nếu đã hẹn ở Dung lượng).' : '.'}
+          </span>
+        </div>
+      )}
+    </>
+  )
+
+  if (agents && v.paused) {
     const at = new Date(v.paused.at)
     return (
       <div role="status" className={box + 'border-warn/50 bg-warn-soft/50'}>
+        {server}
         <b className="text-warn">⏸ Agent đang tạm dừng</b>
         {v.paused.reason && <span className="text-ink-2">{v.paused.reason}</span>}
         <span className="text-ink-2">
@@ -155,27 +205,33 @@ function PauseBox({ pathname }: { pathname: string }) {
       </div>
     )
   }
+  // Nothing running and nothing waiting: pausing would change nothing — say so instead of offering it.
+  const nothing = v.running === 0 && v.waiting === 0
   return (
     <div className={box + 'border-line'}>
-      {ask ? (
-        <>
-          <span className="text-ink-2">
-            {v.running > 0 ? `Dừng ${v.running} agent / review đang chạy` : 'Không có gì đang chạy'} và không cho việc nào tự chạy cho tới khi bấm «Chạy lại». Việc đang dở xếp lại hàng đợi: lượt Coding làm tiếp từ chỗ dở, vòng review chạy lại từ đầu, câu trả lời trao đổi phải gửi lại.
-          </span>
-          <div className="flex gap-1.5">
-            <button type="button" disabled={busy} onClick={() => run(pauseAllAction)} className="rounded-md border border-warn/60 bg-warn-soft px-2 py-1 font-medium text-warn disabled:opacity-60">
-              {busy ? 'Đang dừng…' : 'Tạm dừng'}
-            </button>
-            <button type="button" disabled={busy} onClick={() => setAsk(false)} className="rounded-md border border-line px-2 py-1 text-ink-3 hover:text-ink">
-              Thôi
-            </button>
-          </div>
-        </>
-      ) : (
-        <button type="button" onClick={() => (setMsg(''), setAsk(true))} title="Trước khi tắt / sleep máy: dừng mọi agent, chạy lại sau" className="text-left text-ink-3 hover:text-ink">
-          ⏸ Tạm dừng agent{v.running > 0 ? ` (${v.running} đang chạy)` : ''}
-        </button>
-      )}
+      {server}
+      {agents &&
+        (ask ? (
+          <>
+            <span className="text-ink-2">
+              {v.running > 0 ? `Dừng ${v.running} agent / review đang chạy` : `Giữ ${v.waiting} việc đang chờ`} và không cho việc nào tự chạy cho tới khi bấm «Chạy lại». Việc đang dở xếp lại hàng đợi: lượt Coding làm tiếp từ chỗ dở, vòng review chạy lại từ đầu, câu trả lời trao đổi phải gửi lại.
+            </span>
+            <div className="flex gap-1.5">
+              <button type="button" disabled={busy} onClick={() => run(pauseAllAction)} className="rounded-md border border-warn/60 bg-warn-soft px-2 py-1 font-medium text-warn disabled:opacity-60">
+                {busy ? 'Đang dừng…' : 'Tạm dừng'}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setAsk(false)} className="rounded-md border border-line px-2 py-1 text-ink-3 hover:text-ink">
+                Thôi
+              </button>
+            </div>
+          </>
+        ) : nothing ? (
+          <span className="text-ink-3">Không có agent nào chạy hay chờ — tắt / sleep máy được ngay.</span>
+        ) : (
+          <button type="button" onClick={() => (setMsg(''), setAsk(true))} title="Trước khi tắt / sleep máy: dừng mọi agent, chạy lại sau" className="text-left text-ink-2 hover:text-ink">
+            ⏸ {v.running > 0 ? `Tạm dừng ${v.running} agent đang chạy` : `Giữ ${v.waiting} việc chờ (không tự chạy)`} — trước khi tắt / sleep máy
+          </button>
+        ))}
       {msg && <span className="text-ink-3">{msg}</span>}
     </div>
   )

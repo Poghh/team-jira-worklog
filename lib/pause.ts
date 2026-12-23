@@ -19,8 +19,8 @@ export interface PauseState {
   stopped: string[]
   /** Why, when the app paused by itself ('' = the user did): the removable drive with the worktrees was unplugged. */
   reason?: string
-  /** drive: resumed by itself when that drive is back. */
-  auto?: 'drive'
+  /** drive: resumed by itself when that drive is back. eject: paused to unplug it — turns into «drive» once it is out. */
+  auto?: 'drive' | 'eject'
 }
 
 export function pauseState(): PauseState | null {
@@ -49,7 +49,7 @@ export const PAUSED_MSG = 'App đang tạm dừng — việc này đã xếp hà
  * Nothing new starts, and what runs is stopped and put back in line — Coding turns carry on where they were,
  * self-reviews and Code review rounds run again, chat replies are sent again by hand.
  */
-export async function pauseEverything(o: { reason?: string; auto?: 'drive' } = {}): Promise<string[]> {
+export async function pauseEverything(o: { reason?: string; auto?: 'drive' | 'eject' } = {}): Promise<string[]> {
   const at = Date.now()
   // Set first: a tick / click meanwhile queues instead of starting.
   setPauseState({ at, stopped: [], ...o })
@@ -83,5 +83,7 @@ export async function watchDrive() {
   const d = driveOf(getCodingConfig().worktreeRoot)
   const p = pauseState()
   if (d.name && !d.mounted && !p) await pauseEverything({ reason: `Ổ «${d.name}» chứa worktree đã rút ra — app tự tạm dừng, cắm lại thì tự chạy tiếp.`, auto: 'drive' })
+  // Paused to unplug, and now it is out: plugged back, it carries on by itself.
+  else if (p?.auto === 'eject' && d.name && !d.mounted) setPauseState({ ...p, auto: 'drive', reason: `Ổ «${d.name}» đã rút — cắm lại thì app tự chạy tiếp.` })
   else if (p?.auto === 'drive' && (!d.name || d.mounted)) await resumeEverything()
 }

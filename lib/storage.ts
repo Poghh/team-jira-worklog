@@ -12,7 +12,7 @@ import { eq } from 'drizzle-orm'
 import { db } from '@/lib/db'
 import { codingDiscuss, codingTasks, settings } from '@/lib/db/schema'
 
-import { ALL_READONLY } from './storage-ids'
+import { ALL_READONLY, adviceOf } from './storage-ids'
 
 /*
  * What the app keeps on disk (task worktrees and their builds, read-only worktrees, agent logs, the agents'
@@ -53,7 +53,21 @@ export interface StorageItem {
   hint?: string
   /** logs: what «Xoá log cũ» frees. */
   freeable?: number
+  /** Cleanable but better not yet (work in progress would build again / lose what it compares with): why. */
+  later?: string
+  /** Outside the app: its parts, each with whether to clean it and the command to do it by hand. */
+  parts?: OutsidePart[]
 }
+
+export interface OutsidePart {
+  label: string
+  bytes: number
+  /** now = worth cleaning (unused / gone / old); later = only when space is short; keep = in use. */
+  advice: 'now' | 'later' | 'keep'
+  note: string
+  cmd: string
+}
+
 
 export interface Disk {
   label: string
@@ -203,6 +217,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
         action: 'derived',
         actionLabel: 'Xoá build',
         locked: live || (busyName.some((b) => b.kind === 'xcodebuild') ? 'Đang build' : xcodeBusy ? 'Xcode đang build (không rõ worktree nào)' : ''),
+        later: done ? '' : t.uiMockup && t.state !== 'merged' ? 'Mockup chưa chốt / chưa merge — lần build sau (chạy app, test) chậm hơn' : 'Task đang làm — lần build / test sau sẽ build lại từ đầu (vài phút đến cả chục phút)',
       })
     }
     if (!(await exists(wt))) continue
@@ -217,6 +232,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
         action: 'cargo',
         actionLabel: 'Xoá build Rust',
         locked: live || (busyName.some((b) => b.kind === 'cargo') ? 'cargo đang chạy' : ''),
+        later: done ? '' : 'SDK đang làm — build Rust lại rất lâu (cả chục phút trở lên)',
       })
     }
     const outside = rootOk && path.resolve(path.dirname(wt)) !== path.resolve(root)
@@ -253,6 +269,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
         action: 'readonly',
         actionLabel: 'Xoá',
         locked: live || (busyName.length ? 'Đang build' : ''),
+        later: done ? '' : 'Agent còn dùng để so lỗi với nhánh chính — tạo lại được ở tab Code',
       })
     }
   }
@@ -315,13 +332,13 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
 
   // The agents' own simulators («Agent …»); the user's are only measured (below).
   for (const s of await agentSims()) {
-    items.push({ id: `sim:${s.udid}`, group: 'sim', label: `Simulator ${s.name}`, detail: `${s.runtime}. Xoá dữ liệu = như máy mới (app đã cài, dữ liệu trên máy mất); máy vẫn còn để agent dùng.`, paths: [s.dir], bytes: 0, action: 'sim', actionLabel: 'Xoá dữ liệu', locked: s.state === 'Shutdown' ? '' : 'Đang bật' })
+    items.push({ id: `sim:${s.udid}`, group: 'sim', label: `Simulator ${s.name}`, detail: `${s.runtime}. Xoá dữ liệu = như máy mới (app đã cài, dữ liệu trên máy mất); máy vẫn còn để agent dùng.`, paths: [s.dir], bytes: 0, action: 'sim', actionLabel: 'Xoá dữ liệu', locked: s.state === 'Shutdown' ? '' : 'Đang bật', later: 'Lượt test sau cài lại app lên máy (chậm hơn chút); chỉ đáng khi máy chiếm nhiều' })
   }
 
   const next = path.join(process.cwd(), '.next')
   if (await exists(next)) {
     const marked = await exists(NEXT_MARK)
-    items.push({ id: 'next', group: 'next', label: 'Cache Next.js (.next)', detail: marked ? 'Đã hẹn: lần tới chạy `npm run dev` sẽ xoá trước khi khởi động.' : 'Server đang dùng nên không xoá ngay được. Hẹn dọn: lần tới chạy `npm run dev` app xoá .next trước rồi build lại (lần đầu mở trang chậm hơn chút).', paths: [next], bytes: 0, action: marked ? '' : 'next', actionLabel: 'Dọn khi khởi động lại', locked: '' })
+    items.push({ id: 'next', group: 'next', label: 'Cache Next.js (.next)', detail: marked ? 'Đã hẹn: lần tới chạy `npm run dev` sẽ xoá trước khi khởi động.' : 'Server đang dùng nên không xoá ngay được. Hẹn dọn: lần tới chạy `npm run dev` app xoá .next trước rồi build lại (lần đầu mở trang chậm hơn chút).', paths: [next], bytes: 0, action: marked ? '' : 'next', actionLabel: 'Dọn khi khởi động lại', locked: marked ? 'Đã hẹn — dọn khi chạy lại npm run dev' : '' })
   }
 
   const outside: Array<[string, string, string, string]> = [
@@ -330,6 +347,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
     ['sims', 'Mọi simulator', path.join(HOME, 'Library/Developer/CoreSimulator/Devices'), 'Gồm cả máy «Agent …» ở trên. Xoá máy không dùng: Xcode → Window → Devices and Simulators; máy hỏng: xcrun simctl delete unavailable.'],
     ['device-support', 'iOS DeviceSupport', path.join(HOME, 'Library/Developer/Xcode/iOS DeviceSupport'), 'Symbol của các bản iOS máy thật từng cắm. Xoá các bản iOS cũ an toàn (cắm máy lại thì Xcode tải lại).'],
     ['npm', 'Cache npm', path.join(HOME, '.npm'), 'npm cache clean --force'],
+    ['runtimes', 'Runtime simulator (bản iOS)', '/Library/Developer/CoreSimulator', 'Mỗi bản iOS của simulator vài GB. Bản không còn máy nào dùng / lâu không dùng xoá được: xcrun simctl runtime delete <id>; cần lại thì tải ở Xcode → Settings → Components.'],
   ]
   for (const [id, label, p, hint] of outside) if (await exists(p)) items.push({ id: `outside:${id}`, group: 'outside', label, detail: p.replace(HOME, '~'), paths: [p], bytes: 0, action: '', actionLabel: '', locked: '', hint })
 
@@ -365,6 +383,12 @@ async function oldLogs(dir: string): Promise<{ files: string[]; bytes: number }>
 }
 
 async function sizeOf(it: StorageItem): Promise<StorageItem> {
+  if (it.group === 'outside') {
+    const parts = await outsideParts(it.id.slice('outside:'.length), it.paths[0]).catch(() => [] as OutsidePart[])
+    // Runtimes live in a system folder du cannot read whole: their sizes come from simctl.
+    const bytes = it.id === 'outside:runtimes' ? parts.reduce((a, x) => a + x.bytes, 0) : await du(it.paths[0])
+    return { ...it, bytes, parts }
+  }
   const bytes = (await Promise.all(it.paths.map(du))).reduce((a, b) => a + b, 0)
   if (it.group === 'logs') return { ...it, bytes, freeable: (await oldLogs(it.paths[0])).bytes }
   return { ...it, bytes }
@@ -511,4 +535,237 @@ async function cleanOne(it: StorageItem, owned: string[]): Promise<string> {
     return /modified or untracked|contains modified/i.test(why) ? 'Worktree còn thay đổi chưa commit — git không cho gỡ.' : why.trim().slice(0, 400)
   }
   return ''
+}
+
+/* ── unplugging the drive ────────────────────────────────────────────────── */
+
+export interface Holder {
+  pid: number
+  command: string
+  /** Started by the app / its agents (a build, a git, the agent), vs another app (Xcode, a Terminal, Finder…). */
+  ours: boolean
+  /** Open file / working folder on the drive (one shown). */
+  file: string
+}
+
+const OUR_TOOLS = /^(node|claude|xcodebuild|xcrun|simctl|cargo|rustc|rustup|swift|swift-frontend|swift-build|clang|ld|git|bash|sh|xctest|XCBBuildService|SWBBuildService)$/
+
+/** Who still has a file (or its working folder) open on the drive: what stops a safe eject. */
+export async function driveHolders(name: string): Promise<Holder[]> {
+  const mount = `/Volumes/${name}`
+  let out = ''
+  try {
+    out = (await run('lsof', ['-n', '-P', '-F', 'pcfn', mount], { timeout: 30_000, maxBuffer: 16 << 20 })).stdout
+  } catch (err) {
+    // lsof exits 1 when nothing is open there.
+    out = (err as { stdout?: string }).stdout ?? ''
+  }
+  const byPid = new Map<number, Holder>()
+  let cur: Holder | null = null
+  for (const line of out.split('\n')) {
+    const k = line[0]
+    const v = line.slice(1)
+    if (k === 'p') {
+      cur = byPid.get(Number(v)) ?? { pid: Number(v), command: '', ours: false, file: '' }
+      byPid.set(cur.pid, cur)
+    } else if (k === 'c' && cur) {
+      cur.command = v
+      cur.ours = OUR_TOOLS.test(v)
+    } else if (k === 'n' && cur && !cur.file && v.startsWith(mount)) cur.file = v
+  }
+  return [...byPid.values()].filter((h) => h.file)
+}
+
+/** Ejects the drive (as Finder does); macOS refuses while something has a file open there and says who. */
+export async function ejectDrive(name: string): Promise<{ ok: boolean; message: string }> {
+  try {
+    await run('diskutil', ['eject', `/Volumes/${name}`], { timeout: 120_000 })
+    return { ok: true, message: `Đã tháo ổ «${name}» — rút ra được rồi.` }
+  } catch (err) {
+    const why = ((err as { stderr?: string; stdout?: string }).stderr || (err as { stdout?: string }).stdout || (err as Error).message).trim()
+    return { ok: false, message: `Chưa tháo được: ${why.slice(0, 300)}` }
+  }
+}
+
+/* ── cleaning by itself ──────────────────────────────────────────────────── */
+
+const AUTO_KEY = 'app:storageAuto'
+
+export interface AutoClean {
+  on: boolean
+  /** Below this much free space (GB) it runs every 10 minutes instead of every 6 hours. */
+  minFreeGb: number
+  lastAt: number
+  /** The last runs that cleaned something, newest first. */
+  history: Array<{ at: number; bytes: number; items: string[]; failed: string[] }>
+}
+
+export function autoClean(): AutoClean {
+  try {
+    const v = db.select().from(settings).where(eq(settings.key, AUTO_KEY)).get()?.value
+    return { on: false, minFreeGb: 40, lastAt: 0, history: [], ...(v ? (JSON.parse(v) as Partial<AutoClean>) : {}) }
+  } catch {
+    return { on: false, minFreeGb: 40, lastAt: 0, history: [] }
+  }
+}
+
+export function setAutoClean(patch: Partial<AutoClean>) {
+  const value = JSON.stringify({ ...autoClean(), ...patch })
+  db.insert(settings).values({ key: AUTO_KEY, value }).onConflictDoUpdate({ target: settings.key, set: { value } }).run()
+}
+
+const ga = globalThis as { __autoCleaning?: boolean }
+
+/**
+ * Only what is «Dọn được ngay» (done work / made again when needed / old logs / .next on the next start): never
+ * «Chưa nên dọn» or anything in use. Rules, not judgment — no agent. Returns what it freed.
+ */
+export async function runAutoClean(): Promise<{ bytes: number; items: string[]; failed: string[] }> {
+  if (ga.__autoCleaning) return { bytes: 0, items: [], failed: [] }
+  ga.__autoCleaning = true
+  try {
+    const { root, items } = await buildItems()
+    const owned = [root, ...items.filter((x) => x.action === 'move').map((x) => path.dirname(x.paths[0]))]
+    // Not «move» (it asks the user to confirm a new worktree later) nor simulators.
+    const picked = items.filter((x) => adviceOf(x) === 'now' && x.action !== 'move' && x.action !== 'sim')
+    let bytes = 0
+    const done: string[] = []
+    const failed: string[] = []
+    for (const it of picked) {
+      const before = it.group === 'logs' ? (await oldLogs(it.paths[0])).bytes : it.action === 'next' ? 0 : (await Promise.all(it.paths.map(du))).reduce((a, b) => a + b, 0)
+      if (it.group === 'logs' && !before) continue
+      const why = await cleanOne(it, owned)
+      if (why) failed.push(`${it.label}: ${why}`)
+      else {
+        bytes += before
+        done.push(it.label)
+      }
+    }
+    const a = autoClean()
+    setAutoClean({ lastAt: Date.now(), history: done.length || failed.length ? [{ at: Date.now(), bytes, items: done, failed }, ...a.history].slice(0, 10) : a.history })
+    if (done.length) {
+      const rep = lastReport()
+      if (rep) {
+        const ids = new Set(picked.map((x) => x.id))
+        const now = (await buildItems()).items.filter((x) => ids.has(x.id))
+        const disks = (await Promise.all(rep.disks.map((d) => disk(d.label, d.path)))).filter((d): d is Disk => !!d)
+        saveReport({ ...rep, disks, items: [...rep.items.filter((x) => !ids.has(x.id)), ...(await pool(now, 6, sizeOf))].sort((x, y) => y.bytes - x.bytes) })
+      }
+    }
+    return { bytes, items: done, failed }
+  } finally {
+    ga.__autoCleaning = false
+  }
+}
+
+/** From the Coding tick: every 6 hours, or every 10 minutes while the disk is low. Cheap when not due. */
+export async function tickAutoClean() {
+  const a = autoClean()
+  if (!a.on || ga.__autoCleaning) return
+  const since = Date.now() - a.lastAt
+  if (since < 10 * 60_000) return
+  if (since < 6 * 3600_000) {
+    const d = await disk('', '/')
+    if (!d || d.free >= a.minFreeGb * 1024 ** 3) return
+  }
+  // Recorded first: a slow run is not started again by the next tick.
+  setAutoClean({ lastAt: Date.now() })
+  void runAutoClean().catch((err) => console.error('[storage] auto clean', err))
+}
+
+/* ── outside the app: what is worth cleaning, and how ────────────────────── */
+
+const q = (p: string) => `'${p.replace(/'/g, `'\\''`)}'`
+const daysAgo = (t: number) => Math.floor((Date.now() - t) / 86_400_000)
+const ago = (d: number) => (d <= 0 ? 'hôm nay' : d === 1 ? 'hôm qua' : `${d} ngày trước`)
+
+async function plistValue(file: string, key: string): Promise<string> {
+  try {
+    return (await run('plutil', ['-extract', key, 'raw', file], { timeout: 10_000 })).stdout.trim()
+  } catch {
+    return ''
+  }
+}
+
+async function simList(): Promise<{ devices: Record<string, Array<{ udid: string; name: string; state: string; isAvailable?: boolean; lastUsedAt?: string; dataPathSize?: number }>> }> {
+  const { stdout } = await run('xcrun', ['simctl', 'list', 'devices', '-j'], { timeout: 30_000, maxBuffer: 16 << 20 })
+  return JSON.parse(stdout)
+}
+
+async function outsideParts(id: string, dir: string): Promise<OutsidePart[]> {
+  const parts: OutsidePart[] = []
+  if (id === 'xcode-derived') {
+    for (const e of await fs.readdir(dir, { withFileTypes: true })) {
+      if (!e.isDirectory()) continue
+      const p = path.join(dir, e.name)
+      const bytes = await du(p)
+      const info = path.join(p, 'info.plist')
+      if (!(await exists(info))) {
+        // <Project>-<28 letters> without its info.plist: a build no project points at any more.
+        const stale = /-[a-z]{28}$/.test(e.name)
+        parts.push({ label: e.name, bytes, advice: stale ? 'now' : 'later', note: stale ? 'Build cũ không còn gắn với project nào — xoá được.' : 'Cache dùng chung của Xcode — xoá khi cần chỗ, build sau chậm hơn.', cmd: `rm -rf ${q(p)}` })
+        continue
+      }
+      const ws = await plistValue(info, 'WorkspacePath')
+      const last = Date.parse(await plistValue(info, 'LastAccessedDate')) || 0
+      const d = last ? daysAgo(last) : 999
+      const name = `${e.name.replace(/-[a-z]{28}$/, '')}${ws ? ` · ${ws.replace(HOME, '~')}` : ''}`
+      const gone = ws && !(await exists(ws))
+      parts.push({
+        label: name,
+        bytes,
+        advice: gone || d > 14 ? 'now' : 'keep',
+        note: gone ? 'Project không còn trên máy — xoá được.' : d > 14 ? `Mở lần cuối ${ago(d)} — xoá được, mở lại thì build lại.` : `Đang dùng (mở ${ago(d)}).`,
+        cmd: `rm -rf ${q(p)}`,
+      })
+    }
+  } else if (id === 'device-support') {
+    const vers = (await fs.readdir(dir, { withFileTypes: true })).filter((e) => e.isDirectory()).map((e) => ({ name: e.name, v: (/ (\d+(?:\.\d+)*)/.exec(e.name)?.[1] ?? '0').split('.').map(Number) }))
+    vers.sort((a, b) => b.v[0] - a.v[0] || (b.v[1] ?? 0) - (a.v[1] ?? 0) || (b.v[2] ?? 0) - (a.v[2] ?? 0))
+    for (const [i, v] of vers.entries()) {
+      const p = path.join(dir, v.name)
+      parts.push({ label: v.name, bytes: await du(p), advice: i < 2 ? 'keep' : 'now', note: i < 2 ? 'Bản iOS mới — giữ (máy thật đang dùng).' : 'Bản iOS cũ — xoá được; cắm máy bản đó lại thì Xcode tự tải lại.', cmd: `rm -rf ${q(p)}` })
+    }
+  } else if (id === 'sims' || id === 'runtimes') {
+    const list = await simList()
+    if (id === 'sims') {
+      for (const [rt, devs] of Object.entries(list.devices)) {
+        for (const d of devs) {
+          if (/^agent\b/i.test(d.name)) continue
+          const used = d.lastUsedAt ? daysAgo(Date.parse(d.lastUsedAt)) : 999
+          const rtName = rt.replace(/.*SimRuntime\./, '').replace(/-/g, '.').replace(/^iOS\./, 'iOS ')
+          parts.push({
+            label: `${d.name} (${rtName})`,
+            bytes: d.dataPathSize ?? (await du(path.join(dir, d.udid))),
+            advice: d.isAvailable === false || used > 30 ? 'now' : 'keep',
+            note: d.isAvailable === false ? 'Máy hỏng (runtime không còn) — xoá được.' : used > 30 ? `Không dùng từ ${used >= 999 ? 'lâu' : ago(used)} — xoá được (mất app / dữ liệu trên máy này).` : `Dùng ${ago(used)}.`,
+            cmd: `xcrun simctl delete ${d.udid}`,
+          })
+        }
+      }
+    } else {
+      const { stdout } = await run('xcrun', ['simctl', 'runtime', 'list', '-j'], { timeout: 30_000, maxBuffer: 8 << 20 })
+      const rts = Object.values(JSON.parse(stdout) as Record<string, { identifier: string; runtimeIdentifier: string; version: string; sizeBytes?: number; lastUsedAt?: string; deletable?: boolean }>)
+      for (const r of rts) {
+        const devs = list.devices[r.runtimeIdentifier] ?? []
+        const used = r.lastUsedAt ? daysAgo(Date.parse(r.lastUsedAt)) : 999
+        const agentOnly = devs.length > 0 && devs.every((d) => /^agent\b/i.test(d.name))
+        const name = r.runtimeIdentifier.replace(/.*SimRuntime\./, '').replace(/^iOS-/, 'iOS ').replace(/-/g, '.')
+        parts.push({
+          label: `${name} (${r.version})`,
+          bytes: r.sizeBytes ?? 0,
+          advice: r.deletable === false ? 'keep' : !devs.length || used > 30 ? 'now' : 'keep',
+          note: !devs.length ? 'Không còn máy nào dùng bản này — xoá được.' : used > 30 ? `${devs.length} máy, dùng lần cuối ${ago(used)} — xoá được (các máy đó cũng mất).` : `${devs.length} máy${agentOnly ? ' (của agent)' : ''}, dùng ${ago(used)}.`,
+          cmd: `xcrun simctl runtime delete ${r.identifier}`,
+        })
+      }
+    }
+  } else if (id === 'swiftpm') {
+    const bytes = await du(dir)
+    parts.push({ label: 'Toàn bộ cache', bytes, advice: bytes > 20 * 1024 ** 3 ? 'now' : 'later', note: bytes > 20 * 1024 ** 3 ? 'Phình to vì giữ mọi bản package từng tải — xoá khi không build; build sau tải lại các package đang dùng (vài phút).' : 'Xoá khi cần chỗ; build sau tải lại package.', cmd: `rm -rf ${q(dir)}` })
+  } else if (id === 'npm') {
+    const bytes = await du(dir)
+    parts.push({ label: 'Toàn bộ cache', bytes, advice: bytes > 5 * 1024 ** 3 ? 'now' : 'later', note: 'Cache gói npm — npm install sau tải lại.', cmd: 'npm cache clean --force' })
+  }
+  return parts.sort((a, b) => b.bytes - a.bytes)
 }

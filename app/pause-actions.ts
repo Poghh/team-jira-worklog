@@ -1,6 +1,7 @@
 'use server'
 
 import { type PauseState, pauseEverything, pauseState, resumeEverything } from '@/lib/pause'
+import { type ServerHealth, serverHealth } from '@/lib/server-health'
 
 export interface PauseView {
   paused: PauseState | null
@@ -8,12 +9,14 @@ export interface PauseView {
   running: number
   /** What waits in line (starts on «Chạy lại»). */
   waiting: number
+  /** The app server: memory, and the work a restart would cut off (local only, no external API). */
+  server: ServerHealth
 }
 
-async function counts(): Promise<{ running: number; waiting: number }> {
+async function counts(): Promise<{ running: number; waiting: number; server: ServerHealth }> {
   const { runningAgents, tasksWithQueue } = await import('@/lib/modules/coding/store')
   const { roundsIn } = await import('@/lib/modules/code-review/store')
-  return { running: runningAgents().length + roundsIn(['preparing', 'running']).length, waiting: tasksWithQueue().length + roundsIn(['queued']).length }
+  return { running: runningAgents().length + roundsIn(['preparing', 'running']).length, waiting: tasksWithQueue().length + roundsIn(['queued']).length, server: await serverHealth() }
 }
 
 export async function pauseViewAction(): Promise<PauseView> {

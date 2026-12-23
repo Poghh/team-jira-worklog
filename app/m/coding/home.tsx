@@ -11,10 +11,9 @@ import { EFFORTS, MODELS, STAGES, modelLabel, modelName } from '@/lib/modules/co
 import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
-import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { runDestinationsAction, checkXcodeAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
 import { usePoll } from './use-poll'
@@ -113,106 +112,6 @@ export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: str
 }
 
 /** Above this the server is worth restarting (a dev server grows over days). */
-const RESTART_AT = 4 * 1024 ** 3
-
-function gb(n: number) {
-  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`
-}
-
-function uptime(sec: number) {
-  const d = Math.floor(sec / 86400)
-  const h = Math.floor((sec % 86400) / 3600)
-  return d ? `${d} ngày ${h} giờ` : h ? `${h} giờ` : `${Math.max(1, Math.floor(sec / 60))} phút`
-}
-
-/**
- * The app server: its memory, and whether a restart now would cut off work
- * running in some module. The restart itself is the user's (the server runs
- * in their terminal).
- */
-function ServerBox() {
-  const [h, setH] = useState<ServerHealth | null>(null)
-  const [open, setOpen] = useState(false)
-  const load = useCallback(async () => setH(await serverHealthAction().catch(() => null)), [])
-  useEffect(() => {
-    void load()
-    const id = setInterval(() => void load(), 30000)
-    return () => clearInterval(id)
-  }, [load])
-  if (!h) return null
-  const heavy = h.memBytes >= RESTART_AT
-  const free = h.busy.length === 0
-  const tone = heavy ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-2'
-  return (
-    <div className="relative">
-      <button type="button" className={'rounded-full px-2.5 py-[3px] text-[12px] ' + tone} onClick={() => setOpen((x) => !x)} title="Server của app: RAM, và có khởi động lại được ngay không">
-        Server {gb(h.memBytes)} · {free ? 'khởi động lại được' : `${h.busy.length} việc đang chạy`}
-      </button>
-      {open && (
-        <div className={CARD + ' absolute right-0 z-20 mt-1 flex w-[340px] flex-col gap-2 text-[12.5px] shadow-lg'}>
-          <div>
-            RAM: <b>{gb(h.memBytes)}</b> · chạy được {uptime(h.uptimeSec)}
-            {h.dev ? ' · chế độ dev' : ''}
-          </div>
-          {heavy && <div className="text-warn">RAM đã cao — nên khởi động lại server{free ? '' : ' khi các việc dưới đây xong'}.</div>}
-          {free ? (
-            <div className="text-good">Không có việc nào đang chạy — khởi động lại được ngay.</div>
-          ) : (
-            <div className="flex flex-col gap-1">
-              <span className="text-ink-2">Đang chạy (khởi động lại sẽ cắt ngang):</span>
-              {h.busy.map((b, i) => (
-                <Link key={i} href={b.href} className="truncate text-accent-ink hover:underline">
-                  {b.label}
-                </Link>
-              ))}
-            </div>
-          )}
-          <div className="text-ink-3">
-            Khởi động lại: trong tab terminal đang chạy server, bấm <code>Ctrl+C</code> rồi chạy lại <code>{h.dev ? 'npx next dev -p 4000' : 'npx next start -p 4000'}</code>.
-          </div>
-          {h.dev && <DevCache />}
-          <button type="button" className={BTN + ' self-start'} onClick={() => void load()}>
-            Kiểm tra lại
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** The dev server's caches on disk (Turbopack's never trims itself: it reached 170 GB and slowed every start). */
-function DevCache() {
-  const [bytes, setBytes] = useState<number | null>(null)
-  const [msg, setMsg] = useState('')
-  const [busy, start] = useTransition()
-  useEffect(() => {
-    void devCacheAction().then((r) => setBytes(r.bytes), () => setBytes(null))
-  }, [])
-  return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
-      <span className="min-w-0 flex-1">
-        Cache dev: <b>{bytes === null ? 'đang đo…' : gb(bytes)}</b>
-      </span>
-      <button
-        type="button"
-        className={BTN}
-        disabled={busy || !bytes}
-        title="Xoá cache của next dev (.next/dev/cache, trace) — Next tự tạo lại phần cần; trang đang mở không bị ảnh hưởng"
-        onClick={() =>
-          start(async () => {
-            const r = await clearDevCacheAction()
-            setMsg(r.ok ? `Đã xoá ${gb(r.freed ?? 0)}.` : r.message)
-            setBytes((await devCacheAction().catch(() => null))?.bytes ?? 0)
-          })
-        }
-      >
-        {busy ? 'Đang xoá…' : 'Xoá cache'}
-      </button>
-      {msg && <span className="w-full text-[12px] text-ink-3">{msg}</span>}
-    </div>
-  )
-}
-
 export function CodingHome({
   claude,
   config,
@@ -268,7 +167,6 @@ export function CodingHome({
           <h1 className="text-[22px] font-semibold tracking-tight">{tab === 'config' ? 'Cấu hình Coding' : tab === 'new' ? 'Việc mới' : 'Coding'}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ServerBox />
           <span className={'text-[12px] ' + (claude.ok ? 'text-ink-3' : 'text-crit')}>{claude.ok ? `Claude sẵn sàng${running ? ` · ${tasks.filter((t) => t.state === 'running').length} agent đang chạy` : ''}` : claude.problem}</span>
           <button type="button" className={BTN_LG} onClick={() => go('config')}>
             Cấu hình

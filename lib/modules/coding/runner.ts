@@ -94,6 +94,8 @@ export async function codingTick() {
   try {
     // The worktree folder on a removable drive: unplugged → paused by itself, plugged back → resumed.
     await import('@/lib/pause').then((m) => m.watchDrive()).catch(() => {})
+    // What is «Dọn được ngay» on disk (done work, old logs…): cleaned by itself now and then (Settings → Dung lượng).
+    await import('@/lib/storage').then((m) => m.tickAutoClean()).catch(() => {})
     await reap()
     // «Trao đổi» turns finished.
     const { reapDiscuss } = await import('./discuss')

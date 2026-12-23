@@ -3,11 +3,11 @@
 import Link from 'next/link'
 import { useEffect, useState, useTransition } from 'react'
 
-import { ALL_READONLY, type StorageItem } from '@/lib/storage-ids'
+import { ADVICE, ALL_READONLY, type Advice, type OutsidePart, type StorageItem, adviceOf } from '@/lib/storage-ids'
 
-import { BTN, BTN_GHOST, BTN_PRI, CARD } from '../../m/code-review/ui'
+import { BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton } from '../../m/code-review/ui'
 import { ConfirmDialog } from '../../m/coding/confirm'
-import { type StorageView, cleanAction, measureAction, storageViewAction } from './actions'
+import { type EjectCheck, type StorageView, autoCleanNowAction, cleanAction, ejectAction, measureAction, prepareEjectAction, setAutoCleanAction, storageViewAction } from './actions'
 
 const GB = 1024 ** 3
 const size = (b: number) => (b >= GB ? `${(b / GB).toFixed(b >= 10 * GB ? 0 : 1)} GB` : b >= 1024 ** 2 ? `${Math.round(b / 1024 ** 2)} MB` : b > 0 ? `${Math.round(b / 1024)} KB` : '—')
@@ -50,7 +50,11 @@ export function StorageManager({ initial }: { initial: StorageView }) {
       } else setError(res.message)
     })
 
-  const free = r ? r.items.filter((x) => x.action && !x.locked).reduce((a, x) => a + (x.group === 'logs' ? (x.freeable ?? 0) : x.group === 'sim' || x.group === 'next' ? 0 : x.bytes), 0) : 0
+  // What cleaning frees: old logs only for a log folder; .next only on the next start.
+  const gain = (x: StorageItem) => (x.group === 'logs' ? (x.freeable ?? 0) : x.bytes)
+  const byAdvice = (['now', 'later', 'locked', 'view'] as Advice[]).map((a) => ({ a, bytes: (r?.items ?? []).filter((x) => adviceOf(x) === a).reduce((t, x) => t + (a === 'now' || a === 'later' ? gain(x) : x.bytes), 0) }))
+  const free = byAdvice[0].bytes
+  const allBytes = Math.max(1, byAdvice.reduce((t, x) => t + x.bytes, 0))
   const byGroup = GROUPS.map((g) => ({ ...g, items: (r?.items ?? []).filter((x) => x.group === g.id) })).filter((g) => g.items.length)
   const max = Math.max(1, ...byGroup.map((g) => g.items.reduce((a, x) => a + x.bytes, 0)))
 
@@ -81,9 +85,41 @@ export function StorageManager({ initial }: { initial: StorageView }) {
             </div>
           )
         })}
-        {r && free > 0 && <div className="text-[13px] text-ink-2">Dọn được ngay bằng các nút dưới đây: khoảng <b>{size(free)}</b> (chưa tính .next và simulator).</div>}
+        {r && (
+          <div className="flex flex-col gap-1.5" aria-label="Dung lượng app và các thư mục liên quan, theo việc dọn được hay không">
+            <div className="text-[13px]">
+              Dọn được ngay: <b className="text-good">{size(free)}</b>
+              {byAdvice[1].bytes > 0 && (
+                <>
+                  {' '}
+                  · chưa nên dọn: <b className="text-warn">{size(byAdvice[1].bytes)}</b>
+                </>
+              )}
+            </div>
+            <div className="flex h-3 w-full gap-[2px] overflow-hidden rounded-full">
+              {byAdvice
+                .filter((x) => x.bytes > 0)
+                .map((x) => (
+                  <div key={x.a} className={ADVICE[x.a].dot + ' h-full first:rounded-l-full last:rounded-r-full'} style={{ width: `${(x.bytes / allBytes) * 100}%` }} title={`${ADVICE[x.a].label}: ${size(x.bytes)}`} />
+                ))}
+            </div>
+            <ul className="flex flex-wrap gap-x-4 gap-y-1 text-[12px] text-ink-2">
+              {byAdvice.map((x) => (
+                <li key={x.a} className="flex items-center gap-1.5">
+                  <span className={'size-2.5 rounded-full ' + ADVICE[x.a].dot} aria-hidden />
+                  {ADVICE[x.a].label} <span className="font-mono">{size(x.bytes)}</span>
+                </li>
+              ))}
+            </ul>
+            <p className="text-[12px] text-ink-3">
+              <b>Dọn được ngay</b>: xong việc / tạo lại được, dọn không ảnh hưởng gì. <b>Chưa nên dọn</b>: dọn được nhưng việc đang làm sẽ phải build lại (lâu) — chỉ dọn khi cần chỗ gấp. <b>Đang khoá</b>: agent / build đang dùng, hoặc còn code chưa commit. <b>Ngoài app</b>: app chỉ cho xem.
+            </p>
+          </div>
+        )}
         {msg && <div className="text-[12.5px] text-good">{msg}</div>}
       </section>
+
+      <AutoCard v={v} onChange={setV} />
 
       {r && <DriveCard root={r.root} drive={r.drive} />}
 
@@ -102,7 +138,12 @@ export function StorageManager({ initial }: { initial: StorageView }) {
                       {g.title}
                     </th>
                     <td className="py-1">
-                      <div className="h-2.5 rounded-r-[4px] bg-accent" style={{ width: `${Math.max(1, (total / max) * 100)}%` }} />
+                      <div className="flex h-2.5 gap-[2px]" style={{ width: `${Math.max(1, (total / max) * 100)}%` }}>
+                        {(['now', 'later', 'locked', 'view'] as Advice[]).map((a) => {
+                          const b = g.items.filter((x) => adviceOf(x) === a).reduce((t, x) => t + x.bytes, 0)
+                          return b > 0 ? <div key={a} className={ADVICE[a].dot + ' h-full last:rounded-r-[4px]'} style={{ width: `${(b / total) * 100}%` }} title={`${ADVICE[a].label}: ${size(b)}`} /> : null
+                        })}
+                      </div>
                     </td>
                     <td className="w-[80px] py-1 pl-3 text-right font-mono">{size(total)}</td>
                   </tr>
@@ -137,15 +178,19 @@ export function StorageManager({ initial }: { initial: StorageView }) {
           <ul className="flex flex-col divide-y divide-line">
             {(open[g.id] ? g.items : g.items.slice(0, 8)).map((it) => (
               <li key={it.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2 text-[13px]">
-                <span className="w-[72px] shrink-0 text-right font-mono text-ink-2">{size(it.bytes)}</span>
+                <span className={'size-2.5 shrink-0 rounded-full ' + ADVICE[adviceOf(it)].dot} aria-hidden />
+                <span className="w-[64px] shrink-0 text-right font-mono text-ink-2">{size(it.bytes)}</span>
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="font-medium">{it.label}</span>
                   <span className="text-[12px] text-ink-3">{it.detail}</span>
-                  {it.hint && <span className="text-[12px] text-ink-2">{it.hint}</span>}
+                  {it.hint && !it.parts?.length && <span className="text-[12px] text-ink-2">{it.hint}</span>}
+                  {it.parts && it.parts.length > 0 && <OutsideParts parts={it.parts} hint={it.hint ?? ''} />}
                   {it.group === 'logs' && (it.freeable ?? 0) > 0 && <span className="text-[12px] text-ink-2">Log hơn 30 ngày: {size(it.freeable ?? 0)}</span>}
+                  {it.later && !it.locked && <span className="text-[12px] text-warn">Chưa nên: {it.later}</span>}
                 </div>
+                {adviceOf(it) !== 'view' && <span className={'rounded-full px-2 py-[1px] text-[11.5px] ' + ADVICE[adviceOf(it)].chip}>{ADVICE[adviceOf(it)].label}</span>}
                 {it.locked ? (
-                  <span className="rounded-full bg-surface-2 px-2 py-[1px] text-[12px] text-ink-3">🔒 {it.locked}</span>
+                  <span className="text-[12px] text-ink-3">🔒 {it.locked}</span>
                 ) : it.action ? (
                   <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || (it.group === 'logs' && !(it.freeable ?? 0))} onClick={() => (setError(''), setAsk(it))}>
                     {it.actionLabel}
@@ -174,7 +219,9 @@ export function StorageManager({ initial }: { initial: StorageView }) {
             ...ask.paths.map((p) => ({ label: 'Đường dẫn', value: p, mono: true })),
           ]}
           warnings={
-            ask.action === 'sim'
+            ask.later
+              ? [`Chưa nên dọn: ${ask.later}.`]
+              : ask.action === 'sim'
               ? ['Mọi app và dữ liệu trên simulator này mất (như máy mới).']
               : ask.action === 'cargo'
                 ? ['Build Rust (SDK) lại khá lâu.']
@@ -213,10 +260,167 @@ function DriveCard({ root, drive }: { root: string; drive: { name: string; mount
       </p>
       <ul className="ml-4 list-disc text-ink-2">
         <li>Worktree cũ hiện ở nhóm «Worktree và build của task» với nút «Chuyển sang thư mục mới»: gỡ ở chỗ cũ (nhánh giữ nguyên), lượt agent sau app tạo lại trên ổ rời.</li>
-        <li>Rút ổ ra: app tự tạm dừng mọi agent (việc đang dở xếp hàng lại) và không tạo worktree ở chỗ khác. Cắm lại: app tự chạy tiếp. Tốt nhất bấm «⏸ Tạm dừng agent» trước khi rút.</li>
+        <li>Rút ổ: bấm «Chuẩn bị rút ổ» bên dưới — app tạm dừng mọi agent, kiểm còn chương trình nào mở file trên ổ, rồi tháo ổ an toàn. Cắm lại: app tự chạy tiếp. (Rút ngang không bấm: app cũng tự tạm dừng, nhưng build / agent đang chạy dở có thể hỏng file trên ổ.)</li>
         <li>Database, log và cache của app vẫn ở trên máy — chúng nhỏ, và app cần chúng cả khi không cắm ổ.</li>
         <li>Xcode DerivedData của bạn (không phải của agent) chuyển được trong Xcode → Settings → Locations → Derived Data → Custom; rút ổ thì Xcode tự build lại ở chỗ mặc định.</li>
       </ul>
+      {drive.name && drive.mounted && <EjectPanel />}
     </section>
+  )
+}
+
+/** Before unplugging: agents paused, who still has a file open on the drive, then a safe eject. */
+function EjectPanel() {
+  const [c, setC] = useState<EjectCheck | null>(null)
+  const [busy, start] = useTransition()
+  const run = (fn: typeof prepareEjectAction) => start(async () => setC(await fn()))
+  const ours = c?.holders.filter((h) => h.ours) ?? []
+  const others = c?.holders.filter((h) => !h.ours) ?? []
+  return (
+    <div className="flex flex-col gap-2 rounded-md border border-line bg-surface-2/40 px-3 py-2.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <b>Rút ổ an toàn</b>
+        <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => run(prepareEjectAction)}>
+          {busy ? 'Đang kiểm…' : c ? 'Kiểm lại' : 'Chuẩn bị rút ổ'}
+        </button>
+        {c && !c.holders.length && c.name && !/Đã tháo/.test(c.message) && (
+          <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => run(ejectAction)}>
+            Tháo ổ «{c.name}»
+          </button>
+        )}
+      </div>
+      {!c && <span className="text-[12.5px] text-ink-3">Tạm dừng mọi agent (việc dở xếp hàng lại) rồi xem còn gì đang mở file trên ổ.</span>}
+      {c && c.stopped.length > 0 && <span className="text-[12.5px] text-ink-2">Đã tạm dừng: {c.stopped.join(', ')}.</span>}
+      {c && c.holders.length > 0 && (
+        <div className="flex flex-col gap-1 text-[12.5px]">
+          <span className="text-warn">Còn {c.holders.length} chương trình mở file trên ổ — đóng rồi bấm «Kiểm lại»:</span>
+          <ul className="ml-4 list-disc">
+            {[...ours, ...others].map((h) => (
+              <li key={h.pid}>
+                <b>{h.command}</b> <span className="text-ink-3">(pid {h.pid})</span> — <span className="font-mono text-[11.5px]">{h.file}</span>
+                {h.ours ? <span className="text-ink-3"> · build / agent / git — đợi vài giây cho nó dừng hẳn</span> : /^(zsh|bash|fish|login|Terminal|iTerm)/i.test(h.command) ? <span className="text-ink-3"> · cửa sổ Terminal đang mở ở thư mục trên ổ — cd ra chỗ khác hoặc đóng</span> : /Xcode|SourceKit|Code|Cursor/i.test(h.command) ? <span className="text-ink-3"> · trình sửa code đang mở worktree trên ổ — đóng project</span> : null}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {c?.message && <span className={'text-[12.5px] ' + (/Đã tháo|Không còn gì/.test(c.message) ? 'text-good' : 'text-ink-2')}>{c.message}</span>}
+    </div>
+  )
+}
+
+/** Cleaning by itself: only «Dọn được ngay», by the app's rules (no agent, no tokens). */
+function AutoCard({ v, onChange }: { v: StorageView; onChange: (v: StorageView) => void }) {
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const [gb, setGb] = useState(String(v.auto.minFreeGb))
+  const a = v.auto
+  const set = (patch: { on?: boolean; minFreeGb?: number }) => start(async () => onChange(await setAutoCleanAction(patch)))
+  return (
+    <section className={CARD + ' flex flex-col gap-2 text-[13px]'} aria-labelledby="auto-h">
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="auto-h" className="text-[15px] font-semibold">
+          Tự dọn
+        </h2>
+        <label className="flex items-center gap-1.5">
+          <input type="checkbox" checked={a.on} disabled={busy} onChange={(e) => set({ on: e.target.checked })} />
+          {a.on ? 'Đang bật' : 'Đang tắt'}
+        </label>
+        <button
+          type="button"
+          className={BTN + ' ml-auto !py-0.5 text-[12px]'}
+          disabled={busy}
+          onClick={() =>
+            start(async () => {
+              const r = await autoCleanNowAction()
+              onChange(r)
+              setMsg(r.message)
+            })
+          }
+        >
+          {busy ? 'Đang dọn…' : 'Dọn các mục «Dọn được ngay» bây giờ'}
+        </button>
+      </div>
+      <p className="text-ink-2">
+        App tự xoá <b className="text-good">chỉ các mục «Dọn được ngay»</b>: build và worktree của task đã merge / việc đã release, worktree đọc không ai dùng, build mồ côi, log hơn 30 ngày, và hẹn dọn .next khi khởi động lại. Không bao giờ đụng mục «Chưa nên dọn», «Đang khoá», simulator, hay thứ ngoài app. App tự quyết theo quy tắc (task đã merge chưa, có agent / build nào đang dùng, còn code chưa commit không) — không cần agent, không tốn token.
+      </p>
+      <div className="flex flex-wrap items-center gap-2 text-ink-2">
+        Chạy 6 tiếng một lần; khi ổ máy còn dưới
+        <input
+          type="number"
+          min={5}
+          max={500}
+          value={gb}
+          onChange={(e) => setGb(e.target.value)}
+          onBlur={() => Number(gb) !== a.minFreeGb && set({ minFreeGb: Number(gb) })}
+          className="w-16 rounded-md border border-line bg-surface px-1.5 py-0.5 text-right font-mono"
+          aria-label="Ngưỡng dung lượng trống (GB)"
+        />
+        GB trống thì 10 phút một lần.
+        {a.lastAt > 0 && <span className="text-ink-3">Lần gần nhất: {new Date(a.lastAt).toLocaleString('vi-VN')}.</span>}
+      </div>
+      {a.history.length > 0 && (
+        <details className="text-[12.5px]">
+          <summary className="cursor-pointer text-ink-2">Lịch sử tự dọn ({a.history.length})</summary>
+          <ul className="mt-1 flex flex-col gap-1">
+            {a.history.map((h) => (
+              <li key={h.at}>
+                <span className="text-ink-3">{new Date(h.at).toLocaleString('vi-VN')}</span> · {size(h.bytes)} · {h.items.join(', ') || '—'}
+                {h.failed.length > 0 && <span className="text-warn"> · không dọn được: {h.failed.join(' · ')}</span>}
+              </li>
+            ))}
+          </ul>
+        </details>
+      )}
+      {msg && <span className="text-[12.5px] text-good">{msg}</span>}
+    </section>
+  )
+}
+
+const PART: Record<OutsidePart['advice'], { label: string; chip: string; dot: string }> = {
+  now: { label: 'Nên dọn', chip: 'bg-good-soft text-good', dot: 'bg-good' },
+  later: { label: 'Khi cần chỗ', chip: 'bg-warn-soft text-warn', dot: 'bg-warn' },
+  keep: { label: 'Giữ', chip: 'bg-surface-2 text-ink-3', dot: 'bg-ink-3' },
+}
+
+/** Outside the app: which parts are worth cleaning and the commands to do it (the app does not run them). */
+function OutsideParts({ parts, hint }: { parts: OutsidePart[]; hint: string }) {
+  const now = parts.filter((p) => p.advice === 'now')
+  const nowBytes = now.reduce((a, p) => a + p.bytes, 0)
+  return (
+    <details className="mt-1 text-[12px]">
+      <summary className="cursor-pointer text-ink-2">
+        {nowBytes > 0 ? (
+          <>
+            Gợi ý: <b className="text-good">nên dọn {size(nowBytes)}</b> ({now.length}/{parts.length} phần)
+          </>
+        ) : (
+          <>Gợi ý: chưa có phần nào nên dọn ({parts.length} phần)</>
+        )}
+      </summary>
+      <div className="mt-1.5 flex flex-col gap-1.5">
+        <span className="text-ink-3">{hint} App không tự chạy các lệnh này — copy và chạy trong Terminal khi bạn chắc.</span>
+        {now.length > 1 && (
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-ink-2">Dọn tất cả phần «Nên dọn» ({size(nowBytes)}):</span>
+            <CopyButton text={now.map((p) => p.cmd).join('\n')} label="Copy lệnh" className={BTN + ' !py-0 text-[11.5px]'} />
+          </div>
+        )}
+        <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
+          {parts.map((p) => (
+            <li key={p.cmd} className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-2 py-1.5">
+              <span className={'size-2 shrink-0 rounded-full ' + PART[p.advice].dot} aria-hidden />
+              <span className="w-[56px] shrink-0 text-right font-mono text-ink-2">{size(p.bytes)}</span>
+              <div className="flex min-w-0 flex-1 flex-col">
+                <span className="truncate">{p.label}</span>
+                <span className="text-ink-3">{p.note}</span>
+              </div>
+              <span className={'rounded-full px-2 py-[1px] text-[11px] ' + PART[p.advice].chip}>{PART[p.advice].label}</span>
+              {p.advice !== 'keep' && <CopyButton text={p.cmd} label="Copy lệnh" className={BTN_GHOST + ' !py-0 text-[11px]'} />}
+            </li>
+          ))}
+        </ul>
+      </div>
+    </details>
   )
 }
