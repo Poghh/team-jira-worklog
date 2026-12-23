@@ -42,16 +42,35 @@ export function StorageManager({ initial }: { initial: StorageView }) {
   const moveBytes = toMove.reduce((a, x) => a + x.bytes, 0)
 
   const measure = () => start(async () => setV(await measureAction()))
-  const clean = (it: StorageItem) =>
-    start(async () => {
-      const res = await cleanAction(it.id)
-      setV(res)
-      if (res.ok) {
-        setAsk(null)
-        setMsg(res.message)
-        setError('')
-      } else setError(res.message)
-    })
+  // Per row: cleaning now, or how it went (shown on the row itself and in a toast, not only at the top of the page).
+  const [doing, setDoing] = useState<Record<string, boolean>>({})
+  const [done, setDone] = useState<Record<string, { ok: boolean; text: string }>>({})
+  const [toast, setToast] = useState<{ ok: boolean; text: string } | null>(null)
+  useEffect(() => {
+    if (!toast) return
+    const t = setTimeout(() => setToast(null), 6000)
+    return () => clearTimeout(t)
+  }, [toast])
+  const clean = (it: StorageItem) => {
+    setAsk(null)
+    setError('')
+    setDoing((d) => ({ ...d, [it.id]: true }))
+    setDone(({ [it.id]: _, ...rest }) => rest)
+    setToast({ ok: true, text: `Đang dọn: ${it.label}…` })
+    void cleanAction(it.id)
+      .then((res) => {
+        setV(res)
+        setDone((d) => ({ ...d, [it.id]: { ok: res.ok, text: res.message } }))
+        setToast({ ok: res.ok, text: res.message })
+        if (res.ok) setMsg(res.message)
+      })
+      .catch((err) => {
+        const text = `Không dọn được: ${err instanceof Error ? err.message : err}`
+        setDone((d) => ({ ...d, [it.id]: { ok: false, text } }))
+        setToast({ ok: false, text })
+      })
+      .finally(() => setDoing(({ [it.id]: _, ...rest }) => rest))
+  }
 
   // What cleaning frees: old logs only for a log folder; .next only on the next start.
   const gain = (x: StorageItem) => (x.group === 'logs' ? (x.freeable ?? 0) : x.bytes)
@@ -232,7 +251,13 @@ export function StorageManager({ initial }: { initial: StorageView }) {
                   {it.later && !it.locked && <span className="text-[12px] text-warn">Chưa nên: {it.later}</span>}
                 </div>
                 {adviceOf(it) !== 'view' && <span className={'rounded-full px-2 py-[1px] text-[11.5px] ' + ADVICE[adviceOf(it)].chip}>{ADVICE[adviceOf(it)].label}</span>}
-                {it.locked ? (
+                {done[it.id] && <span className={'w-full text-right text-[12px] ' + (done[it.id].ok ? 'text-good' : 'text-crit')}>{done[it.id].ok ? '✓ ' : '✕ '}{done[it.id].text}</span>}
+                {doing[it.id] ? (
+                  <span className="flex items-center gap-1.5 text-[12px] text-ink-2" role="status">
+                    <span className="inline-block size-3 animate-spin rounded-full border-[1.5px] border-line-strong border-t-accent" aria-hidden />
+                    Đang dọn…
+                  </span>
+                ) : it.locked ? (
                   <span className="text-[12px] text-ink-3">🔒 {it.locked}</span>
                 ) : it.action ? (
                   <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || (it.group === 'logs' && !(it.freeable ?? 0))} onClick={() => (setError(''), setAsk(it))}>
@@ -279,6 +304,11 @@ export function StorageManager({ initial }: { initial: StorageView }) {
           error={error}
           onClose={() => setAsk(null)}
         />
+      )}
+      {toast && (
+        <div role="status" aria-live="polite" className={'fixed bottom-4 right-4 z-50 max-w-[420px] rounded-md border px-3 py-2 text-[13px] shadow-lg ' + (toast.ok ? 'border-line bg-surface text-ink' : 'border-crit/50 bg-crit-soft text-crit')}>
+          {toast.text}
+        </div>
       )}
     </div>
   )
