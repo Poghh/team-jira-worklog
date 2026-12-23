@@ -4519,7 +4519,7 @@ export async function lintCheckAction(taskId: number): Promise<LintView | null> 
   const t = getTaskRow(taskId)
   if (!t?.worktree) return null
   const { lintCommands } = await import('@/lib/modules/coding/lint')
-  if (!lintCommands(t.repoId).length) return { ok: true, own: [], inherited: [], fixable: [], text: '', configured: false }
+  if (!lintCommands(t.repoId).length) return { ok: true, own: [], inherited: [], fixable: [], fixes: [], text: '', configured: false }
   return { ...(await taskLint(t)), configured: true }
 }
 
@@ -4530,14 +4530,14 @@ export async function formatLintAction(taskId: number): Promise<Result> {
   if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — đợi xong rồi format.' }
   const lint = await taskLint(t)
-  if (!lint.fixable.length) return { ok: true, message: 'swiftformat không còn báo file nào.' }
-  const { swiftformatFiles } = await import('@/lib/modules/coding/lint')
+  if (!lint.fixes.length) return { ok: true, message: 'Không còn file nào cần format.' }
+  const { runFixes } = await import('@/lib/modules/coding/lint')
   try {
-    await swiftformatFiles(t.repoId, t.worktree, lint.fixable)
+    await runFixes(t.repoId, t.worktree, lint.fixes)
   } catch (err) {
-    return { ok: false, message: `swiftformat lỗi: ${(err as Error).message.split('\n')[0]}` }
+    return { ok: false, message: `Format lỗi: ${(err as Error).message.split('\n')[0]}` }
   }
-  insertMessage({ taskId, role: 'app', body: `Đã chạy swiftformat trên ${lint.fixable.length} file (${lint.inherited.length} file lỗi có sẵn từ nhánh gốc): ${lint.fixable.join(', ')} — xem thay đổi rồi commit (nên commit riêng, vd «style: apply swiftformat»).`, state: 'done' })
+  insertMessage({ taskId, role: 'app', body: `Đã tự format (${lint.fixes.map((x) => x.split(' ').slice(0, 4).join(' ')).join(' · ')}) ${lint.fixable.length} file (${lint.inherited.length} file lỗi có sẵn từ nhánh gốc): ${lint.fixable.join(', ')} — xem thay đổi rồi commit (nên commit riêng, vd «style: apply swiftformat»).`, state: 'done' })
   return { ok: true, message: `Đã format ${lint.fixable.length} file — xem thay đổi rồi commit.` }
 }
 
