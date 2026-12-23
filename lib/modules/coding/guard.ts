@@ -134,6 +134,8 @@ export const AGENT_ALLOWED_TOOLS = [
   // Its own extra simulators only (an iPad…): named «Agent …», never the user's.
   'Bash(xcrun simctl create "Agent:*)',
   "Bash(xcrun simctl create 'Agent:*)",
+  'Bash(swiftformat:*)',
+  'Bash(swiftlint:*)',
   'Bash(swift build:*)',
   'Bash(swift test:*)',
   'Bash(swiftc:*)',

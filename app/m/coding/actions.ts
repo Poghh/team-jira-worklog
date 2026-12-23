@@ -97,7 +97,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
-    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim(), xcode: (v.xcode ?? '').trim(), destination: (v.destination ?? '').trim() }])),
+    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim(), xcode: (v.xcode ?? '').trim(), destination: (v.destination ?? '').trim(), lint: (v.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n') }])),
     repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
     repoBranchPrefix: Object.fromEntries(Object.entries(input.repoBranchPrefix ?? {}).map(([k, v]) => [k, branchPrefixOf({ repoBranchPrefix: { [k]: String(v ?? '') } }, k)])),
   })
@@ -5067,6 +5067,14 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}${fold ? ' (gộp vào commit trước)' : ''}`)
     }
     insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
+    const lint = push ? await (await import('@/lib/modules/coding/lint')).lintFailure(t.repoId, t.worktree) : ''
+    if (lint) {
+      insertMessage({ taskId, role: 'app', body: `Chưa push — kiểm format / lint (như CI) chưa qua:\n${lint}`, state: 'done' })
+      const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
+      patchTask(taskId, { state: splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep.length ? 'ready' : 'committed' })
+      await refreshStatus(t.featureId)
+      return { ok: false, message: `Đã commit ${made.length}, CHƯA push: kiểm format / lint chưa qua — nhờ agent sửa (lỗi ghi trong trao đổi) rồi push.\n${lint}` }
+    }
     if (push) {
       await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
       insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
@@ -5094,6 +5102,8 @@ export async function pushAction(taskId: number): Promise<Result> {
   }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+    const lint = await (await import('@/lib/modules/coding/lint')).lintFailure(t.repoId, t.worktree)
+    if (lint) return { ok: false, message: `Chưa push: kiểm format / lint (như CI) chưa qua — nhờ agent sửa rồi push.\n${lint}` }
     await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
     insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)

@@ -50,7 +50,7 @@ export interface CodingConfig {
    * `xcode`: the Xcode app this repo builds with (iOS Classic 26.1, iOS Lite 27.2), given as DEVELOPER_DIR — the Mac's xcode-select stays as it is.
    * `destination`: its own simulator (an older Xcode has no newer iOS runtime); empty = the one above.
    */
-  repoTests: Record<string, { scheme: string; testArgs: string; command?: string; setup?: string; xcode?: string; destination?: string }>
+  repoTests: Record<string, { scheme: string; testArgs: string; command?: string; setup?: string; xcode?: string; destination?: string; /** Format / lint checks the repo's CI runs, one command per line (e.g. swiftformat --lint .). */ lint?: string }>
   /**
    * Per repo: which branch brings new code into the work's branches, and how.
    * Default master by the team's rule (rebase if never merged into ctalk/develop, else merge);
