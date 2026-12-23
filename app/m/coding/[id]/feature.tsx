@@ -32,6 +32,7 @@ import { Help } from '../help'
 import { TaskCases, caseCounts, casesBusy } from '../testing-view'
 import { DepsPanel } from '../deps-view'
 import { SplitButton } from './split'
+import { EnvPipeline } from './env-conflict'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 export interface FeatureInfo {
@@ -1908,7 +1909,7 @@ function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={load}>
           {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại'}
         </button>
-        <Help text="Fetch lại các repo và đọc PR nhánh cha để cập nhật dấu ✓ code đã lên môi trường nào. Chỉ đọc." />
+        <Help text="Fetch lại các repo, đọc PR nhánh cha để cập nhật dấu ✓ code đã lên môi trường nào, và thử merge nhánh cha vào từng môi trường chưa có (trong bộ nhớ, bằng git trên máy) để biết trước có conflict không. Chỉ đọc." />
       </div>
       <p className="text-[12px] text-ink-3">
         {f.kind === 'improve' ? 'Mỗi task đã PR thẳng vào ctalk/develop.' : `Task merge hết vào nhánh cha → PR nhánh cha vào ${f.kind === 'hotfix' ? 'staging' : 'ctalk/develop'} (Soạn PR theo quy tắc, bạn tạo & merge trên GitHub).`} Dấu ✓ = code đã có ở môi trường đó.
@@ -1917,38 +1918,31 @@ function EnvPanel({ feature: f }: { feature: FeatureInfo }) {
         <span className="text-[12.5px] text-ink-3">{msg || 'Đang đọc nhánh…'}</span>
       ) : (
         rows.map((r) => (
-          <div key={`${r.repoId} ${r.base}`} className="flex flex-col gap-1.5 border-t border-line pt-2 first:border-t-0 first:pt-0 text-[12.5px]">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium">{r.repo}</span>
-              {f.split?.parents.length ? (
-                <span className="min-w-0 truncate text-ink-2" title={`${r.parent ? `${r.parent.key} ${r.parent.title}\n` : ''}${r.base}`}>
-                  {r.parent ? <><span className="font-mono">{r.parent.key}</span> {r.parent.title} · </> : 'nhánh chung · '}
-                  <span className="font-mono text-[12px]">{r.base}</span>
-                </span>
-              ) : null}
-              {r.pr ? (
-                <a href={r.pr.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                  PR #{r.pr.number} → {r.target} · {r.pr.merged ? 'đã merge' : r.pr.state === 'open' ? 'đang mở' : 'đã đóng'}
-                </a>
-              ) : (
-                r.compose && (
-                  <>
-                    <a href={r.compose} className={BTN}>
-                      Soạn PR → {r.target}
-                    </a>
-                    <Help align="left" text={`Mở màn soạn PR của Code review với nhánh cha → ${r.target} điền sẵn, để soạn nội dung PR theo quy tắc. Bấm ở đây chưa tạo PR — bạn tạo & merge trên GitHub.`} />
-                  </>
-                )
-              )}
+          <div key={`${r.repoId} ${r.base}`} className="flex flex-col gap-2.5 rounded-[12px] border border-line bg-surface-2/40 p-3">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <span className="text-[13.5px] font-semibold">{r.repo}</span>
+              <span className="min-w-0 max-w-full truncate font-mono text-[11.5px] text-ink-3" title={`${r.parent ? `${r.parent.key} ${r.parent.title}\n` : ''}${r.base}`}>
+                {f.split?.parents.length ? (r.parent ? `${r.parent.key} · ` : 'nhánh chung · ') : ''}
+                {r.base}
+              </span>
+              <span className="ml-auto flex items-center gap-1.5">
+                {r.pr ? (
+                  <a href={r.pr.url} target="_blank" rel="noreferrer" className={'rounded-full px-2.5 py-[2px] text-[12px] hover:underline ' + (r.pr.merged ? 'bg-good-soft text-good' : r.pr.state === 'open' ? 'bg-blue-soft text-blue' : 'bg-surface-2 text-ink-3')}>
+                    PR #{r.pr.number} → {r.target} · {r.pr.merged ? 'đã merge' : r.pr.state === 'open' ? 'đang mở' : 'đã đóng'}
+                  </a>
+                ) : (
+                  r.compose && (
+                    <>
+                      <a href={r.compose} className={BTN}>
+                        Soạn PR → {r.target}
+                      </a>
+                      <Help text={`Mở màn soạn PR của Code review với nhánh cha → ${r.target} điền sẵn, để soạn nội dung PR theo quy tắc. Bấm ở đây chưa tạo PR — bạn tạo & merge trên GitHub.`} />
+                    </>
+                  )
+                )}
+              </span>
             </div>
-            <div className="flex flex-wrap gap-1.5">
-              {r.envs.map((e) => (
-                <span key={e.branch} className={'rounded-full px-2 py-[1px] text-[11.5px] ' + (e.has ? 'bg-good-soft text-good' : e.has === null ? 'bg-surface-2 text-ink-3' : 'bg-surface-2 text-ink-2')}>
-                  {e.has ? '✓ ' : ''}
-                  {ENV_LABEL[e.branch] ?? e.branch}
-                </span>
-              ))}
-            </div>
+            <EnvPipeline featureId={f.id} row={r} labels={ENV_LABEL} />
           </div>
         ))
       )}

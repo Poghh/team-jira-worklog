@@ -29,6 +29,7 @@ import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { HandBackBanner } from './hand-back'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import { ResolvePanel } from './resolve-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
@@ -61,6 +62,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const lessoning = initial.task?.mode === 'lessons'
   const impacting = initial.task?.mode === 'impact'
   const changing = initial.task?.mode === 'change'
+  /** Settling an environment's conflict on a resolve branch: its own panel (merge commit, push), no code-task steps. */
+  const resolving = initial.task?.mode === 'resolve'
   /** Starting the agent creates the branch: confirmed in a dialog first. `text` = a message waiting on it. */
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
@@ -465,6 +468,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
             </>
           ) : (
             <>
+              {resolving && <ResolvePanel taskId={t.id} running={running} stamp={String(t.updatedAt)} onChanged={load} />}
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
               {documenting ? (
                 <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
@@ -506,13 +510,15 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                     ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
                     : investigating
                     ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
+                    : resolving
+                    ? 'Agent chưa chạy. Bấm “Cho agent làm” — app tách nhánh resolve từ nhánh của việc, merge môi trường vào, agent sửa conflict rồi dừng chờ bạn duyệt commit merge.'
                     : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
                 </div>
               )}
 
               {!investigating && t.mode === 'code' && !t.uiMockup && <RequestsPanel task={t} onSent={() => void load()} />}
               {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
-              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && !resolving && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
               {t.uiMockup && (
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
@@ -526,14 +532,14 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && remock && <RemockSettle task={t} running={running} />}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && (
+              {!investigating && !resolving && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
+              {!investigating && !resolving && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && (
                 <PrReviewPanel taskId={t.id} unpushed={t.state === 'ready' || t.state === 'committed'} handled={t.result?.replies.length ?? 0} onStarted={load} />
               )}
 
               {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
-                {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
-              {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
+                {!investigating && !resolving && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+              {!investigating && !resolving && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
                 <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
             </>

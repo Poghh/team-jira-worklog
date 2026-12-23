@@ -38,9 +38,27 @@ export function isTaskBranch(ref: string, prefixes: string[] = ['ctalk/']): bool
   return re.test(ref) && !SHARED_BRANCHES.includes(ref) && !ref.includes('..')
 }
 
-const allowed = (prefixes?: string[]) => (prefixes ?? ['ctalk/']).map((p) => `${p}task/*`).join(' / ')
+/** The environment branches a work's branch is PR'd into, and the suffix a resolve branch names each by (rules §5: «/» → «-»). */
+export const RESOLVE_ENVS = ['ctalk/develop', 'develop', 'staging'] as const
+export type ResolveEnv = (typeof RESOLVE_ENVS)[number]
+const envSuffix = (env: string) => env.replace(/\//g, '-')
 
-const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file'])
+/** The environment a resolve branch `<prefix>resolve/<KEY>_<env, / → ->` settles a conflict with ('' when it is not one). */
+export function resolveEnvOf(ref: string, prefixes: string[] = ['ctalk/']): ResolveEnv | '' {
+  const esc = (x: string) => x.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const m = new RegExp(`^(?:${prefixes.map(esc).join('|')})resolve/[A-Z][A-Z0-9]+-\\d+_(.+)$`).exec(ref)
+  return (m && RESOLVE_ENVS.find((e) => envSuffix(e) === m[1])) || ''
+}
+
+/** A branch the module may create, commit to and push: a task branch, or a resolve branch for an environment's conflict. */
+export function isAppBranch(ref: string, prefixes?: string[]): boolean {
+  return isTaskBranch(ref, prefixes) || Boolean(resolveEnvOf(ref, prefixes))
+}
+
+const allowed = (prefixes?: string[]) => (prefixes ?? ['ctalk/']).map((p) => `${p}task/* / ${p}resolve/*`).join(' / ')
+
+// merge-tree: a merge tried in memory (objects only, no ref or file moves) — to tell an environment's conflict before any branch.
+const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file', 'merge-tree'])
 
 /**
  * Every git command the app runs for this module. `approved` is set only by
@@ -68,7 +86,7 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     if (sub === 'add') {
       // `add [-b <task branch>] <dir> <start>` — a new branch only for a task.
       const b = args.indexOf('-b')
-      if (b >= 0 && !isTaskBranch(args[b + 1] ?? '', approved.prefixes)) throw new ForbiddenAction(`Chặn tạo nhánh "${args[b + 1]}" — chỉ được tạo nhánh ${allowed(approved.prefixes)} (<MÃ-TASK>).`)
+      if (b >= 0 && !isAppBranch(args[b + 1] ?? '', approved.prefixes)) throw new ForbiddenAction(`Chặn tạo nhánh "${args[b + 1]}" — chỉ được tạo nhánh ${allowed(approved.prefixes)} (<MÃ-TASK>).`)
       if (args.includes('-B') || args.includes('--force') || args.includes('-f')) throw new ForbiddenAction('Chặn "worktree add" có ép buộc.')
       return
     }
@@ -77,14 +95,14 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
   if (cmd === 'add') {
     // Exactly the files the user approved, after `--`.
     if (!approved.commit) throw new ForbiddenAction('Chặn "git add" — chỉ chạy khi bạn duyệt commit.')
-    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
+    if (!isAppBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
     const dd = args.indexOf('--')
     if (dd !== 1 || args.length < 3) throw new ForbiddenAction('Chặn "git add" không liệt kê file.')
     return
   }
   if (cmd === 'commit') {
     if (!approved.commit) throw new ForbiddenAction('Chặn "git commit" — chỉ chạy khi bạn duyệt.')
-    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
+    if (!isAppBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn commit vào "${approved.commit}" — chỉ commit vào nhánh ${allowed(approved.prefixes)}.`)
     const rest = args.slice(1)
     if (rest.length === 2 && rest[0] === '-F') return
     // Folding into the last commit: only when the user chose it and that commit is on no remote (checked by commitFiles).
@@ -94,7 +112,7 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
   if (cmd === 'cherry-pick') {
     // The user's click "Lấy code mockup": the approved UI-mockup commits onto the task's own branch (-x keeps where they came from).
     if (!approved.commit) throw new ForbiddenAction('Chặn "git cherry-pick" — chỉ chạy khi bạn duyệt.')
-    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn cherry-pick vào "${approved.commit}" — chỉ vào nhánh ${allowed(approved.prefixes)}.`)
+    if (!isAppBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn cherry-pick vào "${approved.commit}" — chỉ vào nhánh ${allowed(approved.prefixes)}.`)
     const rest = args.slice(1)
     if (rest.length === 1 && rest[0] === '--abort') return
     if (!(rest.length >= 2 && rest[0] === '-x' && rest.slice(1).every((a) => /^[0-9a-f]{7,40}$/.test(a)))) throw new ForbiddenAction('Chặn "git cherry-pick" ngoài dạng "-x <sha>…" / "--abort".')
@@ -104,8 +122,18 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     // The user's click «Đưa worktree về bản origin»: the task branch rebased on another machine and force-pushed — the
     // worktree's own copy moved to exactly what origin has. Nothing else: no other ref, no soft / mixed reset.
     if (!approved.commit) throw new ForbiddenAction('Chặn "git reset" — chỉ chạy khi bạn bấm đưa worktree về bản origin.')
-    if (!isTaskBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn reset "${approved.commit}" — chỉ nhánh ${allowed(approved.prefixes)}.`)
+    if (!isAppBranch(approved.commit, approved.prefixes)) throw new ForbiddenAction(`Chặn reset "${approved.commit}" — chỉ nhánh ${allowed(approved.prefixes)}.`)
     if (!(args.length === 3 && args[1] === '--hard' && args[2] === `refs/remotes/origin/${approved.commit}`)) throw new ForbiddenAction('Chặn "git reset" ngoài dạng "--hard refs/remotes/origin/<nhánh task>".')
+    return
+  }
+  if (cmd === 'merge') {
+    // A resolve branch only: the environment merged in, left uncommitted for the agent to settle (rules §5), or that
+    // attempt dropped. The merge commit itself goes through the approved «git commit -F».
+    if (!approved.commit || !resolveEnvOf(approved.commit, approved.prefixes)) throw new ForbiddenAction('Chặn "git merge" — chỉ trên nhánh resolve, khi bạn bấm.')
+    const env = resolveEnvOf(approved.commit, approved.prefixes)
+    const rest = args.slice(1)
+    if (rest.length === 1 && rest[0] === '--abort') return
+    if (!(rest.length === 3 && rest[0] === '--no-commit' && rest[1] === '--no-ff' && rest[2] === `refs/remotes/origin/${env}`)) throw new ForbiddenAction(`Chặn "git merge" ngoài dạng "--no-commit --no-ff refs/remotes/origin/${env}" / "--abort".`)
     return
   }
   if (cmd === 'push') {
@@ -113,7 +141,7 @@ export function assertCodingGit(args: string[], approved: { commit?: string; pus
     // push -u origin <branch>:<branch> — the approved branch, nothing else.
     const want = `${approved.push}:refs/heads/${approved.push}`
     if (!(args.length === 4 && args[1] === '-u' && args[2] === 'origin' && args[3] === want)) throw new ForbiddenAction('Chặn "git push" ngoài dạng push nhánh task lên origin.')
-    if (!isTaskBranch(approved.push, approved.prefixes)) throw new ForbiddenAction(`Chặn push lên "${approved.push}" — chỉ push nhánh ${allowed(approved.prefixes)}.`)
+    if (!isAppBranch(approved.push, approved.prefixes)) throw new ForbiddenAction(`Chặn push lên "${approved.push}" — chỉ push nhánh ${allowed(approved.prefixes)}.`)
     return
   }
   throw new ForbiddenAction(`Chặn lệnh git "${cmd}".`)

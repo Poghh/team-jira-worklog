@@ -4,7 +4,7 @@
  *
  * Run: npx tsx tests/coding-guard.mts
  */
-import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isTaskBranch, secretsIn, taskPrefixes } from '@/lib/modules/coding/guard'
+import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isAppBranch, isTaskBranch, resolveEnvOf, secretsIn, taskPrefixes } from '@/lib/modules/coding/guard'
 import { folderIssue, isFeatureBranch, parentRule, parentSyncAdvice, parseAgentResult, prTarget, suggestBranch, taskSyncAdvice } from '@/lib/modules/coding/model'
 import { INVESTIGATE_ALLOWED_TOOLS } from '@/lib/modules/coding/guard'
 
@@ -160,6 +160,27 @@ eq(blocked(['push', '-u', 'origin', 'feature/VT-2:refs/heads/feature/VT-2'], { p
 eq(blocked(['push', '-u', 'origin', 'task/VT-2:refs/heads/task/VT-2'], { push: 'task/VT-2', prefixes: taskPrefixes('') }), false, 'classic: push task/ allowed')
 eq(blocked(['worktree', 'add', '-b', 'task/VT-2', '/tmp/x', 'origin/feature/VT-1'], { prefixes: taskPrefixes('') }), false, 'classic: new task/ worktree')
 eq(blocked(['worktree', 'add', '-b', 'task/VT-2', '/tmp/x', 'origin/feature/VT-1']), true, 'default: task/ worktree blocked')
+
+// Resolve branches (rules §5): <prefix>resolve/<KEY>_<env, / → ->, only for the three environments.
+eq(resolveEnvOf('ctalk/resolve/VT-6845_ctalk-develop'), 'ctalk/develop', 'resolve → ctalk/develop')
+eq(resolveEnvOf('ctalk/resolve/VT-6845_develop'), 'develop', 'resolve → develop')
+eq(resolveEnvOf('ctalk/resolve/VT-6845_staging'), 'staging', 'resolve → staging')
+eq(resolveEnvOf('ctalk/resolve/VT-6845_master'), '', 'no resolve branch for master')
+eq(resolveEnvOf('ctalk/resolve/tasks-management_develop'), '', 'resolve needs a task key')
+eq(resolveEnvOf('resolve/VT-1_develop'), '', 'default: resolve/ without ctalk refused')
+eq(resolveEnvOf('resolve/VT-1_develop', taskPrefixes('')), 'develop', 'classic: resolve/<KEY>_<env>')
+eq(isAppBranch('ctalk/resolve/VT-1_staging'), true, 'resolve branch is the app\'s')
+eq(isTaskBranch('ctalk/resolve/VT-1_staging'), false, 'but not a task branch')
+eq(blocked(['worktree', 'add', '-b', 'ctalk/resolve/VT-1_develop', '/tmp/x', 'origin/ctalk/feature/VT-1_x']), false, 'resolve worktree')
+eq(blocked(['commit', '-F', 'm'], { commit: 'ctalk/resolve/VT-1_develop' }), false, 'commit on resolve')
+eq(blocked(['push', '-u', 'origin', 'ctalk/resolve/VT-1_develop:refs/heads/ctalk/resolve/VT-1_develop'], { push: 'ctalk/resolve/VT-1_develop' }), false, 'push resolve')
+eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/develop'], { commit: 'ctalk/resolve/VT-1_develop' }), false, 'merge its own env')
+eq(blocked(['merge', '--abort'], { commit: 'ctalk/resolve/VT-1_develop' }), false, 'merge abort on resolve')
+eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/staging'], { commit: 'ctalk/resolve/VT-1_develop' }), true, 'merge another env blocked')
+eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/develop'], { commit: 'ctalk/task/VT-1' }), true, 'merge on a task branch blocked')
+eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/develop']), true, 'merge without approval blocked')
+eq(blocked(['merge', 'refs/remotes/origin/develop'], { commit: 'ctalk/resolve/VT-1_develop' }), true, 'committing merge blocked')
+eq(blocked(['merge-tree', '--write-tree', '--name-only', '--no-messages', 'a', 'b']), false, 'merge-tree reads')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

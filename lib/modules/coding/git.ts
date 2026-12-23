@@ -403,3 +403,80 @@ export async function changedFiles(repoPath: string, from: string, to: string): 
 export async function blobOf(repoPath: string, ref: string, file: string): Promise<string> {
   return (await git(repoPath, ['rev-parse', '--verify', '--quiet', `${ref}:${file}`], { okCodes: [1] }).catch(() => '')).trim()
 }
+
+/* ── an environment's conflict (rules §5: a resolve branch) ─────────────── */
+
+/**
+ * What merging `theirs` into `ours` would collide on, tried in memory (`git merge-tree`, no file or ref moves): the
+ * files left with conflicts and the merged tree (conflicted files hold their markers there). null = git could not tell.
+ */
+export async function mergeConflicts(repoPath: string, ours: string, theirs: string): Promise<{ tree: string; files: string[] } | null> {
+  try {
+    const out = await git(repoPath, ['merge-tree', '--write-tree', '--name-only', '--no-messages', ours, theirs], { okCodes: [1], timeout: 120_000 })
+    const [tree, ...files] = out.split('\n').map((x) => x.trim()).filter(Boolean)
+    return tree ? { tree, files: [...new Set(files)] } : null
+  } catch {
+    return null
+  }
+}
+
+/** A file of a tree as text ('' when missing or binary). */
+export async function blobText(repoPath: string, tree: string, file: string): Promise<string> {
+  const out = await git(repoPath, ['cat-file', '-p', `${tree}:${file}`]).catch(() => '')
+  return out.includes('\0') ? '' : out
+}
+
+/** Whether the worktree is in the middle of a merge (MERGE_HEAD set). */
+export async function merging(dir: string): Promise<boolean> {
+  return refExists(dir, 'MERGE_HEAD')
+}
+
+/** Paths git still marks as unmerged in the index. */
+export async function unmergedFiles(dir: string): Promise<string[]> {
+  return (await git(dir, ['diff', '--name-only', '--diff-filter=U']).catch(() => '')).split('\n').filter(Boolean)
+}
+
+/** The user's click (a resolve task started): the environment merged into the resolve branch, nothing committed. Returns the conflicted files. */
+export async function mergeEnv(dir: string, branch: string, env: string, prefixes?: string[]): Promise<string[]> {
+  await git(dir, ['merge', '--no-commit', '--no-ff', `refs/remotes/origin/${env}`], { approved: { commit: branch, prefixes }, okCodes: [1], timeout: 300_000 })
+  return unmergedFiles(dir)
+}
+
+/** The message git prepared for the merge in progress («Merge remote-tracking branch …»), comments dropped. */
+export async function mergeMessage(dir: string): Promise<string> {
+  const p = (await git(dir, ['rev-parse', '--git-path', 'MERGE_MSG'])).trim()
+  const text = await fs.readFile(path.isAbsolute(p) ? p : path.join(dir, p), 'utf8').catch(() => '')
+  // «'refs/remotes/origin/develop'» as the team writes it: «'origin/develop'».
+  return text.split('\n').filter((l) => !l.startsWith('#')).join('\n').trim().replace(/'refs\/remotes\/(origin\/[^']+)'/g, "'$1'")
+}
+
+/** The worktree's diff of these files: during a merge, the combined diff (both sides against the result). */
+export async function diffFiles(dir: string, files: string[]): Promise<string> {
+  if (!files.length) return ''
+  return git(dir, ['diff', '--no-color', '--no-ext-diff', '--', ...files]).catch(() => '')
+}
+
+/** Files edited in the worktree and not staged (beside what a merge staged by itself), new untracked files included. */
+export async function worktreeEdits(dir: string): Promise<string[]> {
+  const edited = (await git(dir, ['diff', '--name-only']).catch(() => '')).split('\n')
+  const added = (await git(dir, ['ls-files', '--others', '--exclude-standard']).catch(() => '')).split('\n')
+  return [...new Set([...edited, ...added].filter(Boolean))]
+}
+
+/** A file as a merge commit settled it: the combined diff against both parents. */
+export async function mergeCommitDiff(dir: string, sha: string, file: string): Promise<string> {
+  return git(dir, ['show', '--no-color', '--format=', '--cc', sha, '--', file]).catch(() => '')
+}
+
+/** A file as it was at the merge's common base: stage 1 during the merge, else the merge-base of the merge commit's parents. */
+export async function mergeBaseText(dir: string, file: string, sha?: string): Promise<string> {
+  if (!sha) return git(dir, ['show', `:1:${file}`]).catch(() => '')
+  const base = (await git(dir, ['merge-base', `${sha}^1`, `${sha}^2`]).catch(() => '')).trim()
+  return base ? git(dir, ['show', `${base}:${file}`]).catch(() => '') : ''
+}
+
+/** Both sides of a merge, whole (ours = the work's branch, theirs = the environment): stages 2 / 3 during it, else the merge commit's parents. */
+export async function mergeSidesText(dir: string, file: string, sha?: string): Promise<string> {
+  const [a, b] = sha ? [`${sha}^1:${file}`, `${sha}^2:${file}`] : [`:2:${file}`, `:3:${file}`]
+  return `${await git(dir, ['show', a]).catch(() => '')}\n${await git(dir, ['show', b]).catch(() => '')}`
+}
