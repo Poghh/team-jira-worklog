@@ -3733,6 +3733,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           Tải lại
         </button>
       </div>
+      <LintBox taskId={t.id} onChanged={load} />
 
       <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
@@ -3933,9 +3934,9 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           warnings={[
             confirm !== 'pushOnly' && !mock && testsOk === false ? 'Agent báo còn test lỗi.' : '',
             lint === 'loading' ? 'Đang kiểm format / lint như CI (swiftformat, swiftlint…)…' : '',
-            lintView && !lintView.ok ? `Format / lint: task làm phát sinh lỗi ở ${lintView.own.join(', ')} — app sẽ không push. Nhờ agent sửa${lintView.fixable.length ? ', hoặc bấm «Format bằng swiftformat»' : ''}.` : '',
+            lintView && !lintView.ok ? `Format / lint: task làm phát sinh lỗi ở ${lintView.own.join(', ')} — app sẽ không push. Nhờ agent sửa${lintView.fixable.length ? ', hoặc bấm «Tự format»' : ''}.` : '',
             lintView && lintView.ok && lintView.inherited.length
-              ? `Format / lint: ${lintView.inherited.length} file lỗi có sẵn từ nhánh gốc (không do task): ${lintView.inherited.map((f) => f.split('/').pop()).join(', ')} — push được nhưng CI sẽ đỏ. Bấm «Format bằng swiftformat» để sửa (commit riêng).`
+              ? `Format / lint: ${lintView.inherited.length} file lỗi có sẵn từ nhánh gốc (không do task): ${lintView.inherited.map((f) => f.split('/').pop()).join(', ')} — push được nhưng CI sẽ đỏ. Bấm «Tự format» để sửa (commit riêng).`
               : '',
             confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
             // A UI mockup is never self-reviewed (UI on sample data, judged by its shots): nothing to warn about.
@@ -3945,7 +3946,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           error={confirmErr}
           busy={busy}
           actions={[
-            ...(lintView && lintView.fixable.length ? [{ label: fmtBusy ? 'Đang format…' : `Format bằng swiftformat (${lintView.fixable.length} file)`, onClick: formatLint, disabled: fmtBusy || busy }] : []),
+            ...(lintView && lintView.fixable.length ? [{ label: fmtBusy ? 'Đang format…' : `Tự format (${lintView.fixable.length} file)`, onClick: formatLint, disabled: fmtBusy || busy }] : []),
             { label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm), disabled: lint === 'loading' || (!!lintView && !lintView.ok) || fmtBusy },
           ]}
           onClose={() => setConfirm('')}
@@ -4297,5 +4298,53 @@ function ComparePanel({ taskId, running }: { taskId: number; running: boolean })
       {running && <div className="text-ink-3">Agent đang chạy — đợi xong mới tạo / xoá được.</div>}
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
+  )
+}
+
+/**
+ * CI's format / lint checks on the task's branch, on demand (local commands, a few seconds to a minute): what the task
+ * made worse (blocks a push), what it found at the base, and the formatters' own fix.
+ */
+function LintBox({ taskId, onChanged }: { taskId: number; onChanged: () => Promise<void> }) {
+  const [v, setV] = useState<LintView | null>(null)
+  const [state, setState] = useState<'' | 'checking' | 'fixing'>('')
+  const [note, setNote] = useState('')
+  const check = async () => {
+    setState('checking')
+    setV(await lintCheckAction(taskId).catch(() => null))
+    setState('')
+  }
+  const fix = async () => {
+    setState('fixing')
+    const r = await formatLintAction(taskId)
+    setNote(r.message)
+    await onChanged()
+    await check()
+  }
+  if (v && !v.configured) return null
+  const short = (f: string) => f.split('/').pop()
+  return (
+    <div className={'flex flex-col gap-1.5 rounded-[9px] border px-3 py-2 text-[12.5px] ' + (v && !v.ok ? 'border-crit/40' : v && v.inherited.length ? 'border-warn/40' : 'border-line')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <b>Format / lint như CI</b>
+        {v && v.ok && !v.inherited.length && <span className="text-good">✓ sạch</span>}
+        {v && !v.ok && <span className="text-crit">✕ task làm phát sinh lỗi ở {v.own.length} file — chặn push</span>}
+        {v && v.ok && v.inherited.length > 0 && <span className="text-warn">! {v.inherited.length} file lỗi có sẵn từ nhánh gốc — CI sẽ đỏ</span>}
+        <span className="ml-auto flex gap-1.5">
+          {v && v.fixes.length > 0 && (
+            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={!!state} onClick={() => void fix()}>
+              {state === 'fixing' ? 'Đang format…' : `Tự format (${v.fixable.length} file)`}
+            </button>
+          )}
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={!!state} onClick={() => void check()}>
+            {state === 'checking' ? 'Đang kiểm…' : v ? 'Kiểm lại' : 'Kiểm'}
+          </button>
+        </span>
+      </div>
+      {v && v.own.length > 0 && <span className="text-ink-2">Do task: {v.own.map(short).join(', ')}</span>}
+      {v && v.inherited.length > 0 && <span className="text-ink-3">Có sẵn (task không đụng / không làm tệ hơn): {v.inherited.map(short).join(', ')}</span>}
+      {v && v.fixes.length > 0 && <span className="text-ink-3">«Tự format» chạy: {v.fixes.map((x) => x.split(' ').slice(0, 5).join(' ')).join(' · ')} — rồi bạn xem thay đổi và commit riêng (vd «style: format»).</span>}
+      {note && <span className="text-ink-2">{note}</span>}
+    </div>
   )
 }

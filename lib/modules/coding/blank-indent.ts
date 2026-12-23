@@ -91,7 +91,8 @@ async function restoreStripped(worktree: string, mb: string, file: string, lines
     if (!h.added.length || h.added.length !== h.removed.length) continue
     // Compared with what is in `lines` now (the indent pass may already have filled some of them).
     const now = lines.slice(h.start, h.start + h.added.length)
-    if (!now.every((l, k) => l.trimEnd() === h.removed[k].trimEnd())) continue
+    // Only spaces the branch LOST come back: a blank line it indented (swiftformat --indent-blank-lines…) stays.
+    if (!now.every((l, k) => l === h.removed[k] || l === h.removed[k].trimEnd())) continue
     for (let k = 0; k < now.length; k++)
       if (lines[h.start + k] !== h.removed[k]) {
         lines[h.start + k] = h.removed[k]
