@@ -145,6 +145,8 @@ export const AGENT_ALLOWED_TOOLS = [
   'Bash(cargo check:*)',
   'Bash(cargo clippy:*)',
   'Bash(cargo fmt:*)',
+  // The repo's pinned nightly rustfmt (CI style check): `rustup run nightly-… cargo fmt …` only.
+  'Bash(rustup run nightly-* cargo fmt:*)',
   'Bash(git status:*)',
   'Bash(git diff:*)',
   'Bash(git log:*)',
