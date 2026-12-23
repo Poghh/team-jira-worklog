@@ -71,6 +71,12 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
   const worktreeRoot = input.worktreeRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
   if (driveRoot && !(await folderExists(driveRoot)) && !(await folderExists(path.dirname(driveRoot)))) return { ok: false, message: `Không thấy thư mục "${driveRoot}" — Drive for desktop đã chạy chưa?` }
   if (!path.isAbsolute(worktreeRoot)) return { ok: false, message: 'Thư mục worktree phải là đường dẫn tuyệt đối.' }
+  // A removable drive: it must be plugged in when the folder is chosen (it is checked again before each use).
+  if (/^\/Volumes\/[^/]+/.test(worktreeRoot)) {
+    const { rootProblem } = await import('@/lib/storage')
+    const why = rootProblem(worktreeRoot)
+    if (why) return { ok: false, message: why }
+  }
   if (worktreeRoot.startsWith(process.cwd())) return { ok: false, message: 'Thư mục worktree không được nằm trong thư mục app (agent sẽ đọc nhầm CLAUDE.md của app).' }
   setCodingConfig({
     ...input,

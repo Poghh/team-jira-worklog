@@ -17,6 +17,10 @@ export interface PauseState {
   at: number
   /** What was stopped and put back in line, for the banner. */
   stopped: string[]
+  /** Why, when the app paused by itself ('' = the user did): the removable drive with the worktrees was unplugged. */
+  reason?: string
+  /** drive: resumed by itself when that drive is back. */
+  auto?: 'drive'
 }
 
 export function pauseState(): PauseState | null {
@@ -40,3 +44,44 @@ export function setPauseState(v: PauseState | null) {
 }
 
 export const PAUSED_MSG = 'App đang tạm dừng — việc này đã xếp hàng, tự chạy khi bạn bấm «Chạy lại».'
+
+/**
+ * Nothing new starts, and what runs is stopped and put back in line — Coding turns carry on where they were,
+ * self-reviews and Code review rounds run again, chat replies are sent again by hand.
+ */
+export async function pauseEverything(o: { reason?: string; auto?: 'drive' } = {}): Promise<string[]> {
+  const at = Date.now()
+  // Set first: a tick / click meanwhile queues instead of starting.
+  setPauseState({ at, stopped: [], ...o })
+  const { pauseCodingAgents } = await import('@/lib/modules/coding/runner')
+  const { pauseDiscuss } = await import('@/lib/modules/coding/discuss')
+  const { pauseRounds } = await import('@/lib/modules/code-review/runner')
+  const { pauseChats } = await import('@/lib/modules/code-review/chat')
+  const tasks = await pauseCodingAgents()
+  const rounds = await pauseRounds()
+  const chats = (await pauseDiscuss()) + (await pauseChats())
+  const stopped = [...tasks, ...(rounds ? [`${rounds} vòng Code review`] : []), ...(chats ? [`${chats} câu trả lời trao đổi (gửi lại sau)`] : [])]
+  setPauseState({ at, stopped, ...o })
+  return stopped
+}
+
+export async function resumeEverything() {
+  setPauseState(null)
+  const { ensureCodingTicker } = await import('@/lib/modules/coding/runner')
+  const { ensureTicker } = await import('@/lib/modules/code-review/runner')
+  ensureCodingTicker()
+  ensureTicker()
+}
+
+/**
+ * The worktree folder on a removable drive: unplugged → everything paused by itself (an agent there would fail, a
+ * new worktree must not be made elsewhere); plugged back → resumed, when the pause was this one. Each tick, cheap.
+ */
+export async function watchDrive() {
+  const { getCodingConfig } = await import('@/lib/modules/coding/config')
+  const { driveOf } = await import('@/lib/storage')
+  const d = driveOf(getCodingConfig().worktreeRoot)
+  const p = pauseState()
+  if (d.name && !d.mounted && !p) await pauseEverything({ reason: `Ổ «${d.name}» chứa worktree đã rút ra — app tự tạm dừng, cắm lại thì tự chạy tiếp.`, auto: 'drive' })
+  else if (p?.auto === 'drive' && (!d.name || d.mounted)) await resumeEverything()
+}

@@ -59,7 +59,8 @@ export function Nav({
         )}
 
         <div className="mt-3 hidden md:block" />
-        <NavLink href="/settings" label="Settings" active={isActive('/settings')} />
+        <NavLink href="/settings" label="Settings" active={pathname === '/settings'} />
+        <NavLink href="/settings/storage" label="Dung lượng" active={isActive('/settings/storage')} />
       </nav>
       {modules.some((m) => m.href.startsWith('/m/coding') || m.href.startsWith('/m/code-review')) && <PauseBox pathname={pathname} />}
     </aside>
@@ -141,6 +142,7 @@ function PauseBox({ pathname }: { pathname: string }) {
     return (
       <div role="status" className={box + 'border-warn/50 bg-warn-soft/50'}>
         <b className="text-warn">⏸ Agent đang tạm dừng</b>
+        {v.paused.reason && <span className="text-ink-2">{v.paused.reason}</span>}
         <span className="text-ink-2">
           từ {at.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} {at.toLocaleDateString('vi-VN')}
           {v.waiting > 0 ? ` · ${v.waiting} việc chờ chạy lại` : ''}

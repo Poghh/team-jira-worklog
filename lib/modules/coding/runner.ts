@@ -92,6 +92,8 @@ export async function codingTick() {
   if (g.__codingTicking) return
   g.__codingTicking = true
   try {
+    // The worktree folder on a removable drive: unplugged → paused by itself, plugged back → resumed.
+    await import('@/lib/pause').then((m) => m.watchDrive()).catch(() => {})
     await reap()
     // «Trao đổi» turns finished.
     const { reapDiscuss } = await import('./discuss')
