@@ -691,7 +691,7 @@ async function notesLine(names: string[]): Promise<string> {
 function lintRule(repoId: string): string {
   const cmds = (getCodingConfig().repoTests[repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
   if (!cmds.length) return ''
-  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — chạy từng lệnh riêng, không nối bằng && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`), không format cả repo, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`).`
+  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — chạy từng lệnh riêng, không nối bằng && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`), không format cả repo, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`). Lỗi có sẵn ở file task không đụng (từ nhánh gốc): không sửa, chỉ nêu trong câu trả lời — app tách riêng phần đó. Kết quả lint KHÔNG ghi vào \`tests\` (\`tests\` chỉ là unit / UI test).`
 }
 
 function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
