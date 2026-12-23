@@ -274,6 +274,8 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const t = getTaskRow(taskId)
   if (!t) return { ok: false, message: 'Không thấy task.' }
   if (rows(taskId).some((m) => m.state === 'running')) return { ok: false, message: 'Claude đang trả lời tin trước — đợi chút hoặc bấm Dừng.' }
+  const { isPaused } = await import('@/lib/pause')
+  if (isPaused()) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi gửi.' }
   const { agentBlocked } = await import('./runner')
   const blocked = await agentBlocked(taskId)
   if (blocked) return { ok: false, message: blocked }
@@ -373,6 +375,20 @@ export async function reapDiscuss() {
     if (m.model === stagePick(getCodingConfig().stageModels, 'chat').model) noteModelSeen('chat', log)
     if (result.session_id) await setBasis(m.taskId, { discussSession: result.session_id })
   }
+}
+
+/** The app paused: replies being written are stopped (the user sends again later). */
+export async function pauseDiscuss(): Promise<number> {
+  const running = db.select().from(codingDiscuss).where(eq(codingDiscuss.state, 'running')).all()
+  for (const m of running) {
+    if (m.pid) {
+      try {
+        process.kill(-m.pid, 'SIGTERM')
+      } catch {}
+    }
+    finish(m.id, 'cancelled', { message: 'Tạm dừng (tắt / sleep máy) — gửi lại khi chạy tiếp.' })
+  }
+  return running.length
 }
 
 export async function cancelDiscuss(taskId: number): Promise<boolean> {

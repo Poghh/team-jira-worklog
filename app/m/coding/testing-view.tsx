@@ -4,10 +4,11 @@ import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/test
 import type { LogTarget } from '@/lib/modules/coding/test-logs'
 import { caseGaps, groupCases, pairSteps } from '@/lib/modules/coding/test-groups'
 import Link from 'next/link'
+import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { caseAgentAction, caseLogAction, caseLogTextAction, logTargetsAction, removeDebugAction, retestCasesAction, sdkJobAction, setCaseAction } from './actions'
+import { caseAgentAction, caseLogAction, fixAfterMergeAction, caseLogTextAction, logTargetsAction, removeDebugAction, retestCasesAction, sdkJobAction, setCaseAction } from './actions'
 import { StatePill } from './home'
 import { Help } from './help'
 import { RunApp } from './run-view'
@@ -78,6 +79,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
       )}
       <CasesTurnBar t={t} follow={compact} onChanged={onChanged} />
       <Gate t={t} />
+      {t.state === 'merged' && manual.some(open) && <MergedLeft t={t} left={manual.filter(open)} />}
       <RetestBar t={t} onChanged={onChanged} />
       {logLeft.length > 0 && (
         <div className="rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
@@ -151,6 +153,40 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
 }
 
 /** The agent is rewriting this task's cases, or will when it is free. */
+/**
+ * The PR was merged while manual cases were still open: the code is on the parent branch (and its builds) untested.
+ * Testing goes on here on that build; what fails is fixed on a new task branch from the parent branch.
+ */
+function MergedLeft({ t, left }: { t: TaskTesting; left: CaseView[] }) {
+  const router = useRouter()
+  const [busy, start] = useTransition()
+  const [msg, setMsg] = useState('')
+  const failed = left.filter((c) => c.state === 'fail').length
+  const make = () =>
+    start(async () => {
+      const r = await fixAfterMergeAction(t.taskId)
+      if (r.ok && r.id) router.push(`/m/coding/t/${r.id}`)
+      else setMsg(r.message)
+    })
+  return (
+    <div role="status" className="flex flex-col gap-1.5 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
+      <div>
+        <b className="text-warn">PR đã merge khi còn {left.length} case manual chưa xong</b> — code đã vào <span className="font-mono">{t.prBase}</span> (và các bản build từ nhánh đó) khi chưa test tay xong.
+      </div>
+      <div className="text-ink-2">
+        Test tiếp các case dưới đây trên bản build của <span className="font-mono">{t.prBase}</span> và đánh pass / fail như thường. Case fail thì không sửa trên nhánh này nữa (PR đã đóng): tạo task sửa lỗi — nhánh mới cắt từ{' '}
+        <span className="font-mono">{t.prBase}</span>, có PR riêng vào lại nhánh đó, case fail ghi sẵn cho agent. Sửa xong và merge thì test lại các case ở đây.
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" disabled={busy} onClick={make} className={(failed ? BTN_PRI : BTN) + ' !py-0.5 text-[12px]'}>
+          {busy ? 'Đang tạo…' : `Tạo task sửa lỗi${failed ? ` (${failed} case fail)` : ''}`}
+        </button>
+        {msg && <span className="text-crit">{msg}</span>}
+      </div>
+    </div>
+  )
+}
+
 export const casesBusy = (t: TaskTesting) => t.casesTurn?.state === 'running' || t.casesTurn?.state === 'queued'
 
 /** The turn rewriting the cases: under way (the list below is still the old one), then how it ended. */

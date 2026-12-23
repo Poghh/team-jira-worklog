@@ -20,7 +20,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, ensureDetachedWorktree, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
 import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches, cleanSvg } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -39,7 +39,7 @@ import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, closeDocRound, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates, SWEEP_TAG } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, compareDirOf, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates, SWEEP_TAG } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage, listTasksOf } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { isPointAsk } from '@/lib/modules/coding/point-talks'
@@ -73,6 +73,12 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
   const worktreeRoot = input.worktreeRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
   if (driveRoot && !(await folderExists(driveRoot)) && !(await folderExists(path.dirname(driveRoot)))) return { ok: false, message: `Không thấy thư mục "${driveRoot}" — Drive for desktop đã chạy chưa?` }
   if (!path.isAbsolute(worktreeRoot)) return { ok: false, message: 'Thư mục worktree phải là đường dẫn tuyệt đối.' }
+  // A removable drive: it must be plugged in when the folder is chosen (it is checked again before each use).
+  if (/^\/Volumes\/[^/]+/.test(worktreeRoot)) {
+    const { rootProblem } = await import('@/lib/storage')
+    const why = rootProblem(worktreeRoot)
+    if (why) return { ok: false, message: why }
+  }
   if (worktreeRoot.startsWith(process.cwd())) return { ok: false, message: 'Thư mục worktree không được nằm trong thư mục app (agent sẽ đọc nhầm CLAUDE.md của app).' }
   setCodingConfig({
     ...input,
@@ -3567,6 +3573,53 @@ async function resetCheck(taskId: number): Promise<{ ok: false; message: string 
   return { ok: true, t, repoPath: repo.localPath, preview: { lost: tb.stale ?? [], dirty, running } }
 }
 
+/** The mainline worktree beside a task's, for the agent (and the user) to tell a bug already there from one of the branch. */
+export interface CompareWorktree {
+  dir: string
+  mainline: string
+  exists: boolean
+  /** The commit it stands at (when it exists). */
+  at: { sha: string; subject: string } | null
+}
+
+function compareOf(taskId: number) {
+  const t = getTaskRow(taskId)
+  const repo = t ? getRepo(t.repoId) : undefined
+  if (!t || t.mode !== 'code' || !t.worktree || !repo?.localPath) return null
+  const mainline = syncOf(getCodingConfig(), t.repoId).from
+  return { t, repo, mainline, dir: compareDirOf(t.worktree, mainline) }
+}
+
+export async function compareWorktreeAction(taskId: number): Promise<Result & { data?: CompareWorktree }> {
+  if (!on()) return OFF
+  const c = compareOf(taskId)
+  if (!c) return { ok: true, message: '' }
+  const exists = await fs.stat(c.dir).then(() => true, () => false)
+  return { ok: true, message: '', data: { dir: c.dir, mainline: c.mainline, exists, at: exists ? await refLine(c.dir, 'HEAD').catch(() => null) : null } }
+}
+
+/**
+ * make: (re)create it at the latest origin/<mainline> (detached — no branch, nothing to push). A worktree with changes
+ * is not replaced: git refuses to remove it, and the message says so. remove: the same, gone.
+ */
+export async function setCompareWorktreeAction(taskId: number, op: 'make' | 'remove'): Promise<Result> {
+  if (!on()) return OFF
+  const c = compareOf(taskId)
+  if (!c) return { ok: false, message: 'Task chưa có worktree.' }
+  if (c.t.state === 'running' || c.t.state === 'reviewing') return { ok: false, message: 'Agent đang chạy (có thể đang dùng worktree này) — đợi xong hoặc dừng trước.' }
+  try {
+    if (op === 'remove') {
+      await removeWorktreeDir(c.repo.localPath, c.dir)
+      return { ok: true, message: `Đã xoá worktree ${c.dir}.` }
+    }
+    await ensureDetachedWorktree(c.repo.localPath, path.dirname(c.dir), path.basename(c.dir), c.mainline)
+    return { ok: true, message: `Worktree ${c.mainline} ở ${c.dir} — lượt agent sau đọc / chạy test ở đó được.` }
+  } catch (err) {
+    const why = gitSays(err)
+    return { ok: false, message: /modified or untracked|contains modified/i.test(why) ? `Worktree ${c.dir} còn thay đổi (test tạm của agent?) — nhờ agent gỡ, hoặc xem trong Terminal rồi xoá tay.` : why }
+  }
+}
+
 /** Before the click: what the reset would drop (read only, one fetch). */
 export async function resetPreviewAction(taskId: number): Promise<Result & { preview?: ResetPreview }> {
   if (!on()) return OFF
@@ -5439,6 +5492,37 @@ export async function taskTestingAction(taskId: number): Promise<Result & { data
   return { ok: true, message: '', data: await taskTesting(taskId) }
 }
 
+/**
+ * A task whose PR was merged while its manual cases were still being tested: what fails after that is fixed on a new
+ * task branch cut from the same parent branch (it has the merged code), with its own PR into it. The failed cases go
+ * in the new task's note; they are tested again on the old task once the fix is merged. One open fix task per task.
+ */
+export async function fixAfterMergeAction(taskId: number): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code' || !t.branch) return { ok: false, message: 'Không thấy task code này.' }
+  if (t.state !== 'merged') return { ok: false, message: 'PR của task chưa merge — sửa thẳng trên nhánh task.' }
+  const tasks = listTasks(t.featureId)
+  const stem = `${t.branch}_fix-after-merge`
+  const open = tasks.find((x) => x.repoId === t.repoId && x.state !== 'merged' && x.state !== 'stopped' && x.branch.startsWith(stem))
+  if (open) return { ok: true, id: open.id, message: `Đã có task sửa lỗi ${open.branch} — mở task đó.` }
+  let branch = stem
+  for (let n = 2; tasks.some((x) => x.repoId === t.repoId && x.branch === branch); n++) branch = `${stem}-${n}`
+  const { taskTesting } = await import('@/lib/modules/coding/testing')
+  const view = await taskTesting(taskId)
+  const failed = (view ? [...view.cases, ...view.foreign] : []).filter((c) => c.kind === 'manual' && c.state === 'fail')
+  const label = t.jiraKey || t.title
+  const note = [
+    `Code của task ${label} (nhánh ${t.branch}) đã merge vào ${t.baseRef} khi còn đang test tay. Task này sửa lỗi tìm thấy sau đó, trên nhánh mới cắt từ ${t.baseRef}.`,
+    failed.length
+      ? `Case fail:\n${failed.map((c) => `- ${c.title}${c.result?.note ? ` — thấy: ${c.result.note}` : ''}${c.expect ? `\n  Mong đợi: ${c.expect}` : ''}`).join('\n')}`
+      : 'Chưa có case nào đánh fail — hỏi người test lỗi cụ thể trước khi sửa.',
+    `Sửa xong thì test lại các case đó trên task ${label}.`,
+  ].join('\n\n')
+  const r = await addTaskAction({ featureId: t.featureId, repoId: t.repoId, key: t.jiraKey, title: `Sửa lỗi sau merge: ${t.title}`, note, branch, bug: true, baseRef: t.baseRef })
+  return r.ok ? { ok: true, id: r.id, message: `Đã tạo task sửa lỗi, nhánh ${branch} từ ${t.baseRef}.` } : r
+}
+
 /** The user's result for a case (null clears it): pass / fail (with what was seen) / skip (with a reason). */
 export async function setCaseAction(taskId: number, caseId: string, status: 'pass' | 'fail' | 'skip' | null, note = ''): Promise<Result> {
   if (!on()) return OFF
@@ -6204,4 +6288,51 @@ async function reReviewAfterPush(taskId: number): Promise<string> {
   if (!r?.ok) return ''
   insertMessage({ taskId, role: 'app', body: `Đã push bản sửa — tự yêu cầu Code review chạy vòng mới cho ${pts.open.length} điểm còn mở.`, state: 'done' })
   return ` Đã yêu cầu Code review chạy lại cho ${pts.open.length} điểm còn mở.`
+}
+
+/* ── worktree folder: picked in Finder, or one of the drives plugged in ── */
+
+export interface FolderOption {
+  path: string
+  label: string
+  /** Free space on that disk, bytes. */
+  free: number
+}
+
+/** Places a worktree folder can go: the Mac's disk and each external drive plugged in now. */
+export async function worktreeRootOptionsAction(): Promise<FolderOption[]> {
+  const os = await import('node:os')
+  const { isMounted } = await import('@/lib/storage')
+  const freeOf = async (p: string) => {
+    try {
+      const st = await fs.statfs(p)
+      return st.bavail * st.bsize
+    } catch {
+      return 0
+    }
+  }
+  const out: FolderOption[] = [{ path: path.join(os.homedir(), 'jira-logwork-coding'), label: 'Ổ máy', free: await freeOf(os.homedir()) }]
+  for (const name of await fs.readdir('/Volumes').catch(() => [] as string[])) {
+    const mount = `/Volumes/${name}`
+    // System volumes (Recovery, Preboot…) and read-only disks are no place for worktrees.
+    if (!isMounted(mount) || /^(Recovery|Preboot|VM|Update|xarts|iSCPreboot|Hardware)$/i.test(name)) continue
+    if (!(await fs.access(mount, (await import('node:fs')).constants.W_OK).then(() => true, () => false))) continue
+    out.push({ path: `${mount}/jira-logwork-coding`, label: `Ổ rời «${name}»`, free: await freeOf(mount) })
+  }
+  return out
+}
+
+/** Opens the macOS folder chooser on this machine (the server runs here). null when the user cancels. */
+export async function chooseFolderAction(start: string): Promise<string | null> {
+  if (process.platform !== 'darwin') return null
+  const from = (await fs.stat(start).then((x) => x.isDirectory(), () => false)) ? start : (await import('node:os')).homedir()
+  const script = `tell application "System Events" to activate
+set f to choose folder with prompt "Chọn thư mục worktree cho Coding" default location (POSIX file ${JSON.stringify(from)})
+return POSIX path of f`
+  try {
+    const { stdout } = await run('osascript', ['-e', script], { timeout: 10 * 60_000 })
+    return stdout.trim().replace(/\/$/, '') || null
+  } catch {
+    return null
+  }
 }
