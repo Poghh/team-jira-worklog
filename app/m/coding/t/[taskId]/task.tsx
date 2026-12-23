@@ -12,7 +12,7 @@ import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity
 import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { type CompareWorktree, compareWorktreeAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
+import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { askParts } from '@/lib/modules/coding/ask-options'
 import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
@@ -3664,7 +3664,33 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
   const staleAuto = testing ? testing.cases.filter((x) => x.kind === 'auto' && x.state === 'stale').length : 0
   // The agent's failures are settled when the app ran the whole suite again afterwards and it all passed (a port taken…).
   const rerunOk = fullSuitePassed(sdk)
-  const testsOk = t.result?.tests ? t.result.tests.failed === 0 || rerunOk : null
+  // A format / lint run the agent put under «tests» (swiftformat --lint…) is not a test: the lint check below covers it.
+  const lintAsTests = /\b(swiftformat|swiftlint)\b/.test(t.result?.tests?.command ?? '')
+  const testsOk = t.result?.tests && !lintAsTests ? t.result.tests.failed === 0 || rerunOk : null
+
+  // CI's format / lint checks, when the push dialog opens (local commands, ~15 s).
+  const [lint, setLint] = useState<LintView | null | 'loading'>(null)
+  const [fmtBusy, setFmtBusy] = useState(false)
+  useEffect(() => {
+    if (confirm !== 'push' && confirm !== 'pushOnly') return
+    let live = true
+    setLint('loading')
+    void lintCheckAction(t.id).then((r) => live && setLint(r), () => live && setLint(null))
+    return () => {
+      live = false
+    }
+  }, [confirm, t.id])
+  const formatLint = () => {
+    setFmtBusy(true)
+    void formatLintAction(t.id)
+      .then(async (r) => {
+        setConfirm('')
+        setMsg(r.message)
+        await load()
+      })
+      .finally(() => setFmtBusy(false))
+  }
+  const lintView = lint === 'loading' || !lint || !lint.configured ? null : lint
 
   const moveFile = (file: string, to: number) =>
     setGroups((gs) => {
@@ -3906,6 +3932,11 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           ].filter(Boolean)}
           warnings={[
             confirm !== 'pushOnly' && !mock && testsOk === false ? 'Agent báo còn test lỗi.' : '',
+            lint === 'loading' ? 'Đang kiểm format / lint như CI (swiftformat, swiftlint…)…' : '',
+            lintView && !lintView.ok ? `Format / lint: task làm phát sinh lỗi ở ${lintView.own.join(', ')} — app sẽ không push. Nhờ agent sửa${lintView.fixable.length ? ', hoặc bấm «Format bằng swiftformat»' : ''}.` : '',
+            lintView && lintView.ok && lintView.inherited.length
+              ? `Format / lint: ${lintView.inherited.length} file lỗi có sẵn từ nhánh gốc (không do task): ${lintView.inherited.map((f) => f.split('/').pop()).join(', ')} — push được nhưng CI sẽ đỏ. Bấm «Format bằng swiftformat» để sửa (commit riêng).`
+              : '',
             confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
             // A UI mockup is never self-reviewed (UI on sample data, judged by its shots): nothing to warn about.
             confirm !== 'pushOnly' && !review && !t.uiMockup ? 'Thay đổi này chưa qua tự review.' : '',
@@ -3913,7 +3944,10 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           ].filter(Boolean)}
           error={confirmErr}
           busy={busy}
-          actions={[{ label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm) }]}
+          actions={[
+            ...(lintView && lintView.fixable.length ? [{ label: fmtBusy ? 'Đang format…' : `Format bằng swiftformat (${lintView.fixable.length} file)`, onClick: formatLint, disabled: fmtBusy || busy }] : []),
+            { label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm), disabled: lint === 'loading' || (!!lintView && !lintView.ok) || fmtBusy },
+          ]}
           onClose={() => setConfirm('')}
         />
       )}

@@ -5305,13 +5305,13 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}${fold ? ' (gộp vào commit trước)' : ''}`)
     }
     insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
-    const lint = push ? await (await import('@/lib/modules/coding/lint')).lintFailure(t.repoId, t.worktree) : ''
-    if (lint) {
-      insertMessage({ taskId, role: 'app', body: `Chưa push — kiểm format / lint (như CI) chưa qua:\n${lint}`, state: 'done' })
+    const lint = push ? await taskLint(t) : null
+    if (lint && !lint.ok) {
+      insertMessage({ taskId, role: 'app', body: `Chưa push — kiểm format / lint (như CI): task làm phát sinh lỗi ở ${lint.own.join(', ')}:\n${lint.text}`, state: 'done' })
       const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
       patchTask(taskId, { state: splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep.length ? 'ready' : 'committed' })
       await refreshStatus(t.featureId)
-      return { ok: false, message: `Đã commit ${made.length}, CHƯA push: kiểm format / lint chưa qua — nhờ agent sửa (lỗi ghi trong trao đổi) rồi push.\n${lint}` }
+      return { ok: false, message: `Đã commit ${made.length}, CHƯA push: kiểm format / lint — task làm phát sinh lỗi ở ${lint.own.join(', ')}. Nhờ agent sửa (lỗi ghi trong trao đổi) rồi push.` }
     }
     if (push) {
       await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
@@ -5329,6 +5329,43 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
   }
 }
 
+/** The repo's CI format / lint checks on the task's worktree, its own failures told from those found at its base. */
+async function taskLint(t: NonNullable<ReturnType<typeof getTaskRow>>) {
+  const { lintCheck } = await import('@/lib/modules/coding/lint')
+  const f = getFeature(t.featureId)
+  return lintCheck(t.repoId, t.worktree, f ? taskScope(t, f).base : t.baseRef)
+}
+
+export type LintView = Awaited<ReturnType<typeof taskLint>> & { configured: boolean }
+
+/** For the commit / push dialog: what CI's format / lint checks will say about this branch. Local only. */
+export async function lintCheckAction(taskId: number): Promise<LintView | null> {
+  if (!on()) return null
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return null
+  const { lintCommands } = await import('@/lib/modules/coding/lint')
+  if (!lintCommands(t.repoId).length) return { ok: true, own: [], inherited: [], fixable: [], text: '', configured: false }
+  return { ...(await taskLint(t)), configured: true }
+}
+
+/** Runs swiftformat on the files it reports (the task's and those inherited from the base): changes to review and commit. */
+export async function formatLintAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — đợi xong rồi format.' }
+  const lint = await taskLint(t)
+  if (!lint.fixable.length) return { ok: true, message: 'swiftformat không còn báo file nào.' }
+  const { swiftformatFiles } = await import('@/lib/modules/coding/lint')
+  try {
+    await swiftformatFiles(t.repoId, t.worktree, lint.fixable)
+  } catch (err) {
+    return { ok: false, message: `swiftformat lỗi: ${(err as Error).message.split('\n')[0]}` }
+  }
+  insertMessage({ taskId, role: 'app', body: `Đã chạy swiftformat trên ${lint.fixable.length} file (${lint.inherited.length} file lỗi có sẵn từ nhánh gốc): ${lint.fixable.join(', ')} — xem thay đổi rồi commit (nên commit riêng, vd «style: apply swiftformat»).`, state: 'done' })
+  return { ok: true, message: `Đã format ${lint.fixable.length} file — xem thay đổi rồi commit.` }
+}
+
 export async function pushAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
@@ -5340,8 +5377,8 @@ export async function pushAction(taskId: number): Promise<Result> {
   }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
-    const lint = await (await import('@/lib/modules/coding/lint')).lintFailure(t.repoId, t.worktree)
-    if (lint) return { ok: false, message: `Chưa push: kiểm format / lint (như CI) chưa qua — nhờ agent sửa rồi push.\n${lint}` }
+    const lint = await taskLint(t)
+    if (!lint.ok) return { ok: false, message: `Chưa push: kiểm format / lint (như CI) — task làm phát sinh lỗi ở ${lint.own.join(', ')}. Nhờ agent sửa rồi push.\n${lint.text}` }
     await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
     insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)
