@@ -38,6 +38,13 @@ async function git(cwd: string, args: string[], opts: { timeout?: number; approv
 
 export { gitSays } from '../code-review/git'
 
+/** The worktree folder on a removable drive that is unplugged: refused (it would be made on the Mac's disk instead). */
+async function rootReady(root: string) {
+  const { rootProblem } = await import('@/lib/storage')
+  const why = rootProblem(root)
+  if (why) throw new Error(why)
+}
+
 export async function fetchOrigin(repoPath: string) {
   await withRepoLock(repoPath, () => git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], { timeout: 180_000 }))
 }
@@ -57,6 +64,7 @@ export async function refExists(repoPath: string, ref: string): Promise<boolean>
  * from origin/<base>.
  */
 export async function ensureWorktree(repoPath: string, root: string, name: string, branch: string, base: string, prefixes?: string[]): Promise<string> {
+  await rootReady(root)
   const dir = path.join(root, name)
   try {
     const top = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
@@ -119,6 +127,7 @@ export async function branchWhere(repoPath: string, branch: string): Promise<'lo
 
 /** A read-only look at a branch for an investigation: a detached worktree at origin/<ref> (`local`: the branch on this machine), moved to the latest each run. */
 export async function ensureDetachedWorktree(repoPath: string, root: string, name: string, ref: string, local = false): Promise<string> {
+  await rootReady(root)
   const dir = path.join(root, name)
   await fs.mkdir(root, { recursive: true })
   await fetchOrigin(repoPath)

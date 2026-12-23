@@ -29,7 +29,8 @@ const etime = (s: string) => {
   return m ? Number(m[1] ?? 0) * 86400 + Number(m[2] ?? 0) * 3600 + Number(m[3]) * 60 + Number(m[4]) : 0
 }
 
-const worktreeOf = (cmd: string) => /jira-logwork-coding\/(?:\.derived-)?([\w.-]+)/.exec(cmd)?.[1] ?? ''
+// The folder a build runs in, under the worktree folder (any place — a removable drive too) or its .derived-<name>.
+const worktreeOf = (cmd: string) => /jira-logwork-coding\/(?:\.derived-)?([\w.-]+)/.exec(cmd)?.[1] ?? /\/\.derived-([\w.-]+)/.exec(cmd)?.[1] ?? /-derivedDataPath\s+'?[^'\s]*\/\.derived-([\w.-]+)/.exec(cmd)?.[1] ?? ''
 
 export async function busyBuilds(): Promise<BusyJob[]> {
   const out = await run('ps', ['-axo', 'pid=,etime=,command='], { maxBuffer: 16 << 20, timeout: 10_000 })

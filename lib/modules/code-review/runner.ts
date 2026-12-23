@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { isPaused } from '@/lib/pause'
+
 import { LESSONS_IN_PROMPT, listLessons } from './lessons'
 
 import { spawn } from 'node:child_process'
@@ -157,6 +159,8 @@ async function reap() {
 }
 
 function startQueued() {
+  // Paused (the machine is about to sleep / shut down): queued rounds wait for «Chạy lại».
+  if (isPaused()) return
   const { concurrency } = getReviewConfig()
   const busy = roundsIn(['preparing', 'running']).length
   let free = concurrency - busy
@@ -533,8 +537,10 @@ async function prepareAndSpawn(roundId: number) {
     ...addDirs.flatMap((d) => ['--add-dir', d]),
   ]
 
-  // Cancelled while we were fetching? Then do not start anything.
-  if (getRound(roundId)?.state !== 'preparing') {
+  // Cancelled while we were fetching (or the app paused)? Then do not start anything.
+  const paused = isPaused()
+  if (getRound(roundId)?.state !== 'preparing' || paused) {
+    if (paused) transitionRound(roundId, ['preparing'], 'queued')
     if (repo && workdir !== addDirs[0]) await withRepoLock(repo.localPath, () => removeWorktree(repo.localPath, workdir))
     await cleanupLinks(roundId, links)
     return
@@ -814,6 +820,23 @@ async function storeOutput(r: RoundRow, out: Output) {
 }
 
 /* ── cancelling ─────────────────────────────────────────────────────────── */
+
+/** The app paused: running rounds are stopped and put back in line — they run again from the start on «Chạy lại». */
+export async function pauseRounds(): Promise<number> {
+  const running = roundsIn(['running'])
+  for (const r of running) {
+    for (const sig of ['SIGTERM', 'SIGKILL'] as const) {
+      try {
+        process.kill(-r.pid, sig)
+      } catch {}
+      if (sig === 'SIGTERM') await new Promise((res) => setTimeout(res, 1500))
+      if (!pidAlive(r.pid)) break
+    }
+    await cleanup(r)
+    updateRound(r.id, { state: 'queued', pid: 0, message: 'Tạm dừng (tắt / sleep máy) — chạy lại từ đầu khi bấm «Chạy lại».' })
+  }
+  return running.length
+}
 
 export async function cancelRound(id: number): Promise<{ ok: boolean; message: string }> {
   const r = getRound(id)

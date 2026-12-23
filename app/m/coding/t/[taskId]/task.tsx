@@ -12,7 +12,7 @@ import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity
 import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { mockupCodeAction, pickMockupAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
+import { type CompareWorktree, compareWorktreeAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { askParts } from '@/lib/modules/coding/ask-options'
 import { type ChangesView, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
@@ -479,6 +479,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               )}
               <div className={tab === 'diff' ? 'flex flex-col gap-4' : 'hidden'}>
                 {t.worktree ? <CodeChanges taskId={t.id} version={t.updatedAt} /> : <div className={CARD + ' text-[12.5px] text-ink-3'}>Chưa có nhánh — cho agent làm trước.</div>}
+                {t.worktree && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <ComparePanel taskId={t.id} running={running} />}
               </div>
               {!t.uiMockup && (
                 <div className={tab === 'testing' ? 'flex flex-col gap-4' : 'hidden'}>
@@ -4054,5 +4055,61 @@ function SincePublishBox({ taskId, version }: { taskId: number; version: string 
         Tới «Đăng lên Confluence» ↓
       </button>
     </div>
+  )
+}
+
+/**
+ * A worktree of the mainline beside the task's (detached at origin): the agent runs the same test on both to tell a
+ * bug already on the mainline from one of this branch. Made / removed only here, by the user.
+ */
+function ComparePanel({ taskId, running }: { taskId: number; running: boolean }) {
+  const [v, setV] = useState<CompareWorktree | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(() => void compareWorktreeAction(taskId).then((r) => setV(r.data ?? null)), [taskId])
+  useEffect(load, [load])
+  if (!v) return null
+  const go = (op: 'make' | 'remove') =>
+    start(async () => {
+      const r = await setCompareWorktreeAction(taskId, op)
+      setMsg(r.message)
+      load()
+    })
+  return (
+    <section aria-labelledby="cmp-h" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="cmp-h" className="text-[14px] font-semibold">
+          So với {v.mainline}
+        </h2>
+        <Help text={`Một worktree của origin/${v.mainline} (không nhánh, không push được) đặt cạnh worktree task. Khi có, lượt agent sau được đọc và chạy cùng test ở đó để biết lỗi có sẵn từ ${v.mainline} hay do nhánh này; test tạm đặt ở đó agent phải gỡ trước khi xong lượt. Tạo lại = cập nhật lên ${v.mainline} mới nhất.`} />
+        <div className="ml-auto flex gap-2">
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => go('make')}>
+            {busy ? 'Đang làm…' : v.exists ? `Cập nhật lên ${v.mainline} mới nhất` : `Tạo worktree ${v.mainline}`}
+          </button>
+          {v.exists && (
+            <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => go('remove')}>
+              Xoá
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="text-ink-2">
+        {v.exists ? (
+          <>
+            Có: <span className="font-mono">{v.dir}</span>
+            {v.at && (
+              <>
+                {' '}
+                · <span className="font-mono">{v.at.sha.slice(0, 7)}</span> {v.at.subject}
+              </>
+            )}
+          </>
+        ) : (
+          <>Chưa có. Tạo khi cần agent so lỗi với {v.mainline} (vd lỗi UI không rõ có sẵn hay do nhánh).</>
+        )}
+      </div>
+      {running && <div className="text-ink-3">Agent đang chạy — đợi xong mới tạo / xoá được.</div>}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
   )
 }
