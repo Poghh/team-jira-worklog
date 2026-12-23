@@ -88,6 +88,8 @@ export interface StorageReport {
   drive: DriveState
   disks: Disk[]
   items: StorageItem[]
+  /** Last time `freshReport` brought .next and free space up to date after a server start. */
+  freshAt?: number
 }
 
 /* ── the worktree folder's drive ─────────────────────────────────────────── */
@@ -890,4 +892,33 @@ export async function startMoveAll(only?: number[]): Promise<string> {
     }
   })()
   return `Đang chuyển ${picked.length} worktree — agent tạm dừng tới khi xong.`
+}
+
+/**
+ * The kept report, with what a server restart changed brought up to date: .next (removed on start when asked) and
+ * the free space. Cheap (one du of .next); once per server start.
+ */
+export async function freshReport(): Promise<StorageReport | null> {
+  const rep = lastReport()
+  if (!rep) return rep
+  const started = Date.now() - process.uptime() * 1000
+  if (rep.at >= started || (rep.freshAt ?? 0) >= started) return rep
+  const marked = await exists(NEXT_MARK)
+  const items = await Promise.all(
+    rep.items.map(async (x) =>
+      x.id !== 'next'
+        ? x
+        : {
+            ...x,
+            bytes: await du(x.paths[0]),
+            action: marked ? ('' as const) : ('next' as const),
+            locked: marked ? 'Đã hẹn — dọn khi chạy lại npm run dev' : '',
+            detail: marked ? x.detail : 'Server đang dùng nên không xoá ngay được. Hẹn dọn: lần tới chạy `npm run dev` app xoá .next trước rồi build lại (lần đầu mở trang chậm hơn chút).',
+          },
+    ),
+  )
+  const disks = (await Promise.all(rep.disks.map((d) => disk(d.label, d.path)))).filter((d): d is Disk => !!d)
+  const next = { ...rep, items: items.sort((a, b) => b.bytes - a.bytes), disks, freshAt: Date.now() }
+  saveReport(next)
+  return next
 }

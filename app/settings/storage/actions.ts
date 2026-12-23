@@ -1,6 +1,6 @@
 'use server'
 
-import { type AutoClean, type Holder, type MoveJob, type StorageReport, autoClean, moveJob, startMoveAll, cleanItem, runAutoClean, setAutoClean, driveHolders, driveOf, ejectDrive, lastReport, measuring, startMeasure } from '@/lib/storage'
+import { type AutoClean, type Holder, type MoveJob, type StorageReport, autoClean, freshReport, moveJob, startMoveAll, cleanItem, runAutoClean, setAutoClean, driveHolders, driveOf, ejectDrive, lastReport, measuring, startMeasure } from '@/lib/storage'
 
 export interface StorageView {
   report: StorageReport | null
@@ -12,7 +12,7 @@ export interface StorageView {
 }
 
 export async function storageViewAction(): Promise<StorageView> {
-  return { report: lastReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
+  return { report: await freshReport(), measuring: measuring(), auto: autoClean(), move: moveJob() }
 }
 
 export async function measureAction(): Promise<StorageView> {
