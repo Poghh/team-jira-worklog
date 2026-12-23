@@ -581,6 +581,13 @@ async function notesLine(names: string[]): Promise<string> {
   return have.length ? `- Ghi chú kiến trúc repo (ĐỌC TRƯỚC khi đọc code — cách repo tổ chức, thêm màn / tính năng ở đâu, build / test, chỗ cần tránh): ${have.join('; ')}` : ''
 }
 
+/** The repo's CI format / lint checks: the agent leaves them clean before ending a turn (the app checks again before a push). */
+function lintRule(repoId: string): string {
+  const cmds = (getCodingConfig().repoTests[repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
+  if (!cmds.length) return ''
+  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — chạy từng lệnh riêng, không nối bằng && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`), không format cả repo, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`).`
+}
+
 function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
   const own = cfg.repoTests[repoId]
   if (own?.command) return own.command
@@ -667,6 +674,7 @@ async function firstPrompt(
     mode === 'code' ? '- Dòng trắng có thụt lề (`    `): Edit / Write làm mất khoảng trắng, app TỰ trả lại sau mỗi lượt (cả các file chỉ bị mất thụt lề cũng về đúng bản gốc). Đừng tìm cách sửa, đừng báo vướng vì chuyện này.' : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
+    mode === 'code' ? lintRule(task.repoId) : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
