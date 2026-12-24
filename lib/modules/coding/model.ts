@@ -317,6 +317,18 @@ export const SHARED_RULES_HINT =
 /** A turn that only rewrites the test cases (no code change): no self-review after it. */
 export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 
+/** A turn that only says whether each PR review point is worth fixing: the user decides, nothing is changed. */
+export const SUGGEST_ONLY_TAG = '[Chỉ gợi ý, chưa sửa]'
+
+/** How the message with the user's decisions on review points starts. */
+export const DECIDED_HEAD = 'Quyết định của người dùng cho các điểm review bạn đã hỏi:'
+
+/** In such a message when every decision is «không sửa»: only the answers for the PR are written. */
+export const KEEP_ONLY_MARK = 'Không điểm nào phải sửa code: chỉ soạn câu trả lời, không sửa file, không build / test.'
+
+/** The ask leaves the code as it is: the task goes back to where it stood after, with no self-review. */
+export const isNoCodeAsk = (body: string) => body.startsWith(CASES_ONLY_TAG) || body.startsWith(SUGGEST_ONLY_TAG) || (body.startsWith(DECIDED_HEAD) && body.includes(KEEP_ONLY_MARK))
+
 /** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
 export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
 

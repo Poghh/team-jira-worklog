@@ -30,11 +30,11 @@ import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
-import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, notApplied } from './sections'
+import { applyEdits, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, notApplied } from './sections'
 import { type PartStates, apply as applyPart, applyTurn, freshBatch, lastAskKind, migrate, next as nextPart, askKind, pointStatus } from './part-state'
 import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talksByPoint } from './point-talks'
 import { hunks } from './line-diff'
-import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE } from './model'
+import { CASES_ONLY_TAG, isNoCodeAsk, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE } from './model'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -158,12 +158,13 @@ type Started = { ok: boolean; message: string; needsBranch?: boolean; queued?: b
 /** A self-review waiting in line (the agent limit was reached): the queue drain starts it as a review, not a turn. */
 const REVIEW_MARK = '[[tự review]]'
 /**
- * Where the task stood before a turn that only rewrites its cases (basis.casesPrev): the code is not touched, so it
+ * Where the task stood before a turn that changes no code (rewrites its cases, suggests on review points, answers
+ * points kept as they are; basis.casesPrev): it
  * goes back there after — not to «ready» (code to approve). Retried after a failure: the state before the first try.
  */
 function casesPrevFor(task: { state: string; basis: string | null }, asks: string[]): string {
   const said = asks.filter((b) => b.trim() && b !== REVIEW_MARK)
-  if (!said.length || !said.every((b) => b.startsWith(CASES_ONLY_TAG))) return ''
+  if (!said.length || !said.every(isNoCodeAsk)) return ''
   return task.state === 'running' || task.state === 'failed' ? casesPrevOf(task.basis) : task.state
 }
 
@@ -179,6 +180,12 @@ function mergeCases(old: AgentResult['cases'], now: AgentResult['cases'], drop: 
     }),
     ...old.filter((c) => !got.has(key(c.title))),
   ]
+}
+
+/** What a turn said of the points it was given over the earlier ones; a fixed Code review point needs nothing more. */
+function mergeReplies(old: AgentResult['replies'], now: AgentResult['replies']): AgentResult['replies'] {
+  const given = new Set(now.map((r) => r.commentId))
+  return [...now, ...old.filter((r) => !given.has(r.commentId) && !(r.commentId < 0 && r.action === 'fixed'))]
 }
 
 /** The new test description over the old one: none given keeps the old; asked about single cases only, its names and words are added to it. */
@@ -1068,7 +1075,7 @@ async function finalize(m: MessageRow) {
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
       if (finishMessage(m.id, 'failed', { message: 'Account hết credit / hạn mức — tự chuyển sang account default và chạy lại.', costUsd: cost })) {
         patchTask(task.id, { sessionId: '', costUsd: task.costUsd + cost })
-        const again = casesPrevOf(task.basis) ? listMessages(task.id).filter((x) => x.role === 'user' && x.id < m.id && x.body.startsWith(CASES_ONLY_TAG)).at(-1)?.body : ''
+        const again = casesPrevOf(task.basis) ? listMessages(task.id).filter((x) => x.role === 'user' && x.id < m.id && isNoCodeAsk(x.body)).at(-1)?.body : ''
         insertMessage({ taskId: task.id, role: 'user', body: again || 'Lượt trước dừng vì account hết credit — làm tiếp từ trạng thái hiện tại của worktree và thư mục chung.', state: 'queued' })
         await startTurn(task.id)
       }
@@ -1096,13 +1103,16 @@ async function finalize(m: MessageRow) {
     if (!out.edits.length) editNote += await copiedWhole(owner, task, out.parts)
   }
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}${editNote}`, result: JSON.stringify(out), costUsd: cost })) return
-  // Only the test cases were rewritten: the code, its commits, its tests and where the task stands stay as they were.
+  // No code changed (cases rewritten, suggestions, points kept): the code, its commits, its tests and where the task stands stay as they were.
   const casesPrev = casesPrevOf(task.basis)
-  if (casesPrev && out.status === 'done') {
+  // It changed code all the same (a note of the user asked for it): an ordinary turn, to approve and review.
+  const fixedAnyway = Boolean(casesPrev) && out.replies.some((r) => r.action === 'fixed')
+  if (fixedAnyway) patchBasis(task.id, { casesPrev: '' })
+  if (casesPrev && !fixedAnyway && out.status === 'done') {
     const had = parseAgentResult(JSON.parse(task.result || 'null'))
     const testGuide = mergeGuide(had?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
     patchBasis(task.id, { casesPrev: '' })
-    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases, out.dropCases), testGuide } : out), costUsd: task.costUsd + cost })
+    patchTask(task.id, { state: casesPrev as TaskState, result: JSON.stringify(had ? { ...had, cases: mergeCases(had.cases, out.cases, out.dropCases), testGuide, replies: mergeReplies(had.replies, out.replies) } : out), costUsd: task.costUsd + cost })
     await refreshStatus(task.featureId)
     if (queuedMessages(task.id).length) await startTurn(task.id)
     return
@@ -1148,8 +1158,7 @@ async function finalize(m: MessageRow) {
   // A turn answers only the points it was given (new Copilot comments…): the earlier ones still to settle stay — the
   // questions waiting for the user, replies for the PR, points kept as they are. A fixed Code review point needs nothing.
   if (mode === 'code') {
-    const given = new Set(out.replies.map((r) => r.commentId))
-    out.replies = [...out.replies, ...(parseAgentResult(JSON.parse(task.result || 'null'))?.replies ?? []).filter((r) => !given.has(r.commentId) && !(r.commentId < 0 && r.action === 'fixed'))]
+    out.replies = mergeReplies(parseAgentResult(JSON.parse(task.result || 'null'))?.replies ?? [], out.replies)
   }
   // A turn that says nothing of the test description leaves it as it was.
   if (mode === 'code') out.testGuide = mergeGuide(parseAgentResult(JSON.parse(task.result || 'null'))?.testGuide ?? null, out.testGuide, asksOf(m).map((x) => x.body))
@@ -1195,9 +1204,9 @@ const PR_POLL_MS = 3 * 60_000
 
 /**
  * New comments on a task's open PR (Copilot, teammates) go to its agent as they come, without a click: it checks
- * each, fixes what is in scope and drafts the reply. The replies are only sent when the user presses — nothing
- * leaves for GitHub by itself. Each comment is handed over once (basis.prAuto); one the user skipped, answered
- * or that already has a drafted reply is left alone.
+ * each and suggests, the user decides; nothing is changed or sent to GitHub by itself. Each comment is handed over
+ * once (basis.prAuto), and again when the reviewer writes more in its thread; one closed, answered or already
+ * spoken of is left alone.
  */
 async function tickPrComments(): Promise<void> {
   const polled = (g.__prPolled ??= new Map<number, number>())
@@ -1219,11 +1228,11 @@ async function tickPrComments(): Promise<void> {
       } catch {
         /* none */
       }
-      // Replies drafted by hand (a click) count as handed over too: a later turn's result may not carry them.
-      const drafted = (t.result?.replies ?? []).map((x) => x.commentId).filter((id) => !handled.includes(id))
-      if (drafted.length) handled = [...handled, ...drafted]
-      const fresh = (c.threads ?? []).filter((th) => !th.answered && !th.skipped && !handled.includes(th.commentId)).map((th) => th.commentId)
-      if (drafted.length || fresh.length) patchBasis(t.id, { prAuto: [...handled, ...fresh] })
+      // What the agent already spoke of has an `action`; the rest is told apart by its newest comment, so a thread the
+      // reviewer wrote in again goes once more, and a turn that failed is not started over every few minutes.
+      const todo = (c.threads ?? []).filter((th) => !th.answered && !th.closed && !th.action && !handled.includes(th.lastId))
+      if (todo.length) patchBasis(t.id, { prAuto: [...handled, ...todo.map((th) => th.lastId)] })
+      const fresh = todo.map((th) => th.commentId)
       if (!fresh.length) continue
       const r = await fixCommentsAction(t.id, fresh).catch((err: unknown) => ({ ok: false, message: String(err) }))
       if (!r.ok) console.error('[coding] pr comments', t.id, r.message)
@@ -1552,6 +1561,11 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
   const partTalk = going.map((t) => partTalkText(threads.get(t) ?? [], t)).filter(Boolean)
   // Fixing the reviewer's points: every part the point touches may change, approved ones too.
   const onPoints = asks.some((a) => isPointAsk(a.text))
+  // «Cập nhật đồng bộ»: the whole document made consistent in this one turn — a fix held to one part put others out of step.
+  const sync = asks.some((a) => impactAsked(a.text))
+  const wide = onPoints || sync
+  // Parts the user wrote stay theirs unless asked about (finalizeSections drops such edits): said here, so the agent reports instead.
+  const byHand = sync && !onPoints && mode === 'doc' ? userPartsOf(task.id).filter((t) => !targets.includes(t)) : []
   // Earlier feedback on the same parts, so the agent does not undo what was agreed (a part whose talk is carried on gets it whole above).
   const history = prior
     .filter((x) => x.role === 'user' && x.state === 'done')
@@ -1572,7 +1586,9 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '',
     onPoints
       ? `Người dùng đang duyệt ${what} theo từng phần và vừa nhờ xử lý góp ý của reviewer. Sửa ở MỌI phần góp ý cần đổi (xem "Khi xử lý góp ý của reviewer"); trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`
-      : `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
+      : sync
+        ? `Người dùng đang duyệt ${what} theo từng phần; vài phần đang lệch nhau sau các lần sửa trước và người dùng nhờ ĐỒNG BỘ CẢ TÀI LIỆU trong một lượt. Sửa mọi phần cần đổi để tài liệu khớp nhau; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — chỗ không liên quan giữ nguyên văn.`
+        : `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
     mode === 'doc' && !isSpec(task) ? peerDocLine(feature, task, getRepo(task.repoId)?.name ?? '') : '',
     '',
@@ -1582,7 +1598,7 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     'Chỉ xử lý và trả lời đúng góp ý trên. `reply` nói về góp ý này, không nhắc lại góp ý cũ.',
     '',
     '## Danh sách phần (tên dùng trong `parts.title`)',
-    ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? (onPoints ? ' — ĐÃ DUYỆT (chỉ đổi khi góp ý cần)' : ' — ĐÃ DUYỆT, không đổi') : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}`),
+    ...parts.map((p) => `- «${p.title}»${approved.includes(p.title) ? (wide ? ' — ĐÃ DUYỆT (chỉ đổi khi góp ý cần)' : ' — ĐÃ DUYỆT, không đổi') : ''}${targets.includes(p.title) ? ' — CẦN SỬA' : ''}${byHand.includes(p.title) ? ' — NGƯỜI DÙNG TỰ VIẾT (không sửa; cần đổi thì ghi vào `impacts`)' : ''}`),
     '',
     workScope(feature),
     '',
@@ -1590,7 +1606,9 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
     '- Sửa vài câu / AC / dòng bảng: trả `edits` — `find` chép NGUYÊN VĂN đoạn cũ (đủ dài để chỉ khớp một chỗ trong phần), `replace` là đoạn mới. KHÔNG chép lại cả phần chỉ để đổi vài dòng.',
     '- Viết lại phần lớn một phần: `parts[].markdown` là TOÀN BỘ nội dung mới của phần, bắt đầu bằng đúng dòng tiêu đề hiện có (giữ nguyên số thứ tự / cấp tiêu đề). Giữ ngôn ngữ, văn phong, định dạng của tài liệu.',
     '- Chỉ sửa phần khác (`edits` / `parts`) khi góp ý buộc phần đó phải đổi theo; phần ĐÃ DUYỆT chỉ đổi khi thật sự bắt buộc, và nói rõ trong `reply`.',
-    '- Sửa xong, đọc lại các phần KHÁC xem lần sửa này ảnh hưởng gì: phần nào giờ mâu thuẫn với nội dung mới (con số, luồng, quy tắc, tên gọi), phần nào không còn cần (vd vì vừa xoá / bỏ một chức năng), phần nào nên cập nhật theo. Ghi vào `impacts` (mỗi phần một dòng, nói rõ chỗ nào) — KHÔNG tự sửa các phần đó; người dùng xem rồi quyết.',
+    sync
+      ? '- Đồng bộ: chốt trước bản đúng của từng điểm lệch (theo nội dung mới nhất đã sửa và điều người dùng đã chốt), rồi sửa MỌI chỗ nói khác đi. Sửa xong, đọc lại TOÀN BỘ tài liệu với các chỗ sửa đã ghép: còn chỗ nào lệch vì lần sửa này thì sửa luôn trong lượt này. `impacts` CHỈ ghi phần bạn không tự quyết được (hai cách hiểu đều hợp lý, hoặc phần người dùng tự viết) — `why` nói rõ cần người dùng chốt điều gì; không còn thì để trống. Cảnh báo không đúng nữa: giữ nguyên phần đó và nói lý do trong `reply`.'
+      : '- Sửa xong, đọc lại các phần KHÁC xem lần sửa này ảnh hưởng gì: phần nào giờ mâu thuẫn với nội dung mới (con số, luồng, quy tắc, tên gọi), phần nào không còn cần (vd vì vừa xoá / bỏ một chức năng), phần nào nên cập nhật theo. Ghi vào `impacts` (mỗi phần một dòng, nói rõ chỗ nào) — KHÔNG tự sửa các phần đó; người dùng xem rồi quyết.',
     '- Góp ý chỉ là câu hỏi: trả lời trong `reply`, `edits` và `parts` để trống.',
     '- Góp ý là một quy tắc chung (vd "đừng viết câu dặn riêng QC", "không ghi tình trạng làm việc") mà chỗ khác trong tài liệu cũng vi phạm: chỉ sửa phần được góp ý, rồi điền `elsewhere` (quy tắc + các chỗ khác). KHÔNG tự sửa các chỗ đó — app hiện cho người dùng bấm rà cả tài liệu, cả tài liệu của app kia.',
     '- `reply`: ngắn — đã sửa gì / vì sao giữ nguyên.',
@@ -3890,7 +3908,7 @@ export async function pauseCodingAgents(): Promise<string[]> {
     if (!task) continue
     const running = listMessages(id).filter((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
     const review = running.some((m) => m.role === 'review')
-    const casesOnly = casesPrevOf(task.basis) ? listMessages(id).filter((x) => x.role === 'user' && x.body.startsWith(CASES_ONLY_TAG)).at(-1)?.body : ''
+    const casesOnly = casesPrevOf(task.basis) ? listMessages(id).filter((x) => x.role === 'user' && isNoCodeAsk(x.body)).at(-1)?.body : ''
     await stopAgent(id, 'Tạm dừng (tắt / sleep máy) — tự chạy tiếp khi bấm «Chạy lại».')
     if (review) {
       if (!queuedMessages(id).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId: id, role: 'user', body: REVIEW_MARK, state: 'queued' })

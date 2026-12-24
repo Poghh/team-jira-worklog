@@ -5,7 +5,7 @@
  * Run: npx tsx tests/coding-sections.mts
  */
 import { mergeReviews, openTeamTasks, parseTeamFile } from '@/lib/modules/coding/team-model'
-import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { applyEdits, impactAsk, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
 
 let n = 0
 let bad = 0
@@ -117,6 +117,21 @@ eq(parseTeamFile(JSON.stringify({ tasks: [] })), null, 'file without member igno
   const t = applyEdits(twin, [{ part: 'Functional Requirement', find: block('người dùng mở app', ', app về màn đăng nhập'), replace: 'x' }])
   eq([t.failed.length, t.applied.length], [1, 0], 'hai khối giống nhau: không đoán')
 }
+
+// «Cập nhật đồng bộ»: the ask is recognised, quotes each warning, and its note lets the turn change every part.
+const w1 = { kind: 'conflict' as const, from: ['2. Luồng'], why: 'timeout 30s ≠ 60s' }
+const w2 = { kind: 'unneeded' as const, from: [], why: 'mục này đã bỏ' }
+for (const [name, items] of [['one', [w1]], ['no source', [w2]], ['many', [w1, w2]]] as const) {
+  const ask = impactAsk([...items])
+  eq(impactAsked(ask), true, `sync ask recognised: ${name}`)
+  eq(items.every((x) => ask.includes(x.why)), true, `sync ask quotes the warnings: ${name}`)
+  eq(ask.includes('«»'), false, `sync ask names no empty part: ${name}`)
+  const msg = sectionMessage('3. API', ask, [])
+  eq(msg.includes('Chỉ sửa phần'), false, `sync note does not hold the agent to one part: ${name}`)
+  eq(parseSectionMessage(msg), { title: '3. API', text: ask }, `sync note stripped: ${name}`)
+}
+eq(impactAsked('Phần này cần sửa cho khớp sau khi sửa «»: x'), true, 'older ask with an empty source still recognised')
+eq(impactAsked('Phần này cần sửa lại câu chữ'), false, 'the user’s own words are not a sync ask')
 
 console.log(bad ? `coding sections: ${bad}/${n} FAIL` : `coding sections: ${n} ok`)
 if (bad) process.exit(1)

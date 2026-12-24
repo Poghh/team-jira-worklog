@@ -83,14 +83,14 @@ function publishedStage(review: string): { text: string; cls: string } {
   return DOC_STAGE.published
 }
 
-export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup = false, cases = false, who = '' }: { s: TaskState; /** The agent is only rewriting the test cases: the code stays as it is. */ cases?: boolean; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string; /** A UI mockup: pushed to share, never PR'd (code tasks take it by cherry-pick). */ mockup?: boolean; /** A teammate's task: the labels say who it waits on («Agent hỏi groot»), not «bạn». */ who?: string }) {
+export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup = false, cases = false, who = '' }: { s: TaskState; /** The agent only rewrites the test cases or gives suggestions: the code stays as it is. */ cases?: boolean; mode?: string; blocked?: boolean; docStage?: string | null; docReview?: string; /** A UI mockup: pushed to share, never PR'd (code tasks take it by cherry-pick). */ mockup?: boolean; /** A teammate's task: the labels say who it waits on («Agent hỏi groot»), not «bạn». */ who?: string }) {
   // A written document: where it is on the way to Confluence (and, once there, what Code review says of it).
   const stage = mode === 'doc' && s === 'ready' && docStage ? (docStage === 'published' ? publishedStage(docReview) : DOC_STAGE[docStage]) : undefined
   if (stage) return <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + stage.cls}>{stage.text}</span>
   return (
     <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {forWho(cases && s === 'running' ? 'Đang viết lại case test' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s], who)}
+      {forWho(cases && s === 'running' ? 'Agent đang xem, không sửa code' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s], who)}
     </span>
   )
 }
