@@ -43,7 +43,7 @@ export async function releaseHeldItems() {
     if (!f.folder || !listTasks(fid).some((t) => t.mode === 'change')) continue
     for (const cr of await listChanges(f.folder)) {
       if (cr.owner !== me) continue
-      const held = cr.items.filter((i) => i.kind === 'update' && i.state === 'todo' && i.waitDocs?.length)
+      const held = cr.items.filter((i) => i.kind === 'update' && i.state === 'todo' && i.waitDocs)
       if (!held.length) continue
       const at = new Date().toISOString()
       let changed = false

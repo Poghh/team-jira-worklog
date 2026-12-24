@@ -287,7 +287,7 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const { isPaused } = await import('@/lib/pause')
   if (isPaused()) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi gửi.' }
   const { agentBlocked } = await import('./runner')
-  const blocked = await agentBlocked(taskId)
+  const blocked = await agentBlocked(taskId, true)
   if (blocked) return { ok: false, message: blocked }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }

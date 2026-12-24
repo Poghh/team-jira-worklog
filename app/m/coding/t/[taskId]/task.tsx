@@ -19,7 +19,9 @@ import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, 
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
+import { CodeStopBanner } from '../../code-stop-banner'
 import { DocAsks, DocChange } from '../../doc-change'
+import { isCoding } from '@/lib/modules/coding/code-phase'
 import { openDocAsks } from '@/lib/modules/coding/doc-asks'
 import { type AgentActivity, DocSections } from '../../sections'
 import { SyncLine } from '../../[id]/feature'
@@ -382,7 +384,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
 
-      {(t.mode === 'code' || t.mode === 'investigate') && <DocAsks taskId={t.id} featureId={t.featureId} asks={openDocAsks(data.turns, t.docCrs)} onChanged={load} />}
+      {isCoding(t) && <CodeStopBanner featureId={t.featureId} />}
+
+      {(t.mode === 'code' || t.mode === 'investigate') && <DocAsks code={isCoding(t)} taskId={t.id} featureId={t.featureId} asks={openDocAsks(data.turns, t.docCrs)} onChanged={load} />}
 
       {/* The document and the chat side by side use the whole screen (see `main:has([data-wide])` in globals.css). */}
       <div data-wide hidden />
@@ -2034,7 +2038,7 @@ function Chat({
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">
-                      <DocChange featureId={t.featureId} taskId={t.id} source={`msg:${m.id}`} suggestion={m.result.docChange} done={t.docCrs[`msg:${m.id}`]} mockup={t.uiMockup} />
+                      <DocChange featureId={t.featureId} taskId={t.id} source={`msg:${m.id}`} suggestion={m.result.docChange} done={t.docCrs[`msg:${m.id}`]} mockup={t.uiMockup} code={isCoding(t)} scope={m.result.docScope} />
                     </div>
                   )}
                 </>
@@ -2055,7 +2059,7 @@ function Chat({
       </div>
       {/* The reply area never takes the whole window: long quick answers scroll inside it, the messages above stay scrollable. */}
       <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto border-t [&>*]:shrink-0 border-line px-4 py-3">
-      {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" mockup={t.uiMockup} />}
+      {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" mockup={t.uiMockup} code={isCoding(t)} />}
 
       {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
       {question && question.options.length > 0 && (

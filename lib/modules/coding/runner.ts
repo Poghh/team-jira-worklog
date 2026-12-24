@@ -63,6 +63,8 @@ import {
   toTask,
   updateMessage,
 } from './store'
+import { isCoding } from './code-phase'
+import { codeStopped } from './code-stop'
 import { releaseHeldItems } from './held-items'
 import { releaseTestSim } from './test-sim'
 
@@ -203,9 +205,10 @@ function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide']
 /**
  * Why no agent may run on this task from this machine now ('' = it may): this member left the work (until «Vào
  * lại»), the task was given back to its owner (or the owner took it back), or a teammate took this machine's task
- * over. Every start of an agent turn, self-review or talk checks it — so a change to the work does not wake it.
+ * over, or the code is stopped while the documents change (not for a read-only talk: `talkOnly`). Every start of an
+ * agent turn, self-review or talk checks it — so a change to the work does not wake it.
  */
-export async function agentBlocked(taskId: number): Promise<string> {
+export async function agentBlocked(taskId: number, talkOnly = false): Promise<string> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
   if (!task || !feature) return ''
@@ -217,6 +220,7 @@ export async function agentBlocked(taskId: number): Promise<string> {
   // A teammate took this machine's task over (after it was last taken back here): theirs until taken back.
   const holder = task.fromTeam ? '' : await heldByMate(task.id).catch(() => '')
   if (holder) return `${holder} đã nhận làm tiếp task này — bấm «Nhận về làm tiếp» trong task nếu bạn làm tiếp ở máy này.`
+  if (!talkOnly && isCoding(task)) return codeStopped(feature.folder)
   return ''
 }
 
@@ -527,7 +531,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
       const resume = sectionTurn || newScreen || tooBig ? '' : task.sessionId
       // Any fresh session on a task with talk behind it (too big, taken back from a teammate, the old one lost) gets that talk.
       const handover = !resume && !sectionTurn && !newScreen && !sketchAsk ? recentTalkText(task.id, 20, '## Bàn giao từ phiên trước (app mở phiên mới — đây là trao đổi với người dùng ở các lượt trước, đã chốt ở đó; đừng làm ngược)') : ''
-      const rules = task.uiMockup && !sketchAsk ? [mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n\n') : ''
+      const rules = task.uiMockup && !sketchAsk ? [mockupRulesText(feature.id, task.id, task.repoId), await heldText(feature.folder)].filter(Boolean).join('\n\n') : mode === 'code' && !sketchAsk ? await heldText(feature.folder) : ''
       const prompt = sketchAsk
         ? await sketchPrompt(task, feature, repo.name, sketchAsk)
         : manualAsk
@@ -1103,6 +1107,8 @@ async function finalize(m: MessageRow) {
     if (!out.edits.length) editNote += await copiedWhole(owner, task, out.parts)
   }
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}${editNote}`, result: JSON.stringify(out), costUsd: cost })) return
+  // Only to write down: kept for the one go once the code is done — nothing to click (`global`: the user decides, on the task).
+  if (owner && isCoding(task) && out.docChange.length >= 10 && out.docScope === 'doc') await holdFromTurn(owner, task, m.id, out.docChange).catch((err) => console.error('[coding] hold', err))
   // No code changed (cases rewritten, suggestions, points kept): the code, its commits, its tests and where the task stands stay as they were.
   const casesPrev = casesPrevOf(task.basis)
   // It changed code all the same (a note of the user asked for it): an ordinary turn, to approve and review.
@@ -1840,7 +1846,18 @@ function ownSketchBlock(task: NonNullable<ReturnType<typeof getTaskRow>>, slug: 
   ].join('\n')
 }
 
-/** Document changes decided while mocking up, not in the documents yet (held-changes.ts): followed by every sketch / mockup turn. */
+/** A document change a code turn found that only has to be written down: into the held list, the talk marked so. */
+async function holdFromTurn(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, msgId: number, text: string) {
+  if (!feature.folder) return
+  const { heldOf, holdChange } = await import('./held-changes')
+  const key = `msg:${msgId}`
+  // The same words held already (an agent repeating itself): once is enough.
+  const same = (await heldOf(feature.folder)).held.find((h) => h.text.trim() === text.trim())
+  const id = same?.id ?? (await holdChange(feature.folder, { source: key, taskId: task.id, app: getRepo(task.repoId)?.name ?? '', screen: '', text: text.trim(), code: true })).held.id
+  patchBasis(task.id, { docCrs: { ...toTask(getTaskRow(task.id) ?? task).docCrs, [key]: { id: 'HELD', base: id } } })
+}
+
+/** Document changes decided while mocking up or coding, not in the documents yet (held-changes.ts): followed by every such turn and review. */
 async function heldText(folder: string): Promise<string> {
   if (!folder) return ''
   const { heldBlock, heldOf } = await import('./held-changes')
@@ -3247,6 +3264,7 @@ export async function startReview(taskId: number, o: { part?: string; ask?: bool
       await notesLine([scope.repo?.name ?? '']),
       peer.text ? `${peer.text}\n- Reviewer: lệch logic dùng chung giữa hai app là lỗi \`major\` trở lên.` : '',
       workScope(feature),
+      task.uiMockup ? '' : await heldText(feature.folder),
       `Quy tắc team: ${KIT}/team/ (đọc git-rules.md, conventions.md). Thư mục dùng chung của việc: ${feature.folder} (decisions/ là điều đã chốt — đừng nêu ngược lại).`,
       reviewCfg.globalRules ? `## Quy tắc review chung\n${reviewCfg.globalRules}` : '',
       scope.repo?.rules ? `## Quy tắc review của repo ${scope.repo.name}\n${scope.repo.rules}` : '',
@@ -3896,6 +3914,18 @@ export async function stopAgent(taskId: number, message = 'Bạn đã dừng age
   patchTask(taskId, { state: (prev || 'stopped') as TaskState })
 }
 
+/** A task's running turn stopped and put back in line (`carryOn`: what it is told then). True when it was a self-review. */
+export async function pauseTask(id: number, message: string, carryOn: string): Promise<boolean> {
+  const msgs = listMessages(id)
+  const review = msgs.some((m) => m.role === 'review' && m.state === 'running')
+  const casesOnly = casesPrevOf(getTaskRow(id)?.basis) ? msgs.filter((x) => x.role === 'user' && isNoCodeAsk(x.body)).at(-1)?.body : ''
+  await stopAgent(id, message)
+  if (review) {
+    if (!queuedMessages(id).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId: id, role: 'user', body: REVIEW_MARK, state: 'queued' })
+  } else insertMessage({ taskId: id, role: 'user', body: casesOnly || carryOn, state: 'queued' })
+  return review
+}
+
 /**
  * The app paused: every agent / self-review turn running is stopped and put back in line — a turn carries on from
  * where the worktree and the shared folder are (same session), a review runs again. Returns what was stopped.
@@ -3906,15 +3936,11 @@ export async function pauseCodingAgents(): Promise<string[]> {
   for (const id of taskIds) {
     const task = getTaskRow(id)
     if (!task) continue
-    const running = listMessages(id).filter((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
-    const review = running.some((m) => m.role === 'review')
-    const casesOnly = casesPrevOf(task.basis) ? listMessages(id).filter((x) => x.role === 'user' && isNoCodeAsk(x.body)).at(-1)?.body : ''
-    await stopAgent(id, 'Tạm dừng (tắt / sleep máy) — tự chạy tiếp khi bấm «Chạy lại».')
-    if (review) {
-      if (!queuedMessages(id).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId: id, role: 'user', body: REVIEW_MARK, state: 'queued' })
-    } else {
-      insertMessage({ taskId: id, role: 'user', body: casesOnly || 'Lượt trước bị tạm dừng giữa chừng (tắt / sleep máy). Làm tiếp đúng việc đang dở từ trạng thái hiện tại của worktree và thư mục chung — không làm lại phần đã xong; build / test đang chạy dở thì chạy lại.', state: 'queued' })
-    }
+    const review = await pauseTask(
+      id,
+      'Tạm dừng (tắt / sleep máy) — tự chạy tiếp khi bấm «Chạy lại».',
+      'Lượt trước bị tạm dừng giữa chừng (tắt / sleep máy). Làm tiếp đúng việc đang dở từ trạng thái hiện tại của worktree và thư mục chung — không làm lại phần đã xong; build / test đang chạy dở thì chạy lại.',
+    )
     out.push(`${task.jiraKey || task.title}${review ? ' (tự review)' : ''}`)
   }
   return out

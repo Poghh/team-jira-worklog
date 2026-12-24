@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { getRepo } from '../code-review/config'
-import { getCodingConfig, syncOf } from './config'
+import { getCodingConfig, memberSlug, syncOf } from './config'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
 import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'
@@ -15,7 +15,9 @@ import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
 import { noSpecRepos, reviewsFor, sharedDocKey, teamPublishes } from './team'
 import { mockupCodeFor } from './mockup-code'
-import { listChanges } from './changes'
+import { type ChangeRequest, listChanges } from './changes'
+import { followedAll, isCoding, stopKeys } from './code-phase'
+import { codeStops, pauseStoppedCode, resumeCode } from './code-stop'
 import { heldOf } from './held-changes'
 import { MOCKUP_AGAIN } from './stale-label'
 
@@ -251,7 +253,10 @@ async function changeText(f: FeatureRow, inputs: Map<string, Input>, keys: strin
   return parts.join('\n\n')
 }
 
-function messageFor(t: TaskView, labels: string, changes: string): string {
+function messageFor(t: TaskView, labels: string, changes: string, writtenDown = ''): string {
+  // The documents only wrote down what the code phase decided: the code is right already, it is only held against them.
+  if (writtenDown)
+    return `[Đầu vào đổi] ${labels} vừa ghi lại các điều đã chốt lúc code (${writtenDown}).\n\n${changes}\n\nCHỈ ĐỐI CHIẾU: code của task này có đúng như các chỗ vừa ghi không. KHÔNG sửa code, không viết lại case, không chạy build / test. Đúng rồi thì trả \`[Không ảnh hưởng]\`. Có chỗ lệch thì trả \`[Cần bạn quyết]\`, nêu tài liệu ghi gì, code làm gì, và đề xuất sửa bên nào.`
   const head = `[Đầu vào đổi] ${labels} đã đổi (đã duyệt / review sạch) sau lần bạn làm task này.`
   if (t.mode === 'doc')
     return `${head}\n\n${changes}\n\nĐối chiếu tài liệu của bạn với chỗ đã đổi: cập nhật mọi phần bị ảnh hưởng (viết theo trạng thái hiện tại, không ghi lịch sử thay đổi), giữ nguyên phần còn lại. Không ảnh hưởng gì thì nói rõ và giữ nguyên tài liệu.`
@@ -269,25 +274,66 @@ const SYNC_MSG = (label: string) =>
   `[Nhánh có code mới] ${label}, và nhánh của task này đã rebase / merge theo. Build + chạy test của task; đọc code mới đụng tới phần task (API, model, màn hình, logic dùng chung) để xem có gì cần sửa theo. Cần sửa thì sửa (người dùng duyệt commit); không thì nói rõ.`
 
 /**
- * The batch of held changes (held-changes.ts) a UI-mockup task's description change comes from, when every
- * document item of its change request only writes down a held change (the mockups follow them already).
+ * The batch of held changes (held-changes.ts) a task's input change comes from, when every document item of its
+ * change request that reaches the task only writes down a held change: a UI mockup follows them already; from the
+ * code phase, the documents got them all in one go and the code does them already (`followed`: this task's agent had
+ * them all in hand; otherwise it checks its code against them, without changing it).
  * `done`: every item of the request is dealt with — later changes go to the task as usual.
  */
-async function absorbable(f: FeatureRow, t: TaskView, basis: Basis): Promise<{ cr: string; done: boolean } | null> {
+async function absorbable(f: FeatureRow, t: TaskView, basis: Basis): Promise<{ cr: string; done: boolean; followed: boolean } | null> {
   const app = getRepo(t.repoId)?.name ?? ''
-  const { batches } = await heldOf(f.folder).catch(() => ({ batches: [] as Array<{ cr: string; at: string }> }))
-  if (!batches.length) return null
+  const { batches } = await heldOf(f.folder).catch(() => ({ batches: [] as Awaited<ReturnType<typeof heldOf>>['batches'] }))
+  const mine = batches.filter((b) => t.uiMockup || b.code)
+  if (!mine.length) return null
   const crs = await listChanges(f.folder).catch(() => [])
-  for (const b of [...batches].sort((x, y) => y.at.localeCompare(x.at))) {
+  // The documents this task reads: what reaches a mockup is the analysis and its own description.
+  const reads = (i: { doc: string; repo: string }) =>
+    t.uiMockup || (t.mode === 'doc' && t.docKind !== 'spec')
+      ? i.doc === 'analysis' || (i.doc === 'spec' && i.repo === app)
+      : t.mode === 'doc'
+        ? i.doc === 'analysis'
+        : t.mode === 'code' && (i.doc === 'spec' || i.doc === 'tdd') && i.repo === app
+  for (const b of [...mine].sort((x, y) => y.at.localeCompare(x.at))) {
     if (basis.absorbed?.includes(b.cr)) continue
     const cr = crs.find((c) => c.id === b.cr)
     if (!cr || cr.status !== 'ready') continue
-    // What reaches this app's description: the analysis and its own description.
-    const docs = cr.items.filter((i) => i.kind === 'doc' && i.state !== 'skipped' && (i.doc === 'analysis' || (i.doc === 'spec' && i.repo === app)))
+    const docs = cr.items.filter((i) => i.kind === 'doc' && i.state !== 'skipped' && reads(i))
     if (!docs.length || !docs.every((i) => i.fromHeld)) continue
-    return { cr: cr.id, done: cr.items.every((i) => i.state !== 'todo') }
+    // Another request changed the same documents since: that part is news, the usual check covers both.
+    if (!t.uiMockup && crs.some((c) => c.id !== cr.id && c.created > cr.created && c.items.some((i) => i.kind === 'doc' && i.state === 'done' && reads(i)))) continue
+    const lastTurn = Math.max(0, ...listMessages(t.id).filter((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'done').map((m) => m.createdAt))
+    return { cr: cr.id, done: cr.items.every((i) => i.state !== 'todo'), followed: !isCoding(t) || followedAll(b.held, memberSlug(getCodingConfig().member), t.id, lastTurn) }
   }
   return null
+}
+
+/** What still keeps the code stopped for a change request ([] = it may go on). Documents of repos with no code to do do not count. */
+async function stopLeft(f: FeatureRow, cr: ChangeRequest, tasks: TaskView[], inputs: Map<string, Input>, behind: Set<string>): Promise<string[]> {
+  if (cr.status === 'scanning') return [`agent đang phân tích ${cr.id}`]
+  if (cr.status !== 'ready') return [`${cr.id} phân tích chưa xong — mở nó và chạy lại`]
+  const out: string[] = []
+  const todo = cr.items.filter((i) => i.kind === 'doc' && i.state === 'todo').length
+  if (!cr.items.length) out.push(`${cr.id} chưa có mục nào — mở nó xem agent hỏi gì`)
+  if (todo) out.push(`${todo} mục tài liệu của ${cr.id} chưa áp dụng`)
+  for (const k of stopKeys(tasks)) {
+    const inp = inputs.get(k)
+    if (!inp) continue
+    const doc = tasks.find((t) => t.mode === 'doc' && outputOf(t) === k)
+    if (behind.has(k)) out.push(`${inp.label} đang được cập nhật`)
+    else if (!inp.settled) out.push(`${inp.label} chưa ${k === 'analysis' ? 'duyệt hết' : 'review sạch'}`)
+    else if (doc && !(await docApproved(f, doc))) out.push(`${inp.label} còn phần chưa duyệt`)
+  }
+  return out
+}
+
+/** The stops of a work and what each still waits for (the banner). */
+export async function codeStopsLeft(f: FeatureRow): Promise<Array<{ id: string; base: string; title: string; left: string[] }>> {
+  const stops = f.folder ? await codeStops(f.folder) : []
+  if (!stops.length) return []
+  const tasks = await chainTasks(f)
+  const inputs = await inputsOf(f, tasks)
+  const { behind } = await holdsOf(f, tasks, inputs)
+  return Promise.all(stops.map(async (c) => ({ id: c.id, base: c.base, title: c.title, left: await stopLeft(f, c, tasks, inputs, behind) })))
 }
 
 type Reply = ReturnType<typeof listMessages>[number]
@@ -331,6 +377,14 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
   const inputs = await inputsOf(f, tasks)
   const out: ChainItem[] = []
   const { behind, openCr } = await holdsOf(f, tasks, inputs)
+  // Code stopped for a change of direction: agents still at it stop here; the request's owner lets it go on once the documents are settled.
+  let stops = f.folder ? await codeStops(f.folder) : []
+  if (act && stops.length) {
+    const me = memberSlug(getCodingConfig().member)
+    for (const c of stops) if (c.owner === me && !(await stopLeft(f, c, tasks, inputs, behind)).length) await resumeCode(f, c, 'tài liệu đã chốt')
+    stops = await codeStops(f.folder)
+    if (stops.length) await pauseStoppedCode(f)
+  }
   for (const t of tasks) {
     const keys = keysOf(t, inputs)
     if (!keys.length) continue
@@ -431,15 +485,17 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
         }
         // A UI-mockup task already follows the changes held while mocking up: once they reach the description
         // (sent as one change request whose document items only write them down), nothing new to send it.
-        const absorb = t.uiMockup && docKeys.length ? await absorbable(f, t, basis) : null
-        if (absorb) {
+        // Documents and code after a batch of the code phase: the same, once everything before them is settled (one look at it all).
+        const upHold = () => (t.uiMockup ? [] : upstreamHold(t, keys, inputs, behind, openCr))
+        const absorb = docKeys.length && t.mode !== 'plan' && !upHold().length ? await absorbable(f, t, basis) : null
+        if (absorb?.followed) {
           take(docKeys)
-          basis.lastCheck = { at: Math.floor(Date.now() / 1000), what: docKeys.map((k) => inputs.get(k)!.label), verdict: 'clean', summary: `Chỉ là các thay đổi đã chốt lúc mockup (gửi gộp ${absorb.cr}) — agent mockup đã làm theo, không gửi lại.` }
+          basis.lastCheck = { at: Math.floor(Date.now() / 1000), what: docKeys.map((k) => inputs.get(k)!.label), verdict: 'clean', summary: t.uiMockup ? `Chỉ là các thay đổi đã chốt lúc mockup (gửi gộp ${absorb.cr}) — agent mockup đã làm theo, không gửi lại.` : `Chỉ ghi lại các thay đổi đã chốt lúc code (gửi gộp ${absorb.cr}) — ${isCoding(t) ? 'code đã làm theo' : 'tài liệu này đã sửa trong cùng yêu cầu'}, không cần cập nhật lại.` }
           if (absorb.done) basis.absorbed = [...(basis.absorbed ?? []), absorb.cr]
           docKeys.length = 0
         }
         const send = [...docKeys, ...ready]
-        const hold = send.length && !(!t.worktree && t.mode === 'code') ? upstreamHold(t, keys, inputs, behind, openCr) : []
+        const hold = send.length && !(!t.worktree && t.mode === 'code') ? [...upstreamHold(t, keys, inputs, behind, openCr), ...(isCoding(t) ? stops.map((c) => `code đang dừng theo ${c.id}`) : [])] : []
         if (send.length && hold.length) {
           // Steps before it still moving: sent once they are all clean, in one turn.
           out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'wait', what: `${send.map((k) => inputs.get(k)!.label).join(', ')} đã đổi — đợi các bước trước xong hết (${hold.join(', ')}) rồi app mới gửi một lần cho task này` })
@@ -450,11 +506,12 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           else {
             if (act) {
               const parts: string[] = []
-              if (docKeys.length) parts.push(messageFor(t, docKeys.map((k) => inputs.get(k)!.label).join(', '), await changeText(f, inputs, docKeys, basis)))
+              if (docKeys.length) parts.push(messageFor(t, docKeys.map((k) => inputs.get(k)!.label).join(', '), await changeText(f, inputs, docKeys, basis), absorb && isCoding(t) ? absorb.cr : ''))
               for (const k of ready) parts.push(SYNC_MSG(inputs.get(k)!.label))
               const r = await talkToAgent(t.id, parts.join('\n\n---\n\n') + VERDICT).catch(() => null)
               if (r?.ok) {
                 take(send)
+                if (absorb?.done && docKeys.length) basis.absorbed = [...(basis.absorbed ?? []), absorb.cr]
                 basis.pending = { at: Math.floor(Date.now() / 1000) - 1, what: labels }
                 delete basis.lastCheck
               }
@@ -498,7 +555,11 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           scanWait: { synced: synced.map(name), behind: behind.map(name), since: w.since },
         })
     }
-    if (dirty && act) patchTask(t.id, { basis: JSON.stringify(basis) })
+    // Read again: the scan awaits a lot, and a turn / the user may have written other fields of the basis meanwhile (docCrs…).
+    if (dirty && act) {
+      const { src, pending, wait, scanNow, absorbed, lastCheck } = basis
+      patchTask(t.id, { basis: JSON.stringify({ ...parseBasis(getTaskRow(t.id)?.basis ?? ''), src, pending, wait, scanNow, absorbed, lastCheck }) })
+    }
   }
   // Mockup code taken into a code task, and the mockup changed since: the task follows only when the user takes it again.
   for (const t of tasks.filter((x) => x.mode === 'code' && !x.uiMockup && x.state !== 'merged' && /"mockupPicked"/.test(getTaskRow(x.id)?.basis ?? ''))) {

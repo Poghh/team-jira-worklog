@@ -148,6 +148,7 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
   const fileInput = useRef<HTMLInputElement>(null)
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  const [stopsCode, setStopsCode] = useState(true)
   const addFiles = (list: FileList | null) => list && setFiles((cur) => [...cur, ...Array.from(list).filter((x) => !cur.some((c) => c.name === x.name && c.size === x.size))])
   /** Files into docs/refs/, Confluence pages saved there too, other links kept as links. */
   const attach = async (): Promise<ChangeAttachment[] | string> => {
@@ -197,6 +198,11 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
           </span>
         ))}
       </div>
+      <label className="flex items-center gap-2 text-[12.5px]">
+        <input type="checkbox" checked={stopsCode} onChange={(e) => setStopsCode(e.target.checked)} />
+        Dừng code tới khi tài liệu sửa xong
+        <Help align="left" text="Bật khi thay đổi ảnh hưởng hướng làm: mọi agent code của việc này dừng, tự chạy tiếp khi tài liệu review sạch và bạn duyệt hết. Bỏ chọn khi thay đổi nhỏ, code vẫn làm tiếp được." />
+      </label>
       <div className="flex items-center gap-2">
         <button
           type="button"
@@ -206,7 +212,7 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
             start(async () => {
               const atts = await attach()
               if (typeof atts === 'string') return setMsg(atts)
-              const r = await createChangeAction(featureId, title, text, atts)
+              const r = await createChangeAction(featureId, title, text, atts, stopsCode)
               setMsg(r.message)
               if (r.ok) onCreated(r.base ?? '')
             })
@@ -576,7 +582,7 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
               <span className="min-w-0 flex-1">
                 {waiting
                   ? `Còn ${waiting} cuộc trao đổi với team chưa chốt — chốt xong${c.auto !== false ? ', app tự áp dụng' : ' thì áp dụng'}.`
-                  : `${c.items.filter((i) => i.state === 'todo' && !i.waitDocs?.length).length} mục chờ áp dụng. Áp dụng: sửa tài liệu → agent sửa đúng các phần; việc code mới → để bước Chia task Jira; sửa code đã làm → gửi cho task đó.${c.auto !== false ? ' (Chế độ tự động: app tự làm khi các bên đã chốt.)' : ''} Lỡ tay thì hoàn tác được.`}
+                  : `${c.items.filter((i) => i.state === 'todo' && !i.waitDocs).length} mục chờ áp dụng. Áp dụng: sửa tài liệu → agent sửa đúng các phần; việc code mới → để bước Chia task Jira; sửa code đã làm → gửi cho task đó.${c.auto !== false ? ' (Chế độ tự động: app tự làm khi các bên đã chốt.)' : ''} Lỡ tay thì hoàn tác được.`}
               </span>
               <button
                 type="button"
@@ -697,11 +703,11 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                 <div className="whitespace-pre-wrap text-ink-2">{it.note}</div>
                 {it.state === 'skipped' && it.why && <div className="text-[12px] text-ink-3">Không cần: {it.why}</div>}
                 {it.state === 'done' && it.why && <div className="text-[12px] text-good">✓ {it.why}</div>}
-                {it.state === 'todo' && it.waitDocs?.length ? <div className="text-[12px] text-ink-2">⏳ {it.why}</div> : null}
+                {it.state === 'todo' && it.waitDocs ? <div className="text-[12px] text-ink-2">⏳ {it.why}</div> : null}
 
               </div>
               <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (it.state === 'done' ? 'bg-good-soft text-good' : it.state === 'skipped' ? 'bg-surface-2 text-ink-3' : waiting ? 'bg-surface-2 text-ink-2' : 'bg-warn-soft text-warn')}>
-                {it.state === 'done' ? 'Đã áp dụng' : it.state === 'skipped' ? 'Không làm' : waiting ? 'Chờ chốt trao đổi' : it.waitDocs?.length ? 'Chờ duyệt tài liệu' : 'Chờ áp dụng'}
+                {it.state === 'done' ? 'Đã áp dụng' : it.state === 'skipped' ? 'Không làm' : waiting ? 'Chờ chốt trao đổi' : it.waitDocs ? 'Chờ duyệt tài liệu' : 'Chờ áp dụng'}
               </span>
             </div>
           ))}

@@ -15,6 +15,7 @@ import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { assignToMe, findByJql } from '@/lib/jira/find'
 import { getMyself } from '@/lib/jira/client'
+import { isCoding } from '@/lib/modules/coding/code-phase'
 import { type PointId, pointHead, selfPointId, talkForAgent } from '@/lib/modules/coding/review-talk'
 import { type PrLeft, type ReplyAction, findingAction, keepsCode, prLeft, threadTurn } from '@/lib/modules/coding/pr-left'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
@@ -1093,7 +1094,8 @@ export interface PublishPlan {
 async function heldBlocks(folder: string, what: string): Promise<string> {
   if (!folder) return ''
   const { heldOf } = await import('@/lib/modules/coding/held-changes')
-  const n = (await heldOf(folder).catch(() => ({ held: [] }))).held.length
+  // Held while coding: the documents were settled before the code, they are published as they stand meanwhile.
+  const n = (await heldOf(folder).catch(() => ({ held: [] as import('@/lib/modules/coding/held-changes').HeldChange[] }))).held.filter((h) => !h.code).length
   return n ? `Còn ${n} thay đổi tài liệu đang chờ gửi gộp (chốt lúc làm mockup) — tài liệu chưa phải bản cuối. Gửi gộp trên trang việc, áp dụng xong rồi mới ${what}.` : ''
 }
 
@@ -2295,7 +2297,7 @@ export async function changeLinkAction(featureId: number, url: string): Promise<
   return { ok: true, message: '', attachment: { label: host || u, url: u } }
 }
 
-export async function createChangeAction(featureId: number, title: string, text: string, attachments: ChangeAttachment[] = []): Promise<Result & { taskId?: number; id?: string; base?: string }> {
+export async function createChangeAction(featureId: number, title: string, text: string, attachments: ChangeAttachment[] = [], stopsCode = false): Promise<Result & { taskId?: number; id?: string; base?: string }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -2309,16 +2311,18 @@ export async function createChangeAction(featureId: number, title: string, text:
     const atts = attachments
       .map((a) => ({ label: String(a.label ?? '').slice(0, 200), rel: a.rel && /^docs\/refs\/[^/]+$/.test(a.rel) ? a.rel : undefined, url: a.url && /^https?:\/\//i.test(a.url) ? a.url : undefined }))
       .filter((a) => a.rel || a.url)
-    const cr = await newChange(f.folder, { title: title.trim() || body.split('\n')[0].slice(0, 80), text: body, attachments: atts })
+    const cr = await newChange(f.folder, { title: title.trim() || body.split('\n')[0].slice(0, 80), text: body, attachments: atts, stopsCode })
     const files = atts.length
       ? `\n\nTài liệu đính kèm (đọc trước khi đánh giá):\n${atts.map((a) => `- ${a.label}${a.rel ? `: \`${a.rel}\` trong thư mục chung` : ''}${a.url && !a.rel ? `: ${a.url} (link ngoài — không mở được thì dựa vào mô tả)` : ''}`).join('\n')}`
       : ''
     const taskId = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `${cr.id} · ${cr.title}`, mode: 'change', repoId: fr.repoId, baseRef: fr.baseRef, note: `${cr.id}: ${body}${files}` })
     await saveChange(f.folder, { ...cr, taskId })
     ensureCodingTicker()
+    // The code agents at work stop first: what they write now would be written again.
+    const paused = stopsCode ? await (await import('@/lib/modules/coding/code-stop')).pauseStoppedCode(f) : 0
     const r = await talkToAgent(taskId, '')
     revalidatePath(`/m/coding/${f.id}`)
-    return { ok: true, message: r.ok ? `Đã ghi ${cr.id} — agent đang tìm chỗ phải sửa theo.` : `Đã ghi ${cr.id}, nhưng agent chưa chạy được: ${r.message}`, taskId, id: cr.id, base: cr.base }
+    return { ok: true, message: r.ok ? `Đã ghi ${cr.id} — agent đang tìm chỗ phải sửa theo.${stopsCode ? ` Code đã dừng${paused ? ` (${paused} agent đang chạy)` : ''}, tự chạy tiếp khi tài liệu chốt.` : ''}` : `Đã ghi ${cr.id}, nhưng agent chưa chạy được: ${r.message}`, taskId, id: cr.id, base: cr.base }
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
@@ -2657,13 +2661,14 @@ async function applyChange(featureId: number, base: string): Promise<Result & { 
     // This request also rewrites the task's own description / TDD: the code agent gets it once those are approved again.
     const docs = docsOfTask(f.id, t.id, cr.items.map((i) => (sent.includes(i.n) ? { ...i, state: 'done' } : i)), localRepoId)
     const unsettled = (await Promise.all(docs.map(async (d) => ((await docUnsettled(f.id, d)) ? d : 0)))).filter(Boolean)
-    if (unsettled.length) {
+    // The code is stopped for this request: its items go once it is let go on.
+    if (unsettled.length || (cr.stopsCode && t.worktree)) {
       held.set(it.n, unsettled)
       continue
     }
     const r = await talkToAgent(t.id, `[${cr.id}] ${it.title}\n${it.note}`)
     if (r.ok) why.set(it.n, `Đã gửi cho task ${t.branch}`)
-    else if (r.needsBranch) {
+    else if (r.needsBranch || (cr.stopsCode && !t.worktree)) {
       await updateTaskNoteAction(t.id, `${t.note}\n\n[${cr.id}] ${it.title}\n${it.note}`.trim())
       why.set(it.n, `Ghi vào mô tả task ${t.branch} (agent đọc khi bắt đầu)`)
     } else notes.push(`${t.branch}: ${r.message}`)
@@ -2678,7 +2683,7 @@ async function applyChange(featureId: number, base: string): Promise<Result & { 
         why.has(i.n)
           ? { ...i, state: 'done' as const, why: why.get(i.n)!, at }
           : held.has(i.n)
-            ? { ...i, waitDocs: held.get(i.n)!, why: `Chờ duyệt lại ${held.get(i.n)!.map(docName).join(', ')} — duyệt xong app tự gửi cho task`, at }
+            ? { ...i, waitDocs: held.get(i.n)!, why: held.get(i.n)!.length ? `Chờ duyệt lại ${held.get(i.n)!.map(docName).join(', ')} — duyệt xong app tự gửi cho task` : 'Code đang dừng — tài liệu chốt xong app tự gửi cho task', at }
             : i,
       ),
     })
@@ -3918,7 +3923,7 @@ export async function applyImpactAction(taskId: number): Promise<Result & { crId
  * documents are updated through the usual change flow. `key` says where it
  * came from ("msg:<id>", "sketch:<slug>:<at>") and is remembered on the task.
  */
-export async function docChangeAction(taskId: number, key: string, text: string): Promise<Result & { id?: string; base?: string }> {
+export async function docChangeAction(taskId: number, key: string, text: string, stopsCode = false): Promise<Result & { id?: string; base?: string }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
@@ -3944,7 +3949,7 @@ export async function docChangeAction(taskId: number, key: string, text: string)
       .map((m) => `- ${m.role === 'user' ? 'Người dùng' : 'Agent'}: ${m.body.trim().slice(0, 1500)}`)
   }
   const body = [text.trim(), '', `Nguồn: trao đổi với agent ở ${where}.`, talk.length ? `\nTrao đổi (gần nhất cuối):\n${talk.join('\n')}` : ''].join('\n')
-  const r = await createChangeAction(f.id, text.trim().split('\n')[0].slice(0, 80), body)
+  const r = await createChangeAction(f.id, text.trim().split('\n')[0].slice(0, 80), body, [], stopsCode)
   if (r.id) {
     const cur = getTaskRow(t.id)
     patchBasis(t.id, { docCrs: { ...(cur ? toTask(cur).docCrs : {}), [key]: { id: r.id, base: r.base ?? '' } } })
@@ -5612,7 +5617,7 @@ export async function holdChangeAction(taskId: number, key: string, text: string
   const { holdChange } = await import('@/lib/modules/coding/held-changes')
   const { patchBasis } = await import('@/lib/modules/coding/runner')
   const where = await heldSource(t, key)
-  const { held, replaced } = await holdChange(f.folder, { source: key, taskId, app: where.app, screen: where.screen, text: text.trim() })
+  const { held, replaced } = await holdChange(f.folder, { source: key, taskId, app: where.app, screen: where.screen, text: text.trim(), ...(isCoding(t) ? { code: true } : {}) })
   // The talk shows it held (and an earlier one it replaces, no longer).
   const crs = { ...toTask(getTaskRow(taskId)!).docCrs }
   for (const r of replaced) if (crs[r.source]?.id === 'HELD') delete crs[r.source]
@@ -5643,7 +5648,40 @@ export async function holdDocAsksAction(taskId: number, ids: number[]): Promise<
     if (!r.ok) return { ok: false, message: `Đã ghi nhớ ${kept}/${asks.length}. ${r.message}` }
     kept++
   }
-  return { ok: true, message: `Đã ghi nhớ ${kept} đề xuất — bấm «Gửi gộp» để sửa tài liệu.` }
+  return { ok: true, message: `Đã gom ${kept} đề xuất — sửa tài liệu một lần khi code xong.` }
+}
+
+/** «Dừng code & sửa tài liệu»: the picked suggestions change the direction — one change request, no code agent runs until its documents are settled. */
+export async function stopForDocAsksAction(taskId: number, ids: number[]): Promise<Result & { id?: string; base?: string }> {
+  if (!on()) return OFF
+  const asks = await pickedDocAsks(taskId, ids)
+  if (!asks.length) return { ok: false, message: 'Các đề xuất này đã được xử lý — tải lại trang.' }
+  const r = await docChangeAction(taskId, `msg:${asks[0].id}`, asks.length === 1 ? asks[0].text : asks.map((a, i) => `${i + 1}. ${a.text}`).join('\n\n'), true)
+  if (r.id && asks.length > 1) {
+    const { patchBasis } = await import('@/lib/modules/coding/runner')
+    patchBasis(taskId, { docCrs: { ...toTask(getTaskRow(taskId)!).docCrs, ...Object.fromEntries(asks.map((a) => [`msg:${a.id}`, { id: r.id!, base: r.base ?? '' }])) } })
+  }
+  return r
+}
+
+/** The change requests holding the code back, and what each still waits for. */
+export async function codeStopsAction(featureId: number): Promise<Array<{ id: string; base: string; title: string; left: string[] }>> {
+  const f = on() ? getFeature(featureId) : undefined
+  if (!f?.folder) return []
+  const { codeStopsLeft } = await import('@/lib/modules/coding/chain')
+  return codeStopsLeft(f).catch(() => [])
+}
+
+/** «Cho code chạy tiếp»: the user lets the code go on before the documents are settled (anyone in the work may). */
+export async function resumeCodeAction(featureId: number, base: string): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const cr = f?.folder ? (await listChanges(f.folder)).find((c) => c.base === base) : undefined
+  if (!f || !cr) return { ok: false, message: 'Không thấy yêu cầu thay đổi này.' }
+  if (cr.stopsCode) await (await import('@/lib/modules/coding/code-stop')).resumeCode(f, cr, `${getCodingConfig().member} cho chạy tiếp, không chờ tài liệu`)
+  ensureCodingTicker()
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Code được chạy tiếp.' }
 }
 
 /** «Bỏ qua» suggestions the documents do not need; `back` puts one back among those waiting. */
@@ -5664,12 +5702,19 @@ export async function skipDocAsksAction(taskId: number, ids: number[], back = fa
   return { ok: true, message: back ? 'Đã mở lại đề xuất.' : `Đã bỏ qua ${keys.length} đề xuất.` }
 }
 
-export async function heldChangesAction(featureId: number): Promise<Result & { held?: import('@/lib/modules/coding/held-changes').HeldChange[]; me?: string }> {
+/** Code tasks the batch of held changes waits for ([] before any code has begun: a mockup batch goes as soon as it is ready). */
+async function codeLeftNow(f: FeatureRow): Promise<string[]> {
+  const { started, left } = await (await import('@/lib/modules/coding/code-stop')).codeLeft(f)
+  return started ? left : []
+}
+
+export async function heldChangesAction(featureId: number): Promise<Result & { held?: import('@/lib/modules/coding/held-changes').HeldChange[]; me?: string; /** Code tasks not done yet, once coding has begun: the batch waits for them. */ codeLeft?: string[] }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f?.folder) return { ok: true, message: '', held: [], me: '' }
   const { heldOf } = await import('@/lib/modules/coding/held-changes')
-  return { ok: true, message: '', held: (await heldOf(f.folder)).held, me: memberSlug(getCodingConfig().member) }
+  const held = (await heldOf(f.folder)).held
+  return { ok: true, message: '', held, me: memberSlug(getCodingConfig().member), codeLeft: held.length ? await codeLeftNow(f) : [] }
 }
 
 export async function dropHeldAction(featureId: number, id: string): Promise<Result> {
@@ -5692,13 +5737,15 @@ export async function dropHeldAction(featureId: number, id: string): Promise<Res
 }
 
 /** "Gửi gộp": my held changes as ONE change request; each talk then links to it. */
-export async function sendHeldAction(featureId: number): Promise<Result & { id?: string; base?: string }> {
+export async function sendHeldAction(featureId: number, now = false): Promise<Result & { id?: string; base?: string }> {
   if (!on()) return OFF
   const f = getFeature(featureId)
   if (!f?.folder) return { ok: false, message: 'Không thấy việc.' }
   const { batchText, heldOf, markSent } = await import('@/lib/modules/coding/held-changes')
   const mine = (await heldOf(f.folder)).held.filter((h) => h.member === memberSlug(getCodingConfig().member))
   if (!mine.length) return { ok: false, message: 'Không có thay đổi nào của bạn đang chờ gửi.' }
+  const left = now ? [] : await codeLeftNow(f)
+  if (left.length) return { ok: false, message: `Chờ code xong rồi sửa tài liệu một lần: còn ${left.join(', ')}.` }
   const r = await createChangeAction(f.id, `Gộp ${mine.length} thay đổi tài liệu đã ghi nhớ`, batchText(mine))
   if (!r.ok || !r.id) return r
   await markSent(f.folder, { id: r.id, base: r.base ?? '' })
