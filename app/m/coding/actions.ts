@@ -19,11 +19,11 @@ import { assignToMe, findByJql } from '@/lib/jira/find'
 import { getMyself } from '@/lib/jira/client'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
 import { previewTickets } from '@/lib/modules/code-review/jira'
-import { planPr } from '@/lib/modules/code-review/pr-rules'
+import { planPr, resolveAdvice } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, pushBranch, unpushed } from '@/lib/modules/coding/git'
-import { cleanCommitMessage, isTaskBranch, secretsIn } from '@/lib/modules/coding/guard'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, ensureDetachedWorktree, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, mergeConflicts, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { RESOLVE_ENVS, cleanCommitMessage, isTaskBranch, resolveEnvOf, secretsIn } from '@/lib/modules/coding/guard'
 import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
 import { refreshDocStage } from '@/lib/modules/coding/doc-stage'
@@ -42,7 +42,7 @@ import { type TeamWork, listTeamWorks } from '@/lib/modules/coding/team-works'
 import { type DocReviewState, docReviewState, keptPoints, queueDocReview, settleKeptPoint } from '@/lib/modules/coding/doc-review'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
-import { type TurnView, askedBy, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, SWEEP_TAG } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, compareDirOf, fixFromReview, reviewToFix, collectMockups, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, SWEEP_TAG } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { type ServerHealth, clearDevCache, devCacheBytes, serverHealth } from '@/lib/server-health'
@@ -55,6 +55,13 @@ const on = () => isModuleEnabled('coding')
 
 /* ── config ─────────────────────────────────────────────────────────────── */
 
+/** Which model each stage really ran with last (Settings, next to the model picker). Local DB only. */
+export async function modelSeenAction(): Promise<import('@/lib/modules/coding/model-seen').ModelSeen> {
+  if (!on()) return {}
+  const { getModelSeen } = await import('@/lib/modules/coding/model-seen')
+  return getModelSeen()
+}
+
 export async function saveCodingConfigAction(input: CodingConfig): Promise<Result> {
   if (!on()) return OFF
   const driveRoot = input.driveRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
@@ -64,6 +71,12 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
   const worktreeRoot = input.worktreeRoot.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~')
   if (driveRoot && !(await folderExists(driveRoot)) && !(await folderExists(path.dirname(driveRoot)))) return { ok: false, message: `Không thấy thư mục "${driveRoot}" — Drive for desktop đã chạy chưa?` }
   if (!path.isAbsolute(worktreeRoot)) return { ok: false, message: 'Thư mục worktree phải là đường dẫn tuyệt đối.' }
+  // A removable drive: it must be plugged in when the folder is chosen (it is checked again before each use).
+  if (/^\/Volumes\/[^/]+/.test(worktreeRoot)) {
+    const { rootProblem } = await import('@/lib/storage')
+    const why = rootProblem(worktreeRoot)
+    if (why) return { ok: false, message: why }
+  }
   if (worktreeRoot.startsWith(process.cwd())) return { ok: false, message: 'Thư mục worktree không được nằm trong thư mục app (agent sẽ đọc nhầm CLAUDE.md của app).' }
   setCodingConfig({
     ...input,
@@ -82,7 +95,7 @@ export async function saveCodingConfigAction(input: CodingConfig): Promise<Resul
     refRepos: (input.refRepos ?? [])
       .map((r) => ({ id: r.id || `ref-${Math.random().toString(36).slice(2, 8)}`, name: r.name.trim(), path: r.path.trim().replace(/^~(?=\/)/, process.env.HOME ?? '~'), note: r.note.trim() }))
       .filter((r) => r.name && r.path),
-    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim(), xcode: (v.xcode ?? '').trim(), destination: (v.destination ?? '').trim() }])),
+    repoTests: Object.fromEntries(Object.entries(input.repoTests ?? {}).map(([k, v]) => [k, { scheme: (v.scheme ?? '').trim(), testArgs: (v.testArgs ?? '').trim(), command: (v.command ?? '').trim(), setup: (v.setup ?? '').trim(), xcode: (v.xcode ?? '').trim(), destination: (v.destination ?? '').trim(), lint: (v.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean).join('\n') }])),
     repoSync: Object.fromEntries(Object.keys(input.repoSync ?? {}).map((k) => [k, syncOf(input, k)])),
     repoBranchPrefix: Object.fromEntries(Object.entries(input.repoBranchPrefix ?? {}).map(([k, v]) => [k, branchPrefixOf({ repoBranchPrefix: { [k]: String(v ?? '') } }, k)])),
   })
@@ -3009,8 +3022,12 @@ export interface EnvRow {
   target: string
   pr: TaskPr | null
   compose: string
-  /** Whether the parent branch's code is in each environment branch (null = could not tell). */
-  envs: Array<{ branch: string; has: boolean | null }>
+  /**
+   * Whether the parent branch's code is in each environment branch (null = could not tell). Not there yet: whether
+   * merging it in would conflict (a merge tried in memory; null = not checked), and the resolve branch the rules
+   * name for it with the app's resolve task, if one was made.
+   */
+  envs: Array<{ branch: string; has: boolean | null; conflicts?: string[] | null; resolve?: { branch: string; taskId: number | null; state: string } }>
   /** A work split per parent task: whose branch this is (released on its own). */
   parent?: { key: string; title: string; kind: string }
 }
@@ -3061,10 +3078,23 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
         if (c === null) has = null
         else if (!c && has !== null) has = false
       }
-      envs.push({ branch: env, has })
+      const e: EnvRow['envs'][number] = { branch: env, has }
+      // Not there yet: would the work's branch conflict with it (rules §5 — settled on a resolve branch)? Local git only.
+      if (has === false && kind !== 'improve' && (RESOLVE_ENVS as readonly string[]).includes(env)) {
+        const m = await mergeConflicts(repo.localPath, `refs/remotes/origin/${env}`, `refs/remotes/origin/${fr.baseRef}`)
+        e.conflicts = m ? m.files : null
+        const adv = resolveAdvice(fr.baseRef, env, [f.jiraKey])
+        if (adv.kind === 'branch') {
+          const rt = listTasks(f.id).find((t) => t.mode === 'resolve' && t.repoId === repo.id && t.branch === adv.branch)
+          // An agent that stopped on purpose (waiting on the user) is not a failure.
+          const blocked = rt?.state === 'failed' && /"status":"blocked"/.test(getTaskRow(rt.id)?.result ?? '')
+          if (rt || e.conflicts?.length) e.resolve = { branch: adv.branch, taskId: rt?.id ?? null, state: blocked ? 'blocked' : (rt?.state ?? '') }
+        }
+      }
+      envs.push(e)
     }
     const q = new URLSearchParams({ view: 'carry', repo: repo.id, head: fr.baseRef, base: target })
-    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/pr?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
+    rows.push({ repoId: repo.id, repo: repo.name, base: fr.baseRef, target, pr, compose: kind === 'improve' ? '' : `/m/code-review?${q}`, envs, ...(fr.parent ? { parent: { key: fr.parent.key, title: fr.parent.title, kind: fr.parent.kind } } : {}) })
   }
   return { ok: true, message: '', rows }
 }
@@ -3131,6 +3161,53 @@ async function resetCheck(taskId: number): Promise<{ ok: false; message: string 
   const dirty = (await changes(t.worktree).catch(() => [])).map((c) => c.path)
   const running = listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
   return { ok: true, t, repoPath: repo.localPath, preview: { lost: tb.stale ?? [], dirty, running } }
+}
+
+/** The mainline worktree beside a task's, for the agent (and the user) to tell a bug already there from one of the branch. */
+export interface CompareWorktree {
+  dir: string
+  mainline: string
+  exists: boolean
+  /** The commit it stands at (when it exists). */
+  at: { sha: string; subject: string } | null
+}
+
+function compareOf(taskId: number) {
+  const t = getTaskRow(taskId)
+  const repo = t ? getRepo(t.repoId) : undefined
+  if (!t || t.mode !== 'code' || !t.worktree || !repo?.localPath) return null
+  const mainline = syncOf(getCodingConfig(), t.repoId).from
+  return { t, repo, mainline, dir: compareDirOf(t.worktree, mainline) }
+}
+
+export async function compareWorktreeAction(taskId: number): Promise<Result & { data?: CompareWorktree }> {
+  if (!on()) return OFF
+  const c = compareOf(taskId)
+  if (!c) return { ok: true, message: '' }
+  const exists = await fs.stat(c.dir).then(() => true, () => false)
+  return { ok: true, message: '', data: { dir: c.dir, mainline: c.mainline, exists, at: exists ? await refLine(c.dir, 'HEAD').catch(() => null) : null } }
+}
+
+/**
+ * make: (re)create it at the latest origin/<mainline> (detached — no branch, nothing to push). A worktree with changes
+ * is not replaced: git refuses to remove it, and the message says so. remove: the same, gone.
+ */
+export async function setCompareWorktreeAction(taskId: number, op: 'make' | 'remove'): Promise<Result> {
+  if (!on()) return OFF
+  const c = compareOf(taskId)
+  if (!c) return { ok: false, message: 'Task chưa có worktree.' }
+  if (c.t.state === 'running' || c.t.state === 'reviewing') return { ok: false, message: 'Agent đang chạy (có thể đang dùng worktree này) — đợi xong hoặc dừng trước.' }
+  try {
+    if (op === 'remove') {
+      await removeWorktreeDir(c.repo.localPath, c.dir)
+      return { ok: true, message: `Đã xoá worktree ${c.dir}.` }
+    }
+    await ensureDetachedWorktree(c.repo.localPath, path.dirname(c.dir), path.basename(c.dir), c.mainline)
+    return { ok: true, message: `Worktree ${c.mainline} ở ${c.dir} — lượt agent sau đọc / chạy test ở đó được.` }
+  } catch (err) {
+    const why = gitSays(err)
+    return { ok: false, message: /modified or untracked|contains modified/i.test(why) ? `Worktree ${c.dir} còn thay đổi (test tạm của agent?) — nhờ agent gỡ, hoặc xem trong Terminal rồi xoá tay.` : why }
+  }
 }
 
 /** Before the click: what the reset would drop (read only, one fetch). */
@@ -4304,7 +4381,7 @@ export async function branchPlanAction(taskId: number): Promise<Result & { plan?
         ruleNote: planPr(t.branch, scope.target).warnings.join(' '),
         repo: repo.name,
         // A UI mockup branch never goes into the feature branch's chain of chunks: nothing holds it (as talkToAgent).
-        blockers: t.uiMockup ? [] : await unmergedTasks(f.id, t.id),
+        blockers: t.uiMockup || t.mode === 'resolve' ? [] : await unmergedTasks(f.id, t.id),
       },
     }
   } catch (err) {
@@ -4367,7 +4444,7 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
     pr,
     target,
     squash: msg ? { ...msg, commits: subjects.length } : null,
-    compose: `/m/pr?${q}`,
+    compose: `/m/code-review?${q}`,
     compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
   }
 }
@@ -4477,6 +4554,14 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
       made.push(`${sha.slice(0, 8)} ${c.message.split('\n')[0]}${fold ? ' (gộp vào commit trước)' : ''}`)
     }
     insertMessage({ taskId, role: 'app', body: `Đã commit ${made.length}:\n${made.join('\n')}`, state: 'done' })
+    const lint = push ? await taskLint(t) : null
+    if (lint && !lint.ok) {
+      insertMessage({ taskId, role: 'app', body: `Chưa push — kiểm format / lint (như CI): task làm phát sinh lỗi ở ${lint.own.join(', ')}:\n${lint.text}`, state: 'done' })
+      const { splitCommittable } = await import('@/lib/modules/coding/commit-rules')
+      patchTask(taskId, { state: splitCommittable(await changes(t.worktree), Boolean(t.uiMockup)).keep.length ? 'ready' : 'committed' })
+      await refreshStatus(t.featureId)
+      return { ok: false, message: `Đã commit ${made.length}, CHƯA push: kiểm format / lint — task làm phát sinh lỗi ở ${lint.own.join(', ')}. Nhờ agent sửa (lỗi ghi trong trao đổi) rồi push.` }
+    }
     if (push) {
       await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
       insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
@@ -4493,6 +4578,43 @@ export async function commitAction(taskId: number, commits: Array<{ message: str
   }
 }
 
+/** The repo's CI format / lint checks on the task's worktree, its own failures told from those found at its base. */
+async function taskLint(t: NonNullable<ReturnType<typeof getTaskRow>>) {
+  const { lintCheck } = await import('@/lib/modules/coding/lint')
+  const f = getFeature(t.featureId)
+  return lintCheck(t.repoId, t.worktree, f ? taskScope(t, f).base : t.baseRef)
+}
+
+export type LintView = Awaited<ReturnType<typeof taskLint>> & { configured: boolean }
+
+/** For the commit / push dialog: what CI's format / lint checks will say about this branch. Local only. */
+export async function lintCheckAction(taskId: number): Promise<LintView | null> {
+  if (!on()) return null
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return null
+  const { lintCommands } = await import('@/lib/modules/coding/lint')
+  if (!lintCommands(t.repoId).length) return { ok: true, own: [], inherited: [], fixable: [], fixes: [], text: '', configured: false }
+  return { ...(await taskLint(t)), configured: true }
+}
+
+/** Runs swiftformat on the files it reports (the task's and those inherited from the base): changes to review and commit. */
+export async function formatLintAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.worktree) return { ok: false, message: 'Task chưa có worktree.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy — đợi xong rồi format.' }
+  const lint = await taskLint(t)
+  if (!lint.fixes.length) return { ok: true, message: 'Không còn file nào cần format.' }
+  const { runFixes } = await import('@/lib/modules/coding/lint')
+  try {
+    await runFixes(t.repoId, t.worktree, lint.fixes)
+  } catch (err) {
+    return { ok: false, message: `Format lỗi: ${(err as Error).message.split('\n')[0]}` }
+  }
+  insertMessage({ taskId, role: 'app', body: `Đã tự format (${lint.fixes.map((x) => x.split(' ').slice(0, 4).join(' ')).join(' · ')}) ${lint.fixable.length} file (${lint.inherited.length} file lỗi có sẵn từ nhánh gốc): ${lint.fixable.join(', ')} — xem thay đổi rồi commit (nên commit riêng, vd «style: apply swiftformat»).`, state: 'done' })
+  return { ok: true, message: `Đã format ${lint.fixable.length} file — xem thay đổi rồi commit.` }
+}
+
 export async function pushAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
@@ -4504,6 +4626,8 @@ export async function pushAction(taskId: number): Promise<Result> {
   }
   try {
     if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+    const lint = await taskLint(t)
+    if (!lint.ok) return { ok: false, message: `Chưa push: kiểm format / lint (như CI) — task làm phát sinh lỗi ở ${lint.own.join(', ')}. Nhờ agent sửa rồi push.\n${lint.text}` }
     await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
     insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
     await (await import('@/lib/modules/coding/sdk-pin')).shareBranchWithRelease(t.worktree, t.branch)
@@ -4884,6 +5008,37 @@ export async function taskTestingAction(taskId: number): Promise<Result & { data
   if (!on()) return OFF
   const { taskTesting } = await import('@/lib/modules/coding/testing')
   return { ok: true, message: '', data: await taskTesting(taskId) }
+}
+
+/**
+ * A task whose PR was merged while its manual cases were still being tested: what fails after that is fixed on a new
+ * task branch cut from the same parent branch (it has the merged code), with its own PR into it. The failed cases go
+ * in the new task's note; they are tested again on the old task once the fix is merged. One open fix task per task.
+ */
+export async function fixAfterMergeAction(taskId: number): Promise<Result & { id?: number }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'code' || !t.branch) return { ok: false, message: 'Không thấy task code này.' }
+  if (t.state !== 'merged') return { ok: false, message: 'PR của task chưa merge — sửa thẳng trên nhánh task.' }
+  const tasks = listTasks(t.featureId)
+  const stem = `${t.branch}_fix-after-merge`
+  const open = tasks.find((x) => x.repoId === t.repoId && x.state !== 'merged' && x.state !== 'stopped' && x.branch.startsWith(stem))
+  if (open) return { ok: true, id: open.id, message: `Đã có task sửa lỗi ${open.branch} — mở task đó.` }
+  let branch = stem
+  for (let n = 2; tasks.some((x) => x.repoId === t.repoId && x.branch === branch); n++) branch = `${stem}-${n}`
+  const { taskTesting } = await import('@/lib/modules/coding/testing')
+  const view = await taskTesting(taskId)
+  const failed = (view ? [...view.cases, ...view.foreign] : []).filter((c) => c.kind === 'manual' && c.state === 'fail')
+  const label = t.jiraKey || t.title
+  const note = [
+    `Code của task ${label} (nhánh ${t.branch}) đã merge vào ${t.baseRef} khi còn đang test tay. Task này sửa lỗi tìm thấy sau đó, trên nhánh mới cắt từ ${t.baseRef}.`,
+    failed.length
+      ? `Case fail:\n${failed.map((c) => `- ${c.title}${c.result?.note ? ` — thấy: ${c.result.note}` : ''}${c.expect ? `\n  Mong đợi: ${c.expect}` : ''}`).join('\n')}`
+      : 'Chưa có case nào đánh fail — hỏi người test lỗi cụ thể trước khi sửa.',
+    `Sửa xong thì test lại các case đó trên task ${label}.`,
+  ].join('\n\n')
+  const r = await addTaskAction({ featureId: t.featureId, repoId: t.repoId, key: t.jiraKey, title: `Sửa lỗi sau merge: ${t.title}`, note, branch, bug: true, baseRef: t.baseRef })
+  return r.ok ? { ok: true, id: r.id, message: `Đã tạo task sửa lỗi, nhánh ${branch} từ ${t.baseRef}.` } : r
 }
 
 /** The user's result for a case (null clears it): pass / fail (with what was seen) / skip (with a reason). */
@@ -5642,4 +5797,217 @@ async function reReviewAfterPush(taskId: number): Promise<string> {
   if (!r?.ok) return ''
   insertMessage({ taskId, role: 'app', body: `Đã push bản sửa — tự yêu cầu Code review chạy vòng mới cho ${pts.open.length} điểm còn mở.`, state: 'done' })
   return ` Đã yêu cầu Code review chạy lại cho ${pts.open.length} điểm còn mở.`
+}
+
+/* ── worktree folder: picked in Finder, or one of the drives plugged in ── */
+
+export interface FolderOption {
+  path: string
+  label: string
+  /** Free space on that disk, bytes. */
+  free: number
+}
+
+/** Places a worktree folder can go: the Mac's disk and each external drive plugged in now. */
+export async function worktreeRootOptionsAction(): Promise<FolderOption[]> {
+  const os = await import('node:os')
+  const { isMounted } = await import('@/lib/storage')
+  const freeOf = async (p: string) => {
+    try {
+      const st = await fs.statfs(p)
+      return st.bavail * st.bsize
+    } catch {
+      return 0
+    }
+  }
+  const out: FolderOption[] = [{ path: path.join(os.homedir(), 'jira-logwork-coding'), label: 'Ổ máy', free: await freeOf(os.homedir()) }]
+  for (const name of await fs.readdir('/Volumes').catch(() => [] as string[])) {
+    const mount = `/Volumes/${name}`
+    // System volumes (Recovery, Preboot…) and read-only disks are no place for worktrees.
+    if (!isMounted(mount) || /^(Recovery|Preboot|VM|Update|xarts|iSCPreboot|Hardware)$/i.test(name)) continue
+    if (!(await fs.access(mount, (await import('node:fs')).constants.W_OK).then(() => true, () => false))) continue
+    out.push({ path: `${mount}/jira-logwork-coding`, label: `Ổ rời «${name}»`, free: await freeOf(mount) })
+  }
+  return out
+}
+
+/** Opens the macOS folder chooser on this machine (the server runs here). null when the user cancels. */
+export async function chooseFolderAction(start: string): Promise<string | null> {
+  if (process.platform !== 'darwin') return null
+  const from = (await fs.stat(start).then((x) => x.isDirectory(), () => false)) ? start : (await import('node:os')).homedir()
+  const script = `tell application "System Events" to activate
+set f to choose folder with prompt "Chọn thư mục worktree cho Coding" default location (POSIX file ${JSON.stringify(from)})
+return POSIX path of f`
+  try {
+    const { stdout } = await run('osascript', ['-e', script], { timeout: 10 * 60_000 })
+    return stdout.trim().replace(/\/$/, '') || null
+  } catch {
+    return null
+  }
+}
+
+/* ── step 9: a work's branch conflicting with an environment (rules §5) ── */
+
+/** What merging the work's branch into an environment collides on: files with their conflicts, and the rules' resolve branch. */
+export async function envConflictAction(featureId: number, repoId: string, base: string, env: string): Promise<Result & { data?: { files: Array<{ path: string; hunks: import('@/lib/modules/coding/conflict-text').ConflictHunk[]; total: number }>; branch: string; note: string; taskId: number | null } }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const repo = getRepo(repoId)
+  if (!f || !repo?.localPath) return { ok: false, message: 'Không thấy việc / repo.' }
+  if (!(RESOLVE_ENVS as readonly string[]).includes(env)) return { ok: false, message: `"${env}" không phải môi trường.` }
+  const { conflictPreview } = await import('@/lib/modules/coding/resolve')
+  const p = await conflictPreview(repo.localPath, base, env)
+  if (!p) return { ok: false, message: `Không thử merge được ${base} vào ${env} (thiếu nhánh trên origin? bấm «Kiểm tra lại»).` }
+  const adv = resolveAdvice(base, env, [f.jiraKey])
+  const branch = adv.kind === 'branch' ? adv.branch : ''
+  const taskId = branch ? (listTasks(f.id).find((t) => t.mode === 'resolve' && t.repoId === repoId && t.branch === branch)?.id ?? null) : null
+  return { ok: true, message: '', data: { files: p.files, branch, note: adv.note, taskId } }
+}
+
+/**
+ * The user's click «Tạo nhánh resolve & giao agent»: a resolve task on the rules' branch (cut from the work's branch),
+ * the environment merged in there, and its agent started to settle the conflicts. Nothing is committed or pushed.
+ */
+export async function startResolveAction(featureId: number, repoId: string, base: string, env: string): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  ensureCodingTicker()
+  const f = getFeature(featureId)
+  const repo = getRepo(repoId)
+  if (!f || !repo?.localPath) return { ok: false, message: 'Không thấy việc / repo.' }
+  if (!featureRepos(f).some((r) => r.repoId === repoId)) return { ok: false, message: 'Repo không thuộc việc này.' }
+  const adv = resolveAdvice(base, env, [f.jiraKey])
+  if (adv.kind !== 'branch') return { ok: false, message: adv.note }
+  if (resolveEnvOf(adv.branch, taskPrefixesOf(getCodingConfig(), repoId)) !== env) return { ok: false, message: `Nhánh "${adv.branch}" không đúng dạng nhánh resolve module được tạo.` }
+  let id = listTasks(f.id).find((t) => t.mode === 'resolve' && t.repoId === repoId && t.branch === adv.branch)?.id
+  if (!id) {
+    await fetchOrigin(repo.localPath).catch(() => {})
+    const m = await mergeConflicts(repo.localPath, `refs/remotes/origin/${env}`, `refs/remotes/origin/${base}`)
+    if (!m) return { ok: false, message: `Không thử merge được ${base} vào ${env}.` }
+    if (!m.files.length) return { ok: false, message: `${base} không còn conflict với ${env} — tạo PR thẳng, không cần nhánh resolve.` }
+    id = insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: `Resolve conflict → ${env}`, mode: 'resolve', repoId, baseRef: base, branch: adv.branch })
+    insertMessage({ taskId: id, role: 'app', body: `Tạo task resolve: nhánh ${adv.branch} tách từ origin/${base}, merge origin/${env} vào (${m.files.length} file conflict: ${m.files.slice(0, 8).join(', ')}${m.files.length > 8 ? '…' : ''}) rồi agent sửa conflict. Commit merge và push chờ bạn duyệt.`, state: 'done' })
+  }
+  const r = await talkToAgent(id, '', true)
+  return { ...r, taskId: id }
+}
+
+export interface ResolveView {
+  env: string
+  branch: string
+  merging: boolean
+  /** The environment is in the branch already (merge committed). */
+  merged: boolean
+  files: import('@/lib/modules/coding/resolve').ResolveFile[]
+  /** Files changed beside the conflicted ones (still to commit with the merge, or the agent said it changed). */
+  extra: string[]
+  /** What the agent decided per file (from its per-file answer, else the lines of its summary naming the file). */
+  decisions: Record<string, import('@/lib/modules/coding/resolve').ResolveDecision>
+  /** What resolving did per settled file (lines kept / written / dropped), and the agent's own conclusion. */
+  impact: import('@/lib/modules/coding/resolve').ImpactFile[]
+  agentImpact: { level: 'none' | 'behavior'; text: string } | null
+  /** Commits not on origin yet (or the branch was never pushed). */
+  unpushed: number
+  pushedOnce: boolean
+  message: string
+  compose: string
+  ruleNote: string
+}
+
+export async function resolveViewAction(taskId: number): Promise<Result & { data?: ResolveView }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t || !f || t.mode !== 'resolve') return { ok: false, message: 'Không thấy task resolve.' }
+  const env = resolveEnvOf(t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+  const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: env })
+  const empty: ResolveView = { env, branch: t.branch, merging: false, merged: false, files: [], extra: [], decisions: {}, impact: [], agentImpact: null, unpushed: 0, pushedOnce: false, message: '', compose: `/m/code-review?${q}`, ruleNote: resolveAdvice(t.baseRef, env, [f.jiraKey]).note }
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: true, message: '', data: empty }
+  const { resolveState, resolveBasisOf, decisionFromSummary, resolveImpact } = await import('@/lib/modules/coding/resolve')
+  const { mergeMessage } = await import('@/lib/modules/coding/git')
+  const st = await resolveState(t)
+  const rb = resolveBasisOf(t.basis)
+  const decisions = { ...(rb?.decisions ?? {}) }
+  const extra = [...new Set([...st.extra, ...Object.entries(decisions).filter(([p, d]) => d.state === 'extra' && !st.files.some((x) => x.path === p)).map(([p]) => p)])]
+  const summaryOf = (raw: string | null) => {
+    try {
+      return String((JSON.parse(raw || 'null') as { summary?: string } | null)?.summary ?? '')
+    } catch {
+      return ''
+    }
+  }
+  const summaries = listMessages(taskId).filter((m) => m.role === 'agent' && m.state === 'done').reverse().map((m) => summaryOf(m.result)).filter(Boolean)
+  for (const p of [...st.files.map((x) => x.path), ...extra]) {
+    if (decisions[p] || !summaries.length) continue
+    const text = decisionFromSummary(summaries, p)
+    if (text) decisions[p] = { state: st.files.find((x) => x.path === p)?.open ? 'open' : st.files.some((x) => x.path === p) ? 'done' : 'extra', conflict: '', decision: text, review: '' }
+  }
+  const repo = getRepo(t.repoId)
+  const pushedOnce = repo?.localPath ? await refExists(repo.localPath, `refs/remotes/origin/${t.branch}`) : false
+  return {
+    ok: true,
+    message: '',
+    data: { ...empty, ...st, extra, decisions, impact: await resolveImpact(t, st.files.filter((x) => !x.open && !x.gone).map((x) => x.path), extra, st.merging), agentImpact: rb?.impact ?? null, unpushed: st.merging ? 0 : (await unpushed(t.worktree, t.branch, env).catch(() => [])).length, pushedOnce, message: st.merging ? await mergeMessage(t.worktree).catch(() => '') : '' },
+  }
+}
+
+/** The user approved: the settled files staged and the merge committed (git's own merge message), as the user. */
+export async function commitResolveAction(taskId: number, message: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'resolve' || !t.worktree) return { ok: false, message: 'Không thấy task resolve.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang làm — chờ xong lượt.' }
+  if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+  const { resolveState } = await import('@/lib/modules/coding/resolve')
+  const st = await resolveState(t)
+  if (!st.merging) return { ok: false, message: 'Không có merge nào đang dở trong worktree.' }
+  const open = st.files.filter((x) => x.open)
+  if (open.length) return { ok: false, message: `Còn dấu conflict trong: ${open.map((x) => x.path).join(', ')}.` }
+  const msg = cleanCommitMessage(message.trim())
+  if (!msg) return { ok: false, message: 'Message commit trống.' }
+  const { diffFiles } = await import('@/lib/modules/coding/git')
+  const files = [...st.files.map((x) => x.path), ...st.extra]
+  if (secretsIn(await diffFiles(t.worktree, files)).length) return { ok: false, message: 'Thay đổi có vẻ chứa token / bí mật — xem lại trước khi commit.' }
+  try {
+    const sha = await commitFiles(t.worktree, files, msg, taskPrefixesOf(getCodingConfig(), t.repoId))
+    const { resolveBasisOf, saveMergeSha } = await import('@/lib/modules/coding/resolve')
+    if (resolveBasisOf(getTaskRow(taskId)?.basis ?? null)) saveMergeSha(taskId, sha)
+    insertMessage({ taskId, role: 'app', body: `Đã commit merge ${sha.slice(0, 9)} trên ${t.branch}.`, state: 'done' })
+    patchTask(taskId, { state: 'committed' })
+    return { ok: true, message: 'Đã commit merge.' }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/** The user approved: the resolve branch pushed to origin (never forced). The PR is made on GitHub by the user. */
+export async function pushResolveAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'resolve' || !t.worktree) return { ok: false, message: 'Không thấy task resolve.' }
+  if ((await currentBranch(t.worktree)) !== t.branch) return { ok: false, message: `Worktree không ở nhánh "${t.branch}".` }
+  const { merging } = await import('@/lib/modules/coding/git')
+  if (await merging(t.worktree)) return { ok: false, message: 'Merge chưa commit — commit merge trước.' }
+  try {
+    await pushBranch(t.worktree, t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+    insertMessage({ taskId, role: 'app', body: `Đã push nhánh ${t.branch} lên origin.`, state: 'done' })
+    patchTask(taskId, { state: 'pushed' })
+    return { ok: true, message: 'Đã push — soạn PR rồi tạo trên GitHub.' }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/** One file of a resolve task: its diff as settled (combined against both sides — during the merge, or in its merge commit). */
+export async function resolveFileAction(taskId: number, file: string): Promise<Result & { diff?: string; cut?: boolean }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'resolve' || !t.worktree) return { ok: false, message: 'Không thấy task resolve.' }
+  const { resolveBasisOf } = await import('@/lib/modules/coding/resolve')
+  const { diffFiles, merging, mergeCommitDiff } = await import('@/lib/modules/coding/git')
+  const rb = resolveBasisOf(t.basis)
+  const known = new Set([...(rb?.files ?? []), ...Object.keys(rb?.decisions ?? {})])
+  const { worktreeEdits } = await import('@/lib/modules/coding/git')
+  if (!known.has(file) && !(await worktreeEdits(t.worktree)).includes(file)) return { ok: false, message: 'File không thuộc phần resolve.' }
+  const diff = (await merging(t.worktree)) ? await diffFiles(t.worktree, [file]) : rb?.mergeSha ? await mergeCommitDiff(t.worktree, rb.mergeSha, file) : ''
+  return { ok: true, message: '', diff: diff.slice(0, DIFF_SHOWN), cut: diff.length > DIFF_SHOWN }
 }

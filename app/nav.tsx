@@ -2,8 +2,9 @@
 
 import Link, { useLinkStatus } from 'next/link'
 import { usePathname, useRouter } from 'next/navigation'
-import { useEffect, useTransition } from 'react'
+import { useEffect, useState, useTransition } from 'react'
 
+import { type PauseView, pauseAllAction, pauseViewAction, resumeAllAction } from './pause-actions'
 import { refreshDataAction } from './refresh-actions'
 
 // Core stays fixed; Settings sits at the end. Enabled modules slot in between,
@@ -28,11 +29,15 @@ export function Nav({
     href === '/' ? pathname === '/' : pathname.startsWith(href)
 
   return (
-    <aside className="flex flex-row items-center gap-5 border-b border-line bg-surface px-3 py-4 md:sticky md:top-0 md:h-screen md:flex-col md:items-stretch md:border-b-0 md:border-r">
-      <div className="flex items-center gap-2 px-2">
+    <aside className="flex flex-row items-center gap-5 border-b border-line bg-surface px-3 py-4 md:gap-3 md:py-3 md:sticky md:top-0 md:h-screen md:overflow-y-auto md:pb-20 md:flex-col md:items-stretch md:border-b-0 md:border-r">
+      <div className="flex items-center gap-1 px-2">
         <div className="min-w-0 flex-1">
-          <b className="block text-[15px] font-semibold tracking-tight">Jira Logwork</b>
-          {label && <span className="font-mono text-[10.5px] text-ink-3">{label}</span>}
+          <b className="block truncate whitespace-nowrap text-[14px] font-semibold tracking-tight">Jira Logwork</b>
+          {label && (
+            <span className="block truncate whitespace-nowrap font-mono text-[10px] text-ink-3" title={label}>
+              {label}
+            </span>
+          )}
         </div>
         {/* Beside the brand rather than pinned to the bottom: with `mt-auto` on a
             full-height column it drifted to the end of a long board, out of reach
@@ -58,8 +63,10 @@ export function Nav({
         )}
 
         <div className="mt-3 hidden md:block" />
-        <NavLink href="/settings" label="Settings" active={isActive('/settings')} />
+        <NavLink href="/settings" label="Settings" active={pathname === '/settings'} />
+        <NavLink href="/settings/storage" label="Dung lượng" active={isActive('/settings/storage')} />
       </nav>
+      <StatusBox pathname={pathname} agents={modules.some((m) => m.href.startsWith('/m/coding') || m.href.startsWith('/m/code-review'))} />
     </aside>
   )
 }
@@ -109,6 +116,135 @@ function LinkSpinner() {
 }
 
 /** Drops the short Jira read cache and re-renders — the "give me live data now" button. */
+/**
+ * Pause every agent before shutting the machine down / putting it to sleep; resume later. Read on each page change
+ * (local DB only — no external call).
+ */
+const GiB = 1024 ** 3
+const RESTART_AT = 4 * GiB
+const gib = (n: number) => `${(n / GiB).toFixed(n >= 10 * GiB ? 0 : 1)} GB`
+
+/**
+ * App-wide: the server (memory, restart now or not) and the agents (pause before shutting the machine down).
+ * Local reads only, every 30 s while the tab is visible.
+ */
+function StatusBox({ pathname, agents }: { pathname: string; agents: boolean }) {
+  const router = useRouter()
+  const [v, setV] = useState<PauseView | null>(null)
+  const [ask, setAsk] = useState(false)
+  const [open, setOpen] = useState(false)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const [op, setOp] = useState<'pause' | 'resume'>('pause')
+  useEffect(() => {
+    const load = () => void pauseViewAction().then(setV, () => {})
+    load()
+    const id = setInterval(() => document.visibilityState === 'visible' && load(), 30_000)
+    return () => clearInterval(id)
+  }, [pathname])
+  if (!v) return null
+  const run = (fn: typeof pauseAllAction) =>
+    start(async () => {
+      setOp(fn === resumeAllAction ? 'resume' : 'pause')
+      const r = await fn()
+      setV(r)
+      setMsg(r.message)
+      setAsk(false)
+      router.refresh()
+    })
+  const h = v.server
+  const heavy = h.memBytes >= RESTART_AT
+  const idle = h.busy.length === 0
+  const box = 'hidden shrink-0 flex-col gap-1.5 rounded-md border px-2.5 py-1.5 text-[12px] md:flex '
+
+  const server = (
+    <>
+      <button
+        type="button"
+        onClick={() => setOpen((x) => !x)}
+        aria-expanded={open}
+        title={`Server ${gib(h.memBytes)} RAM${heavy ? ' (cao — nên khởi động lại)' : ''} · ${idle ? 'không có việc nào chạy, khởi động lại được ngay' : `${h.busy.length} việc đang chạy`}`}
+        className="flex items-center gap-1.5 whitespace-nowrap text-left"
+      >
+        <span className={'size-2 shrink-0 rounded-full ' + (heavy ? 'bg-warn' : idle ? 'bg-good' : 'bg-accent')} aria-hidden />
+        <span className="text-ink-2">Server</span>
+        <b className={'font-mono font-medium ' + (heavy ? 'text-warn' : 'text-ink')}>{gib(h.memBytes)}</b>
+        <span className="min-w-0 truncate text-ink-3">· {idle ? 'rảnh' : `${h.busy.length} việc`}</span>
+        <span className="ml-auto text-[10px] text-ink-3">{open ? '▴' : '▾'}</span>
+      </button>
+      {open && (
+        <div className="flex flex-col gap-1 border-t border-line pt-1.5 text-[11.5px] text-ink-2">
+          {idle ? (
+            <span className={heavy ? 'text-warn' : 'text-good'}>{heavy ? 'RAM cao — nên khởi động lại' : '✓ Khởi động lại được'}</span>
+          ) : (
+            <>
+              <span className="text-ink-3">Đang chạy{heavy ? ' · RAM cao, khởi động lại khi xong' : ''}:</span>
+              {h.busy.map((b, i) => (
+                <Link key={i} href={b.href} className="truncate text-accent-ink hover:underline" title={b.label}>
+                  {b.label}
+                </Link>
+              ))}
+            </>
+          )}
+          <span className="text-ink-3" title={h.dev ? 'Ở terminal đang chạy server. Cache .next được dọn lúc này nếu đã hẹn ở Dung lượng.' : 'Ở terminal đang chạy server.'}>
+            <code>Ctrl+C</code> → <code>{h.dev ? 'npm run dev' : 'next start'}</code>
+          </span>
+        </div>
+      )}
+    </>
+  )
+
+  if (agents && v.paused) {
+    const at = new Date(v.paused.at)
+    return (
+      <div role="status" className={box + 'border-warn/50 bg-warn-soft/50'}>
+        {server}
+        <b className="text-warn">⏸ Agent đang tạm dừng</b>
+        {v.paused.reason && <span className="text-ink-2">{v.paused.reason}</span>}
+        <span className="text-ink-2">
+          từ {at.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })} {at.toLocaleDateString('vi-VN')}
+          {v.waiting > 0 ? ` · ${v.waiting} việc chờ chạy lại` : ''}
+        </span>
+        {v.paused.stopped.length > 0 && <span className="text-ink-3">Đã dừng: {v.paused.stopped.join(', ')}</span>}
+        <button type="button" disabled={busy} onClick={() => run(resumeAllAction)} className="rounded-md bg-accent px-2 py-1 font-medium text-white hover:opacity-90 disabled:opacity-60">
+          {busy && op === 'resume' ? 'Đang chạy lại…' : busy ? 'Đã tạm dừng…' : '▶ Chạy lại'}
+        </button>
+        {msg && <span className="text-ink-3">{msg}</span>}
+      </div>
+    )
+  }
+  // Nothing running and nothing waiting: pausing would change nothing — say so instead of offering it.
+  const nothing = v.running === 0 && v.waiting === 0
+  return (
+    <div className={box + 'border-line'}>
+      {server}
+      {agents &&
+        (ask ? (
+          <>
+            <span className="text-ink-2">
+              {v.running > 0 ? `Dừng ${v.running} agent / review đang chạy` : `Giữ ${v.waiting} việc đang chờ`} và không cho việc nào tự chạy cho tới khi bấm «Chạy lại». Việc đang dở xếp lại hàng đợi: lượt Coding làm tiếp từ chỗ dở, vòng review chạy lại từ đầu, câu trả lời trao đổi phải gửi lại.
+            </span>
+            <div className="flex gap-1.5">
+              <button type="button" disabled={busy} onClick={() => run(pauseAllAction)} className="rounded-md border border-warn/60 bg-warn-soft px-2 py-1 font-medium text-warn disabled:opacity-60">
+                {busy ? 'Đang dừng…' : 'Tạm dừng'}
+              </button>
+              <button type="button" disabled={busy} onClick={() => setAsk(false)} className="rounded-md border border-line px-2 py-1 text-ink-3 hover:text-ink">
+                Thôi
+              </button>
+            </div>
+          </>
+        ) : nothing ? (
+          open && <span className="text-[11.5px] text-ink-3">Agent: không chạy</span>
+        ) : (
+          <button type="button" onClick={() => (setMsg(''), setAsk(true))} title="Trước khi tắt / sleep máy: dừng mọi agent, chạy lại sau" className="text-left text-ink-2 hover:text-ink">
+            ⏸ {v.running > 0 ? `Tạm dừng ${v.running} agent` : `Giữ ${v.waiting} việc chờ`}
+          </button>
+        ))}
+      {msg && <span className="text-ink-3">{msg}</span>}
+    </div>
+  )
+}
+
 function RefreshButton() {
   const router = useRouter()
   const [pending, startTransition] = useTransition()
@@ -126,7 +262,7 @@ function RefreshButton() {
       disabled={pending}
       title="Làm mới dữ liệu Jira"
       aria-label="Làm mới dữ liệu Jira"
-      className="grid size-7 shrink-0 place-items-center rounded-md border border-line text-ink-3 hover:border-line-strong hover:text-ink disabled:opacity-60"
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink disabled:opacity-60"
     >
       <span className={'text-[15px] leading-none ' + (pending ? 'inline-block animate-spin' : '')}>↻</span>
     </button>
@@ -163,7 +299,7 @@ function ThemeToggle() {
       onClick={toggle}
       title="Đổi nền sáng / tối"
       aria-label="Đổi nền sáng / tối"
-      className="grid size-7 shrink-0 place-items-center rounded-md border border-line text-ink-3 hover:border-line-strong hover:text-ink"
+      className="grid size-6 shrink-0 place-items-center rounded-md text-ink-3 hover:bg-surface-2 hover:text-ink"
     >
       {/* sun — shown while the dark theme is on, i.e. "go light" */}
       <svg viewBox="0 0 16 16" aria-hidden className="theme-icon-dark size-[15px]" fill="none" stroke="currentColor" strokeWidth="1.3">

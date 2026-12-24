@@ -12,7 +12,7 @@ import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity
 import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
-import { mockupCodeAction, pickMockupAction, taskTestingAction } from '../../actions'
+import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
@@ -30,6 +30,7 @@ import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { HandBackBanner } from './hand-back'
 import { CodeChanges, TaskProgress, type WorkTab } from './work-view'
+import { ResolvePanel } from './resolve-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
@@ -62,6 +63,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const lessoning = initial.task?.mode === 'lessons'
   const impacting = initial.task?.mode === 'impact'
   const changing = initial.task?.mode === 'change'
+  /** Settling an environment's conflict on a resolve branch: its own panel (merge commit, push), no code-task steps. */
+  const resolving = initial.task?.mode === 'resolve'
   /** Starting the agent creates the branch: confirmed in a dialog first. `text` = a message waiting on it. */
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
@@ -431,6 +434,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               )}
               <div className={tab === 'diff' ? 'flex flex-col gap-4' : 'hidden'}>
                 {t.worktree ? <CodeChanges taskId={t.id} version={t.updatedAt} /> : <div className={CARD + ' text-[12.5px] text-ink-3'}>Chưa có nhánh — cho agent làm trước.</div>}
+                {t.worktree && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <ComparePanel taskId={t.id} running={running} />}
               </div>
               {!t.uiMockup && (
                 <div className={tab === 'testing' ? 'flex flex-col gap-4' : 'hidden'}>
@@ -461,6 +465,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
             </>
           ) : (
             <>
+              {resolving && <ResolvePanel taskId={t.id} running={running} stamp={String(t.updatedAt)} onChanged={load} />}
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
               {documenting ? (
                 <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
@@ -502,13 +507,15 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                     ? 'Agent chưa chạy. Bấm “Cho agent phân tích” — agent đọc ticket, tài liệu trong docs/refs, code mọi repo (và repo tham khảo), rồi viết bản phân tích + đề xuất chia task. Không sửa code.'
                     : investigating
                     ? 'Agent chưa chạy. Bấm “Cho agent điều tra” — agent đọc ticket, thông tin bạn dán, code ở bản mới nhất trên origin rồi viết báo cáo (không sửa code).'
+                    : resolving
+                    ? 'Agent chưa chạy. Bấm “Cho agent làm” — app tách nhánh resolve từ nhánh của việc, merge môi trường vào, agent sửa conflict rồi dừng chờ bạn duyệt commit merge.'
                     : 'Agent chưa chạy. Bấm “Cho agent làm” — agent đọc ngữ cảnh, viết test trước, code, chạy test rồi dừng chờ bạn duyệt.'}
                 </div>
               )}
 
               {!investigating && t.mode === 'code' && !t.uiMockup && <RequestsPanel task={t} onSent={() => void load()} />}
               {!investigating && t.mode === 'code' && !t.uiMockup && t.state !== 'merged' && <TaskLinks task={t} onChanged={load} />}
-              {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
+              {!investigating && !resolving && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
               {t.uiMockup && (
                 <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-2 text-[12.5px]">
@@ -522,14 +529,14 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {t.uiMockup && remock && <RemockSettle task={t} running={running} />}
               {t.uiMockup && <MockupOptions task={t} running={running} onChanged={load} />}
               {t.uiMockup && <MockupsPanel featureId={t.featureId} onChanged={load} />}
-              {!investigating && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
-              {!investigating && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && (
+              {!investigating && !resolving && t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} onStarted={load} />}
+              {!investigating && !resolving && !running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && t.branch && (
                 <PrReviewPanel taskId={t.id} unpushed={t.state === 'ready' || t.state === 'committed'} handled={t.result?.replies.length ?? 0} onStarted={load} />
               )}
 
               {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
-                {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
-              {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
+                {!investigating && !resolving && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
+              {!investigating && !resolving && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
                 <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
             </>
@@ -3311,7 +3318,33 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
   const staleAuto = testing ? testing.cases.filter((x) => x.kind === 'auto' && x.state === 'stale').length : 0
   // The agent's failures are settled when the app ran the whole suite again afterwards and it all passed (a port taken…).
   const rerunOk = fullSuitePassed(sdk)
-  const testsOk = t.result?.tests ? t.result.tests.failed === 0 || rerunOk : null
+  // A format / lint run the agent put under «tests» (swiftformat --lint…) is not a test: the lint check below covers it.
+  const lintAsTests = /\b(swiftformat|swiftlint)\b/.test(t.result?.tests?.command ?? '')
+  const testsOk = t.result?.tests && !lintAsTests ? t.result.tests.failed === 0 || rerunOk : null
+
+  // CI's format / lint checks, when the push dialog opens (local commands, ~15 s).
+  const [lint, setLint] = useState<LintView | null | 'loading'>(null)
+  const [fmtBusy, setFmtBusy] = useState(false)
+  useEffect(() => {
+    if (confirm !== 'push' && confirm !== 'pushOnly') return
+    let live = true
+    setLint('loading')
+    void lintCheckAction(t.id).then((r) => live && setLint(r), () => live && setLint(null))
+    return () => {
+      live = false
+    }
+  }, [confirm, t.id])
+  const formatLint = () => {
+    setFmtBusy(true)
+    void formatLintAction(t.id)
+      .then(async (r) => {
+        setConfirm('')
+        setMsg(r.message)
+        await load()
+      })
+      .finally(() => setFmtBusy(false))
+  }
+  const lintView = lint === 'loading' || !lint || !lint.configured ? null : lint
 
   const moveFile = (file: string, to: number) =>
     setGroups((gs) => {
@@ -3347,6 +3380,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           Tải lại
         </button>
       </div>
+      <LintBox taskId={t.id} onChanged={load} />
 
       <div className={'grid grid-cols-2 gap-2.5 ' + (mock ? 'sm:grid-cols-3' : 'sm:grid-cols-5')}>
         <Check ok={c.branchOk} title="Tên nhánh" note={c.branchOk ? c.branchNote || 'đúng quy tắc' : c.branchNote || 'không đúng nhánh task'} />
@@ -3546,6 +3580,11 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           ].filter(Boolean)}
           warnings={[
             confirm !== 'pushOnly' && !mock && testsOk === false ? 'Agent báo còn test lỗi.' : '',
+            lint === 'loading' ? 'Đang kiểm format / lint như CI (swiftformat, swiftlint…)…' : '',
+            lintView && !lintView.ok ? `Format / lint: task làm phát sinh lỗi ở ${lintView.own.join(', ')} — app sẽ không push. Nhờ agent sửa${lintView.fixable.length ? ', hoặc bấm «Tự format»' : ''}.` : '',
+            lintView && lintView.ok && lintView.inherited.length
+              ? `Format / lint: ${lintView.inherited.length} file lỗi có sẵn từ nhánh gốc (không do task): ${lintView.inherited.map((f) => f.split('/').pop()).join(', ')} — push được nhưng CI sẽ đỏ. Bấm «Tự format» để sửa (commit riêng).`
+              : '',
             confirm !== 'pushOnly' && review && mustFix(review).length ? `Tự review còn ${mustFix(review).length} điểm cần sửa chưa xử lý.` : '',
             // A UI mockup is never self-reviewed (UI on sample data, judged by its shots): nothing to warn about.
             confirm !== 'pushOnly' && !review && !t.uiMockup ? 'Thay đổi này chưa qua tự review.' : '',
@@ -3553,7 +3592,10 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           ].filter(Boolean)}
           error={confirmErr}
           busy={busy}
-          actions={[{ label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm) }]}
+          actions={[
+            ...(lintView && lintView.fixable.length ? [{ label: fmtBusy ? 'Đang format…' : `Tự format (${lintView.fixable.length} file)`, onClick: formatLint, disabled: fmtBusy || busy }] : []),
+            { label: confirm === 'pushOnly' ? 'Push' : confirm === 'push' ? 'Commit & push' : 'Commit', primary: true, onClick: () => run(confirm), disabled: lint === 'loading' || (!!lintView && !lintView.ok) || fmtBusy },
+          ]}
           onClose={() => setConfirm('')}
         />
       )}
@@ -3746,6 +3788,110 @@ function PublishPreview({ title, text }: { title: string; text: string }) {
           <span className="mt-1 text-[11.5px] text-ink-3">Đăng toàn bộ nội dung dưới phần thông tin đầu file (owner, title…); ảnh trong docs/mockups/ được đính kèm vào trang.</span>
         </div>
       )}
+    </div>
+  )
+}
+
+/**
+ * A worktree of the mainline beside the task's (detached at origin): the agent runs the same test on both to tell a
+ * bug already on the mainline from one of this branch. Made / removed only here, by the user.
+ */
+function ComparePanel({ taskId, running }: { taskId: number; running: boolean }) {
+  const [v, setV] = useState<CompareWorktree | null>(null)
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  const load = useCallback(() => void compareWorktreeAction(taskId).then((r) => setV(r.data ?? null)), [taskId])
+  useEffect(load, [load])
+  if (!v) return null
+  const go = (op: 'make' | 'remove') =>
+    start(async () => {
+      const r = await setCompareWorktreeAction(taskId, op)
+      setMsg(r.message)
+      load()
+    })
+  return (
+    <section aria-labelledby="cmp-h" className={CARD + ' flex flex-col gap-2 text-[12.5px]'}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 id="cmp-h" className="text-[14px] font-semibold">
+          So với {v.mainline}
+        </h2>
+        <Help text={`Một worktree của origin/${v.mainline} (không nhánh, không push được) đặt cạnh worktree task. Khi có, lượt agent sau được đọc và chạy cùng test ở đó để biết lỗi có sẵn từ ${v.mainline} hay do nhánh này; test tạm đặt ở đó agent phải gỡ trước khi xong lượt. Tạo lại = cập nhật lên ${v.mainline} mới nhất.`} />
+        <div className="ml-auto flex gap-2">
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => go('make')}>
+            {busy ? 'Đang làm…' : v.exists ? `Cập nhật lên ${v.mainline} mới nhất` : `Tạo worktree ${v.mainline}`}
+          </button>
+          {v.exists && (
+            <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => go('remove')}>
+              Xoá
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="text-ink-2">
+        {v.exists ? (
+          <>
+            Có: <span className="font-mono">{v.dir}</span>
+            {v.at && (
+              <>
+                {' '}
+                · <span className="font-mono">{v.at.sha.slice(0, 7)}</span> {v.at.subject}
+              </>
+            )}
+          </>
+        ) : (
+          <>Chưa có. Tạo khi cần agent so lỗi với {v.mainline} (vd lỗi UI không rõ có sẵn hay do nhánh).</>
+        )}
+      </div>
+      {running && <div className="text-ink-3">Agent đang chạy — đợi xong mới tạo / xoá được.</div>}
+      {msg && <div className="text-ink-2">{msg}</div>}
+    </section>
+  )
+}
+
+/**
+ * CI's format / lint checks on the task's branch, on demand (local commands, a few seconds to a minute): what the task
+ * made worse (blocks a push), what it found at the base, and the formatters' own fix.
+ */
+function LintBox({ taskId, onChanged }: { taskId: number; onChanged: () => Promise<void> }) {
+  const [v, setV] = useState<LintView | null>(null)
+  const [state, setState] = useState<'' | 'checking' | 'fixing'>('')
+  const [note, setNote] = useState('')
+  const check = async () => {
+    setState('checking')
+    setV(await lintCheckAction(taskId).catch(() => null))
+    setState('')
+  }
+  const fix = async () => {
+    setState('fixing')
+    const r = await formatLintAction(taskId)
+    setNote(r.message)
+    await onChanged()
+    await check()
+  }
+  if (v && !v.configured) return null
+  const short = (f: string) => f.split('/').pop()
+  return (
+    <div className={'flex flex-col gap-1.5 rounded-[9px] border px-3 py-2 text-[12.5px] ' + (v && !v.ok ? 'border-crit/40' : v && v.inherited.length ? 'border-warn/40' : 'border-line')}>
+      <div className="flex flex-wrap items-center gap-2">
+        <b>Format / lint như CI</b>
+        {v && v.ok && !v.inherited.length && <span className="text-good">✓ sạch</span>}
+        {v && !v.ok && <span className="text-crit">✕ task làm phát sinh lỗi ở {v.own.length} file — chặn push</span>}
+        {v && v.ok && v.inherited.length > 0 && <span className="text-warn">! {v.inherited.length} file lỗi có sẵn từ nhánh gốc — CI sẽ đỏ</span>}
+        <span className="ml-auto flex gap-1.5">
+          {v && v.fixes.length > 0 && (
+            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={!!state} onClick={() => void fix()}>
+              {state === 'fixing' ? 'Đang format…' : `Tự format (${v.fixable.length} file)`}
+            </button>
+          )}
+          <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={!!state} onClick={() => void check()}>
+            {state === 'checking' ? 'Đang kiểm…' : v ? 'Kiểm lại' : 'Kiểm'}
+          </button>
+        </span>
+      </div>
+      {v && v.own.length > 0 && <span className="text-ink-2">Do task: {v.own.map(short).join(', ')}</span>}
+      {v && v.inherited.length > 0 && <span className="text-ink-3">Có sẵn (task không đụng / không làm tệ hơn): {v.inherited.map(short).join(', ')}</span>}
+      {v && v.fixes.length > 0 && <span className="text-ink-3">«Tự format» chạy: {v.fixes.map((x) => x.split(' ').slice(0, 5).join(' ')).join(' · ')} — rồi bạn xem thay đổi và commit riêng (vd «style: format»).</span>}
+      {note && <span className="text-ink-2">{note}</span>}
     </div>
   )
 }

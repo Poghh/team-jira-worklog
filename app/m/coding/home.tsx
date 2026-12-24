@@ -2,19 +2,18 @@
 
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useState, useTransition } from 'react'
+import { Fragment, useCallback, useEffect, useState, useTransition } from 'react'
 
 import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
-import { EFFORTS, MODELS, STAGES, modelLabel } from '@/lib/modules/coding/stages'
+import { EFFORTS, MODELS, STAGES, modelLabel, modelName } from '@/lib/modules/coding/stages'
 import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
-import type { ServerHealth } from '@/lib/server-health'
 
 import { Ago, BACK_BTN, BranchPicker, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Step } from '../code-review/ui'
-import { runDestinationsAction, checkXcodeAction, clearDevCacheAction, devCacheAction, serverHealthAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
+import { chooseFolderAction, worktreeRootOptionsAction, type FolderOption, runDestinationsAction, checkXcodeAction, xcodesAction, teamWorksAction, docLessonsAction, removeDocLessonAction, addTemplatePageAction, discardRepoDraftAction, draftRepoNotesAction, repoNotesAction, saveRepoNotesAction, branchesAction, createFeatureAction, driveFoldersAction, joinInfoAction, modelSeenAction, removeTemplatePageAction, saveCodingConfigAction, ticketAction } from './actions'
 import { ConfirmDialog } from './confirm'
 import { Help } from './help'
 import { usePoll } from './use-poll'
@@ -119,106 +118,6 @@ export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: str
 }
 
 /** Above this the server is worth restarting (a dev server grows over days). */
-const RESTART_AT = 4 * 1024 ** 3
-
-function gb(n: number) {
-  return n >= 1024 ** 3 ? `${(n / 1024 ** 3).toFixed(1)} GB` : `${Math.round(n / 1024 ** 2)} MB`
-}
-
-function uptime(sec: number) {
-  const d = Math.floor(sec / 86400)
-  const h = Math.floor((sec % 86400) / 3600)
-  return d ? `${d} ngày ${h} giờ` : h ? `${h} giờ` : `${Math.max(1, Math.floor(sec / 60))} phút`
-}
-
-/**
- * The app server: its memory, and whether a restart now would cut off work
- * running in some module. The restart itself is the user's (the server runs
- * in their terminal).
- */
-function ServerBox() {
-  const [h, setH] = useState<ServerHealth | null>(null)
-  const [open, setOpen] = useState(false)
-  const load = useCallback(async () => setH(await serverHealthAction().catch(() => null)), [])
-  useEffect(() => {
-    void load()
-    const id = setInterval(() => void load(), 30000)
-    return () => clearInterval(id)
-  }, [load])
-  if (!h) return null
-  const heavy = h.memBytes >= RESTART_AT
-  const free = h.busy.length === 0
-  const tone = heavy ? 'bg-warn-soft text-warn' : 'bg-surface-2 text-ink-2'
-  return (
-    <div className="relative">
-      <button type="button" className={'rounded-full px-2.5 py-[3px] text-[12px] ' + tone} onClick={() => setOpen((x) => !x)} title="Server của app: RAM, và có khởi động lại được ngay không">
-        Server {gb(h.memBytes)} · {free ? 'khởi động lại được' : `${h.busy.length} việc đang chạy`}
-      </button>
-      {open && (
-        <div className={CARD + ' absolute right-0 z-20 mt-1 flex w-[340px] flex-col gap-2 text-[12.5px] shadow-lg'}>
-          <div>
-            RAM: <b>{gb(h.memBytes)}</b> · chạy được {uptime(h.uptimeSec)}
-            {h.dev ? ' · chế độ dev' : ''}
-          </div>
-          {heavy && <div className="text-warn">RAM đã cao — nên khởi động lại server{free ? '' : ' khi các việc dưới đây xong'}.</div>}
-          {free ? (
-            <div className="text-good">Không có việc nào đang chạy — khởi động lại được ngay.</div>
-          ) : (
-            <div className="flex flex-col gap-1">
-              <span className="text-ink-2">Đang chạy (khởi động lại sẽ cắt ngang):</span>
-              {h.busy.map((b, i) => (
-                <Link key={i} href={b.href} className="truncate text-accent-ink hover:underline">
-                  {b.label}
-                </Link>
-              ))}
-            </div>
-          )}
-          <div className="text-ink-3">
-            Khởi động lại: trong tab terminal đang chạy server, bấm <code>Ctrl+C</code> rồi chạy lại <code>{h.dev ? 'npx next dev -p 4000' : 'npx next start -p 4000'}</code>.
-          </div>
-          {h.dev && <DevCache />}
-          <button type="button" className={BTN + ' self-start'} onClick={() => void load()}>
-            Kiểm tra lại
-          </button>
-        </div>
-      )}
-    </div>
-  )
-}
-
-/** The dev server's caches on disk (Turbopack's never trims itself: it reached 170 GB and slowed every start). */
-function DevCache() {
-  const [bytes, setBytes] = useState<number | null>(null)
-  const [msg, setMsg] = useState('')
-  const [busy, start] = useTransition()
-  useEffect(() => {
-    void devCacheAction().then((r) => setBytes(r.bytes), () => setBytes(null))
-  }, [])
-  return (
-    <div className="flex flex-wrap items-center gap-2 border-t border-line pt-2">
-      <span className="min-w-0 flex-1">
-        Cache dev: <b>{bytes === null ? 'đang đo…' : gb(bytes)}</b>
-      </span>
-      <button
-        type="button"
-        className={BTN}
-        disabled={busy || !bytes}
-        title="Xoá cache của next dev (.next/dev/cache, trace) — Next tự tạo lại phần cần; trang đang mở không bị ảnh hưởng"
-        onClick={() =>
-          start(async () => {
-            const r = await clearDevCacheAction()
-            setMsg(r.ok ? `Đã xoá ${gb(r.freed ?? 0)}.` : r.message)
-            setBytes((await devCacheAction().catch(() => null))?.bytes ?? 0)
-          })
-        }
-      >
-        {busy ? 'Đang xoá…' : 'Xoá cache'}
-      </button>
-      {msg && <span className="w-full text-[12px] text-ink-3">{msg}</span>}
-    </div>
-  )
-}
-
 export function CodingHome({
   claude,
   config,
@@ -274,7 +173,6 @@ export function CodingHome({
           <h1 className="text-[22px] font-semibold tracking-tight">{tab === 'config' ? 'Cấu hình Coding' : tab === 'new' ? 'Việc mới' : 'Coding'}</h1>
         </div>
         <div className="flex flex-wrap items-center gap-2">
-          <ServerBox />
           <span className={'text-[12px] ' + (claude.ok ? 'text-ink-3' : 'text-crit')}>{claude.ok ? `Claude sẵn sàng${running ? ` · ${tasks.filter((t) => t.state === 'running').length} agent đang chạy` : ''}` : claude.problem}</span>
           <button type="button" className={BTN_LG} onClick={() => go('config')}>
             Cấu hình
@@ -1379,7 +1277,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           {field('Scheme test', 'Scheme xcodebuild dùng để chạy unit test.', <input value={c.scheme} onChange={(e) => set('scheme', e.target.value)} className={INPUT} />)}
           {field('Destination', 'Vd platform=iOS Simulator,name=iPhone 17,OS=27.2', <input value={c.destination} onChange={(e) => set('destination', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
           {field('Tham số thêm', 'Vd -workspace CTalk.xcworkspace -testPlan Unit', <input value={c.testArgs} onChange={(e) => set('testArgs', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
-          {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất).', <input value={c.worktreeRoot} onChange={(e) => set('worktreeRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} />)}
+          {field('Thư mục worktree', 'Nằm ngoài thư mục app; không dùng thư mục tạm (khởi động lại máy là mất). Để trên ổ cứng rời được (vd /Volumes/TenO/jira-logwork-coding): rút ổ thì app tự tạm dừng agent, cắm lại tự chạy tiếp — xem Settings → Dung lượng.', <WorktreeRootInput value={c.worktreeRoot} onChange={(x) => set('worktreeRoot', x)} />)}
           {field(
             'Trình sửa code',
             'App mở worktree của task (nút «Mở trong …» ở Task & code và trang task). Trống = tự tìm Visual Studio Code trên máy. Dùng Cursor… thì ghi đường dẫn .app. Xcode cho repo iOS chọn ở cấu hình từng repo bên dưới.',
@@ -1431,35 +1329,38 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
         <p className="text-[12px] text-ink-3">
           Nhánh mang code mới vào nhánh của việc (cảnh báo sync và quét ảnh hưởng dùng nhánh này). “Theo quy tắc” = §2: chưa từng merge vào ctalk/develop thì rebase, đã merge thì merge. Hiện team: iOS Lite và Lite SDK lấy từ master; iOS Classic rebase develop. Tiền tố nhánh: iOS Lite, Lite SDK dùng ctalk/ (ctalk/feature/…); iOS Classic không có tiền tố (feature/…) — nhánh ctalk/… vẫn được nhận ở mọi repo.
         </p>
-        {repos.map((r) => {
-          const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
-          const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
-          return (
-            <div key={r.id} className="grid items-end gap-2 sm:grid-cols-[160px_140px_1fr_1fr]">
-              <span className="pb-1.5 text-[12.5px] font-medium">{r.name}</span>
-              {field(
-                'Tiền tố nhánh',
-                'ctalk/ hoặc trống',
+        <div className="grid items-center gap-x-2 gap-y-2 sm:grid-cols-[160px_200px_1fr_1fr]">
+          <span className="hidden sm:block" />
+          <span className="hidden text-[12.5px] font-medium sm:block">
+            Tiền tố nhánh <span className="font-normal text-ink-3">(ctalk/ hoặc trống)</span>
+          </span>
+          <span className="hidden text-[12.5px] font-medium sm:block">
+            Lấy code mới từ nhánh <span className="font-normal text-ink-3">(trống = master)</span>
+          </span>
+          <span className="hidden text-[12.5px] font-medium sm:block">Cách đồng bộ</span>
+          {repos.map((r) => {
+            const v = { from: c.repoSync?.[r.id]?.from ?? '', how: c.repoSync?.[r.id]?.how ?? 'rule' }
+            const put = (patch: Partial<typeof v>) => set('repoSync', { ...(c.repoSync ?? {}), [r.id]: { ...v, ...patch } })
+            return (
+              <Fragment key={r.id}>
+                <span className="pt-2 text-[12.5px] font-medium sm:pt-0">{r.name}</span>
                 <input
                   value={c.repoBranchPrefix?.[r.id] ?? 'ctalk/'}
                   onChange={(e) => set('repoBranchPrefix', { ...(c.repoBranchPrefix ?? {}), [r.id]: e.target.value })}
                   placeholder="(không có)"
+                  aria-label={`${r.name}: tiền tố nhánh`}
                   className={INPUT + ' font-mono text-[12px]'}
-                />,
-              )}
-              {field('Lấy code mới từ nhánh', 'Trống = master', <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" className={INPUT + ' font-mono text-[12px]'} />)}
-              {field(
-                'Cách đồng bộ',
-                '',
-                <select value={v.how} onChange={(e) => put({ how: e.target.value as 'rule' | 'rebase' | 'merge' })} className={INPUT}>
+                />
+                <input value={v.from} onChange={(e) => put({ from: e.target.value })} placeholder="master" aria-label={`${r.name}: lấy code mới từ nhánh`} className={INPUT + ' font-mono text-[12px]'} />
+                <select value={v.how} onChange={(e) => put({ how: e.target.value as 'rule' | 'rebase' | 'merge' })} aria-label={`${r.name}: cách đồng bộ`} className={INPUT}>
                   <option value="rule">Theo quy tắc (rebase / merge)</option>
                   <option value="rebase">Luôn rebase</option>
                   <option value="merge">Luôn merge</option>
-                </select>,
-              )}
-            </div>
-          )
-        })}
+                </select>
+              </Fragment>
+            )
+          })}
+        </div>
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>
@@ -1496,6 +1397,14 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
                   'Lệnh chuẩn bị worktree (app chạy một lần khi tạo worktree task)',
                   'vd iOS Classic: xcodegen && pod install — trống = không cần',
                   <input value={v.setup ?? ''} onChange={(e) => put({ setup: e.target.value })} className={INPUT + ' font-mono text-[12px]'} />,
+                )}
+              </span>
+              <span className="hidden sm:block" />
+              <span className="sm:col-span-3">
+                {field(
+                  'Kiểm format / lint như CI (mỗi dòng một lệnh)',
+                  'vd iOS Lite: swiftformat --lint . và swiftlint lint --quiet — agent phải chạy sạch trước khi xong lượt; app chạy lại trước khi push, lỗi thì không push. Trống = không kiểm.',
+                  <textarea value={v.lint ?? ''} onChange={(e) => put({ lint: e.target.value })} rows={2} placeholder={'swiftformat --lint .\nswiftlint lint --quiet'} className={INPUT + ' font-mono text-[12px]'} />,
                 )}
               </span>
             </div>
@@ -1696,11 +1605,19 @@ function TeamWorksList() {
 /** Model / effort per kind of agent turn: strong where a mistake spreads, cheaper where the work is narrow. */
 function StageModels({ value, onChange }: { value: Record<string, { model: string; effort: string }>; onChange: (v: Record<string, { model: string; effort: string }>) => void }) {
   const put = (id: string, k: 'model' | 'effort', v: string) => onChange({ ...value, [id]: { model: value[id]?.model ?? '', effort: value[id]?.effort ?? '', [k]: v } })
+  const [seen, setSeen] = useState<Awaited<ReturnType<typeof modelSeenAction>>>({})
+  useEffect(() => {
+    void modelSeenAction().then(setSeen)
+  }, [])
   return (
     <div className="flex flex-col gap-1.5">
       <h3 className="text-[13px] font-semibold">Model theo từng khâu</h3>
       <p className="text-[12px] text-ink-3">
-        Giá / 1 triệu token (vào / ra): {MODELS.map((m) => `${m.label} ${m.price}`).join(' · ')}. Effort quyết định agent nghĩ và đi bao nhiêu bước — thường ảnh hưởng chi phí nhiều như đổi model. Để «Mặc định» là theo cột gợi ý.
+        Mặc định mọi khâu dùng bản mới nhất của từng loại (Opus / Sonnet / Haiku): Claude CLI có model mới là agent dùng luôn. «Đang chạy» là model thật của lượt gần nhất ở khâu đó. Muốn giữ bản cũ thì chọn bản «cố định». Giá / 1 triệu token (vào / ra) của bản cố định:{' '}
+        {MODELS.filter((m) => m.price)
+          .map((m) => `${m.label.replace(' (cố định)', '')} ${m.price}`)
+          .join(' · ')}
+        ; bản mới hơn có thể giá khác. Effort quyết định agent nghĩ và đi bao nhiêu bước — thường ảnh hưởng chi phí nhiều như đổi model. Để «Mặc định» là theo cột gợi ý.
       </p>
       <div className="overflow-x-auto">
         <table className="w-full text-[12.5px]">
@@ -1725,6 +1642,11 @@ function StageModels({ value, onChange }: { value: Record<string, { model: strin
                       </option>
                     ))}
                   </select>
+                  {seen[st.id] && (
+                    <div className="mt-0.5 text-[11.5px] text-ink-3" title={`${seen[st.id]!.model} — từ ${new Date(seen[st.id]!.at * 1000).toLocaleString('vi-VN')}`}>
+                      Đang chạy: {modelName(seen[st.id]!.model)}
+                    </div>
+                  )}
                 </td>
                 <td className="py-1.5 pr-2">
                   <select value={value[st.id]?.effort ?? ''} onChange={(e) => put(st.id, 'effort', e.target.value)} className={INPUT + ' !py-1'}>
@@ -1743,5 +1665,53 @@ function StageModels({ value, onChange }: { value: Record<string, { model: strin
         </table>
       </div>
     </div>
+  )
+}
+
+const GiB = 1024 ** 3
+
+/** Worktree folder: typed, picked in Finder, or one of the disks plugged in now (with its free space). */
+function WorktreeRootInput({ value, onChange }: { value: string; onChange: (v: string) => void }) {
+  const [opts, setOpts] = useState<FolderOption[]>([])
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    void worktreeRootOptionsAction().then(setOpts, () => {})
+  }, [])
+  return (
+    <span className="flex flex-col gap-1.5">
+      <span className="flex gap-1.5">
+        <input value={value} onChange={(e) => onChange(e.target.value)} className={INPUT + ' min-w-0 flex-1 font-mono text-[12px]'} aria-label="Thư mục worktree" />
+        <button
+          type="button"
+          className={BTN + ' shrink-0'}
+          disabled={busy}
+          onClick={(e) => {
+            e.preventDefault()
+            start(async () => {
+              const p = await chooseFolderAction(value)
+              if (p) onChange(p)
+            })
+          }}
+        >
+          {busy ? 'Đang mở Finder…' : 'Chọn thư mục…'}
+        </button>
+      </span>
+      {opts.length > 0 && (
+        <span className="flex flex-wrap items-center gap-1.5 text-[12px]">
+          <span className="text-ink-3">Gợi ý:</span>
+          {opts.map((o) => (
+            <button
+              key={o.path}
+              type="button"
+              onClick={(e) => (e.preventDefault(), onChange(o.path))}
+              title={o.path}
+              className={'rounded-full border px-2 py-[1px] ' + (value === o.path ? 'border-accent bg-accent-soft text-accent-ink' : 'border-line text-ink-2 hover:border-line-strong')}
+            >
+              {o.label} · còn {Math.round(o.free / GiB)} GB
+            </button>
+          ))}
+        </span>
+      )}
+    </span>
   )
 }

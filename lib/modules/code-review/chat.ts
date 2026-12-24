@@ -1,5 +1,7 @@
 import 'server-only'
 
+import { isPaused } from '@/lib/pause'
+
 import { spawn } from 'node:child_process'
 import fs from 'node:fs/promises'
 import path from 'node:path'
@@ -275,6 +277,7 @@ export async function sendChat(roundId: number, text: string, findingId = 0, pro
   const round = getRound(roundId)
   if (!round) return { ok: false, message: 'Không thấy vòng review này nữa (có thể đã bị xoá) — tải lại trang.' }
   if (round.state !== 'done') return { ok: false, message: 'Chỉ trao đổi được với vòng review đã xong.' }
+  if (isPaused()) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi gửi.' }
   if (listMessages(roundId).some((m) => m.state === 'running')) {
     return { ok: false, message: 'Claude đang trả lời tin trước — đợi chút.' }
   }
@@ -446,6 +449,13 @@ async function finalize(m: MessageRow) {
     if (result.session_id) updateRound(m.roundId, { sessionId: result.session_id })
   }
   await cleanup(m.roundId, m.workdir)
+}
+
+/** The app paused: replies being written are stopped (the reviewer sends again later). */
+export async function pauseChats(): Promise<number> {
+  const running = runningMessages()
+  for (const m of running) await cancelChat(m.id)
+  return running.length
 }
 
 export async function cancelChat(messageId: number) {

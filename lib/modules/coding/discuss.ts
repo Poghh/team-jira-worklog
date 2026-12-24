@@ -21,6 +21,7 @@ import { INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, AGENT_FLAGS, a
 import { KIND_LABEL, TASK_STATE_LABEL, type TaskState, isItemKind } from './model'
 import { taskScope } from './scope'
 import { stagePick } from './stages'
+import { noteModelSeen } from './model-seen'
 import { getFeature, getTaskRow, listMessages, toTask } from './store'
 
 /*
@@ -42,7 +43,7 @@ const MAX_MESSAGE = 60_000
 /** Turns given back as a recap when the session starts afresh. */
 const RECAP_TURNS = 12
 /** The strong model, for a turn the user asks to think harder about. */
-const DEEP = { model: 'claude-opus-5-5', effort: 'high' }
+const DEEP = { model: 'opus', effort: 'high' }
 
 export const ACTION_KINDS = ['assign', 'doc_part', 'pick_mockup', 'sdk_test', 'self_review', 'stop', 'open_tab'] as const
 export type DiscussActionKind = (typeof ACTION_KINDS)[number]
@@ -273,6 +274,8 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const t = getTaskRow(taskId)
   if (!t) return { ok: false, message: 'Không thấy task.' }
   if (rows(taskId).some((m) => m.state === 'running')) return { ok: false, message: 'Claude đang trả lời tin trước — đợi chút hoặc bấm Dừng.' }
+  const { isPaused } = await import('@/lib/pause')
+  if (isPaused()) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi gửi.' }
   const { agentBlocked } = await import('./runner')
   const blocked = await agentBlocked(taskId)
   if (blocked) return { ok: false, message: blocked }
@@ -368,8 +371,24 @@ export async function reapDiscuss() {
       continue
     }
     finish(m.id, 'done', { body: out.reply.trim(), actions: JSON.stringify(cleanActions(out.actions)), costUsd: result.total_cost_usd ?? 0 })
+    // «Hỏi kỹ» runs another model than the chat stage: only the stage's own turns tell what it runs with.
+    if (m.model === stagePick(getCodingConfig().stageModels, 'chat').model) noteModelSeen('chat', log)
     if (result.session_id) await setBasis(m.taskId, { discussSession: result.session_id })
   }
+}
+
+/** The app paused: replies being written are stopped (the user sends again later). */
+export async function pauseDiscuss(): Promise<number> {
+  const running = db.select().from(codingDiscuss).where(eq(codingDiscuss.state, 'running')).all()
+  for (const m of running) {
+    if (m.pid) {
+      try {
+        process.kill(-m.pid, 'SIGTERM')
+      } catch {}
+    }
+    finish(m.id, 'cancelled', { message: 'Tạm dừng (tắt / sleep máy) — gửi lại khi chạy tiếp.' })
+  }
+  return running.length
 }
 
 export async function cancelDiscuss(taskId: number): Promise<boolean> {

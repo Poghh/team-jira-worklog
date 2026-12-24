@@ -19,6 +19,7 @@ import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
 import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
+import { PAUSED_MSG, isPaused } from '@/lib/pause'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { heldByMate, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
 import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
@@ -28,8 +29,9 @@ import { unmergedTasks } from './pr'
 import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
+import { noteModelSeen } from './model-seen'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from './sections'
-import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
+import { CASES_ONLY_TAG, scopeLines, isLibraryRepo, AGENT_SCHEMA, RESOLVE_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -90,6 +92,10 @@ export async function codingTick() {
   if (g.__codingTicking) return
   g.__codingTicking = true
   try {
+    // The worktree folder on a removable drive: unplugged → paused by itself, plugged back → resumed.
+    await import('@/lib/pause').then((m) => m.watchDrive()).catch(() => {})
+    // What is «Dọn được ngay» on disk (done work, old logs…): cleaned by itself now and then (Settings → Dung lượng).
+    await import('@/lib/storage').then((m) => m.tickAutoClean()).catch(() => {})
     await reap()
     // «Trao đổi» turns finished.
     const { reapDiscuss } = await import('./discuss')
@@ -252,7 +258,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   const blocked = await agentBlocked(task.id)
   if (blocked) return { ok: false, message: blocked }
   const owner = getFeature(task.featureId)
-  const investigating = owner ? modeOf(task, owner) !== 'code' : false
+  const investigating = owner ? !['code', 'resolve'].includes(modeOf(task, owner)) : false
   // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
   const sketching = Boolean(task.uiMockup && text.startsWith(SKETCH_TAG))
   if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
@@ -261,7 +267,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
     // A branch that exists already (a teammate's, pushed) is not cut here: the agent carries on from its code.
     const repoPath = getRepo(task.repoId)?.localPath
     const cut = !repoPath || !task.branch || (await branchWhere(repoPath, task.branch).catch(() => 'new' as const)) === 'new'
-    const waiting = task.uiMockup || !cut ? [] : await unmergedTasks(task.featureId, task.id)
+    const waiting = task.uiMockup || task.mode === 'resolve' || !cut ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
@@ -328,6 +334,12 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
   if (!repo) return { ok: false, message: 'Repo của task không còn trong Cấu hình Code review.' }
   if (!cfg.member) return { ok: false, message: 'Chưa đặt tên member trong Cấu hình Coding.' }
   if (cfg.maxCostUsd > 0 && featureCost(feature.id) >= cfg.maxCostUsd) return { ok: false, message: `Việc này đã dùng hết giới hạn $${cfg.maxCostUsd} — tăng giới hạn trong Cấu hình nếu muốn chạy tiếp.` }
+  // The app paused: the turn waits in line like a full queue, and starts on «Chạy lại».
+  if (isPaused()) {
+    const waiting = queuedMessages(taskId).filter((q) => q.body !== REVIEW_MARK)
+    if (extra || !waiting.length) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
+    return { ok: true, queued: true, message: PAUSED_MSG }
+  }
   // This task's own claim is in `preparing`: count the others.
   if (runningAgents().length + preparing.size - 1 >= Math.max(1, cfg.concurrency)) {
     // Full: wait in line instead of refusing — it starts by itself when an agent is free (drainQueue).
@@ -354,12 +366,19 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
     try {
       const sketchAsk = task.uiMockup ? (extra.startsWith(SKETCH_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(SKETCH_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const mode = sketchAsk ? 'investigate' : modeOf(task, feature)
-      const readOnly = mode !== 'code'
+      const readOnly = mode !== 'code' && mode !== 'resolve'
       const addDirs = [feature.folder, KIT].filter(Boolean)
       let peerText = ''
+      let compareNote = ''
       let workdir: string
       const others: Array<{ name: string; dir: string; base: string }> = []
-      if (mode === 'code') {
+      let resolveText = ''
+      if (mode === 'resolve') {
+        // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
+        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
+        const { prepareResolve } = await import('./resolve')
+        resolveText = await prepareResolve(task, workdir, scope.base, scope.target, taskPrefixesOf(cfg, repo.id))
+      } else if (mode === 'code') {
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '', xcodeEnv(cfg, repo.id))
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
@@ -371,6 +390,12 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
           if (!casesPrev) await autoEmbedSdk(taskId, workdir).catch(() => null)
         }
         peerText = peer.text
+        // The mainline beside the task (made from the task page): to tell a bug already there from one of this branch.
+        const cmp = compareDirOf(workdir, syncOf(cfg, repo.id).from)
+        if (await folderExists(cmp)) {
+          addDirs.push(cmp)
+          compareNote = `Worktree so sánh: \`${cmp}\` — bản origin/${syncOf(cfg, repo.id).from} (detached), app tạo để biết lỗi có sẵn từ ${syncOf(cfg, repo.id).from} hay do nhánh này. Được đặt test / mock tạm ở đó để chạy cùng test, gỡ hết trước khi xong lượt; không commit ở đó.`
+        }
         // UI already coded and approved in the app's mockup task: taken over, not written again.
         if (!task.uiMockup) {
           const { mockupNote } = await import('./mockup-code')
@@ -466,8 +491,10 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}`
-          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
+          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+          : resolveText
+          ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
+          : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
       const lessons = !sketchAsk && (mode === 'doc' || mode === 'analyze') ? await docLessonsText(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd').catch(() => '') : ''
@@ -484,7 +511,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : mode === 'resolve' ? RESOLVE_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -518,6 +545,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
  * press "viết tiếp". A code task whose branch was never confirmed waits for the user.
  */
 async function drainQueue() {
+  // Paused (the machine is about to sleep / shut down): what waits keeps waiting until «Chạy lại».
+  if (isPaused()) return
   const cfg = getCodingConfig()
   for (const id of tasksWithQueue()) {
     if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) return
@@ -616,6 +645,13 @@ async function notesLine(names: string[]): Promise<string> {
   return have.length ? `- Ghi chú kiến trúc repo (ĐỌC TRƯỚC khi đọc code — cách repo tổ chức, thêm màn / tính năng ở đâu, build / test, chỗ cần tránh): ${have.join('; ')}` : ''
 }
 
+/** The repo's CI format / lint checks: the agent leaves them clean before ending a turn (the app checks again before a push). */
+function lintRule(repoId: string): string {
+  const cmds = (getCodingConfig().repoTests[repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
+  if (!cmds.length) return ''
+  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — chạy từng lệnh riêng, không nối bằng && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`; Rust: đúng lệnh trên, bỏ \`-- --check\`), không format cả repo bằng tay, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`). Lỗi có sẵn ở file task không đụng (từ nhánh gốc): không sửa, chỉ nêu trong câu trả lời — app tách riêng phần đó. Kết quả lint KHÔNG ghi vào \`tests\` (\`tests\` chỉ là unit / UI test).`
+}
+
 function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
   const own = cfg.repoTests[repoId]
   if (own?.command) return own.command
@@ -703,6 +739,7 @@ async function firstPrompt(
     mode === 'code' ? '- Dòng trắng có thụt lề (`    `): Edit / Write làm mất khoảng trắng, app TỰ trả lại sau mỗi lượt (cả các file chỉ bị mất thụt lề cũng về đúng bản gốc). Đừng tìm cách sửa, đừng báo vướng vì chuyện này.' : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
+    mode === 'code' ? lintRule(task.repoId) : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
@@ -825,7 +862,10 @@ function replyLangLine(feature: { steps: string }): string {
 }
 
 /** Agents test on their own simulator only (test-sim.ts shuts it down after the turn). */
-const SIM_RULE = 'Simulator: chỉ chạy test trên đúng simulator trong lệnh test (máy riêng cho agent). Không đổi `-destination`, không boot / mở / cài app lên simulator khác (simulator khác là máy người dùng đang dùng), không chạy nhiều lệnh xcodebuild song song — chạy lần lượt, lọc bằng `-only-testing` khi chỉ cần vài bộ test. App tự tắt simulator này khi lượt của bạn xong.'
+/** The mainline worktree beside a task's (`<worktree>-<mainline>`): made from the task page, for comparing. */
+export const compareDirOf = (worktree: string, mainline: string) => `${worktree.replace(/\/+$/, '')}-${mainline.replace(/[^A-Za-z0-9._-]+/g, '_')}`
+
+const SIM_RULE = 'Simulator: chạy test trên simulator trong lệnh test (máy riêng cho agent). Chỉ khi cần thêm loại máy (vd iPad) mới đổi `-destination`, sang simulator tên bắt đầu bằng «Agent»: có sẵn đúng loại thì dùng lại, chưa có thì tự tạo (`xcrun simctl create "Agent …" <device type> <runtime>`, xem loại máy / runtime bằng `xcrun simctl list`). Không boot / mở / cài app lên simulator nào không tên «Agent …» (đó là máy người dùng đang dùng). Không chạy nhiều lệnh xcodebuild song song — chạy lần lượt, lọc bằng `-only-testing` khi chỉ cần vài bộ test. App tự tắt simulator trong lệnh test khi lượt của bạn xong.'
 
 /** A document turn returns only the parts it changed once a draft exists: the whole document in one answer
  *  is slow, costly and can run past the CLI's output limit. */
@@ -948,6 +988,9 @@ async function finalize(m: MessageRow) {
   const out = carryOver(parseAgentResult(res?.structured_output), allResults(log).slice(0, -1).map((r) => parseAgentResult(r.structured_output)))
   const task = getTaskRow(m.taskId)
   if (!task) return
+  // Which model the turn really ran with (a short name like «opus» resolves to the newest): shown in Settings.
+  const ownerOf = getFeature(task.featureId)
+  if (ownerOf) noteModelSeen(m.logPath.endsWith(`${SKETCH_LOG}.jsonl`) ? 'sketch' : stageOf(modeOf(task, ownerOf), task.uiMockup, m.logPath.endsWith(`${SECTION_LOG}.jsonl`)), log)
   if (m.logPath.endsWith(`${SKETCH_LOG}.jsonl`)) return finalizeSketch(m, task, res, log)
   const sectionTurn = m.logPath.endsWith(`${SECTION_LOG}.jsonl`)
   // A resumed session reports what the WHOLE session cost so far: only the part since its last turn is this turn's.
@@ -1040,9 +1083,14 @@ async function finalize(m: MessageRow) {
     await saveDoc(feature!, task, merged.text, out.docTitle || docTitleOf(merged.raw)).catch((err) => console.error('[coding] doc', err))
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
+  // A resolve turn: what was decided per file, kept across turns (a later turn names only the files it touched).
+  if (mode === 'resolve') {
+    const { saveResolutions } = await import('./resolve')
+    saveResolutions(task.id, res?.structured_output as { resolutions?: unknown; impact?: unknown } | undefined)
+  }
   // Blank lines that lost their indent (the agent's Edit / Write drop trailing spaces; the team rejects it): put back.
   if (mode === 'code' && feature && task.worktree) await fixBlankIndent(task.id, task.worktree, taskScope(task, feature).base)
-  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
+  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' || mode === 'resolve' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
@@ -2160,6 +2208,7 @@ function stageOf(mode: TaskMode, uiMockup: boolean, sectionTurn: boolean): Stage
   if (mode === 'analyze') return sectionTurn ? 'docEdit' : 'analyze'
   if (mode === 'doc') return sectionTurn ? 'docEdit' : 'docWrite'
   if (mode === 'code') return uiMockup ? 'mockup' : 'code'
+  if (mode === 'resolve') return 'code'
   if (mode === 'change' || mode === 'impact') return 'scan'
   if (mode === 'plan') return 'plan'
   if (mode === 'lessons') return 'lessons'
@@ -2592,6 +2641,11 @@ export async function startReview(taskId: number, o: { part?: string } = {}): Pr
   if (blocked) return { ok: false, message: blocked }
   if (preparing.has(taskId) || listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy.' }
   const cfg = getCodingConfig()
+  if (isPaused()) {
+    if (o.part) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi thử lại.' }
+    if (!queuedMessages(taskId).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId, role: 'user', body: REVIEW_MARK, state: 'queued' })
+    return { ok: true, queued: true, message: PAUSED_MSG }
+  }
   if (runningAgents().length + preparing.size >= Math.max(1, cfg.concurrency)) {
     if (o.part) return { ok: false, message: `Đang chạy đủ ${cfg.concurrency} agent — thử lại sau.` }
     // Full: the review waits in line (a marker the queue drain turns back into a review).
@@ -2720,6 +2774,8 @@ async function finalizeReview(m: MessageRow) {
   const cost = res?.total_cost_usd ?? 0
   const task = getTaskRow(m.taskId)
   if (!task) return
+  const reviewOf = getFeature(task.featureId)
+  noteModelSeen(reviewOf && modeOf(task, reviewOf) === 'doc' ? 'docReview' : 'codeReview', log)
   if (!res || res.is_error || !out) {
     const why = res?.errors?.join(' ') || res?.result || strayLines(log) || 'reviewer dừng mà không trả kết quả.'
     if (isQuotaError(String(why)) && markAccountExhausted(getReviewConfig().claudeAccount)) {
@@ -3235,19 +3291,43 @@ export async function refreshStatus(featureId: number) {
   await writeTeamFile(featureId, (feat, t) => docPath(feat, t)).catch((err) => console.error('[coding] team file', err))
 }
 
-export async function stopAgent(taskId: number) {
+export async function stopAgent(taskId: number, message = 'Bạn đã dừng agent.') {
   for (const m of listMessages(taskId).filter((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')) {
     if (m.pid) {
       try {
         process.kill(-m.pid, 'SIGTERM')
       } catch {}
     }
-    finishMessage(m.id, 'cancelled', { message: 'Bạn đã dừng agent.' })
+    finishMessage(m.id, 'cancelled', { message })
   }
   // Stopped while only rewriting cases: the code is as it was, so is the task.
   const prev = casesPrevOf(getTaskRow(taskId)?.basis)
   if (prev) patchBasis(taskId, { casesPrev: '' })
   patchTask(taskId, { state: (prev || 'stopped') as TaskState })
+}
+
+/**
+ * The app paused: every agent / self-review turn running is stopped and put back in line — a turn carries on from
+ * where the worktree and the shared folder are (same session), a review runs again. Returns what was stopped.
+ */
+export async function pauseCodingAgents(): Promise<string[]> {
+  const out: string[] = []
+  const taskIds = [...new Set(runningAgents().map((m) => m.taskId))]
+  for (const id of taskIds) {
+    const task = getTaskRow(id)
+    if (!task) continue
+    const running = listMessages(id).filter((x) => (x.role === 'agent' || x.role === 'review') && x.state === 'running')
+    const review = running.some((m) => m.role === 'review')
+    const casesOnly = casesPrevOf(task.basis) ? listMessages(id).filter((x) => x.role === 'user' && x.body.startsWith(CASES_ONLY_TAG)).at(-1)?.body : ''
+    await stopAgent(id, 'Tạm dừng (tắt / sleep máy) — tự chạy tiếp khi bấm «Chạy lại».')
+    if (review) {
+      if (!queuedMessages(id).some((q) => q.body === REVIEW_MARK)) insertMessage({ taskId: id, role: 'user', body: REVIEW_MARK, state: 'queued' })
+    } else {
+      insertMessage({ taskId: id, role: 'user', body: casesOnly || 'Lượt trước bị tạm dừng giữa chừng (tắt / sleep máy). Làm tiếp đúng việc đang dở từ trạng thái hiện tại của worktree và thư mục chung — không làm lại phần đã xong; build / test đang chạy dở thì chạy lại.', state: 'queued' })
+    }
+    out.push(`${task.jiraKey || task.title}${review ? ' (tự review)' : ''}`)
+  }
+  return out
 }
 
 export interface TurnView {
