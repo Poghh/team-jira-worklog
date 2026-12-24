@@ -1453,6 +1453,8 @@ export interface FeatureSteps {
   noMockup?: Record<string, string[]>
   /** Repos the user said need no TDD on this work: repo name → why / when / who. The TDD step does not wait on them. */
   noTdd?: Record<string, { reason: string; at: string; by: string }>
+  /** Apps the user said need no functional description on this work: repo name → why / when / who. The description step leaves them out. */
+  noSpec?: Record<string, { reason: string; at: string; by: string }>
   /** Subtasks this member picked to do (Jira key → when): teammates see them taken. */
   picks?: Record<string, { at: string }>
   /** The next stage of a teammate's finished work on Jira: their parent task → this member's, their subtask → this member's. */
@@ -1532,6 +1534,10 @@ export function parseSteps(raw: string): FeatureSteps {
   }
 }
 
+/** The tasks without the functional descriptions of these repos (apps the user said need none): nothing waits on them. */
+export const withoutSpecs = <T extends { mode: string; docKind?: string; repoId: string }>(tasks: T[], off: string[]): T[] =>
+  off.length ? tasks.filter((t) => !(t.mode === 'doc' && t.docKind === 'spec' && off.includes(t.repoId))) : tasks
+
 /** Code task states where the agent has finished the code (to test, commit, push, merge). */
 const CODED: TaskState[] = ['ready', 'committed', 'pushed', 'pr', 'merged']
 
@@ -1563,6 +1569,8 @@ export function stepStatuses(input: {
   stale?: Partial<Record<StepId, unknown>>
   /** Repos (as in `repos`) that need no TDD: the TDD step leaves them out; all of them → the step is skipped. */
   noTdd?: string[]
+  /** Apps (as in `appRepos`) that need no functional description: same for the description step. */
+  noSpec?: string[]
 }): Record<StepId, StepStatus> {
   const out = {} as Record<StepId, StepStatus>
   const skipped = input.steps.skipped ?? {}
@@ -1598,8 +1606,14 @@ export function stepStatuses(input: {
         break
       }
       case 'spec': {
-        const docs = input.tasks.filter((t) => t.mode === 'doc' && t.docKind === 'spec')
-        const apps = input.appRepos ?? input.repos
+        const off = input.noSpec ?? []
+        const docs = withoutSpecs(input.tasks, off).filter((t) => t.mode === 'doc' && t.docKind === 'spec')
+        const all = input.appRepos ?? input.repos
+        const apps = all.filter((r) => !off.includes(r))
+        if (all.length > 0 && !apps.length) {
+          out[id] = 'skipped'
+          break
+        }
         const allPublished = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && d.published))
         const allApproved = apps.length > 0 && apps.every((r) => docs.some((d) => d.repoId === r && (d.published || d.approved)))
         out[id] = allPublished ? 'done' : allApproved && !busy(docs) ? 'approved' : busy(docs) ? 'active' : waits(docs) ? 'waiting' : docs.some((d) => d.state !== 'new') ? 'active' : 'todo'

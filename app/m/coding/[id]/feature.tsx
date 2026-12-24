@@ -16,7 +16,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { useNow } from '@/lib/use-now'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, openAsksAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type StageChoice, type StageInfo, nextStageAction, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, openAsksAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type StageChoice, type StageInfo, nextStageAction, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
@@ -515,6 +515,12 @@ function ResetWorktreeButton({ taskId, branch, onDone }: { taskId: number; branc
   )
 }
 
+/** A task that covers several parts is named "A + B + C": the first part and how many more. */
+const shortTitle = (title: string) => {
+  const parts = title.split(' + ')
+  return parts.length > 1 ? `${parts[0]} (+${parts.length - 1} phần)` : title
+}
+
 /** A branch to sync, in one line: repo, branch, what to do; the advice in the tooltip, the commands on demand. */
 export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: SyncRow; busy?: boolean; onScan?: () => void; onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -639,7 +645,7 @@ function StepBody({ step, feature: f, tasks, steps, goTo, gaps = [], activity = 
     case 'answer':
       return <RequestStep feature={f} tasks={tasks} steps={steps} />
     case 'spec':
-      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} activity={activity} remock={remock} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
+      return <SpecPanel feature={f} tasks={tasks} gaps={gaps} noMockup={steps.noMockup ?? {}} noSpec={steps.noSpec ?? {}} activity={activity} remock={remock} team={team.filter((t) => t.mode === 'doc' && t.docKind === 'spec')} />
     case 'jira':
       return (
         <>
@@ -2911,7 +2917,7 @@ function SpecTemplateBox() {
   )
 }
 
-function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {}, team = [], remock = [] }: { feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; team?: TeamTaskView[]; remock?: Remock }) {
+function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, noSpec = {}, activity = {}, team = [], remock = [] }: { noSpec?: NonNullable<FeatureSteps['noSpec']>; feature: FeatureInfo; tasks: TaskView[]; gaps?: MockupGap[]; noMockup?: Record<string, string[]>; activity?: Record<string, MockupActivity>; team?: TeamTaskView[]; remock?: Remock }) {
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -2926,9 +2932,42 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
       <h3 className="mt-1 text-[13px] font-semibold">1. Tài liệu (chữ trước)</h3>
       {apps.map((r) => {
         const t = tasks.find((x) => x.mode === 'doc' && x.docKind === 'spec' && x.repoId === r.repoId)
+        const off = noSpec[r.name]
+        const setOff = (skip: boolean) =>
+          start(async () => {
+            const res = await setNoSpecAction(f.id, r.name, skip)
+            setMsg(res.ok ? '' : res.message)
+            router.refresh()
+          })
+        if (off)
+          return (
+            <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
+              <span className="min-w-0 flex-1 truncate font-medium text-ink-3">{r.name}</span>
+              <span className="rounded-full bg-surface-2 px-2 py-[1px] text-[12px] text-ink-2" title={`${off.by} chọn lúc ${new Date(off.at).toLocaleString('vi-VN')}`}>
+                Không cần mô tả chức năng
+              </span>
+              {t && (
+                <Link href={`/m/coding/t/${t.id}`} className={BTN}>
+                  Mở
+                </Link>
+              )}
+              <button type="button" className={BTN} disabled={busy} onClick={() => setOff(false)}>
+                Cần mô tả lại
+              </button>
+              <Help text="Bước «Mô tả chức năng» lại chờ tài liệu và mockup của app này." />
+            </div>
+          )
         return (
           <div key={r.repoId} className="flex flex-wrap items-center gap-2 text-[12.5px]">
             <span className="min-w-0 flex-1 truncate font-medium">{r.name}</span>
+            {!t?.publish?.hash && t?.state !== 'running' && t?.state !== 'reviewing' && (
+              <span className="inline-flex items-center gap-1.5">
+                <button type="button" className={BTN_GHOST + ' text-[12px]'} disabled={busy} onClick={() => setOff(true)}>
+                  Không cần mô tả
+                </button>
+                <Help text={`App ${r.name} không cần mô tả chức năng trong việc này: bước «Mô tả chức năng» không chờ tài liệu và mockup của app này nữa (app khác vẫn phải xong). Bản nháp đang có giữ nguyên. Ghi vào quyết định của việc và chia sẻ với team; bấm «Cần mô tả lại» để bỏ.`} />
+              </span>
+            )}
             {t ? (
               <>
                 <StatePill s={t.state} mode={t.mode} blocked={t.result?.status === 'blocked'} docStage={t.docStage} docReview={t.docReview} mockup={t.uiMockup} cases={!!t.casesPrev} />
@@ -2985,7 +3024,7 @@ function SpecPanel({ feature: f, tasks, gaps = [], noMockup = {}, activity = {},
           </span>
         </div>
       )}
-      <ScreensPanel feature={f} tasks={tasks} gaps={gaps} noMockup={noMockup} activity={activity} remock={remock} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />
+      {apps.some((r) => !noSpec[r.name]) && <ScreensPanel feature={{ ...f, repos: f.repos.filter((r) => !noSpec[r.name]) }} tasks={tasks} gaps={gaps} noMockup={noMockup} activity={activity} remock={remock} onMockup={(repoId, note) => setPreset({ repoId, note, at: Date.now() })} />}
       <UiMockupForm feature={f} tasks={tasks} preset={preset} />
     </section>
   )
@@ -4053,12 +4092,14 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
         </div>
       )}
       {checked.map((c) => (
-        <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={c.what}>
+        <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={`${c.title}\n${c.what}`}>
           <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-3'}>
             {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : c.verdict === 'ask' ? '?' : '•'}
           </span>
-          <span className="min-w-0 flex-1 truncate">
-            <b>{c.title}</b> <span className="text-ink-3">theo {c.what.split(' — ')[0]}:</span>{' '}
+          {/* The state is what the user acts on: it is never cut — a long name is, and the state then goes to the next line. */}
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
+            <b className="max-w-full truncate">{shortTitle(c.title)}</b>
+            <span className="text-ink-3">theo {c.what.split(' — ')[0]}:</span>
             <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-2')}>
               {c.verdict === 'clean' ? 'không cần sửa thêm' : c.verdict === 'changed' ? 'đã sửa thêm, chờ bạn duyệt' : c.verdict === 'ask' ? 'chưa sửa — có điểm cần bạn quyết, mở để trả lời' : 'agent chưa nói rõ có đổi gì không — mở để đọc'}
             </span>

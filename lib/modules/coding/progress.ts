@@ -4,7 +4,7 @@ import { getBatch } from '@/lib/batch/store'
 
 import { getReviewConfig } from '../code-review/config'
 import { countRefs } from './drive'
-import { type ItemKind, STEPS_OF, type StepId, type StepStatus, currentStep, featureRepos, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from './model'
+import { type ItemKind, STEPS_OF, type StepId, type StepStatus, currentStep, featureRepos, isItemKind, isLibraryRepo, parseSteps, stepStatuses, withoutSpecs } from './model'
 import type { TaskView } from './store'
 import { readTeam } from './team'
 import { openTeamTasks, planCounts, teamPlan } from './team-model'
@@ -30,16 +30,19 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
     skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
     noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
+    noSpec: Object.assign({}, ...team.map((t) => t.noSpec ?? {}), own.noSpec ?? {}) as NonNullable<typeof own.noSpec>,
   }
   const repos = getReviewConfig().repos
   const localRepoId = (name: string) => repos.find((r) => r.name.toLowerCase() === name.toLowerCase())?.id ?? ''
   const theirs = openTeamTasks(team, tasks.filter((t) => !t.handedBack).map((t) => t.fromTeam).filter(Boolean)).map((t) => ({ ...t, repoId: localRepoId(t.repo) }))
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
+  const noSpec = Object.keys(steps.noSpec).map(localRepoId).filter(Boolean)
+  const docTasks = withoutSpecs(tasks, noSpec)
   // A subtask whose parent task is left out cannot be made (no parent on Jira): not counted as waiting either.
   const off = new Set((batch?.items ?? []).filter((i) => !i.include).map((i) => i.id))
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey) && !(i.parentId && off.has(i.parentId)))
-  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
-  const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f as never, tasks, steps.noMockup).catch(() => []) : []
+  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f as never, docTasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
+  const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f as never, docTasks, steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)
   const chain = await scanChain(f as never, false).catch(() => [])
   const scanWait = chain.some((c) => c.scanWait)
@@ -54,6 +57,7 @@ export async function featureProgress(f: FeatureRow, tasks: TaskView[]): Promise
     steps,
     repos: featureRepos(f).map((r) => r.repoId),
     noTdd: Object.keys(steps.noTdd).map(localRepoId).filter(Boolean),
+    noSpec,
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
       ...tasks.map((t) => ({ mode: t.mode, state: t.casesPrev ?? t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), approved: t.docStage === 'publish', docKind: t.docKind, uiMockup: t.uiMockup })),

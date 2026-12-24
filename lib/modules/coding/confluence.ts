@@ -159,16 +159,19 @@ export async function updatePage(input: { pageId: string; title: string; storage
   return pageState(input.pageId)
 }
 
-/** The page's attachments by file name: the content hash this app recorded when it attached them ('' if unknown), and where to download it. */
+/**
+ * API v2: v1's list (GET …/child/attachment) is gone, it answers 410; attaching a file is still v1's.
+ * The page's attachments by file name: the content hash this app recorded when it attached them ('' if unknown), and where to download it.
+ */
 export async function pageAttachments(pageId: string): Promise<Map<string, { sha1: string; download: string }>> {
   const out = new Map<string, { sha1: string; download: string }>()
-  let next: string | undefined = `/wiki/rest/api/content/${encodeURIComponent(pageId)}/child/attachment?limit=100`
+  let next: string | undefined = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=100`
   while (next) {
-    const j: { results?: Array<{ title?: string; metadata?: { comment?: string }; _links?: { download?: string } }>; _links?: { next?: string } } = await call('GET', next)
+    const j: { results?: Array<{ title?: string; comment?: string; downloadLink?: string }>; _links?: { next?: string } } = await call('GET', next)
     for (const a of j.results ?? [])
       if (a.title) {
-        const dl = a._links?.download ?? ''
-        out.set(a.title, { sha1: /^sha1:([0-9a-f]{40})$/.exec(a.metadata?.comment ?? '')?.[1] ?? '', download: dl && !dl.startsWith('/wiki') ? `/wiki${dl}` : dl })
+        const dl = a.downloadLink ?? ''
+        out.set(a.title, { sha1: /^sha1:([0-9a-f]{40})$/.exec(a.comment ?? '')?.[1] ?? '', download: dl && !dl.startsWith('/wiki') ? `/wiki${dl}` : dl })
       }
     next = j._links?.next ? (j._links.next.startsWith('/wiki/') ? j._links.next : `/wiki${j._links.next}`) : undefined
   }

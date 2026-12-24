@@ -56,6 +56,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     skipped: steps.skipped as TeamFile['skipped'],
     noMockup: steps.noMockup,
     noTdd: steps.noTdd,
+    noSpec: steps.noSpec,
     ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
     ...(steps.mateAnswers?.length ? { mateAnswers: steps.mateAnswers } : {}),
@@ -245,4 +246,11 @@ export function absorbTeamSplit(f: FeatureRow, team: TeamFile[]): boolean {
   }
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, split }) })
   return true
+}
+
+/** Apps of a work that need no functional description, by repo id: said here or by a teammate. */
+export async function noSpecRepos(f: { steps: string; folder: string }): Promise<string[]> {
+  const team = await readTeam(f.folder).catch(() => [])
+  const names = new Set([...team.map((t) => t.noSpec), parseSteps(f.steps).noSpec].flatMap((x) => Object.keys(x ?? {})))
+  return [...names].map(localRepoId).filter(Boolean)
 }

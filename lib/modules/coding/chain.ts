@@ -8,11 +8,11 @@ import { getCodingConfig, syncOf } from './config'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
 import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'
-import { type StepId, featureRepos, parsePublish } from './model'
+import { type StepId, featureRepos, parsePublish, withoutSpecs } from './model'
 import { docPath, talkToAgent } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
-import { reviewsFor, teamPublishes } from './team'
+import { noSpecRepos, reviewsFor, teamPublishes } from './team'
 import { mockupCodeFor } from './mockup-code'
 import { listChanges } from './changes'
 import { heldOf } from './held-changes'
@@ -97,6 +97,9 @@ const parseBasis = (s: string): Basis => {
 /** A document's text without its images (a mockup inserted into the description does not change what a mockup is made from). */
 // Images and the notes marking where an image goes: putting the chosen mockups in changes nothing a task follows.
 const withoutImages = (t: string) => t.replace(/^!\[[^\]]*\]\([^)]*\)\s*$/gm, '').replace(/^\s*<!--\s*hình:[^\n]*-->\s*$/gim, '').replace(/\n{3,}/g, '\n\n')
+
+/** The work's tasks without the descriptions of apps that need none: those follow nothing and hold nothing back. */
+const chainTasks = async (f: FeatureRow): Promise<TaskView[]> => withoutSpecs(listTasks(f.id), await noSpecRepos(f))
 
 async function inputsOf(f: FeatureRow, tasks: TaskView[]): Promise<Map<string, Input>> {
   const out = new Map<string, Input>()
@@ -287,7 +290,7 @@ async function absorbable(f: FeatureRow, t: TaskView, basis: Basis): Promise<{ c
  * (the ticker); without it, only what to warn about (the page).
  */
 export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[]> {
-  const tasks = listTasks(f.id)
+  const tasks = await chainTasks(f)
   const inputs = await inputsOf(f, tasks)
   const out: ChainItem[] = []
   const { behind, openCr } = await holdsOf(f, tasks, inputs)
@@ -522,7 +525,7 @@ export async function acknowledgeChain(taskId: number): Promise<void> {
   const row = getTaskRow(taskId)
   const f = row ? getFeature(row.featureId) : undefined
   if (!row || !f) return
-  const tasks = listTasks(f.id)
+  const tasks = await chainTasks(f)
   const t = tasks.find((x) => x.id === taskId)
   if (!t) return
   const inputs = await inputsOf(f, tasks)
@@ -599,7 +602,7 @@ async function holdsOf(f: FeatureRow, tasks: TaskView[], inputs: Map<string, Inp
 
 /** Why a task's change is held back now ([] = everything before it is clean). For held change items too. */
 export async function upstreamHoldOf(f: FeatureRow, taskId: number): Promise<string[]> {
-  const tasks = listTasks(f.id)
+  const tasks = await chainTasks(f)
   const t = tasks.find((x) => x.id === taskId)
   if (!t) return []
   const inputs = await inputsOf(f, tasks)

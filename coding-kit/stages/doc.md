@@ -97,8 +97,21 @@ Tự rà theo thứ tự:
 - **Bảng theo tài liệu mẫu đã viết**: có cả khung mẫu (template trống, cột "Ví dụ" / hướng dẫn) lẫn tài liệu mẫu đã viết thì dòng, cột, tên cột, ký hiệu của từng bảng lấy theo **tài liệu mẫu đã viết**. Cột "Ví dụ" của khung mẫu là hướng dẫn, không chép thành cột của tài liệu. Tên cột viết như mẫu (hoa / thường).
 - Không có phần mở đầu: không viết dòng `# tiêu đề` hay đoạn nào trước mục đầu tiên của mẫu — tiêu đề trang lấy từ `doc_title`.
 - **Ngắn gọn, xúc tích, đủ ý**: mỗi ý viết một lần, không lặp lại ý đã có ở mục khác, không diễn giải dài dòng, không mở bài / kết bài. Bảng / gạch đầu dòng khi mẫu dùng.
-- **Không ghi chép công việc**: tài liệu ghi quy tắc / thiết kế như nó đang là, không ghi quá trình đi tới nó. Không viết «đã chốt», «không còn là câu hỏi», «quyết định khi duyệt…», «người duyệt: …», «theo trao đổi với…», «đã thống nhất với BE», «câu hỏi đã đóng». Một điều đã quyết thì viết thẳng thành quy tắc ở mục mẫu dành cho nó (vd quy ước đặt tên ở mục thay đổi theo tầng), không để ở mục câu hỏi. Mục câu hỏi / rủi ro chỉ còn điều thật sự còn mở; không còn gì thì ghi đúng như mẫu cho trường hợp đó.
+- **Không ghi chép công việc**: tài liệu ghi quy tắc / thiết kế như nó đang là, không ghi quá trình đi tới nó. Không viết «đã chốt», «không còn là câu hỏi», «quyết định khi duyệt…», «người duyệt: …», «theo trao đổi với…», «đã thống nhất với BE», «câu hỏi đã đóng». Một điều đã quyết thì viết thẳng thành quy tắc ở mục mẫu dành cho nó (vd quy ước đặt tên ở mục thay đổi theo tầng), không để ở mục câu hỏi. Mục câu hỏi / rủi ro theo phần «Mục câu hỏi / rủi ro» dưới đây.
 - **Không trỏ tới file làm việc của module Coding**: `docs/analysis.md`, `docs/spec-*.md`, `docs/tdd-*.md`, `docs/refs/`, `decisions/`, tên file mockup, mã CR, số mục của bản phân tích. Người đọc trên Confluence không có các file đó. Cần nhắc tài liệu khác (mô tả chức năng, TDD repo khác) thì ghi tên + link Confluence (danh sách ở đầu prompt), và chỉ ở chỗ mẫu có chỗ cho nó.
+
+## Mục câu hỏi / rủi ro
+
+- Chỉ ghi câu mà người **ngoài nhóm làm** phải trả lời: BE, PO, khách, Web, Design… Người viết tài liệu cũng là người code, và SDK với iOS cùng một nhóm làm. Vì vậy cột «Người trả lời» KHÔNG BAO GIỜ là SDK, iOS, tên thành viên làm feature hay «người làm».
+- Điều nhóm làm tự trả lời được thì không thành dòng trong bảng:
+  - Kiểm được bằng cách đọc code / binding / TDD repo kia: kiểm ngay trong lượt này, rồi viết kết quả vào mục thiết kế liên quan. Kết quả là «không ảnh hưởng» thì bỏ hẳn.
+  - Nhóm làm phải chọn: hỏi người dùng trong chat, không ghi vào tài liệu.
+  - Rủi ro đã quyết định chấp nhận: ghi hành vi thật vào mục edge case / bảng lỗi / tương thích của mẫu, một dòng. Đã có ở đó rồi thì không ghi thêm.
+  - Tiến độ của nhóm làm («gói SDK release ngày nào?»): không ghi.
+- Cột: `# | Câu hỏi / Rủi ro | Người trả lời | Hạn trả lời mong đợi | Trả lời`. Không có cột «Nếu phán đoán sai thì sao», kể cả khi mẫu có.
+- Câu người ngoài đã trả lời thì giữ dòng, điền câu trả lời vào cột «Trả lời»; phần thiết kế liên quan viết theo câu trả lời đó.
+- Áp dụng cả khi sửa theo CR, góp ý hay kết quả review: yêu cầu bảo «thêm rủi ro» mà điều đó thuộc nhóm làm thì đặt vào mục thiết kế như trên. Bảng đang có dòng sai luật này thì chuyển nội dung đi, xoá dòng, và sửa mọi chỗ trỏ tới số của nó.
+- Không còn dòng nào thì ghi đúng như mẫu cho trường hợp đó.
 
 ## Kết thúc lượt
 

@@ -669,6 +669,22 @@ export async function setNoTddAction(featureId: number, repoName: string, skip: 
   return { ok: true, message: skip ? `Đã bỏ qua TDD ${repoName}.` : `${repoName} cần TDD lại.` }
 }
 
+/** An app of the work needs no functional description (or needs one again): the description step stops (starts) waiting on it. Shared with the team. */
+export async function setNoSpecAction(featureId: number, repoName: string, skip: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const noSpec = { ...(steps.noSpec ?? {}) }
+  if (skip) noSpec[repoName] = { reason: '', at: new Date().toISOString(), by: memberSlug(getCodingConfig().member) }
+  else delete noSpec[repoName]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, noSpec }) })
+  if (skip) await decisionFile(f, `khong-can-mo-ta-${slugify(repoName, 30) || 'app'}`, `# Không cần mô tả chức năng: ${repoName}\n\nApp này không cần mô tả chức năng trong việc này (người dùng chọn).`)
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '' }
+}
+
 export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
@@ -5582,6 +5598,46 @@ export async function holdChangeAction(taskId: number, key: string, text: string
   revalidatePath(`/m/coding/${f.id}/mockup`)
   revalidatePath(`/m/coding/t/${taskId}`)
   return { ok: true, message: replaced.length ? 'Đã ghi nhớ (thay cho đề xuất trước của cùng màn).' : 'Đã ghi nhớ — gom xong thì gửi gộp một yêu cầu thay đổi.' }
+}
+
+/** The document changes the agent suggested in this task's replies and nobody settled, picked by message id. */
+async function pickedDocAsks(taskId: number, ids: number[]) {
+  const t = getTaskRow(taskId)
+  if (!t) return []
+  const { openDocAsks } = await import('@/lib/modules/coding/doc-asks')
+  return openDocAsks(await listTurns(taskId), toTask(t).docCrs).filter((x) => ids.includes(x.id))
+}
+
+/** «Ghi nhớ» on several suggestions at once: each goes to the held list, sent together later. No agent runs. */
+export async function holdDocAsksAction(taskId: number, ids: number[]): Promise<Result> {
+  if (!on()) return OFF
+  const asks = await pickedDocAsks(taskId, ids)
+  if (!asks.length) return { ok: false, message: 'Các đề xuất này đã được xử lý — tải lại trang.' }
+  let kept = 0
+  for (const a of asks) {
+    const r = await holdChangeAction(taskId, `msg:${a.id}`, a.text)
+    if (!r.ok) return { ok: false, message: `Đã ghi nhớ ${kept}/${asks.length}. ${r.message}` }
+    kept++
+  }
+  return { ok: true, message: `Đã ghi nhớ ${kept} đề xuất — bấm «Gửi gộp» để sửa tài liệu.` }
+}
+
+/** «Bỏ qua» suggestions the documents do not need; `back` puts one back among those waiting. */
+export async function skipDocAsksAction(taskId: number, ids: number[], back = false): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t) return { ok: false, message: 'Không thấy task.' }
+  const { DOC_SKIPPED } = await import('@/lib/modules/coding/doc-asks')
+  const { patchBasis } = await import('@/lib/modules/coding/runner')
+  const keys = back ? ids.map((id) => `msg:${id}`) : (await pickedDocAsks(taskId, ids)).map((a) => `msg:${a.id}`)
+  const crs = { ...toTask(getTaskRow(taskId)!).docCrs }
+  for (const k of keys) {
+    if (!back) crs[k] = { id: DOC_SKIPPED, base: '' }
+    else if (crs[k]?.id === DOC_SKIPPED) delete crs[k]
+  }
+  patchBasis(taskId, { docCrs: crs })
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: true, message: back ? 'Đã mở lại đề xuất.' : `Đã bỏ qua ${keys.length} đề xuất.` }
 }
 
 export async function heldChangesAction(featureId: number): Promise<Result & { held?: import('@/lib/modules/coding/held-changes').HeldChange[]; me?: string }> {
