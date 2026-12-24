@@ -158,6 +158,8 @@ export const AGENT_ALLOWED_TOOLS = [
   'Write',
   'TodoWrite',
   'Bash(xcodebuild:*)',
+  // Regenerating the Xcode project from project.yml (XcodeGen repos, e.g. resolving a project.pbxproj conflict).
+  'Bash(xcodegen generate:*)',
   'Bash(xcrun simctl list:*)',
   // Its own extra simulators only (an iPad…): named «Agent …», never the user's.
   'Bash(xcrun simctl create "Agent:*)',
