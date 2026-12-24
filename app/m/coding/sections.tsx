@@ -11,8 +11,7 @@ import { HandDiff } from './hand-diff'
 import { RichEdit } from './rich-edit'
 import { type PointMark, anchorOf, nearLine, usePointMarks } from './point-marks'
 import { talksByPoint } from '@/lib/modules/coding/point-talks'
-import { impactAsk } from '@/lib/modules/coding/sections'
-import { type SectionTarget, type SectionView, applyEverywhereAction, dismissEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, undoHunkAction, undoPartAction } from './actions'
+import { type SectionTarget, type SectionView, applyEverywhereAction, dismissEverywhereAction, dismissImpactAction, editPartAction, manualReviewAction, resolvePointAction, reviewPartAction, reviewSectionAction, sectionsAction, sectionTalkAction, syncPartsAction, undoHunkAction, undoPartAction } from './actions'
 import { ZoomImg } from './zoom'
 
 const PILL: Record<SectionView['state'], { label: string; cls: string }> = {
@@ -238,6 +237,19 @@ export function DocSections({
           </button>
         </div>
       )}
+      <SyncBar
+        parts={parts}
+        busy={busyNow}
+        sending={sending}
+        onSync={() =>
+          startSend(async () => {
+            const r = await syncPartsAction(JSON.parse(key) as SectionTarget)
+            setMsg(r.message)
+            await load()
+            onAgentDone?.()
+          })
+        }
+      />
       {msg && parts.length > 0 && <span className="text-[12px] text-ink-2">{msg}</span>}
       {editing ? <EditProgress parts={parts} /> : activity ? <AgentBar activity={activity} /> : null}
       {!editing && !activity && finished && <DoneBar done={finished} onClose={() => setFinished(null)} />}
@@ -250,72 +262,70 @@ export function DocSections({
 
 const IMPACT_KIND = { conflict: 'đang mâu thuẫn', unneeded: 'có thể không còn cần', update: 'nên cập nhật theo' } as const
 
-/** Another part was just edited and this one no longer fits: shown until the user edits / approves it, asks the agent, or closes it. */
-/** `busy`: the agent is at work — an ask sent now waits in its queue (read when the step it is on is done). */
-function ImpactWarnings({ target, part: p, busy, reload, onStarted }: { target: SectionTarget; part: SectionView; busy: boolean; reload: () => Promise<void>; onStarted?: () => void }) {
+type Impact = NonNullable<SectionView['impacts']>[number]
+/** "do vừa sửa «A»: …" — just the reason when the turn that raised it changed no part. */
+const impactText = (x: Impact, lead: string) => (x.from.length ? `${lead} «${x.from.join('», «')}»: ${x.why}` : x.why)
+
+/**
+ * The parts out of step with the rest of this document, and the one button that has the agent fix them all in one
+ * turn. Gone once asked: the badges then read «↻ đã nhờ sửa».
+ */
+function SyncBar({ parts, busy, sending, onSync }: { parts: SectionView[]; busy: boolean; sending: boolean; onSync: () => void }) {
+  const waiting = parts.map((p) => (p.impacts ?? []).filter((x) => !x.asked)).filter((l) => l.length)
+  if (!waiting.length) return null
+  // Each part counted once, under the kind its badge shows.
+  const kinds = (Object.keys(IMPACT_KIND) as Array<keyof typeof IMPACT_KIND>)
+    .map((k) => ({ k, n: waiting.filter((l) => l[0]!.kind === k).length }))
+    .filter((x) => x.n)
+  return (
+    <div className="flex items-center gap-2 rounded-md border border-warn/50 bg-warn-soft px-3 py-1.5 text-[12.5px]">
+      <span className="min-w-0 flex-1">
+        ⚠ <b>{waiting.length}</b> phần chưa khớp với tài liệu: {kinds.map((x) => `${x.n} ${IMPACT_KIND[x.k]}`).join(' · ')}
+      </span>
+      <button
+        type="button"
+        className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'}
+        disabled={sending}
+        title="Agent sửa tất cả trong một lượt, rồi đọc lại cả tài liệu cho khớp. Phần đã duyệt mà bị đổi thì cần duyệt lại; phần không đổi vẫn giữ duyệt."
+        onClick={onSync}
+      >
+        {sending ? 'Đang gửi…' : `Cập nhật đồng bộ ${waiting.length} phần${busy ? ' · xếp hàng' : ''}`}
+      </button>
+    </div>
+  )
+}
+
+/** Why this part no longer fits the others: shown until it changes, is approved, or the user closes it. Fixed from SyncBar. */
+function ImpactWarnings({ target, part: p, reload }: { target: SectionTarget; part: SectionView; reload: () => Promise<void> }) {
   const running = p.thread.some((x) => x.running)
-  // Asked already (sent, waiting or being done): the warning stays until the part changes, but is not sent twice.
-  const [sent, setSent] = useState<string[]>([])
-  const [pending, setPending] = useState('')
+  const [pending, start] = useTransition()
   const [msg, setMsg] = useState('')
-  const run = async (key: string, fn: () => Promise<{ ok: boolean; message?: string }>) => {
-    setPending(key)
-    const r = await fn()
-    setPending('')
-    setMsg(r.ok ? '' : r.message ?? '')
-    await reload()
-    if (r.ok) onStarted?.()
-  }
-  // Asked here or from another screen (the server knows the asks no turn answered yet): not sent twice.
-  const isSent = (x: NonNullable<SectionView['impacts']>[number]) => x.asked || sent.includes(x.key)
-  // Not asked yet: what "sửa tất cả" sends.
-  const waiting = p.impacts!.filter((x) => !isSent(x))
   return (
     <div className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]" role="status">
-      {waiting.length > 1 && (
-        <div className="flex items-center justify-end gap-2">
-          <button
-            type="button"
-            disabled={Boolean(pending)}
-            className={BTN_PRI + ' !py-0.5 text-[12px]'}
-            title={`Gộp ${waiting.length} cảnh báo thành một yêu cầu — agent sửa một lượt${busy ? ' (xếp hàng sau việc đang làm)' : ''}`}
-            onClick={() =>
-              run('all', async () => {
-                const r = await sectionTalkAction(target, p.id, impactAsk(waiting))
-                if (r.ok) setSent((cur) => [...cur, ...waiting.map((x) => x.key)])
-                return r
-              })
-            }
-          >
-            {pending === 'all' ? 'Đang gửi…' : `Nhờ AI sửa tất cả (${waiting.length})${busy ? ' · xếp hàng' : ''}`}
-          </button>
-        </div>
-      )}
       {p.impacts!.map((x) => (
         <div key={x.key} className="flex flex-wrap items-start gap-2">
           <span className="min-w-0 flex-1 text-ink">
-            <b className="text-warn">⚠ {IMPACT_KIND[x.kind]}</b> — do vừa sửa «{x.from.join('», «')}»: {x.why}
+            <b className="text-warn">⚠ {IMPACT_KIND[x.kind]}</b> — {impactText(x, 'do vừa sửa')}
           </span>
-          <span className="flex shrink-0 gap-1">
+          {x.asked ? (
+            <span className="shrink-0 text-[12px] text-ink-3">{running ? 'Agent đang sửa…' : 'Đã xếp hàng'}</span>
+          ) : (
             <button
               type="button"
-              disabled={Boolean(pending) || isSent(x)}
-              className={BTN + ' !py-0.5 text-[12px]'}
-              title={busy ? 'Agent đang làm việc khác — yêu cầu này xếp hàng, agent làm khi xong' : 'Nhờ agent sửa phần này cho khớp (chỉ phần này)'}
+              disabled={pending}
+              className={BTN_GHOST + ' shrink-0 !py-0.5 text-[12px]'}
+              title="Bạn đã xem — không cần sửa"
               onClick={() =>
-                run(x.key, async () => {
-                  const r = await sectionTalkAction(target, p.id, impactAsk([x]))
-                  if (r.ok) setSent((cur) => [...cur, x.key])
-                  return r
+                start(async () => {
+                  const r = await dismissImpactAction(target, p.title, x.key)
+                  setMsg(r.ok ? '' : r.message)
+                  await reload()
                 })
               }
             >
-              {pending === x.key ? 'Đang gửi…' : isSent(x) ? (running ? 'Agent đang sửa…' : busy ? 'Đã xếp hàng' : 'Đã gửi') : x.kind === 'unneeded' ? 'Nhờ AI xem bỏ / gọn lại' : busy ? 'Nhờ AI sửa (xếp hàng)' : 'Nhờ AI sửa cho khớp'}
-            </button>
-            <button type="button" disabled={Boolean(pending)} className={BTN_GHOST + ' !py-0.5 text-[12px]'} title="Bạn đã xem — không cần sửa" onClick={() => run(x.key + ':x', () => dismissImpactAction(target, p.title, x.key))}>
               Bỏ qua
             </button>
-          </span>
+          )}
         </div>
       ))}
       {msg && <span className="text-[12px] text-crit">{msg}</span>}
@@ -644,7 +654,7 @@ function Part({
           </span>
         ) : null}
         {p.impacts?.length ? (
-          <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={p.impacts.map((x) => `Do sửa «${x.from.join('», «')}»: ${x.why}`).join('\n')}>
+          <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[11px] font-semibold text-warn" title={p.impacts.map((x) => impactText(x, 'Do sửa')).join('\n')}>
             {p.impacts.every((x) => x.asked) ? `↻ đã nhờ sửa: ${IMPACT_KIND[p.impacts[0].kind]}` : `⚠ ${IMPACT_KIND[p.impacts[0].kind]}`}
           </span>
         ) : null}
@@ -658,7 +668,7 @@ function Part({
               Reviewer đang đọc riêng phần này — góp ý sẽ hiện bên cạnh nội dung, không tự sửa.
             </div>
           ) : null}
-          {p.impacts?.length ? <ImpactWarnings target={target} part={p} busy={agentBusy} reload={reload} onStarted={onStarted} /> : null}
+          {p.impacts?.length ? <ImpactWarnings target={target} part={p} reload={reload} /> : null}
           {(() => {
             // A redrawn drawing whose line also changed shows in the diff, at its place (old picture | new): not twice.
             const base = pubDiffOn ? p.published : showDiff && !settledView ? p.before : undefined

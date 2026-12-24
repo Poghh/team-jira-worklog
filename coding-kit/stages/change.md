@@ -32,12 +32,18 @@ Hai app khác code và giao diện nhưng **logic nghiệp vụ phải giống n
 - Chỗ **cố ý khác** giữa hai app (giao diện, câu chữ, kiểu hộp thoại, hành vi riêng đã chốt) thì không sửa app kia, nhưng ghi rõ trong `report` và sửa ghi chú so sánh hai app (vd "So với iOS Lite") nếu ghi chú đó không còn đúng.
 - Câu chữ dùng chung (vd bản EN của một câu báo) thì sửa cả hai nơi đang chờ chốt câu đó.
 
-## Yêu cầu gộp các thay đổi chốt lúc làm mockup
+## Yêu cầu gộp các thay đổi chốt lúc làm mockup / lúc code
 
 Yêu cầu bắt đầu bằng "Gộp N thay đổi tài liệu đã chốt trong lúc làm mockup" là danh sách các quyết định người dùng đã chốt khi làm mockup. Agent mockup **đã làm theo** các quyết định này.
 - Mỗi thay đổi trong danh sách thành các mục `doc` như thường (mỗi tài liệu bị ảnh hưởng một mục), đặt `from_held: true`.
 - Điều bạn tìm ra thêm ngoài danh sách (một chỗ khác phải sửa theo, app kia lệch logic…) đặt `from_held: false`, để app biết mà báo cho task mockup kiểm tra lại.
 - Hai thay đổi trong danh sách mâu thuẫn nhau thì theo cái **sau** (mục đánh số lớn hơn), và nêu trong `report`.
+
+Yêu cầu bắt đầu bằng "Gộp N thay đổi tài liệu đã chốt trong lúc code" thì code **đã làm theo** các thay đổi này. Việc của bạn chỉ là tìm chỗ cần GHI LẠI trong tài liệu:
+- KHÔNG phân tích lại, không đổi hướng, không đề xuất phương án khác.
+- Liệt kê ĐỦ tài liệu bị chạm trong cùng lượt này (phân tích, mô tả chức năng, TDD của từng repo), mỗi tài liệu một mục `doc` với `from_held: true`. App không chạy thêm lượt đối chiếu giữa các tài liệu sau đó.
+- KHÔNG tạo mục `update` cho code đã đúng. Chỉ tạo khi mở code thấy code thật sự khác thay đổi đã chốt.
+- Thay đổi trong danh sách trái với quyết định nghiệp vụ đã chốt trong `decisions/`: trả `status: "question"`, nêu hai chỗ trái nhau.
 
 ## Khi người dùng trao đổi thêm
 

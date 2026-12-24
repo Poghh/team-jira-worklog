@@ -20,7 +20,7 @@ export interface ChangeItem extends ChangeItemOut {
   state: 'todo' | 'done' | 'skipped'
   why: string
   at: string
-  /** update: held until these document tasks (the code task's own spec / TDD, changed by the same request) are approved again (held-items.ts). */
+  /** update: held until these document tasks (the code task's own spec / TDD, changed by the same request) are approved again (held-items.ts); empty = only for the code to be let go on (`stopsCode`). */
   waitDocs?: number[]
 }
 
@@ -60,6 +60,8 @@ export interface ChangeRequest {
   auto?: boolean
   /** Set when the items were updated by the hands-off flow: apply them once that turn is done. */
   applyNext?: boolean
+  /** It changes the direction: no code agent runs until the documents it touches are settled (code-stop.ts). */
+  stopsCode?: { at: string; by: string }
   /** The agreed outcomes the items were last updated with (outcomesKey): nothing new to fold in while they match. */
   syncedOutcomes?: string
 }
@@ -190,7 +192,7 @@ export async function saveChange(folder: string, cr: ChangeRequest) {
 }
 
 /** A new change request, numbered after every member's (CR-01, CR-02…). */
-export async function newChange(folder: string, input: { title: string; text: string; attachments?: ChangeAttachment[] }): Promise<ChangeRequest> {
+export async function newChange(folder: string, input: { title: string; text: string; attachments?: ChangeAttachment[]; stopsCode?: boolean }): Promise<ChangeRequest> {
   if (!(await folderExists(folder))) throw new Error('Chưa có thư mục chung của việc này.')
   const me = memberSlug(getCodingConfig().member)
   const all = await listChanges(folder)
@@ -199,7 +201,7 @@ export async function newChange(folder: string, input: { title: string; text: st
   const p2 = (x: number) => String(x).padStart(2, '0')
   const stamp = `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}-${p2(d.getHours())}${p2(d.getMinutes())}`
   const id = `CR-${p2(n)}`
-  const cr: ChangeRequest = { id, base: `${id}-${stamp}-${me}`, owner: me, created: d.toISOString(), title: input.title, text: input.text, attachments: input.attachments ?? [], taskId: 0, status: 'scanning', summary: '', report: '', items: [] }
+  const cr: ChangeRequest = { id, base: `${id}-${stamp}-${me}`, owner: me, created: d.toISOString(), title: input.title, text: input.text, attachments: input.attachments ?? [], taskId: 0, status: 'scanning', summary: '', report: '', items: [], ...(input.stopsCode ? { stopsCode: { at: d.toISOString(), by: me } } : {}) }
   await saveChange(folder, cr)
   return cr
 }

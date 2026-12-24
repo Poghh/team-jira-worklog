@@ -289,23 +289,26 @@ export function sectionState(s: DocSection, r: SectionReview | undefined): Secti
 
 type ImpactAskItem = { kind: 'conflict' | 'unneeded' | 'update'; from: string[]; why: string }
 
+/** " sau khi sửa «A», «B»" — nothing when the turn that raised the warning changed no part. */
+const afterEdit = (from: string[], lead: string) => (from.length ? `${lead} «${from.join('», «')}»` : '')
+
 /**
- * "Nhờ AI sửa" on impact warnings (one, or "sửa tất cả"): the ask quotes each warning word for word, so the fix
- * clears just those (impactAsked) — the others on the part still stand.
+ * What «Cập nhật đồng bộ» asks of one part: each of its impact warnings word for word, so the fix clears just
+ * those (impactAsked) — the others on the part still stand.
  */
 export function impactAsk(items: ImpactAskItem[]): string {
   const end = 'Xem lại và sửa cho khớp (bỏ nếu thật sự không còn cần).'
   if (items.length === 1) {
     const [x] = items
-    return `${x.kind === 'unneeded' ? 'Phần này có thể không còn cần' : 'Phần này cần sửa cho khớp'} sau khi sửa «${x.from.join('», «')}»: ${x.why}\n${end}`
+    return `${x.kind === 'unneeded' ? 'Phần này có thể không còn cần' : 'Phần này cần sửa cho khớp'}${afterEdit(x.from, ' sau khi sửa')}: ${x.why}\n${end}`
   }
-  const lines = items.map((x, i) => `${i + 1}. ${x.kind === 'unneeded' ? '(có thể không còn cần) ' : ''}do sửa «${x.from.join('», «')}»: ${x.why}`)
+  const lines = items.map((x, i) => `${i + 1}. ${x.kind === 'unneeded' ? '(có thể không còn cần) ' : ''}${x.from.length ? `${afterEdit(x.from, 'do sửa')}: ` : ''}${x.why}`)
   return [`Phần này cần sửa cho khớp sau khi sửa các phần khác — xử lý cả ${items.length} điểm trong một lần:`, ...lines, end].join('\n')
 }
 
 /** Whether an ask was made by impactAsk (the warnings it names are those whose words it quotes). */
 export function impactAsked(text: string): boolean {
-  return /^Phần này (?:cần sửa cho khớp|có thể không còn cần) sau khi sửa /.test(text)
+  return /^Phần này (?:cần sửa cho khớp|có thể không còn cần)(?: sau khi sửa |: )/.test(text)
 }
 
 /** Feedback on one part, as the message the agent reads; the prefix marks which part a thread belongs to. */
@@ -313,10 +316,13 @@ export const SECTION_TAG = (title: string) => `[Phần «${title}»]`
 
 /**
  * `wide`: the message is about the reviewer's points — fixing one may change every part it touches (approved ones
- * too), so the note does not hold the agent to this part (it refused the other parts R6 needed changed).
+ * too), so the note does not hold the agent to this part (it refused the other parts R6 needed changed). The same
+ * for a sync of the parts out of step (impactAsk): held to one part, each fix put another part out of step.
  */
 export function sectionMessage(title: string, text: string, approved: string[], wide = false): string {
-  const note = wide
+  const note = impactAsked(text)
+    ? `(Đồng bộ tài liệu: sửa mọi phần cần đổi để cả tài liệu khớp nhau, kể cả phần đã duyệt — nói rõ đã sửa phần nào. Trả lời ngắn trong \`reply\`.)`
+    : wide
     ? `(Góp ý của reviewer: sửa mọi phần mà góp ý cần đổi, kể cả phần đã duyệt — nói rõ đã sửa phần nào. Trả lời ngắn trong \`reply\`.)`
     : `(Chỉ sửa phần «${title}»; các phần khác giữ nguyên văn${approved.length ? ` — đã duyệt: ${approved.map((t) => `«${t}»`).join(', ')}` : ''}. Trả lời ngắn trong \`reply\`.)`
   return [`${SECTION_TAG(title)} ${text.trim()}`, '', note].join('\n')
@@ -326,7 +332,7 @@ export function sectionMessage(title: string, text: string, approved: string[], 
 export function parseSectionMessage(body: string): { title: string; text: string } | null {
   const m = /^\[Phần «(.+?)»\]\s*([\s\S]*)$/.exec(body)
   if (!m) return null
-  return { title: m[1], text: m[2].replace(/\n*\((Chỉ sửa phần «|Góp ý của reviewer: sửa mọi phần)[\s\S]*$/, '').trim() }
+  return { title: m[1], text: m[2].replace(/\n*\((Chỉ sửa phần «|Góp ý của reviewer: sửa mọi phần|Đồng bộ tài liệu: sửa mọi phần)[\s\S]*$/, '').trim() }
 }
 
 /**

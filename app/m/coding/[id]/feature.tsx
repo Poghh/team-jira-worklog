@@ -28,6 +28,7 @@ import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import { type PlanEdit, type TeamTask, askOf, settledOfLeft } from '@/lib/modules/coding/team-model'
 import { MOCKUP_AGAIN, staleLabel } from '@/lib/modules/coding/stale-label'
+import { CodeStopBanner } from '../code-stop-banner'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
 import { TaskCases, caseCounts, casesBusy } from '../testing-view'
@@ -204,6 +205,7 @@ export function FeatureView({
           })
         }
       />
+      <CodeStopBanner featureId={f.id} />
       <HeldChanges featureId={f.id} />
 
       {/* Steps only an agent (or an earlier step) is on: told apart from what waits for the user. */}

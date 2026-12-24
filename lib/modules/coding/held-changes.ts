@@ -26,6 +26,8 @@ export interface HeldChange {
   text: string
   at: string
   member: string
+  /** Found while coding: written down once the code is done; does not hold publishing back meanwhile. */
+  code?: boolean
 }
 
 /** A batch sent as one change request: its document changes need not be sent back to the mockup tasks that followed them. */
@@ -35,6 +37,8 @@ export interface HeldBatch {
   at: string
   apps: string[]
   held: HeldChange[]
+  /** From the code phase: the code already does it, so the documents follow the code and nothing is sent back to change it. */
+  code?: boolean
 }
 
 interface HeldFile {
@@ -104,7 +108,7 @@ export async function markSent(folder: string, cr: { id: string; base: string })
   const own = await readOwn(folder)
   const sent = own.held
   if (!sent.length) return []
-  own.batches = [...own.batches, { cr: cr.id, base: cr.base, at: new Date().toISOString(), apps: [...new Set(sent.map((h) => h.app).filter(Boolean))], held: sent }]
+  own.batches = [...own.batches, { cr: cr.id, base: cr.base, at: new Date().toISOString(), apps: [...new Set(sent.map((h) => h.app).filter(Boolean))], held: sent, ...(sent.some((h) => h.code) ? { code: true } : {}) }]
   own.held = []
   await writeOwn(folder, own)
   return sent
@@ -113,18 +117,20 @@ export async function markSent(folder: string, cr: { id: string; base: string })
 /** The change request text for the held changes: one item each, with where it was decided. */
 export function batchText(held: HeldChange[]): string {
   return [
-    `Gộp ${held.length} thay đổi tài liệu đã chốt trong lúc làm mockup (agent mockup đã làm theo các thay đổi này).`,
+    held.some((h) => h.code)
+      ? `Gộp ${held.length} thay đổi tài liệu đã chốt trong lúc code (code đã làm theo các thay đổi này). Chỉ GHI LẠI vào tài liệu, không phân tích lại và không đổi hướng.`
+      : `Gộp ${held.length} thay đổi tài liệu đã chốt trong lúc làm mockup (agent mockup đã làm theo các thay đổi này).`,
     '',
     ...held.map((h, i) => `### ${i + 1}. ${h.app}${h.screen ? ` · màn «${h.screen}»` : ''}\n${h.text.trim()}\n`),
   ].join('\n')
 }
 
-/** For sketch / mockup turns: decided, not in the documents yet — follow these over the documents. */
+/** For sketch / mockup / code turns and code reviews: decided, not in the documents yet — follow these over the documents. */
 export function heldBlock(held: HeldChange[]): string {
   if (!held.length) return ''
   return [
     '## Thay đổi đã chốt, CHƯA vào tài liệu',
-    'Người dùng đã chốt các thay đổi dưới đây trong lúc làm mockup và sẽ gửi gộp vào tài liệu sau. Làm theo các thay đổi này, kể cả khi mô tả chức năng / bản phân tích còn ghi khác. Không đề xuất sửa tài liệu lại cho những điểm này.',
+    'Các thay đổi dưới đây đã chốt trong lúc làm mockup / code và sẽ ghi gộp vào tài liệu một lần sau. Làm theo các thay đổi này, kể cả khi phân tích / mô tả chức năng / TDD còn ghi khác (hai thay đổi trái nhau thì theo cái sau). Không coi là lệch tài liệu, không nêu lại ở `doc_change`.',
     ...held.map((h) => `- ${h.app}${h.screen ? ` · màn «${h.screen}»` : ''}: ${h.text.trim().replace(/\n+/g, ' ').slice(0, 1500)}`),
   ].join('\n')
 }

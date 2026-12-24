@@ -265,6 +265,8 @@ export interface AgentResult {
   options: string[]
   /** The documents must change after this talk (the user can make it a change request). */
   docChange: string
+  /** 'doc' = only to write down (held, one go once the code is done) · 'global' = the direction changes (stop the code) · '' = not said. */
+  docScope: 'doc' | 'global' | ''
   /** UI mockup: rules settled that the app's other screens must follow too. */
   sharedRules: string[]
   tests: { command: string; passed: number; failed: number; note: string } | null
@@ -317,6 +319,18 @@ export const SHARED_RULES_HINT =
 /** A turn that only rewrites the test cases (no code change): no self-review after it. */
 export const CASES_ONLY_TAG = '[Chỉ viết lại case test]'
 
+/** A turn that only says whether each PR review point is worth fixing: the user decides, nothing is changed. */
+export const SUGGEST_ONLY_TAG = '[Chỉ gợi ý, chưa sửa]'
+
+/** How the message with the user's decisions on review points starts. */
+export const DECIDED_HEAD = 'Quyết định của người dùng cho các điểm review bạn đã hỏi:'
+
+/** In such a message when every decision is «không sửa»: only the answers for the PR are written. */
+export const KEEP_ONLY_MARK = 'Không điểm nào phải sửa code: chỉ soạn câu trả lời, không sửa file, không build / test.'
+
+/** The ask leaves the code as it is: the task goes back to where it stood after, with no self-review. */
+export const isNoCodeAsk = (body: string) => body.startsWith(CASES_ONLY_TAG) || body.startsWith(SUGGEST_ONLY_TAG) || (body.startsWith(DECIDED_HEAD) && body.includes(KEEP_ONLY_MARK))
+
 /** How the message asking about ONE case starts — the case finds its own asks (and the agent's answer) by it. */
 export const caseAskHead = (title: string) => `${CASES_ONLY_TAG} Case «${title}»`
 
@@ -350,6 +364,10 @@ export const MANUAL_CASE_RULE = [
 
 export const DOC_CHANGE_HINT =
   'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
+
+/** Which way a document change found while coding goes (code-stop.ts). */
+const DOC_SCOPE_HINT =
+  'Bắt buộc khi có doc_change. `doc` = chỉ cần GHI LẠI vào tài liệu: hướng làm giữ nguyên, code vẫn làm tiếp được (chi tiết kỹ thuật, tên hàm, thứ tự xử lý, ca lỗi bổ sung, câu chữ, chỗ tài liệu ghi thiếu / cũ so với điều đã chốt) — app gom lại, sửa tài liệu một lần khi code xong. `global` = ảnh hưởng TOÀN CỤC, phải phân tích lại: đổi hành vi người dùng thấy hoặc quy tắc nghiệp vụ, đổi giao kèo SDK ↔ app ↔ BE, đụng task / repo khác, hoặc hướng trong TDD không làm được — khi đó KHÔNG code phần đó, trả status = question và nêu rõ vì sao phải phân tích lại. Không chắc thì chọn `global`.'
 
 export const AGENT_SCHEMA = {
   type: 'object',
@@ -461,6 +479,7 @@ export const AGENT_SCHEMA = {
       items: { type: 'object', properties: { key: { type: 'string', description: 'Mã Jira của task nhận.' }, text: { type: 'string' } }, required: ['key', 'text'] },
     },
     doc_change: { type: 'string', description: DOC_CHANGE_HINT },
+    doc_change_scope: { type: 'string', enum: ['doc', 'global'], description: DOC_SCOPE_HINT },
     shared_rules: { type: 'array', items: { type: 'string' }, description: 'Chỉ task UI mockup. ' + SHARED_RULES_HINT },
   },
   required: ['status', 'summary'],
@@ -481,6 +500,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     summary: String(r.summary ?? '').trim(),
     reply: String(r.reply ?? '').trim(),
     docChange: String(r.doc_change ?? '').trim(),
+    docScope: r.doc_change_scope === 'doc' || r.doc_change_scope === 'global' ? r.doc_change_scope : '',
     sharedRules: strs(r.shared_rules).slice(0, 8),
     threadNotes: Array.isArray(r.thread_notes)
       ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
@@ -1071,7 +1091,7 @@ export const CHANGE_SCHEMA = {
           task: { type: 'string', description: 'kind=update: nhánh của task (đúng như danh sách).' },
           title: { type: 'string', description: 'Ngắn: cần làm gì.' },
           note: { type: 'string', description: 'Cụ thể: sửa thế nào, vì sao (đủ để agent của tài liệu / task đó làm luôn).' },
-          from_held: { type: 'boolean', description: 'Chỉ với yêu cầu gộp các thay đổi chốt lúc làm mockup: true nếu mục này CHỈ ghi vào tài liệu một thay đổi có trong danh sách gộp (agent mockup đã làm theo); false nếu là điều bạn tìm ra thêm ngoài danh sách.' },
+          from_held: { type: 'boolean', description: 'Chỉ với yêu cầu gộp các thay đổi chốt lúc làm mockup / code: true nếu mục này CHỈ ghi vào tài liệu một thay đổi có trong danh sách gộp (agent đã làm theo); false nếu là điều bạn tìm ra thêm ngoài danh sách.' },
         },
         required: ['kind', 'title', 'note'],
       },

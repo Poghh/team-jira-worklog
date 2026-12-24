@@ -22,6 +22,7 @@ import { KIND_LABEL, TASK_STATE_LABEL, type TaskState, isItemKind } from './mode
 import { taskScope } from './scope'
 import { stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
+import { type PointAsk, pointTalks, type PointId } from './review-talk'
 import { getFeature, getTaskRow, listMessages, toTask } from './store'
 
 /*
@@ -164,9 +165,17 @@ export function cleanActions(raw: unknown): DiscussAction[] {
     .slice(0, 6)
 }
 
-export async function listDiscuss(taskId: number): Promise<DiscussView[]> {
+export const listDiscuss = (taskId: number): Promise<DiscussView[]> => viewsOf(rows(taskId))
+
+/** What was asked about each review point, from every talk of the task («Trò chuyện mới» does not hide them there). */
+export async function listPointTalks(taskId: number): Promise<{ talks: Record<PointId, Array<PointAsk<DiscussView>>>; running: boolean }> {
+  const all = db.select().from(codingDiscuss).where(eq(codingDiscuss.taskId, taskId)).orderBy(asc(codingDiscuss.id)).all()
+  return { talks: pointTalks(await viewsOf(all)), running: all.some((m) => m.state === 'running') }
+}
+
+function viewsOf(list: DiscussRow[]): Promise<DiscussView[]> {
   return Promise.all(
-    rows(taskId).map(async (m) => ({
+    list.map(async (m) => ({
       id: m.id,
       role: m.role === 'assistant' ? ('assistant' as const) : ('user' as const),
       body: m.body,
@@ -268,7 +277,8 @@ function filesBlock(taskId: number, files: DiscussFile[]): string {
   return ['File người dùng đính kèm (đọc hết trước khi trả lời):', ...files.map((x) => `- ${x.name}${x.image ? ' (ảnh)' : ''}: ${path.join(dir, x.file)}${existsSync(path.join(dir, `${x.file}.txt`)) ? ` — bản text: ${path.join(dir, `${x.file}.txt`)}` : ''}`)].join('\n')
 }
 
-export async function sendDiscuss(taskId: number, text: string, files: DiscussFile[], deep: boolean): Promise<{ ok: boolean; message: string }> {
+/** `about`: what the message is about (a review point), told to Claude with it and not kept in the talk. */
+export async function sendDiscuss(taskId: number, text: string, files: DiscussFile[], deep: boolean, about = ''): Promise<{ ok: boolean; message: string }> {
   const body = clip(text.trim())
   if (!body && !files.length) return { ok: false, message: 'Tin nhắn trống.' }
   const t = getTaskRow(taskId)
@@ -277,7 +287,7 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const { isPaused } = await import('@/lib/pause')
   if (isPaused()) return { ok: false, message: 'App đang tạm dừng — bấm «Chạy lại» rồi gửi.' }
   const { agentBlocked } = await import('./runner')
-  const blocked = await agentBlocked(taskId)
+  const blocked = await agentBlocked(taskId, true)
   if (blocked) return { ok: false, message: blocked }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
@@ -299,7 +309,7 @@ export async function sendDiscuss(taskId: number, text: string, files: DiscussFi
   const account = resume ? (b.discussAccount ?? '') : runAccount()
   if (!resume) await setBasis(taskId, { discussSession: '', discussWorkdir: ws.workdir, discussAccount: account })
 
-  const ask = [body || '(chỉ gửi file đính kèm — xem và nói bạn thấy gì liên quan tới task)', filesBlock(taskId, files)].filter(Boolean).join('\n\n')
+  const ask = [body || '(chỉ gửi file đính kèm — xem và nói bạn thấy gì liên quan tới task)', filesBlock(taskId, files), about].filter(Boolean).join('\n\n')
   const prompt = resume
     ? `${ask}\n\n(Bối cảnh hiện tại của task:\n${contextBlock(taskId, ws.codeNote, ws.workdir)})`
     : [RULES, `Bối cảnh:\n${contextBlock(taskId, ws.codeNote, ws.workdir)}`, recap(taskId, userId), `Người dùng nói:\n${ask}`].filter(Boolean).join('\n\n')
