@@ -18,7 +18,8 @@ import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairActio
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
-import { DocChange, HeldChanges } from '../../doc-change'
+import { DocAsks, DocChange } from '../../doc-change'
+import { openDocAsks } from '@/lib/modules/coding/doc-asks'
 import { type AgentActivity, DocSections } from '../../sections'
 import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
@@ -335,6 +336,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
       </header>
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
+
+      {(t.mode === 'code' || t.mode === 'investigate') && <DocAsks taskId={t.id} featureId={t.featureId} asks={openDocAsks(data.turns, t.docCrs)} onChanged={load} />}
 
       {/* The document and the chat side by side use the whole window (see `main:has(.wide-page)` in globals.css). */}
       <span className="wide-page" hidden />
@@ -1967,7 +1970,6 @@ function Chat({
       </div>
       {/* The reply area never takes the whole window: long quick answers scroll inside it, the messages above stay scrollable. */}
       <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto border-t [&>*]:shrink-0 border-line px-4 py-3">
-      {turns.length > 0 && t.mode === 'code' && !t.uiMockup && <HeldChanges featureId={t.featureId} compact />}
       {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" mockup={t.uiMockup} />}
 
       {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
