@@ -22,6 +22,7 @@ Yêu cầu vừa đổi, có thể sau khi đã phân tích, đang code, hoặc 
   - `task`: việc mới chưa có task nào làm.
     - Ghi `repo`, `title`, và `note` gồm phạm vi và điều kiện xong.
 - Mô tả chức năng và TDD viết theo trạng thái hiện tại: KHÔNG tạo mục kiểu "thêm dòng lịch sử thay đổi" hay "ghi rằng quyết định X được thay bằng Y". Mục `doc` chỉ nói nội dung mới phải là gì.
+- Bảng câu hỏi / rủi ro của TDD chỉ nhận câu mà người ngoài nhóm làm (BE, PO, khách, Web, Design…) phải trả lời. Rủi ro đã chấp nhận, hoặc điều SDK / iOS tự kiểm được: `part` là mục thiết kế liên quan (edge case, bảng lỗi, tương thích), KHÔNG tạo mục thêm dòng vào bảng đó.
 - Thay đổi không rõ hoặc mâu thuẫn với quyết định đã chốt thì trả `status: "question"` kèm câu hỏi cụ thể.
 
 ## Việc làm cho cả iOS Lite và iOS Classic
