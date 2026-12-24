@@ -3,7 +3,7 @@ import { connection } from 'next/server'
 
 import { getReviewConfig } from '@/lib/modules/code-review/config'
 import { codingTick, ensureCodingTicker, refreshStatus } from '@/lib/modules/coding/runner'
-import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses } from '@/lib/modules/coding/model'
+import { featureRepos, featureSources, isItemKind, isLibraryRepo, parseSteps, stepStatuses, withoutSpecs } from '@/lib/modules/coding/model'
 import { getBatch } from '@/lib/batch/store'
 import { branchPrefixOf, getCodingConfig, isShared, memberSlug } from '@/lib/modules/coding/config'
 import { countRefs } from '@/lib/modules/coding/drive'
@@ -59,7 +59,9 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     skipped: Object.assign({}, ...team.map((t) => t.skipped ?? {}), own.skipped ?? {}),
     noMockup: mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)]),
     noTdd: Object.assign({}, ...team.map((t) => t.noTdd ?? {}), own.noTdd ?? {}) as NonNullable<typeof own.noTdd>,
+    noSpec: Object.assign({}, ...team.map((t) => t.noSpec ?? {}), own.noSpec ?? {}) as NonNullable<typeof own.noSpec>,
   }
+  const noSpec = Object.keys(steps.noSpec).map(localRepoId).filter(Boolean)
   // Teammates who left the work since this machine last looked: their handover and what they worked on.
   const me = memberSlug(getCodingConfig().member)
   const leftMates: LeftMate[] = team
@@ -84,11 +86,11 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
   const batch = steps.jiraPlan ? getBatch(steps.jiraPlan.batchId) : null
   const rows = (batch?.items ?? []).filter((i) => i.include && !(i.parentId === null && i.existingKey))
   // Documents changed since they were approved / published (a change request applied…): those steps are to review again.
-  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, tasks, Boolean(steps.approvedAnalysis)).catch(() => ({}))
+  const stale: Awaited<ReturnType<typeof staleSteps>> = await staleSteps(f, withoutSpecs(tasks, noSpec), Boolean(steps.approvedAnalysis)).catch(() => ({}))
   // What changed up the chain and has not reached the tasks made from it yet (chain.ts): those steps are not current either.
   const chain = await scanChain(f, false).catch(() => [])
   // Screens of the descriptions with no mockup yet: the description step is not done until they have one (or need none).
-  const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, tasks, steps.noMockup).catch(() => []) : []
+  const gaps = kind === 'feature' || kind === 'improve' ? await mockupGaps(f, withoutSpecs(tasks, noSpec), steps.noMockup).catch(() => []) : []
   addGaps(stale, gaps)
   addChain(stale, chain)
   const planEdits = openPlanEdits(own, team)
@@ -102,6 +104,7 @@ export default async function FeaturePage({ params }: { params: Promise<{ id: st
     steps,
     repos: featureRepos(f).map((r) => r.repoId),
     noTdd: Object.keys(steps.noTdd).map(localRepoId).filter(Boolean),
+    noSpec,
     appRepos: featureRepos(f).filter((r) => !isLibraryRepo(getReviewConfig().repos.find((x) => x.id === r.repoId)?.name ?? '')).map((r) => r.repoId),
     tasks: [
       ...tasks.map((t) => ({ mode: t.mode, state: t.casesPrev ?? t.state, repoId: t.repoId, published: Boolean(t.publish?.pageId && t.publish.hash), docKind: t.docKind, uiMockup: t.uiMockup })),

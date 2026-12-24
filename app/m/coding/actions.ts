@@ -666,6 +666,22 @@ export async function setNoTddAction(featureId: number, repoName: string, skip: 
   return { ok: true, message: skip ? `Đã bỏ qua TDD ${repoName}.` : `${repoName} cần TDD lại.` }
 }
 
+/** An app of the work needs no functional description (or needs one again): the description step stops (starts) waiting on it. Shared with the team. */
+export async function setNoSpecAction(featureId: number, repoName: string, skip: boolean): Promise<Result> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f) return { ok: false, message: 'Không thấy việc.' }
+  const steps = parseSteps(f.steps)
+  const noSpec = { ...(steps.noSpec ?? {}) }
+  if (skip) noSpec[repoName] = { reason: '', at: new Date().toISOString(), by: memberSlug(getCodingConfig().member) }
+  else delete noSpec[repoName]
+  patchFeature(f.id, { steps: JSON.stringify({ ...steps, noSpec }) })
+  if (skip) await decisionFile(f, `khong-can-mo-ta-${slugify(repoName, 30) || 'app'}`, `# Không cần mô tả chức năng: ${repoName}\n\nApp này không cần mô tả chức năng trong việc này (người dùng chọn).`)
+  await refreshStatus(f.id).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: '' }
+}
+
 export async function setNoMockupAction(featureId: number, app: string, screen: string, on_: boolean): Promise<Result> {
   if (!on()) return OFF
   const f = getFeature(featureId)
