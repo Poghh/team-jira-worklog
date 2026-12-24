@@ -2158,7 +2158,7 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, readyHeld = null,
               <a href={readyHeld ? `${info.compose}&draft=1` : info.compose} className={BTN_PRI}>
                 {readyHeld ? 'Soạn PR Draft' : 'Soạn PR'}
               </a>
-              <Help align="left" text="Mở trang Soạn PR bên Git & PR: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo PR. App không tự tạo PR — bạn bấm tạo trên GitHub." />
+              <Help align="left" text="Mở trang Soạn PR bên Code review: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo PR. App không tự tạo PR — bạn bấm tạo trên GitHub." />
               </span>
             )}
             {info.compare && (
