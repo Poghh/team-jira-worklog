@@ -61,6 +61,7 @@ export async function teamProgress(kind: ItemKind, folder: string, files: TeamFi
     },
     repos: repoNames.map((r) => r.name),
     noTdd: Object.keys(Object.assign({}, ...files.map((f) => f.noTdd ?? {}))),
+    noSpec: Object.keys(Object.assign({}, ...files.map((f) => f.noSpec ?? {}))),
     jira: (() => { const p = teamPlan(files); return p ? planCounts(p.rows) : undefined })(),
     appRepos: repoNames.filter((r) => !isLibraryRepo(r.name)).map((r) => r.name),
     // Repos by name here: every file names them the same.

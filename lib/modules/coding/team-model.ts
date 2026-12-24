@@ -72,6 +72,7 @@ export interface TeamFile {
   skipped?: Record<string, { reason: string; at: string; by: string }>
   noMockup?: Record<string, string[]>
   noTdd?: Record<string, { reason: string; at: string; by: string }>
+  noSpec?: Record<string, { reason: string; at: string; by: string }>
   /** The Jira breakdown of the work as it stands on this member's machine (who split it), keys once created. */
   jiraPlan?: { rows: PlanRow[]; /** Created subtasks the breakdown agent proposes to rewrite, not applied / dropped yet (older files: absent). */ edits?: PlanEdit[] }
   /** This member left the work (helped, done): when, and their handover note. Their tasks stay listed for the others to take on. */
@@ -118,6 +119,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
       noTdd: v.noTdd && typeof v.noTdd === 'object' ? v.noTdd : undefined,
+      noSpec: v.noSpec && typeof v.noSpec === 'object' ? v.noSpec : undefined,
       jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string'), edits: Array.isArray(v.jiraPlan.edits) ? v.jiraPlan.edits.filter((e) => e && typeof e.itemId === 'string' && e.now && e.next).map((e) => ({ ...e, at: Number(e.at) || 0 })) : [] } : undefined,
       picks: v.picks && typeof v.picks === 'object' ? v.picks : undefined,
       planDone: v.planDone && typeof v.planDone === 'object' ? v.planDone : undefined,

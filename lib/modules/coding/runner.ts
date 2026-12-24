@@ -21,7 +21,7 @@ import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, rea
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { PAUSED_MSG, isPaused } from '@/lib/pause'
 import { docFingerprint, folderExists, writeStatus } from './drive'
-import { heldByMate, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
+import { heldByMate, noSpecRepos, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
 import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
@@ -1330,9 +1330,11 @@ async function changeContext(feature: NonNullable<ReturnType<typeof getFeature>>
     docs.push(`- ${label} — \`${path.relative(feature.folder, file)}\`, các phần: ${splitSections(raw).map((p) => `«${p.title}»`).join(', ')}`)
   }
   await add('Bản phân tích (doc: analysis)', path.join(feature.folder, 'docs', 'analysis.md'))
+  const noSpec = await noSpecRepos(feature)
   for (const fr of featureRepos(feature)) {
     const name = getRepo(fr.repoId)?.name ?? fr.repoId
-    await add(`Mô tả chức năng ${name} (doc: spec, repo: ${name})`, path.join(feature.folder, specFileFor(name)))
+    if (noSpec.includes(fr.repoId)) docs.push(`- ${name}: người dùng đã chọn KHÔNG cần mô tả chức năng — không tạo mục \`doc: spec\` cho app này`)
+    else await add(`Mô tả chức năng ${name} (doc: spec, repo: ${name})`, path.join(feature.folder, specFileFor(name)))
     await add(`TDD ${name} (doc: tdd, repo: ${name})`, path.join(feature.folder, docFileFor(name)))
   }
   const tasks = listTasks(feature.id)
