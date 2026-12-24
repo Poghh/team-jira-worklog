@@ -9,9 +9,11 @@ import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
 import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'
 import { type StepId, featureRepos, parsePublish, withoutSpecs } from './model'
+import { checkSettled } from './check-settled'
 import { docPath, talkToAgent } from './runner'
 import { sectionState, splitSections } from './sections'
 import { type TaskView, getFeature, getTaskRow, insertTask, listMessages, listTasks, patchTask, queuedMessages } from './store'
+import { docPartsToApprove } from './stale'
 import { noSpecRepos, reviewsFor, teamPublishes } from './team'
 import { mockupCodeFor } from './mockup-code'
 import { listChanges } from './changes'
@@ -63,7 +65,9 @@ export type CheckVerdict = 'clean' | 'changed' | 'ask' | 'unknown'
 
 /** The agent's label at the head of its answer; «no change» with a question for the user inside counts as asking. */
 export function checkVerdict(said: string, made: boolean): CheckVerdict {
-  if (made || /\[Đã cập nhật\]/i.test(said)) return 'changed'
+  // The label it was told to open with wins: a turn lists the commits still waiting again, reworded — not new changes.
+  if (!/^\s*\[Không ảnh hưởng\]/i.test(said) && made) return 'changed'
+  if (/\[Đã cập nhật\]/i.test(said)) return 'changed'
   if (/\[Cần bạn quyết\]/i.test(said) || /bạn (có )?muốn sửa không|cần bạn (duyệt|quyết|xác nhận)/i.test(said)) return 'ask'
   return /\[Không ảnh hưởng\]/i.test(said) ? 'clean' : 'unknown'
 }
@@ -284,6 +288,30 @@ async function absorbable(f: FeatureRow, t: TaskView, basis: Basis): Promise<{ c
   return null
 }
 
+type Reply = ReturnType<typeof listMessages>[number]
+const resultOf = (m: Reply): { summary?: string; reply?: string; commits?: Array<{ message?: string }> } => {
+  try {
+    return JSON.parse(m.result || '{}') ?? {}
+  } catch {
+    return {}
+  }
+}
+/** What the agent said in a turn. */
+const saidOf = (m: Reply) => {
+  const r = resultOf(m)
+  return `${r.reply || r.summary || m.body || ''}`.trim()
+}
+
+/** What a check came to. Its commits count only when the turn before did not list them: a turn lists every one still waiting. */
+function verdictOfReply(msgs: Reply[], reply: Reply): CheckVerdict {
+  const commitsOf = (m?: Reply) => {
+    const c = m ? resultOf(m).commits : []
+    return Array.isArray(c) ? c.map((x) => String(x?.message ?? '')) : []
+  }
+  const before = new Set(commitsOf(msgs.filter((m) => m.role === 'agent' && m.state === 'done' && m.id < reply.id).at(-1)))
+  return checkVerdict(saidOf(reply), commitsOf(reply).some((c) => !before.has(c)))
+}
+
 /**
  * One pass over a work's chain. `act`: send what is to be sent and remember it
  * (the ticker); without it, only what to warn about (the page).
@@ -311,30 +339,23 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
     if (basis.pending) {
       const reply = busy ? undefined : listMessages(t.id).find((m) => m.role === 'agent' && m.state === 'done' && m.createdAt >= basis.pending!.at)
       if (reply) {
-        // What the agent concluded stays on the work page until looked at — "no impact" is news too.
-        let r: { summary?: string; reply?: string; commits?: unknown[]; doc?: string } = {}
-        try {
-          r = JSON.parse(reply.result || '{}')
-        } catch {}
-        const said = `${r.reply || r.summary || reply.body || ''}`.trim()
-        // A turn lists every commit still waiting in the worktree: only ones the earlier turn did not list are this check's.
-        const commitsOf = (result?: string | null) => {
-          try {
-            const c = JSON.parse(result || '{}').commits
-            return Array.isArray(c) ? c.map((x: { message?: string }) => String(x?.message ?? '')) : []
-          } catch {
-            return []
-          }
-        }
-        const before = new Set(commitsOf(listMessages(t.id).filter((m) => m.role === 'agent' && m.state === 'done' && m.id < reply.id).at(-1)?.result))
-        const made = commitsOf(reply.result).filter((c) => !before.has(c)).length > 0
-        basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: checkVerdict(said, made), summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật|Cần bạn quyết)\]\s*/gi, '').slice(0, 300) }
+        // What the agent concluded stays on the work page until looked at or dealt with — "no impact" is news too.
+        const said = saidOf(reply)
+        basis.lastCheck = { at: reply.createdAt, what: basis.pending.what, verdict: verdictOfReply(listMessages(t.id), reply), summary: said.replace(/\[(Không ảnh hưởng|Đã cập nhật|Cần bạn quyết)\]\s*/gi, '').slice(0, 300) }
         delete basis.pending
         dirty = true
       } else out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'updating', what: `đang cập nhật theo: ${basis.pending.what.join(', ')}` })
     }
-    if (basis.lastCheck && !basis.pending)
-      out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'checked', verdict: basis.lastCheck.verdict === 'clean' && checkVerdict(basis.lastCheck.summary, false) === 'ask' ? 'ask' : basis.lastCheck.verdict, what: `${basis.lastCheck.what.join(', ')} — ${basis.lastCheck.summary}` })
+    if (basis.lastCheck && !basis.pending) {
+      const check = basis.lastCheck
+      const msgs = listMessages(t.id)
+      const reply = msgs.find((m) => m.role === 'agent' && m.state === 'done' && m.createdAt === check.at)
+      // Read again from the answer itself: the verdict kept with older checks may be a misreading.
+      const verdict = reply ? verdictOfReply(msgs, reply) : check.verdict
+      const editedDoc = t.mode === 'doc' && verdict === 'changed'
+      if (!reply || !checkSettled(msgs, reply, { editedDoc, allApproved: editedDoc && (await docPartsToApprove(f, t.id)) === 0 }))
+        out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'checked', verdict, what: `${check.what.join(', ')} — ${check.summary}` })
+    }
     const changed = keys.filter((k) => inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     const unsettled = keys.filter((k) => !inputs.get(k)!.settled && basis.src[k] !== inputs.get(k)!.hash)
     if (unsettled.length && !changed.length && !basis.pending)
