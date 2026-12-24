@@ -515,6 +515,12 @@ function ResetWorktreeButton({ taskId, branch, onDone }: { taskId: number; branc
   )
 }
 
+/** A task that covers several parts is named "A + B + C": the first part and how many more. */
+const shortTitle = (title: string) => {
+  const parts = title.split(' + ')
+  return parts.length > 1 ? `${parts[0]} (+${parts.length - 1} phần)` : title
+}
+
 /** A branch to sync, in one line: repo, branch, what to do; the advice in the tooltip, the commands on demand. */
 export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: SyncRow; busy?: boolean; onScan?: () => void; onChanged?: () => void }) {
   const [open, setOpen] = useState(false)
@@ -4053,12 +4059,14 @@ function ImpactScans({ featureId, tasks, wait, checked = [] }: { featureId: numb
         </div>
       )}
       {checked.map((c) => (
-        <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={c.what}>
+        <div key={c.taskId} className="flex items-center gap-2 text-[13px]" title={`${c.title}\n${c.what}`}>
           <span aria-hidden className={c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-3'}>
             {c.verdict === 'clean' ? '✓' : c.verdict === 'changed' ? '✎' : c.verdict === 'ask' ? '?' : '•'}
           </span>
-          <span className="min-w-0 flex-1 truncate">
-            <b>{c.title}</b> <span className="text-ink-3">theo {c.what.split(' — ')[0]}:</span>{' '}
+          {/* The state is what the user acts on: it is never cut — a long name is, and the state then goes to the next line. */}
+          <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-1.5">
+            <b className="max-w-full truncate">{shortTitle(c.title)}</b>
+            <span className="text-ink-3">theo {c.what.split(' — ')[0]}:</span>
             <span className={'font-semibold ' + (c.verdict === 'clean' ? 'text-good' : c.verdict === 'changed' || c.verdict === 'ask' ? 'text-warn' : 'text-ink-2')}>
               {c.verdict === 'clean' ? 'không cần sửa thêm' : c.verdict === 'changed' ? 'đã sửa thêm, chờ bạn duyệt' : c.verdict === 'ask' ? 'chưa sửa — có điểm cần bạn quyết, mở để trả lời' : 'agent chưa nói rõ có đổi gì không — mở để đọc'}
             </span>
