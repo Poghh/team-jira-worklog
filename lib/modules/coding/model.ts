@@ -47,8 +47,9 @@ export const KIND_DIR: Record<ItemKind, string> = {
 }
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
-export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact' | 'change'
-export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact' || v === 'change'
+/** resolve: a work's branch merged with an environment it conflicts with, on a resolve branch (rules §5). */
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact' | 'change' | 'resolve'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact' || v === 'change' || v === 'resolve'
 
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`
@@ -485,6 +486,40 @@ export const AGENT_SCHEMA = {
   },
   required: ['status', 'summary'],
   additionalProperties: false,
+} as const
+
+/** A resolve task's turn: the code task's answer plus what was decided for each conflicted file (shown per file). */
+export const RESOLVE_SCHEMA = {
+  ...AGENT_SCHEMA,
+  properties: {
+    ...AGENT_SCHEMA.properties,
+    resolutions: {
+      type: 'array',
+      description: 'Mỗi file conflict (và file sửa thêm) đã xử lý / còn để ngỏ ở lượt này — một mục mỗi file.',
+      items: {
+        type: 'object',
+        properties: {
+          file: { type: 'string', description: 'Đường dẫn trong repo, đúng như git ghi.' },
+          state: { type: 'string', enum: ['done', 'open', 'extra'], description: 'done = đã hết conflict · open = cố ý để ngỏ, chờ người quyết · extra = file không conflict, sửa thêm để build được.' },
+          conflict: { type: 'string', description: 'Tiếng Việt, 1-2 câu: hai phía đổi gì mà đụng nhau.' },
+          decision: { type: 'string', description: 'Tiếng Việt, ngắn: gộp ra sao, giữ gì của mỗi phía, vì sao.' },
+          review: { type: 'string', description: 'Chỗ người duyệt nên xem kỹ (bỏ trống nếu không có).' },
+        },
+        required: ['file', 'state', 'decision'],
+        additionalProperties: false,
+      },
+    },
+    impact: {
+      type: 'object',
+      description: 'Kết luận sau resolve, cho người duyệt: resolve có làm đổi hành vi so với từng phía không.',
+      properties: {
+        level: { type: 'string', enum: ['none', 'behavior'], description: 'none = chỉ ghép nguyên văn code hai phía, hành vi của mỗi bên giữ như cũ · behavior = phải viết / sửa / bỏ code khiến hành vi khác đi so với một phía.' },
+        text: { type: 'string', description: 'Tiếng Việt, ngắn: vì sao kết luận vậy; nếu behavior — đổi ở đâu, hành vi gì, nên test gì.' },
+      },
+      required: ['level', 'text'],
+      additionalProperties: false,
+    },
+  },
 } as const
 
 export function parseAgentResult(raw: unknown): AgentResult | null {
