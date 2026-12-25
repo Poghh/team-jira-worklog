@@ -8,13 +8,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import { cleanCommitMessage } from '@/lib/modules/coding/guard'
 import { TASK_STATE_LABEL, type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
 import type { TurnView } from '@/lib/modules/coding/runner'
-import { FINDING_STATUS_LABEL, type FindingStatus, SEVERITY_LABEL, type Severity } from '@/lib/modules/code-review/model'
+import { SEVERITY_LABEL, type Severity } from '@/lib/modules/code-review/model'
 import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { askParts } from '@/lib/modules/coding/ask-options'
+import { isFormatPoint } from '@/lib/modules/coding/pr-left'
 import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
@@ -45,6 +46,7 @@ import { DOC_ROUND_LIMIT } from '@/lib/modules/coding/doc-findings'
 import { Help } from '../../help'
 import { PrQuick, TaskCases, caseCounts } from '../../testing-view'
 import { DepsPanel, RequestsPanel } from '../../deps-view'
+import { useOnWorktreeChanged, worktreeChanged } from '../../worktree-event'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
 type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blocked?: string; waiting?: number; preparing?: boolean }
@@ -2303,6 +2305,36 @@ function useOnReviewChanged(fn: () => void) {
   }, [fn])
 }
 
+/** Copilot's newest review, also when it wrote no new comment: when, and which points it still lists as open. */
+function CopilotRoundLine({ round }: { round: NonNullable<PrReviewView['copilotRound']> }) {
+  const fresh = round.open.filter((x) => x.isNew).length
+  const waiting = round.open.filter((x) => !x.answered).length
+  return (
+    <div className="flex flex-col gap-1 pb-2 text-ink-2 sm:pl-[162px]">
+      <span>
+        Lượt mới nhất{' '}
+        <a href={round.url} target="_blank" rel="noreferrer" className="text-accent-ink underline">
+          {new Date(round.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })} ↗
+        </a>
+        {round.approved ? ' · đã approve' : fresh ? ` · ${fresh} điểm mới` : ' · không có điểm mới'}
+        {round.open.length > 0 && (waiting ? ` · còn ${waiting} điểm chưa trả lời` : ` · ${round.open.length} điểm Copilot còn để mở đều đã trả lời, chỉ chờ Resolve`)}
+      </span>
+      {round.open.length > 0 && (
+        <ul className="flex flex-col gap-0.5">
+          {round.open.map((x) => (
+            <li key={x.url + x.title}>
+              <span className={x.answered ? 'text-good' : 'text-warn'}>{x.answered ? '✓ đã trả lời' : '○ chưa trả lời'}</span>{' '}
+              <a href={x.url} target="_blank" rel="noreferrer" className="underline">
+                {x.title}
+              </a>
+            </li>
+          ))}
+        </ul>
+      )}
+    </div>
+  )
+}
+
 /** `unpushed`: the branch has a change not on the PR yet (waits for commit / push) — what is shown is the PR as it is. */
 function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStarted }: { taskId: number; uiMockup?: boolean; unpushed?: boolean; handled?: number; onStarted: () => Promise<void> }) {
   const [v, setV] = useState<PrReviewView | null>(null)
@@ -2319,6 +2351,22 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
     void load()
   }, [load, handled])
   useOnReviewChanged(useCallback(() => void load(), [load]))
+  // Back from the GitHub tab: a review that came meanwhile shows without «Tải lại». At most once a minute.
+  const readAt = useRef(0)
+  useEffect(() => {
+    readAt.current = Date.now()
+    const back = () => {
+      if (document.visibilityState !== 'visible' || Date.now() - readAt.current < 60_000) return
+      readAt.current = Date.now()
+      void load()
+    }
+    document.addEventListener('visibilitychange', back)
+    window.addEventListener('focus', back)
+    return () => {
+      document.removeEventListener('visibilitychange', back)
+      window.removeEventListener('focus', back)
+    }
+  }, [load])
   const live = !!v?.review?.live
   useEffect(() => {
     if (!live) return
@@ -2340,7 +2388,6 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
   const othersAnswered = left.answered - v.copilot.answered
   // Said apart: nobody handled it (a turn to ask for) · the agent did, the user's move · answered, only Resolve left.
   const fresh = left.fresh + left.freshFindings
-  const waiting = left.drafted + left.handledFindings
   const count = (comments: number, points: number) => [comments ? `${comments} comment` : '', points ? `${points} điểm Code review` : ''].filter(Boolean).join(' + ')
   const threadsState = (open: number, answered: number) =>
     open > answered ? (
@@ -2393,6 +2440,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
             <span className="text-ink-3">chưa review — yêu cầu trên GitHub: Reviewers → Copilot</span>
           ),
         )}
+        {v.copilotRound && <CopilotRoundLine round={v.copilotRound} />}
         {/* A UI mockup was self-reviewed against the FRD: no Code review round, only Copilot / people to answer. */}
         {!uiMockup && row(
           'Code review',
@@ -2402,8 +2450,12 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           ) : live ? (
             <span className="text-accent-ink">vòng {rv.round} đang review…</span>
           ) : rv.state === 'done' ? (
-            <span className={v.findings ? 'text-warn' : 'text-good'}>
-              vòng {rv.round} xong{verdict ? ` · ${verdict}` : ''} · {v.findings ? `${v.findings} điểm còn mở${left.handledFindings ? ` (${left.freshFindings} chưa xử lý)` : ''}` : '✓ không còn điểm mở'}
+            <span className={v.findings > left.fixedFindings ? 'text-warn' : 'text-good'}>
+              {/* The round's verdict is from before the fixes: said only while something is left that nobody looked at. */}
+              vòng {rv.round} xong{verdict && (!v.findings || left.freshFindings) ? ` · ${verdict}` : ''} ·{' '}
+              {v.findings
+                ? [left.freshFindings ? `${left.freshFindings} điểm chưa xử lý` : '', left.fixedFindings ? `${left.fixedFindings} điểm đã sửa, chờ kiểm lại` : '', left.handledFindings > left.fixedFindings ? `${left.handledFindings - left.fixedFindings} điểm còn việc` : ''].filter(Boolean).join(' · ')
+                : '✓ không còn điểm mở'}
             </span>
           ) : (
             <span className="text-warn">
@@ -2429,6 +2481,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
             )}
           </>,
         )}
+        {v.findings > 0 && <ReviewPointsList key={`p${rv?.round}-${v.findings}-${left.freshFindings}-${live}`} taskId={taskId} onStarted={onStarted} />}
         {others > 0 && row('Người khác', 'comment trên PR', threadsState(others, othersAnswered))}
       </div>
 
@@ -2446,7 +2499,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           already handled them, so what is left is the user's — not another turn. */}
       {live && v.findings > 0 && (
         <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
-          <b>Vòng {rv?.round} đang kiểm lại {v.findings} điểm Code review bên dưới.</b> Chưa cần làm gì: xong vòng này, điểm đã sửa tự đóng, còn điểm nào thì hiện lại ở đây.
+          <b>Vòng {rv?.round} đang kiểm lại {v.findings} điểm Code review ở trên.</b> Chưa cần làm gì: xong vòng này, điểm đã sửa tự đóng, còn điểm nào thì hiện lại ở đây.
         </div>
       )}
       {left.asked > 0 && (
@@ -2454,11 +2507,9 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           <b>Agent đã gợi ý cho {left.asked} comment, chưa sửa gì.</b> Bạn chọn sửa hay không ở «Xử lý review PR» ở trên.
         </div>
       )}
-      {!live && waiting > 0 && (
-        <div className="flex flex-col gap-0.5 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
-          <b>✓ Agent đã xử lý {count(left.drafted, left.handledFindings)}, không cần nhờ lại.</b>
-          {left.drafted > 0 && <span>Comment: xem và gửi câu trả lời ở «Xử lý review PR» ở trên.</span>}
-          {left.handledFindings > 0 && <span>Điểm Code review: «Đã sửa» thì tự đóng khi vòng review sau kiểm lại (push xong app tự chạy, hoặc bấm «Review lại»); «Chờ bạn quyết» thì chọn ở «Xử lý review PR» ở trên.</span>}
+      {left.drafted > 0 && (
+        <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
+          <b>✓ Agent đã xử lý {left.drafted} comment, không cần nhờ lại.</b> Xem và gửi câu trả lời ở «Xử lý review PR» ở trên.
         </div>
       )}
       {left.answered > 0 && (
@@ -2487,124 +2538,197 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
       ) : (
         !todo && <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
       )}
-      {v.findings > 0 && <ReviewPointsList key={`p${rv?.round}-${v.findings}-${left.freshFindings}`} taskId={taskId} checking={live ? (rv?.round ?? 0) : 0} onStarted={onStarted} onChanged={load} />}
       <PrCommentsPanel key={`c${v.open}-${left.answered}-${left.drafted}-${left.asked}`} taskId={taskId} onStarted={onStarted} embedded />
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
   )
 }
 
+/** One line of an agent's note: no code marks, no «not a refusal» lead (the state says it). */
+const plain = (x: string) => x.replace(/^(?:Không đổi code\.\s*)?CHƯA làm(?:, không phải từ chối)?:\s*/, '').replace(/`/g, '').trim()
+
+/** What the agent advises on a point it left open, in a few words: fix or not, and its reason. */
+function pointAdvice(p: ReviewPointView): { fix: boolean; why: string } {
+  const q = p.ask ? askParts(p.ask) : null
+  const best = q?.options.find((o) => o.key === q.pick)
+  if (q && best) return { fix: !/^(giữ|không)(?![\p{L}])/iu.test(best.text), why: plain(q.advice.replace(/^\**(?:Tôi|Mình)\s+(?:nghiêng về|đề xuất|khuyên)[^:]*:\**\s*/iu, '')) }
+  return p.action === 'wontfix' ? { fix: false, why: plain(p.note) } : { fix: true, why: '' }
+}
+
+/** How a Code review point stands, as said in the list. */
+const POINT_STATE: Record<ReviewPointView['action'], [string, string]> = {
+  '': ['○ agent chưa xem', 'text-warn'],
+  question: ['○ chờ bạn quyết', 'text-warn'],
+  later: ['○ đã chốt sửa, còn việc phải làm', 'text-warn'],
+  wontfix: ['○ agent giữ nguyên', 'text-warn'],
+  fixed: ['✓ đã sửa trong code, chờ vòng sau kiểm lại', 'text-good'],
+}
+
 /**
- * The Code review points still open on the PR, handled from here (no trip to the Code review module): read each,
- * «Không sửa» closes it (there too), or the picked ones go to the task's agent for its advice. `checking`: the round now reading
- * them again on the new code (0 = none) — nothing to pick or send until it is done.
+ * The Code review points still open, under the «Code review» row as Copilot's are under its own: one line each. Only
+ * those the agent left open (kept as they are, or not done yet) carry its advice and the buttons to settle them.
  */
-function ReviewPointsList({ taskId, checking, onStarted, onChanged }: { taskId: number; checking: number; onStarted: () => Promise<void>; onChanged: () => Promise<unknown> }) {
-  const [pts, setPts] = useState<ReviewPointView[] | null>(null)
-  const [meta, setMeta] = useState<{ round: number; itemId: number } | null>(null)
-  const [pick, setPick] = useState<Set<number>>(new Set())
-  const [sure, setSure] = useState<number | null>(null)
+function ReviewPointsList({ taskId, onStarted }: { taskId: number; onStarted: () => Promise<void> }) {
+  const [pts, setPts] = useState<ReviewPointView[]>([])
+  const [itemId, setItemId] = useState(0)
+  const [waits, setWaits] = useState<'' | 'commit' | 'push'>('')
   const [msg, setMsg] = useState('')
+  const [form, setForm] = useState<{ id: number; what: 'fix' | 'skip'; note: string } | null>(null)
   const [busy, start] = useTransition()
+  const talk = usePointTalks(taskId)
   const load = useCallback(async () => {
     const r = await reviewPointsListAction(taskId)
     if (!r.ok) return setMsg(r.message)
-    setPts(r.points ?? [])
-    setMeta(r.round ? { round: r.round, itemId: r.itemId ?? 0 } : null)
-    setPick(new Set((r.points ?? []).filter((p) => !p.action).map((p) => p.id)))
+    // Done ones first, then what is left.
+    const mine = (p: ReviewPointView) => Number(p.action !== 'fixed')
+    setPts([...(r.points ?? [])].sort((a, b) => mine(a) - mine(b)))
+    setItemId(r.itemId ?? 0)
+    setWaits(r.waits ?? '')
   }, [taskId])
   useEffect(() => {
     void load()
   }, [load])
-  if (!pts?.length) return null
-  const todo = pts.filter((p) => !p.action).length
-  const again = pts.every((p) => !pick.has(p.id) || p.action)
-  return (
-    <details className="rounded-md border border-line px-3 py-2">
-      <summary className="cursor-pointer text-[12.5px] text-ink-2 select-none">
-        Xem {pts.length} điểm Code review{meta ? ` của vòng ${meta.round}` : ''} — {checking ? `vòng ${checking} đang kiểm lại` : !todo ? 'agent đã xem hết' : `${todo} agent chưa xem${todo < pts.length ? `, ${pts.length - todo} đã xem` : ''}: đọc, đóng điểm không sửa, hoặc nhờ agent gợi ý từng điểm`}
-      </summary>
-      <div className="mt-2 flex flex-col">
-        {pts.map((p) => (
-          <div key={p.id} className="flex items-start gap-2 border-t border-line py-2 first:border-t-0">
-            {!checking && <input type="checkbox" className="mt-1" checked={pick.has(p.id)} onChange={() => setPick((x) => (x.has(p.id) ? new Set([...x].filter((y) => y !== p.id)) : new Set([...x, p.id])))} aria-label={`Chọn điểm #${p.id}`} />}
-            <details className="min-w-0 flex-1">
-              <summary className="flex cursor-pointer flex-wrap items-baseline gap-1.5">
-                <span className={'rounded px-1.5 text-[11px] font-medium ' + (p.severity === 'blocker' || p.severity === 'major' ? 'bg-crit-soft text-crit' : 'bg-surface-2 text-ink-2')}>{SEVERITY_LABEL[p.severity as Severity] ?? p.severity}</span>
-                {p.status !== 'open' && <span className="rounded bg-warn-soft px-1.5 text-[11px] text-warn">{FINDING_STATUS_LABEL[p.status as FindingStatus] ?? p.status}</span>}
-                {p.action && <ActionBadge action={p.action} />}
-                <span className="font-medium">{p.title}</span>
-                {p.file && (
-                  <span className="font-mono text-[11.5px] text-ink-3">
-                    {p.file}
-                    {p.line ? `:${p.line}` : ''}
-                  </span>
-                )}
-                {p.ghUrl && (
-                  <a href={p.ghUrl} target="_blank" rel="noreferrer" className="text-[11.5px] text-accent-ink" onClick={(e) => e.stopPropagation()}>
-                    đã đăng PR ↗
-                  </a>
-                )}
-              </summary>
-              <div className="mt-1 text-[12.5px] text-ink-2">
-                <Markdown text={p.body} doc />
-              </div>
-            </details>
-            {sure === p.id ? (
-              <span className="flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  className={BTN + ' !py-0.5 text-[12px] text-crit'}
-                  disabled={busy}
-                  onClick={() =>
-                    start(async () => {
-                      const r = await dismissPointAction(taskId, p.id)
-                      if (r.ok) reviewChanged()
-                      setMsg(r.message)
-                      setSure(null)
-                      await load()
-                      await onChanged()
-                    })
-                  }
-                >
-                  Đóng điểm này
-                </button>
-                <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} onClick={() => setSure(null)}>
-                  Thôi
-                </button>
-              </span>
-            ) : (
-              <button type="button" className={BTN_GHOST + ' shrink-0 !py-0.5 text-[12px]'} title="Đóng điểm này, cả bên Code review. Không tốn lượt agent." onClick={() => setSure(p.id)}>
-                Không sửa
-              </button>
-            )}
+  useOnWorktreeChanged(taskId, load)
+  const act = (go: () => Promise<{ ok: boolean; message: string }>, toAgent: boolean) =>
+    start(async () => {
+      const r = await go()
+      setMsg(r.message)
+      if (!r.ok) return
+      setForm(null)
+      if (toAgent) return onStarted()
+      await load()
+      reviewChanged()
+    })
+  const small = ' !py-0.5 text-[12px]'
+  const actions = (p: ReviewPointView) => {
+    if (form?.id === p.id && form.what === 'fix')
+      return (
+        <div className="flex flex-col gap-1.5">
+          <textarea rows={2} className={INPUT} aria-label="Dặn agent cách sửa" placeholder="Dặn thêm cách sửa (không bắt buộc)" value={form.note} onChange={(e) => setForm({ ...form, note: e.target.value })} />
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button type="button" className={BTN_PRI + small} disabled={busy} onClick={() => act(() => decideQuestionsAction(taskId, [{ commentId: p.replyId, choice: 'other', note: ['Sửa điểm này.', form.note.trim()].filter(Boolean).join(' ') }]), true)}>
+              Gửi agent sửa
+            </button>
+            <button type="button" className={BTN_GHOST + small} onClick={() => setForm(null)}>
+              Thôi
+            </button>
+            <span className="text-[12px] text-ink-3">Một lượt agent, tốn token.</span>
           </div>
-        ))}
-      </div>
-      <div className="mt-1 flex flex-wrap items-center gap-2 border-t border-line pt-2">
-        {!checking && (todo > 0 || pick.size > 0) && <><button
-          type="button"
-          className={BTN + ' !py-0.5 text-[12px]'}
-          disabled={busy || pick.size === 0}
-          onClick={() =>
-            start(async () => {
-              const r = await fixFindingsAction(taskId, { findings: [...pick] })
-              setMsg(r.message)
-              await onStarted()
-            })
-          }
-        >
-          {pick.size > 0 && again ? 'Nhờ agent xem lại' : 'Nhờ agent gợi ý cho'} {pick.size} điểm đã chọn
+        </div>
+      )
+    if (form?.id === p.id)
+      return (
+        <div className="flex items-center gap-1.5">
+          <button type="button" className={BTN + small + ' text-crit'} disabled={busy} onClick={() => act(() => dismissPointAction(taskId, p.id), false)}>
+            Đóng, không sửa
+          </button>
+          <button type="button" className={BTN_GHOST + small} onClick={() => setForm(null)}>
+            Thôi
+          </button>
+        </div>
+      )
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {/* Still to be done is mostly the user's own work: that button first. */}
+        <button type="button" className={BTN + small} disabled={busy} title="Bạn đã tự làm việc này: đóng điểm ở đây và bên Code review." onClick={() => act(() => settleAskAction(taskId, p.replyId, ''), false)}>
+          Tôi đã tự sửa
         </button>
-        <Help align="left" text="Chỉ gửi các điểm Code review đã chọn: agent kiểm từng điểm và gợi ý, bạn chọn sửa hay không ở «Xử lý review PR». Một lượt agent, tốn token." /></>}
-        {meta && (
-          <a href={`/m/code-review/${meta.itemId}`} target="_blank" rel="noreferrer" className="ml-auto text-[12px] text-ink-3 hover:text-ink">
-            Xem đầy đủ bên Code review ↗
-          </a>
+        {isFormatPoint(p.title) ? (
+          // The formatter is run by the user, never by the agent: the button does it, no turn.
+          <button type="button" className={BTN_PRI + small} disabled={busy} title="App chạy swiftformat trong thư mục code của task, đúng như CI kiểm. Không tốn lượt agent, chưa commit." onClick={() => act(async () => { const r = await formatLintAction(taskId); if (r.ok) worktreeChanged(taskId); return r }, false)}>
+            {busy ? 'Đang chạy…' : 'Tự format'}
+          </button>
+        ) : (
+          <button type="button" className={BTN + small} disabled={busy} onClick={() => setForm({ id: p.id, what: 'fix', note: '' })}>
+            Nhờ agent sửa
+          </button>
         )}
-        {msg && <span className="w-full text-[12px] text-ink-2">{msg}</span>}
+        <button type="button" className={BTN + small} disabled={busy} title="Đóng điểm này, cả bên Code review. Không tốn lượt agent." onClick={() => setForm({ id: p.id, what: 'skip', note: '' })}>
+          Không sửa
+        </button>
       </div>
-    </details>
+    )
+  }
+  if (!pts.length) return msg ? <div className="pb-2 text-ink-2 sm:pl-[162px]">{msg}</div> : null
+  return (
+    <div className="flex flex-col gap-0.5 pb-2 text-ink-2 sm:pl-[162px]">
+      {pts.map((p) => {
+        const q = p.ask ? askParts(p.ask) : null
+        const chosen = /Phương án ([A-H]):/.exec(p.decided)?.[1] ?? ''
+        const [state, tone] = POINT_STATE[p.action]
+        const level = <span className={p.severity === 'blocker' || p.severity === 'major' ? 'text-crit' : 'text-ink-3'}>· {SEVERITY_LABEL[p.severity as Severity] ?? p.severity}</span>
+        // Not seen yet, asked above, or fixed: nothing to settle here, one line as Copilot's.
+        if (p.action !== 'later' && p.action !== 'wontfix')
+          return (
+            <span key={p.id}>
+              {p.action === 'fixed' && waits ? <span className="text-warn">✓ đã sửa, còn {waits === 'commit' ? 'commit & push' : 'push'} ở «Duyệt & commit»</span> : <span className={tone}>{state}</span>}{' '}
+              <a href={`/m/code-review/${itemId}`} target="_blank" rel="noreferrer" className="underline">
+                {p.title}
+              </a>{' '}
+              {level}
+            </span>
+          )
+        const advice = pointAdvice(p)
+        const note = plain(p.note)
+        return (
+          <details key={p.id} open>
+            <summary className="cursor-pointer">
+              <span className={tone}>{state}</span> <span className="underline">{p.title}</span>{' '}
+              {level}
+            </summary>
+            <div className="my-1 flex max-w-[720px] flex-col gap-1 rounded-md border border-line px-2.5 py-1.5 text-[12px]">
+              {/* The user chose already: asking again what the agent advises reads as if nothing was done. */}
+              {p.action === 'wontfix' && (
+                <div>
+                  <b className="text-ink">Agent đề xuất: </b>
+                  <b className={advice.fix ? 'text-good' : 'text-ink'}>{advice.fix ? 'Sửa' : 'Không sửa'}</b>
+                  {advice.why && ` — ${advice.why}`}
+                </div>
+              )}
+              {p.action === 'later' && note && (
+                <div className="line-clamp-2" title={note}>
+                  <b className="text-ink">Còn việc: </b>
+                  {note}
+                </div>
+              )}
+              {actions(p)}
+              <details>
+                <summary className="cursor-pointer text-ink-3 select-none">Chi tiết & trao đổi</summary>
+                <div className="mt-1 flex flex-col gap-1.5">
+                  {p.file && (
+                    <span className="font-mono text-[11.5px] text-ink-3">
+                      {p.file}
+                      {p.line ? `:${p.line}` : ''}
+                    </span>
+                  )}
+                  {(q?.context || p.note) && <Markdown text={[q?.context, p.note].filter(Boolean).join('\n\n')} doc />}
+                  {q && q.options.length > 0 && (
+                    <ul className="flex flex-col gap-0.5">
+                      {q.options.map((o) => (
+                        <li key={o.key} className={o.key === chosen ? 'text-ink' : ''}>
+                          <b>{o.key}.</b> {o.text} {o.key === chosen && <b className="text-good">← bạn đã chọn</b>}
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                  {p.decided && !(chosen && q?.options.some((o) => o.key === chosen)) && (
+                    <div>
+                      <b className="text-ink">Bạn đã quyết:</b> {p.decided}
+                    </div>
+                  )}
+                  <details>
+                    <summary className="cursor-pointer text-ink-3 select-none">Reviewer viết gì (nguyên văn)</summary>
+                    <Markdown text={p.body} doc />
+                  </details>
+                  <PointTalk taskId={taskId} id={p.replyId} talk={talk} />
+                </div>
+              </details>
+            </div>
+          </details>
+        )
+      })}
+      {msg && <span>{msg}</span>}
+    </div>
   )
 }
 
@@ -2613,7 +2737,7 @@ const VERDICT_VI = { approve: 'ổn, duyệt được', request_changes: 'cần 
 /** What the task's agent did about a review point. */
 function ActionBadge({ action }: { action: NonNullable<PrThread['action']> }) {
   if (!action) return null
-  const A = { fixed: ['Đã sửa', 'bg-good-soft text-good'], wontfix: ['Không sửa (có lý do)', 'bg-surface-2 text-ink-2'], question: ['Chờ bạn quyết', 'bg-warn-soft text-warn'] } as const
+  const A = { fixed: ['Đã sửa', 'bg-good-soft text-good'], wontfix: ['Không sửa (có lý do)', 'bg-surface-2 text-ink-2'], later: ['Chưa làm', 'bg-warn-soft text-warn'], question: ['Chờ bạn quyết', 'bg-warn-soft text-warn'] } as const
   return <span className={'shrink-0 rounded px-1.5 text-[11px] font-medium ' + A[action][1]}>{A[action][0]}</span>
 }
 
@@ -2992,7 +3116,7 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   const asking = replies.find((r) => r.commentId === ask)
   const askText = asking ? textOf(asking) : ''
   const [busy, start] = useTransition()
-  const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', question: '❓ Cần bạn quyết' } as const
+  const LABEL = { fixed: 'Đã sửa', wontfix: 'Không sửa', later: 'Chưa làm', question: '❓ Cần bạn quyết' } as const
   // Questions first: they wait on the user.
   const list = [...replies].sort((a, b) => Number(b.action === 'question') - Number(a.action === 'question'))
   // Only what waits on a decision stays open; what the agent settled (fixed / not fixed with a reason) folds into one line.
@@ -3004,26 +3128,13 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   const rest = list.filter((r) => !isAsk(r))
   const fixed = rest.filter((r) => r.action === 'fixed' && !skipped.has(r.commentId)).length
   const wontfix = rest.filter((r) => r.action === 'wontfix' && !skipped.has(r.commentId)).length
+  const laterN = rest.filter((r) => r.action === 'later' && !skipped.has(r.commentId) && !mine.has(r.commentId)).length
   const skippedN = rest.filter((r) => skipped.has(r.commentId)).length
   const mineN = rest.filter((r) => mine.has(r.commentId) && !skipped.has(r.commentId)).length
   // Replies for comments on the PR (Copilot / people) written and not sent yet.
   const toSend = rest.filter((r) => r.commentId > 0 && r.action !== 'question' && !mine.has(r.commentId) && !closed.has(r.commentId) && !sent[r.commentId] && textOf(r).trim())
   const unsent = toSend.length
-  // Code review points the agent kept as they are (with its reason): still open there until someone settles them.
-  const kept = rest.filter((r) => r.commentId < 0 && r.action === 'wontfix' && !skipped.has(r.commentId) && !mine.has(r.commentId))
-  const phase: 'ask' | 'push' | 'send' | 'done' = askList.length ? 'ask' : running || sentAsks || unpushed ? 'push' : unsent || kept.length ? 'send' : 'done'
-  const [keptAsk, setKeptAsk] = useState(false)
-  const dismissKept = () =>
-    start(async () => {
-      setErr('')
-      for (const r of kept) {
-        const res = await dismissPointAction(taskId, -r.commentId)
-        if (!res.ok) return setErr(`điểm #${-r.commentId}: ${res.message}`)
-      }
-      setSkipped(new Set(await skippedPointsAction(taskId)))
-      setKeptAsk(false)
-      reviewChanged()
-    })
+  const phase: 'ask' | 'push' | 'send' | 'done' = askList.length ? 'ask' : running || sentAsks || unpushed ? 'push' : unsent ? 'send' : 'done'
   const sendAll = () =>
     start(async () => {
       setErr('')
@@ -3064,7 +3175,7 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
               )}
               {r.noteVi && (
                 <span>
-                  <span className="text-ink-3">{r.action === 'fixed' ? 'Agent đã sửa: ' : r.action === 'wontfix' ? 'Vì sao không sửa: ' : 'Agent: '}</span>
+                  <span className="text-ink-3">{r.action === 'fixed' ? 'Agent đã sửa: ' : r.action === 'wontfix' ? 'Vì sao không sửa: ' : r.action === 'later' ? 'Còn chờ: ' : 'Agent: '}</span>
                   {r.noteVi}
                 </span>
               )}
@@ -3149,6 +3260,9 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
               if (!res.ok) return
               setPickQ({})
               await loadInFlight()
+              // «Không sửa» closes a Code review point without an agent turn: read again, or it is asked a second time.
+              setSkipped(new Set(await skippedPointsAction(taskId)))
+              reviewChanged()
               await onStarted?.()
             })
           }
@@ -3158,28 +3272,6 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
         <div className="text-[12.5px] text-ink-2">{sentAsks > 0 && <b>Đã gửi {sentAsks} câu trả lời cho agent. </b>}{running ? 'Agent đang làm (câu trả lời gửi giữa chừng được đọc ngay sau lượt này) — xong thì bạn duyệt commit ở bước «Duyệt & commit».' : 'Duyệt commit và push ở bước «Duyệt & commit». Push xong, câu trả lời cho PR sẽ mở ở đây.'}</div>
       )}
       {phase === 'done' && <div className="text-[12.5px] text-good">✓ Không còn câu hỏi hay câu trả lời nào chờ bạn.</div>}
-      {phase === 'send' && kept.length > 0 && (
-        <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft/40 px-3 py-1.5 text-[12.5px]">
-          <span>
-            <b>{kept.length} điểm Code review</b> agent không sửa được theo ý bạn hoặc đã giữ nguyên (có lý do), nên vẫn còn mở.
-          </span>
-          {keptAsk ? (
-            <>
-              <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={dismissKept}>
-                Đóng {kept.length} điểm
-              </button>
-              <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} onClick={() => setKeptAsk(false)}>
-                Thôi
-              </button>
-            </>
-          ) : (
-            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => setKeptAsk(true)}>
-              Đồng ý không sửa, đóng {kept.length} điểm
-            </button>
-          )}
-          <Help align="left" text="Đọc lý do của agent ở dòng «Agent đã xử lý…» bên dưới. Đồng ý thì các điểm này đóng ở đây và bên Code review. Không đồng ý: mở danh sách điểm Code review ở khung Review PR, chọn và nhờ agent xem lại." />
-        </div>
-      )}
       {phase === 'send' && unsent > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-[12.5px]">
           <span>
@@ -3197,7 +3289,7 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
             <span className="font-medium text-good">✓ Agent đã xử lý {rest.length} điểm</span>
             <span className="text-ink-2">
               {' '}
-              — {fixed} đã sửa · {wontfix} không sửa (có lý do){mineN ? ` · ${mineN} bạn tự sửa` : ''}{skippedN ? ` · ${skippedN} bạn đã đóng` : ''}
+              — {fixed} đã sửa · {wontfix} không sửa (có lý do){laterN ? ` · ${laterN} chưa làm` : ''}{mineN ? ` · ${mineN} bạn tự sửa` : ''}{skippedN ? ` · ${skippedN} bạn đã đóng` : ''}
             </span>
             {unsent > 0 && <span className="ml-1 text-ink-3">· {unsent} câu trả lời chưa gửi lên PR</span>}
           </summary>
@@ -3347,15 +3439,15 @@ function OutsideBanner({ taskId, stamp, running, onChanged }: { taskId: number; 
       )}
       {v.remote.length > 0 && (
         <div className="text-ink-2">
-          Commit trên origin chưa vào worktree — kéo về bằng tay trong Terminal ({v.dirty ? 'worktree đang có file chưa commit: commit hoặc cất trước' : <span className="font-mono">git merge --ff-only origin/&lt;nhánh&gt;</span>}), xong bấm «Fetch & kiểm tra lại».
+          {v.dirty ? 'Có commit mới trên GitHub nhưng thư mục code của task đang có file chưa commit: commit hoặc cất trước, rồi mới kéo về được.' : 'Có commit mới trên GitHub mà thư mục code của task chưa có. Hai nút dưới đều kéo về trước; code đổi nên case auto phải chạy lại.'}
         </div>
       )}
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || running} onClick={() => ack(true)}>
-          Nhờ agent rà thay đổi & cập nhật task
+        <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || running || (v.remote.length > 0 && v.dirty)} onClick={() => ack(true)}>
+          {v.remote.length ? 'Kéo về & nhờ agent rà' : 'Nhờ agent rà thay đổi & cập nhật task'}
         </button>
-        <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => ack(false)}>
-          Ghi nhận (agent đọc ở lượt sau)
+        <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || (v.remote.length > 0 && (v.dirty || running))} onClick={() => ack(false)}>
+          {v.remote.length ? 'Kéo về & ghi nhận' : 'Ghi nhận (agent đọc ở lượt sau)'}
         </button>
         <Help text="«Nhờ agent rà»: agent đọc từng commit, rà code / test / case test / ghi chú bị ảnh hưởng, sửa cho khớp và chạy lại test liên quan — một lượt agent (tốn token). «Ghi nhận»: chỉ đánh dấu đã biết, ghi vào nhật ký task và đưa danh sách commit vào lượt agent kế tiếp; không chạy agent. Case test auto tự chuyển «cần chạy lại» vì code đã đổi." />
         {running && <span className="text-[12px] text-ink-3">Agent đang chạy — chờ xong rồi nhờ.</span>}
@@ -3714,6 +3806,27 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
     void load()
   }, [load])
 
+  // The worktree may have moved since this was read («Bỏ SDK local», a discard outside): files that are no change any
+  // more leave the groups, new ones join the last; the messages and moves the user made stay.
+  const reread = useCallback(async () => {
+    const r = await changesAction(t.id)
+    if (!r.ok || !r.changes) return
+    const changed = new Set(r.changes.files.map((f) => f.path))
+    setC(r.changes)
+    setGroups((gs) => {
+      const has = new Set(gs.flatMap((g) => g.files))
+      const next = gs.map((g) => ({ ...g, files: g.files.filter((f) => changed.has(f)) })).filter((g) => g.files.length)
+      const added = [...changed].filter((f) => !has.has(f))
+      if (!added.length) return next
+      const last = next.pop() ?? { message: '', files: [] }
+      return [...next, { ...last, files: [...last.files, ...added] }]
+    })
+  }, [t.id])
+  useOnWorktreeChanged(t.id, reread)
+  useEffect(() => {
+    if (confirm === 'commit' || confirm === 'push') void reread()
+  }, [confirm, reread])
+
   const fileMeta = useMemo(() => new Map((c?.files ?? []).map((f) => [f.path, f])), [c])
   // A UI mockup is only looked at and chosen: no test on the device, no self-review before commit.
   const mock = Boolean(t.uiMockup)
@@ -3763,11 +3876,16 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
   const run = (kind: 'commit' | 'push' | 'pushOnly') =>
     start(async () => {
       const r = kind === 'pushOnly' ? await pushAction(t.id) : await commitAction(t.id, groups.filter((g) => g.files.length), kind === 'push', secretsOk, amend && c!.unpushed.length > 0)
-      if (!r.ok) return setConfirmErr(r.message)
+      if (!r.ok) {
+        setConfirmErr(r.message)
+        if (kind !== 'pushOnly') await reread()
+        return
+      }
       setConfirm('')
       setMsg(r.message)
       await load()
       await onDone()
+      worktreeChanged(t.id)
     })
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
@@ -3895,7 +4013,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
 
       {hasChanges && (
         <div className={CARD + ' flex flex-col gap-2'}>
-          <button type="button" className="self-start text-[12.5px] font-medium text-accent-ink" onClick={() => setShowDiff(true)}>
+          <button type="button" className="self-start text-[12.5px] font-medium text-accent-ink" onClick={() => void reread().finally(() => setShowDiff(true))}>
             Xem diff ({c.files.length} file)
           </button>
           {showDiff && <DiffScreen title={`${t.title} · ${c.branch}`} files={c.files} diff={c.diff} cut={c.diffCut} onClose={() => setShowDiff(false)} />}

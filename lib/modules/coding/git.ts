@@ -369,6 +369,15 @@ export async function commitsToPick(repoPath: string, ours: string, theirs: stri
   }
 }
 
+/** Approved by the user: commits pushed to the task's branch from elsewhere, into its clean worktree. Forward only: nothing here is rewritten. */
+export async function pullForward(dir: string, branch: string, prefixes?: string[]): Promise<{ ok: boolean; message: string }> {
+  if ((await currentBranch(dir)) !== branch) return { ok: false, message: `Worktree không ở nhánh "${branch}".` }
+  if ((await git(dir, ['status', '--porcelain'])).trim()) return { ok: false, message: 'Worktree đang có file chưa commit — commit hoặc cất trước rồi kéo về.' }
+  if (Number((await git(dir, ['rev-list', '--count', `refs/remotes/origin/${branch}..HEAD`])).trim()) > 0) return { ok: false, message: 'Máy này có commit chưa push, trên origin cũng có commit mới — gộp tay trong Terminal rồi kiểm tra lại.' }
+  await git(dir, ['merge', '--ff-only', `refs/remotes/origin/${branch}`], { approved: { commit: branch, prefixes }, timeout: 180_000 })
+  return { ok: true, message: '' }
+}
+
 /**
  * Approved by the user: those commits onto the task branch checked out in
  * `dir`. A conflict is undone at once (the branch stays as it was) and the

@@ -573,7 +573,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         detached: true,
         stdio: 'ignore',
         // The repo's own Xcode (DEVELOPER_DIR): xcodebuild / xcrun the agent runs pick it.
-        env: { ...withAccount(agentEnv(process.env), accountGone ? '' : runAccount()), ...xcodeEnv(cfg, repo.id) },
+        // A build may run past Bash's 10-minute cap: the agent waits on the command itself, not on a guessed `sleep`.
+        env: { ...withAccount(agentEnv(process.env), accountGone ? '' : runAccount()), ...xcodeEnv(cfg, repo.id), BASH_MAX_TIMEOUT_MS: '3600000' },
       })
       child.unref()
       updateMessage(replyId, { pid: child.pid ?? 0, logPath, workdir })

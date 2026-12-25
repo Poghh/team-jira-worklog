@@ -10,8 +10,10 @@ import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
-import { acknowledgeChainAction, placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
+import { mockupAskAction, acknowledgeChainAction, placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange, HeldChanges } from '../../doc-change'
+import { HandDiff } from '../../hand-diff'
+import type { MockupAsk as RedrawQuestion } from '@/lib/modules/coding/mockup-ask'
 import { MockupAsk } from '../feature'
 import { Help } from '../../help'
 import { ZoomImg } from '../../zoom'
@@ -24,6 +26,122 @@ const STATUS = {
   done: { cls: 'bg-good-soft text-good', text: '✓ mockup đã chốt, đã vào tài liệu' },
   skipped: { cls: 'bg-surface-2 text-ink-2', text: 'không cần mockup' },
 } as const
+
+interface DescChange {
+  taskId: number
+  diff: string
+  sections: string[]
+  screens: string[]
+  coder: string
+  /** The screen as the description names it, and its images: what the question is asked about. */
+  name: string
+  shots: string[]
+  /** Asked before for this very change; null = asked when the page opens. */
+  ask: RedrawQuestion | null
+}
+
+/**
+ * The description changed after this screen was mocked up: one short question, the images it is about, and the two
+ * answers. The changed text itself is folded away, for whoever wants to check.
+ */
+function RedrawAsk({ featureId, repoId, change, img, titleOf }: { featureId: number; repoId: string; change: DescChange; img: (n: string) => string; titleOf: (n: string) => string }) {
+  const router = useRouter()
+  const [ask, setAsk] = useState(change.ask)
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  const asked = useRef(false)
+  const load = () => {
+    setErr('')
+    void mockupAskAction(featureId, repoId, change.name, change.shots).then((r) => (r.ask ? setAsk(r.ask) : setErr(r.message)))
+  }
+  useEffect(() => {
+    if (ask || asked.current) return
+    asked.current = true
+    load()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+  // No question to go by (the call failed): every image, and the changed text open.
+  const images = ask?.images.length ? ask.images : err ? change.shots : []
+  const others = change.screens.filter((x) => x !== change.name)
+  return (
+    <section aria-labelledby="redraw-h" className="flex flex-col gap-3 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+      <h2 id="redraw-h" className="text-[15px] font-semibold">
+        {ask?.question ?? 'Mô tả chức năng vừa đổi. Màn này có phải vẽ lại không?'}
+      </h2>
+      {ask ? (
+        <span>
+          <b>AI gợi ý: {ask.suggest === 'keep' ? 'Không cần đổi.' : 'Cần vẽ lại.'}</b> {ask.why}
+        </span>
+      ) : err ? (
+        <span className="flex flex-wrap items-center gap-2">
+          <span className="text-crit">{err}</span>
+          <button type="button" className={BTN} onClick={load}>
+            Hỏi lại
+          </button>
+        </span>
+      ) : (
+        <span className="flex items-center gap-1.5 text-ink-2" role="status">
+          <span aria-hidden className="size-1.5 animate-pulse rounded-full bg-accent" />
+          AI đang so chỗ đổi với ảnh mockup, mất chừng 10–30 giây…
+        </span>
+      )}
+      {images.length > 0 && (
+        <div className="flex gap-3 overflow-x-auto pb-1">
+          {images.map((n) => (
+            <figure key={n} className="flex w-[150px] shrink-0 flex-col gap-1">
+              <ZoomImg src={img(n)} alt={`${titleOf(n)} — ${n}`} className="h-[300px] w-full rounded border border-line bg-white object-contain" />
+              <figcaption className="text-[12px] leading-tight text-ink-2">{titleOf(n)}</figcaption>
+            </figure>
+          ))}
+        </div>
+      )}
+      <div className="flex flex-wrap items-center gap-2">
+        <button
+          type="button"
+          className={ask?.suggest === 'keep' ? BTN_PRI : BTN}
+          disabled={busy}
+          onClick={() =>
+            start(async () => {
+              await acknowledgeChainAction(change.taskId)
+              router.push(`/m/coding/${featureId}?step=spec`)
+            })
+          }
+        >
+          Không, mockup vẫn đúng
+        </button>
+        <a href="#code-mockup" className={ask?.suggest === 'redraw' ? BTN_PRI : BTN}>
+          Có, vẽ lại ↓
+        </a>
+        {others.length > 0 && <span className="text-ink-2">«Không» áp dụng cho cả: {others.join(' · ')} — xem các màn đó trước.</span>}
+      </div>
+      <details open={Boolean(err)}>
+        <summary className="cursor-pointer text-ink-2">Xem chỗ tài liệu đổi</summary>
+        <div className="mt-1.5 flex max-h-[300px] flex-col gap-2 overflow-auto rounded-md border border-line bg-surface px-3 py-2">
+          {changedPlaces(change.diff).map((x, i) => (
+            <HandDiff key={i} before={x.before} after={x.after} who="tài liệu đổi" />
+          ))}
+        </div>
+      </details>
+    </section>
+  )
+}
+
+/** The changed places of a line diff (`+` / `-` / context, `…` between places), each as its text before and after; table rows read as sentences. */
+function changedPlaces(diff: string): Array<{ before: string; after: string }> {
+  const read = (l: string) => {
+    const t = l.slice(1).replace(/\s*<br\s*\/?>\s*/gi, ' ').trim()
+    if (!/^\|.*\|$/.test(t)) return t
+    const [head, ...rest] = t.slice(1, -1).split('|').map((c) => c.trim()).filter(Boolean)
+    return [`**${head.replace(/\*/g, '')}**`, ...rest].join(' — ')
+  }
+  return diff
+    .split(/\n?…\n?/)
+    .map((place) => {
+      const of = (sign: string) => place.split('\n').filter((l) => l.startsWith(sign)).map(read).filter(Boolean).join('\n\n')
+      return { before: of('-'), after: of('+') }
+    })
+    .filter((x) => x.before !== x.after)
+}
 
 /** A screen's mockup page: the full description, its images so far, and what to send the mockup agent. */
 export function MockupScreen({
@@ -54,7 +172,7 @@ export function MockupScreen({
   /** Came from the warning «description changed after the mockup was merged»: guide to redo it. */
   changed?: boolean
   /** The description changed after the app's mockup was merged, in a part naming this screen: the changed lines; taskId = the merged mockup task. */
-  descChange?: { taskId: number; diff: string; sections: string[]; screens: string[]; coder: string } | null
+  descChange?: DescChange | null
   /** A newer mockup task of this screen whose turn is over (review: shots to look at and settle) or never started. */
   redo?: { taskId: number; state: 'review' | 'not-started' } | null
   feature: { id: number; jiraKey: string; title: string }
@@ -159,73 +277,6 @@ export function MockupScreen({
           </div>
         </div>
       )}
-      {changed && (
-        <div className="flex flex-col gap-2.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
-          <b className="text-warn">⚠ Mô tả chức năng đổi sau khi mockup màn này đã merge — mockup có thể không còn đúng</b>
-          {descChange && (
-            <div className="flex flex-col gap-1.5">
-              <span className="font-semibold">Mô tả đã sửa gì (chỗ liên quan tới màn này):</span>
-              {descChange.sections.length > 0 && (
-                <span className="text-[12.5px] text-ink-2">
-                  Phần đổi trong tài liệu: {descChange.sections.join(' · ')}
-                </span>
-              )}
-              {descChange.diff ? (
-                <div className="max-h-[360px] overflow-auto rounded-md border border-line bg-surface font-mono text-[11.5px] leading-[1.55]">
-                  {descChange.diff.split('\n').map((l, i) => (
-                    <div key={i} className={'whitespace-pre-wrap px-2 ' + (l.startsWith('+') ? 'bg-good-soft/60 text-ink' : l.startsWith('-') ? 'bg-crit-soft/60 text-ink-2 line-through decoration-crit/40' : l === '…' ? 'text-center text-ink-3' : 'text-ink-3')}>
-                      {l.startsWith('+') || l.startsWith('-') ? <span className={'mr-1 select-none font-semibold ' + (l.startsWith('+') ? 'text-good' : 'text-crit')}>{l.startsWith('+') ? '+' : '−'}</span> : null}
-                      {l.replace(/^[+\- ] ?/, '')}
-                    </div>
-                  ))}
-                </div>
-              ) : (
-                <span className="text-[12.5px] text-ink-3">Không lấy được chỗ đổi (bản cũ của tài liệu không còn) — mở tài liệu để xem.</span>
-              )}
-              <span className="text-[12px] text-ink-3">Dòng xanh (+) là nội dung mới, dòng đỏ gạch (−) là nội dung cũ đã bỏ.</span>
-            </div>
-          )}
-          <div className="flex flex-col gap-1">
-            <span className="font-semibold">Bạn cần làm:</span>
-            <ol className="flex list-decimal flex-col gap-1 pl-5 text-ink">
-              <li>So chỗ đổi ở trên với ảnh mockup hiện có của màn (kéo xuống phần ảnh). Câu hỏi cần trả lời: màn có phải <b>hiện khác đi</b> không — thêm / bớt / đổi chỗ phần tử, đổi chữ trên màn, thêm trạng thái (rỗng, lỗi, mờ / ẩn…).</li>
-              <li>
-                <b>Có, UI phải khác:</b> tới <b>«2. Code mockup thật»</b>, ghi chú thêm nếu muốn, bấm <b>«Code mockup…»</b> — app gửi kèm chỗ đổi này cho agent để code lại đúng mô tả mới và chụp ảnh. Muốn chọn bố cục khác trước thì dùng «1. Phác thảo bố cục» (rẻ, nhanh) rồi mới code.
-              </li>
-              <li>Mở task mockup, xem ảnh và chốt — ảnh chốt tự thay vào mô tả chức năng; cảnh báo trên trang việc chuyển thành «đang mockup lại», chốt xong thì tắt.</li>
-              <li>
-                <b>Không, chỉ đổi logic / dữ liệu:</b> bấm <b>«Mockup vẫn đúng»</b> bên dưới.
-                {descChange && descChange.screens.length > 1 ? ` Lưu ý: nút này tắt cảnh báo cho cả mockup ${app.name} (${descChange.screens.length} màn trong chỗ đổi: ${descChange.screens.join(' · ')}) — xem hết các màn đó trước.` : ''}
-              </li>
-            </ol>
-            {descChange?.coder && <span className="text-[12px] text-ink-3">Task code {descChange.coder} vẫn code theo mô tả mới; mockup là hình để bạn / PO đối chiếu và để dán vào tài liệu.</span>}
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <a href="#code-mockup" className={BTN_PRI + ' !py-1 text-[12px]'}>
-              Tới «2. Code mockup thật» ↓
-            </a>
-            {descChange ? (
-              <button
-                type="button"
-                className={BTN + ' !py-1 text-[12px]'}
-                disabled={busy}
-                onClick={() =>
-                  start(async () => {
-                    await acknowledgeChainAction(descChange.taskId)
-                    router.push(`/m/coding/${f.id}?step=spec`)
-                  })
-                }
-              >
-                Mockup vẫn đúng — không cần làm lại
-              </button>
-            ) : (
-              <Link href={`/m/coding/${f.id}?step=spec`} className={BTN + ' !py-1 text-[12px]'}>
-                Thôi — không cần mockup lại
-              </Link>
-            )}
-          </div>
-        </div>
-      )}
       <header className="flex flex-col gap-2 border-b border-line pb-4">
         <Link href={`/m/coding/${f.id}?step=spec`} className={BACK_BTN}>
           ← {f.jiraKey} · Mô tả chức năng
@@ -235,7 +286,7 @@ export function MockupScreen({
           {sc.name}
           {redo || (changed && status === 'done') ? (
             <span className="rounded bg-warn-soft px-1.5 py-[1px] text-[12px] font-semibold text-warn" title="Ảnh trong tài liệu là của mockup trước — mô tả đã đổi sau đó">
-              {redo?.state === 'review' ? 'ảnh trong tài liệu là bản cũ — mockup mới chờ chốt' : 'ảnh trong tài liệu là bản cũ — cần xem lại'}
+              {redo?.state === 'review' ? 'ảnh trong tài liệu là bản cũ — mockup mới chờ chốt' : 'cần xem lại'}
             </span>
           ) : (
             <span className={'rounded px-1.5 py-[1px] text-[12px] font-semibold ' + STATUS[status].cls}>{STATUS[status].text}</span>
@@ -243,7 +294,22 @@ export function MockupScreen({
         </h1>
         <span className="text-[13px] text-ink-3">{app.name}</span>
       </header>
-      <HeldChanges featureId={f.id} compact />
+      {descChange ? (
+        <RedrawAsk key={descChange.diff} featureId={f.id} repoId={app.repoId} change={descChange} img={img} titleOf={(n) => shotLabel(n, shotOpts).title} />
+      ) : (
+        changed && (
+          <section className="flex flex-wrap items-center gap-2 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
+            <b className="min-w-0 flex-1">Màn này có phải vẽ lại không?</b>
+            <Link href={`/m/coding/${f.id}?step=spec`} className={BTN}>
+              Không, mockup vẫn đúng
+            </Link>
+            <a href="#code-mockup" className={BTN}>
+              Có, vẽ lại ↓
+            </a>
+          </section>
+        )
+      )}
+      <HeldChanges featureId={f.id} compact mockup />
       {status === 'unplaced' && (
         <section className="flex flex-wrap items-center gap-2 rounded-lg border border-warn/60 bg-warn-soft px-4 py-2.5 text-[12.5px]">
           <span className="min-w-0 flex-1">

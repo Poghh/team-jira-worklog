@@ -7,6 +7,7 @@ import path from 'node:path'
 import { promisify } from 'node:util'
 
 import { newestContentChange } from './code-times'
+import { swapFile, withoutSwap } from './sdk-swap'
 
 const run = promisify(execFile)
 
@@ -258,7 +259,16 @@ export async function codeChangedAt(worktree: string, baseRef: string): Promise<
       .catch(() => '')
   const base = (await git(['merge-base', 'HEAD', `origin/${baseRef}`])).trim() || (await git(['merge-base', 'HEAD', baseRef])).trim()
   const names = [...(base ? (await git(['diff', '--name-only', base])).split('\n') : []), ...(await git(['ls-files', '--others', '--exclude-standard'])).split('\n')].filter(Boolean)
-  return newestContentChange(worktree, names)
+  if (!existsSync(path.join(worktree, 'project.yml'))) return newestContentChange(worktree, names)
+  // An xcodegen app: putting the local SDK in, or out to commit, rewrites these without changing the app's code.
+  const own = await Promise.all(
+    names.map(async (n) => {
+      if (!swapFile(n)) return true
+      const now = withoutSwap(n, await fs.readFile(path.join(worktree, n), 'utf8').catch(() => ''))
+      return now !== null && now !== withoutSwap(n, base ? await git(['show', `${base}:${n}`]) : '')
+    }),
+  )
+  return newestContentChange(worktree, names.filter((_, i) => own[i]), (n, b) => (swapFile(n) ? (withoutSwap(n, b.toString('utf8')) ?? '') : b))
 }
 
 async function size(p: string): Promise<number> {

@@ -96,8 +96,11 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const { scanChain } = await import('@/lib/modules/coding/chain')
   const item = (await scanChain(f, false).catch(() => [])).find((c) => c.kind === 'act' && c.mockupChange?.repoId === repoId && c.mockupChange.screens.some((s) => low(s) === low(screen.name)))
   const mc = item?.mockupChange
+  const { cachedMockupAsk } = await import('@/lib/modules/coding/mockup-ask')
+  const inDoc = mc?.screens.find((s) => low(s) === low(screen.name)) ?? ''
+  const shots = files.filter((n) => /\.(png|jpe?g)$/i.test(n))
   const descChange = mc
-    ? { taskId: item.taskId, diff: mc.byScreen[mc.screens.find((s) => low(s) === low(screen.name))!] || mc.diff, sections: mc.sections, screens: mc.screens, coder: mc.coder }
+    ? { taskId: item.taskId, name: inDoc, shots, ask: cachedMockupAsk({ dir: path.join(f.folder, 'docs', 'mockups'), screen: inDoc, diff: mc.diff, images: shots }), diff: mc.byScreen[inDoc] || mc.diff, sections: mc.sections, screens: mc.screens, coder: mc.coder }
     : null
   return (
     <ModuleGate id="coding">

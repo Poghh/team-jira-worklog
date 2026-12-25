@@ -10,6 +10,7 @@ import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { TaskView } from '@/lib/modules/coding/store'
 
+import { useOnWorktreeChanged } from '../../worktree-event'
 import { Ago, CARD } from '../../../code-review/ui'
 import { branchDiffAction, teamTaskDiffAction } from '../../actions'
 
@@ -260,6 +261,7 @@ export function CodeChanges({ taskId, version, team }: { taskId: number; version
   useEffect(() => {
     void load()
   }, [load, version])
+  useOnWorktreeChanged(taskId, load)
   const same = (r: DiffRange | null) => JSON.stringify(r) === JSON.stringify(range)
   const files = useMemo(() => (d?.files ?? []).filter((f) => !only || f.uncommitted), [d, only])
   const cur = d?.files.find((f) => f.path === pick)

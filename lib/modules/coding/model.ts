@@ -2,6 +2,7 @@
  * Shapes and pure helpers of the Coding module — no server imports, so client
  * components and tests use the same code.
  */
+import { type ReplyAction, replyAction } from './pr-left'
 
 export type TaskState = 'new' | 'running' | 'reviewing' | 'question' | 'ready' | 'failed' | 'stopped' | 'committed' | 'pushed' | 'pr' | 'merged' | 'reported'
 
@@ -300,7 +301,7 @@ export interface AgentResult {
   /** Document only: screenshots of existing screens the agent asks the user for. */
   screenshotRequests: Array<{ name: string; screen: string; howToReach: string; why: string }>
   /** PR comments the agent addressed: what to answer in each thread (sent only on the user's click). */
-  replies: Array<{ commentId: number; action: 'fixed' | 'wontfix' | 'question'; reply: string; pointVi: string; noteVi: string }>
+  replies: Array<{ commentId: number; action: ReplyAction; reply: string; pointVi: string; noteVi: string }>
   /** Plan mode: the Jira breakdown — parent tasks and their subtasks. */
   jiraPlan: { epicKey: string; tasks: JiraPlanTask[] } | null
   /** Impact mode: what the new master commits mean for this work. */
@@ -428,10 +429,10 @@ export const AGENT_SCHEMA = {
         type: 'object',
         properties: {
           comment_id: { type: 'integer', description: 'comment_id đúng như trong danh sách (số âm = điểm Code review chưa đăng lên PR).' },
-          action: { type: 'string', enum: ['fixed', 'wontfix', 'question'], description: 'fixed = đã sửa · wontfix = không sửa (sai / không áp dụng) · question = chưa sửa, cần người dùng quyết — reply là câu hỏi cho người dùng.' },
+          action: { type: 'string', enum: ['fixed', 'wontfix', 'later', 'question'], description: 'fixed = đã sửa · wontfix = quyết định không sửa (sai / không áp dụng / người dùng chọn giữ nguyên) · later = phải làm nhưng lượt này chưa làm được (chờ task khác, chờ bản phát hành, hoặc là việc người dùng tự làm); đừng dùng wontfix cho trường hợp này · question = chưa sửa, cần người dùng quyết — reply là câu hỏi cho người dùng.' },
           reply: { type: 'string', description: 'Câu trả lời để đăng trong thread đó, hoàn chỉnh, ngắn gọn; ngôn ngữ theo hướng dẫn. Action question: câu hỏi cho người dùng, tiếng Việt.' },
           point_vi: { type: 'string', description: 'Tiếng Việt, 1 câu: comment / điểm review nói gì.' },
-          note_vi: { type: 'string', description: 'Tiếng Việt, ngắn: bạn đã làm gì (sửa ở đâu, test nào) hoặc vì sao không sửa — cho người dùng đọc.' },
+          note_vi: { type: 'string', description: 'Tiếng Việt, ngắn: bạn đã làm gì (sửa ở đâu, test nào) hoặc vì sao không sửa — cho người dùng đọc. Action later: còn chờ gì, ai làm, làm việc gì.' },
         },
         required: ['comment_id', 'action', 'reply'],
       },
@@ -492,7 +493,10 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
   const status = r.status === 'question' || r.status === 'blocked' ? r.status : r.status === 'done' ? 'done' : null
   if (!status) return null
   // Read back from the database: already parsed (camelCase) — kept as is, fields added since filled with their defaults.
-  if (Array.isArray(r.changeItems)) return { ...parseAgentResult({ status })!, ...(r as unknown as AgentResult), status }
+  if (Array.isArray(r.changeItems)) {
+    const kept = r as unknown as AgentResult
+    return { ...parseAgentResult({ status })!, ...kept, status, replies: (kept.replies ?? []).map((x) => ({ ...x, action: replyAction(x.action, x.noteVi ?? '') })) }
+  }
   const strs = (v: unknown) => (Array.isArray(v) ? v.map((x) => String(x ?? '').trim()).filter(Boolean) : [])
   const t = r.tests as Record<string, unknown> | undefined
   return {
@@ -647,7 +651,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       ? (r.replies as Array<Record<string, unknown>>)
           .map((x) => ({
             commentId: Number(x?.comment_id) || 0,
-            action: (x?.action === 'wontfix' || x?.action === 'question' ? x.action : 'fixed') as 'fixed' | 'wontfix' | 'question',
+            action: replyAction(x?.action, String(x?.note_vi ?? '')),
             reply: String(x?.reply ?? '').trim(),
             pointVi: String(x?.point_vi ?? '').trim(),
             noteVi: String(x?.note_vi ?? '').trim(),

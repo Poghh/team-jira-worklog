@@ -273,8 +273,12 @@ const SEVERITY_GUIDE = `Mức độ:
 - minor: thiết kế/đặt tên/cấu trúc chưa tốt, thiếu test cho nhánh quan trọng.
 - nit: vặt vãnh về style. Chỉ nêu khi thật sự đáng — tối đa vài cái.`
 
+/** Decided by the team (2026-12-25): the pin always follows the SDK release of a feature, so it is never a review point. Same rule as coding-kit/team/conventions.md. */
+const SDK_PIN_RULE =
+  '- KHÔNG nêu việc ghim (pin) phiên bản SDK, dù là finding, câu hỏi, lưu ý trong tóm tắt hay lý do chưa nên merge: bản đang ghim còn cũ, cần nâng pin, bản đó đã có code của PR SDK đi cùng chưa. Đây là việc team chắc chắn làm khi phát hành SDK. Điểm của vòng trước chỉ nói về việc này thì coi như đã xong (`fixed`). Vẫn nêu khi code gọi SAI API / hành vi so với code của PR SDK đi cùng.'
+
 function rulesBlock(globalRules: string, repoRules: string, code = false): string {
-  const parts = [globalRules.trim(), repoRules.trim()].filter(Boolean)
+  const parts = [code ? SDK_PIN_RULE : '', globalRules.trim(), repoRules.trim()].filter(Boolean)
   return parts.length
     ? `\n## Quy tắc review riêng của team / repo${code ? '\nKiểm tra thêm các điều sau — sau khi đã săn lỗi hành vi, không thay cho nó.' : ''}\n${parts.join('\n\n')}\n`
     : ''

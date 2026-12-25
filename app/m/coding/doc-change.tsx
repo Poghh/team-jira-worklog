@@ -293,7 +293,7 @@ export function AnswerQuestions({ questions, busy, onSend, redrawLabel = 'Trả 
  * once gathered. Shown on the work page (and above a screen's
  * mockup page); nothing when there are none.
  */
-export function HeldChanges({ featureId, compact = false }: { featureId: number; compact?: boolean }) {
+export function HeldChanges({ featureId, compact = false, mockup = false }: { featureId: number; compact?: boolean; /** On a mockup page: nothing when all of them came from the code phase (they wait for the code, not for the mockup). */ mockup?: boolean }) {
   const router = useRouter()
   const [held, setHeld] = useState<Awaited<ReturnType<typeof heldChangesAction>>['held']>([])
   const [me, setMe] = useState('')
@@ -314,7 +314,7 @@ export function HeldChanges({ featureId, compact = false }: { featureId: number;
     return () => window.removeEventListener('held-changed', again)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [featureId])
-  if (!held?.length) return null
+  if (!held?.length || (mockup && held.every((h) => h.code))) return null
   const mine = held.filter((h) => h.member === me)
   const send = () =>
     start(async () => {
