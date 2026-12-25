@@ -57,6 +57,13 @@ export async function ejectAction(): Promise<EjectCheck> {
   const c = await prepareEjectAction()
   if (!c.name || c.holders.length) return c
   const r = await ejectDrive(c.name)
+  // Ejected: it is out now — plugged back, the app carries on by itself even if no tick saw it gone (a quick replug,
+  // a long tick).
+  if (r.ok) {
+    const { pauseState, setPauseState } = await import('@/lib/pause')
+    const p = pauseState()
+    if (p?.auto === 'eject') setPauseState({ ...p, auto: 'drive', reason: `Ổ «${c.name}» đã tháo — cắm lại thì app tự chạy tiếp.` })
+  }
   return { ...c, holders: r.ok ? [] : await driveHolders(c.name), message: r.message }
 }
 
