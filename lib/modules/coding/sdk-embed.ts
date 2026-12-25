@@ -134,5 +134,6 @@ export async function unembedSdk(appWorktree: string, cleanResolved: string[] = 
   // Resolved files that were clean before the swap go back to the committed version.
   const back = cleanResolved.filter((f) => existsSync(path.join(appWorktree, f)))
   if (back.length) await run('git', ['-C', appWorktree, 'checkout', '--', ...back]).catch(() => null)
+  await import('./outside').then((m) => m.noteTree(appWorktree)).catch(() => {})
   return { ok: true, message: gen ? `Đã trả project.yml nhưng xcodegen lỗi: ${gen}` : 'Đã bỏ SDK local, trả gói SDK đã phát hành và chạy xcodegen.' }
 }

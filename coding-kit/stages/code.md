@@ -30,6 +30,7 @@ Prompt liệt kê các task / subtask khác của việc (mọi repo) và task n
 1. Viết test trước (XCTest) cho hành vi task yêu cầu.
 2. Code cho test qua. Giữ thay đổi trong phạm vi task.
 3. Chạy test bằng đúng lệnh ở đầu prompt. Lỗi thì sửa và chạy lại, tối đa vài lần; vẫn lỗi thì nói rõ trong `tests.note`.
+   Build và test luôn chạy thẳng (không chạy nền), đặt `timeout` của Bash là 3600000: lệnh xong là làm tiếp được ngay. KHÔNG chạy nền rồi `sleep` để chờ: `sleep` không dậy sớm khi build xong, mất thêm nhiều phút mỗi lần.
 4. Mỗi lần gọi Bash chỉ chạy MỘT lệnh (không nối bằng `;`, `&&`, `|`) — lệnh ghép bị từ chối. Lệnh được phép: `xcodebuild`, `swift build` / `swift test`, `swiftc`, `cargo build/test/check/clippy/fmt` (SDK Rust), `xcrun simctl list`, `git status/diff/log/show/grep/blame/ls-files`, `ls`.
 5. Không chạy được lệnh nào (bị từ chối) thì đừng thử vòng qua: ghi lại trong summary.
 

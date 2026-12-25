@@ -4,7 +4,7 @@ import type { CaseState, CaseView, TaskTesting } from '@/lib/modules/coding/test
 import type { LogTarget } from '@/lib/modules/coding/test-logs'
 import { caseGaps, groupCases, pairSteps } from '@/lib/modules/coding/test-groups'
 import Link from 'next/link'
-import { useRouter } from 'next/navigation'
+import { usePathname, useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, useTransition } from 'react'
 
 import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
@@ -39,7 +39,7 @@ export function caseCounts(cases: CaseView[]): string {
 
 const open = (c: CaseView) => c.state !== 'pass' && c.state !== 'skip'
 
-/** The cases of one code task (its own, and the ones of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
+/** The cases of one code task (its own, and the hand tests of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
 export function TaskCases({ t, featureId, onChanged, showHeader = true, compact = false }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean; compact?: boolean }) {
   // Compact (the task page): only what needs a look — failing, not run, to run again; the passed ones folded.
   const [all_, setAll] = useState(!compact)
@@ -574,6 +574,7 @@ function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void })
 
 /** The next step to a PR, one click away: push first (task page), else the PR composer (Git & PR) on this branch. */
 export function PrQuick({ t }: { t: TaskTesting }) {
+  const here = usePathname()
   if (t.state === 'merged' || t.state === 'pr' || !t.coded || t.pushBlocked) return null
   // The PR is there already (the task went back to «ready» while fixing review points): push the fix, the PR follows.
   if (t.openPr)
@@ -601,7 +602,7 @@ export function PrQuick({ t }: { t: TaskTesting }) {
         </Link>
       </span>
     )
-  const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: t.prBase, ...(draft ? { draft: '1' } : {}) })
+  const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: t.prBase, from: here, ...(draft ? { draft: '1' } : {}) })
   return (
     <Link href={`/m/pr?${q}`} className={BTN_PRI + ' !py-0.5 text-[12px]'} title={`Mở Soạn PR (Git & PR) với nhánh ${t.branch} → ${t.prBase}: tiêu đề, mô tả, label theo quy tắc; rồi bấm tạo trên GitHub${draft ? ' dạng Draft' : ''}. App không tự tạo PR.`}>
       {draft ? 'Soạn PR Draft →' : 'Soạn PR →'}

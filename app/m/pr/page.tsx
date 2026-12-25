@@ -6,6 +6,7 @@ import { fetchPrsByNumber } from "@/lib/modules/branches/github";
 import { cardLadder, envSteps } from "@/lib/modules/branches/model";
 import { listTaskNotes } from "@/lib/modules/branches/store";
 import { getReviewConfig } from "@/lib/modules/code-review/config";
+import { codingBack } from "@/lib/modules/coding/back-link";
 import { isModuleEnabled } from "@/lib/modules/state";
 
 import { type PrEntry, PrGuide } from "./guide";
@@ -120,6 +121,7 @@ export default async function PrPage({
         todo={todo}
         repos={repos}
         initial={initial}
+        back={isModuleEnabled("coding") ? codingBack(one(sp.from), initial?.branch) : null}
         freshDays={FRESH_DAYS}
         presets={getReviewConfig()
           .repos.filter((r) => r.githubRepo.trim())

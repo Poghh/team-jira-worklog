@@ -26,8 +26,8 @@ async function readTimes(worktree: string): Promise<Times> {
     .catch(() => ({}))
 }
 
-/** Seconds of the newest content change among `names` (paths in the worktree); 0 = none of them exists. */
-export async function newestContentChange(worktree: string, names: string[]): Promise<number> {
+/** Seconds of the newest content change among `names` (paths in the worktree); 0 = none of them exists. `read`: what of a file counts. */
+export async function newestContentChange(worktree: string, names: string[], read: (name: string, b: Buffer) => string | Buffer = (_, b) => b): Promise<number> {
   const before = await readTimes(worktree)
   const now: Times = {}
   let newest = 0
@@ -45,7 +45,7 @@ export async function newestContentChange(worktree: string, names: string[]): Pr
     }
     if (old && old.m === st.mtimeMs) now[n] = old
     else {
-      const h = await fs.readFile(full).then((b) => createHash('sha1').update(b).digest('hex')).catch(() => '')
+      const h = await fs.readFile(full).then((b) => createHash('sha1').update(read(n, b)).digest('hex')).catch(() => '')
       now[n] = { m: st.mtimeMs, h, at: old && h && old.h === h ? old.at : mtime }
       changed = true
     }

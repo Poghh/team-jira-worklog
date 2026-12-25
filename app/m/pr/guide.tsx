@@ -1,5 +1,6 @@
 "use client";
 
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useState, useTransition } from "react";
 
 import { CopyBtn } from "@/app/board/copy";
@@ -99,6 +100,7 @@ export function PrGuide({
   todo,
   repos,
   initial,
+  back,
   freshDays,
   presets,
 }: {
@@ -106,6 +108,8 @@ export function PrGuide({
   todo: PrEntry[];
   repos: string[];
   initial: PrEntry | null;
+  /** Mở từ module Coding: đường quay lại task / việc đó. */
+  back: { href: string; label: string } | null;
   freshDays: number;
   presets: RepoPresetLite[];
 }) {
@@ -133,8 +137,10 @@ export function PrGuide({
     const qs = t.cardId
       ? new URLSearchParams({ card: String(t.cardId), repo: t.repo, base: t.base })
       : new URLSearchParams({ repo: t.repo, head: t.branch, base: t.base });
+    // Đổi PR đang xem vẫn giữ đường quay lại, kể cả khi tải lại trang.
+    if (back) qs.set("from", back.href);
     window.history.replaceState(null, "", `/m/pr?${qs}`);
-  }, []);
+  }, [back]);
 
   /** Thanh chọn nhánh xác nhận một cặp — nhánh có card thì gắn card đó (mã task, summary Jira). */
   const commit = (f: Form) => {
@@ -150,6 +156,11 @@ export function PrGuide({
   return (
     <div data-wide className="mx-auto flex max-w-[1440px] flex-col gap-4">
       <header>
+        {back && (
+          <Link href={back.href} className={BTN + " mb-3 inline-flex"}>
+            ← {back.label}
+          </Link>
+        )}
         <div className="font-mono text-[10.5px] uppercase tracking-[0.09em] text-ink-3">Module</div>
         <h1 className="text-xl font-semibold tracking-tight">⇄ Git &amp; PR</h1>
         <p className="mt-1 max-w-prose text-[12.5px] text-ink-3">

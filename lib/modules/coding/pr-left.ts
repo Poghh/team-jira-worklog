@@ -3,7 +3,18 @@
  * open, and what the task's agent already said about each (`replies` of its result). Pure.
  */
 
-export type ReplyAction = 'fixed' | 'wontfix' | 'question'
+/** `later`: agreed to be done, not done yet (waits on another task, or is the user's own to do). Not a refusal. */
+export type ReplyAction = 'fixed' | 'wontfix' | 'later' | 'question'
+
+/** The action of a reply as read. Before `later` existed the agent had to say `wontfix`, with «CHƯA làm» in its note. */
+export function replyAction(action: unknown, note: string): ReplyAction {
+  if (action === 'later' || action === 'question') return action
+  if (action === 'wontfix') return /(^|[.:]\s+)CHƯA làm/.test(note.trim()) ? 'later' : 'wontfix'
+  return 'fixed'
+}
+
+/** A review point about code format only: the formatter settles it (run by the user's click), not an agent. */
+export const isFormatPoint = (text: string) => /swiftformat|cargo fmt/i.test(text)
 
 export interface PrLeft {
   /** Unresolved threads already answered on GitHub: only «Resolve» is left there. */
@@ -17,6 +28,8 @@ export interface PrLeft {
   /** Open Code review points the agent has not looked at / has. */
   freshFindings: number
   handledFindings: number
+  /** Of those handled: fixed in the code, only the next round's check is left. */
+  fixedFindings: number
 }
 
 /** The agent's verdict on a Code review point: known by -id, or by its GitHub comment once posted. */
@@ -29,7 +42,7 @@ export function prLeft(threads: Array<{ commentId: number; answered: boolean }>,
   const asked = open.filter((th) => said.get(th.commentId) === 'question').length
   const drafted = open.filter((th) => said.has(th.commentId)).length - asked
   const handledFindings = findings.filter((x) => findingAction(x, said)).length
-  return { answered: threads.length - open.length, drafted, asked, fresh: open.length - drafted - asked, freshFindings: findings.length - handledFindings, handledFindings }
+  return { answered: threads.length - open.length, drafted, asked, fresh: open.length - drafted - asked, freshFindings: findings.length - handledFindings, handledFindings, fixedFindings: findings.filter((x) => findingAction(x, said) === 'fixed').length }
 }
 
 /** The user's decision leaves the code as it is: «Không sửa», or a lettered choice that says so. */

@@ -586,7 +586,7 @@ async function mockupChangeOf(f: FeatureRow, tasks: TaskView[], t: TaskView, inp
     const now = new Set(b.map((p) => p.title))
     for (const p of b) if (before.get(p.title) !== p.hash) sections.push(before.has(p.title) ? p.title : `${p.title} (mới)`)
     for (const p of a) if (!now.has(p.title)) sections.push(`${p.title} (đã bỏ)`)
-    const d = lineDiff(withoutImages(old), withoutImages(inp.text), 6000)
+    const d = lineDiff(withoutImages(old), withoutImages(inp.text), 30_000)
     if (d) diffs.push(d)
     // Only the lines that changed (not the context around them), and the titles of the parts that changed.
     changedText += `\n${d

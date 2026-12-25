@@ -37,7 +37,11 @@ export function askParts(text: string): AskParts {
   const ok = options.length >= 2
   const before = (ok ? lines.slice(0, first) : lines).join('\n').replace(/\n*(?:Các\s+)?(?:lựa chọn|phương án)\s*:\s*$/i, '').trim()
   const paras = before.split(/\n\s*\n/)
-  const advice = ok ? lines.slice(end).join('\n').trim() : ''
+  // «Tôi nghiêng về A: …» written right under the last choice is not part of that choice.
+  const last = options[options.length - 1]
+  const own = ok ? /(?:^|\s)((?:\*\*)?(?:Tôi|Mình)\s+(?:nghiêng về|đề xuất|khuyên)\s[\s\S]*)$/iu.exec(last.text) : null
+  if (own?.index) last.text = last.text.slice(0, own.index).trim()
+  const advice = ok ? [own?.index ? own[1] : '', lines.slice(end).join('\n').trim()].filter(Boolean).join('\n') : ''
   const lean = /(?:nghiêng về|đề xuất|khuyên|nên chọn)\s+(?:chọn\s+)?(?:cách\s+|phương án\s+)?\**([A-H])(?![\p{L}\p{N}])/iu.exec(advice)?.[1] ?? ''
   return { title: paras[0] ?? '', context: paras.slice(1).join('\n\n').trim(), options: ok ? options : [], pick: options.some((o) => o.key === lean) && ok ? lean : '', advice }
 }

@@ -28,6 +28,15 @@ interface Basis {
   outsideAgent?: OutsideCommit[]
 }
 
+/** Head of the note left in the task's thread when the user acknowledged outside commits, one «- <sha> …» line each. */
+export const ACK_HEAD = 'Ghi nhận thay đổi làm ngoài module:'
+
+/** Commits acknowledged before (short shas): taken note of while only on origin, they are no news once pulled here. */
+function acknowledged(taskId: number): Set<string> {
+  const notes = listMessages(taskId).filter((m) => m.role === 'app' && m.body.startsWith(ACK_HEAD))
+  return new Set(notes.flatMap((m) => [...m.body.matchAll(/^- ([0-9a-f]{9}) /gm)].map((x) => x[1])))
+}
+
 export interface OutsideCommit {
   sha: string
   subject: string
@@ -191,8 +200,10 @@ export async function outsideView(taskId: number, fetch: 'auto' | 'force' | 'no'
       return { local: [], remote: [], rewritten: false, files: [], outdated: [], dirty: Object.keys(tree).length > 0, edited: [] }
     }
   }
-  const localShas = rewritten ? [] : await revs(dir, `${b.appHead}..HEAD`)
-  const kept = (b.outside ?? []).filter((s) => !localShas.includes(s))
+  const seen = acknowledged(t.id)
+  const news = (s: string) => !seen.has(s.slice(0, 9))
+  const localShas = rewritten ? [] : (await revs(dir, `${b.appHead}..HEAD`)).filter(news)
+  const kept = (b.outside ?? []).filter((s) => news(s) && !localShas.includes(s))
   const local = await describe(dir, [...kept, ...localShas])
   const onOrigin = await git(dir, ['rev-parse', '--verify', '--quiet', `refs/remotes/origin/${t.branch}`]).then(
     () => true,

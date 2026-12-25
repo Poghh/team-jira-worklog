@@ -9,6 +9,7 @@ import { useCallback, useEffect, useState, useTransition } from 'react'
 import { BTN, BTN_PRI, CARD } from '../code-review/ui'
 import { type EmbedView, depsAction, embedSdkAction, forwardRequestAction, pinSdkReleaseAction, sentRequestsAction } from './actions'
 import { StatePill } from './home'
+import { worktreeChanged } from './worktree-event'
 import { Help } from './help'
 
 function Node({ n }: { n: DepNode | undefined }) {
@@ -80,6 +81,7 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
       setMsg(op === 'embed' ? 'Đang nhúng SDK local và chạy xcodegen…' : 'Đang trả gói SDK và chạy xcodegen…')
       const r = await embedSdkAction(e.appTaskId, e.sdkTaskId, op)
       setMsg(r.message)
+      worktreeChanged(e.appTaskId)
       await load()
     })
   const pin = (e: EmbedView, agent: boolean) =>
@@ -88,6 +90,7 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
       setMsg(`Đang bỏ SDK local, ghim ${e.release.version} và chạy xcodegen…`)
       const r = await pinSdkReleaseAction(e.appTaskId, e.sdkTaskId, e.release.version, agent)
       setMsg(r.message)
+      worktreeChanged(e.appTaskId)
       await load()
     })
   return (

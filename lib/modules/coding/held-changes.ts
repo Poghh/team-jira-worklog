@@ -3,7 +3,9 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { isCoding } from './code-phase'
 import { getCodingConfig, memberSlug } from './config'
+import { getTaskRow } from './store'
 
 /*
  * Document changes decided while mocking up, held to be sent as ONE change
@@ -60,8 +62,14 @@ async function readFile(file: string): Promise<HeldFile> {
 
 const me = () => memberSlug(getCodingConfig().member)
 
+/** This member's file. Changes held by a code task before they were marked `code` are marked by their task. */
 async function readOwn(folder: string): Promise<HeldFile> {
-  return readFile(fileOf(folder, me()))
+  const v = await readFile(fileOf(folder, me()))
+  const fromCode = (h: HeldChange) => {
+    const t = getTaskRow(h.taskId)
+    return Boolean(t && isCoding(t))
+  }
+  return { ...v, held: v.held.map((h) => (h.code === undefined && fromCode(h) ? { ...h, code: true } : h)) }
 }
 
 async function writeOwn(folder: string, v: HeldFile) {
@@ -73,7 +81,7 @@ async function writeOwn(folder: string, v: HeldFile) {
 export async function heldOf(folder: string): Promise<HeldFile> {
   if (!folder) return { held: [], batches: [] }
   const names = (await fs.readdir(dir(folder)).catch(() => [] as string[])).filter((n) => /^held-.+\.json$/.test(n))
-  const all = await Promise.all(names.map((n) => readFile(path.join(dir(folder), n))))
+  const all = await Promise.all(names.map((n) => (n === `held-${me()}.json` ? readOwn(folder) : readFile(path.join(dir(folder), n)))))
   return { held: all.flatMap((x) => x.held).sort((a, b) => a.at.localeCompare(b.at)), batches: all.flatMap((x) => x.batches) }
 }
 

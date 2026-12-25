@@ -70,8 +70,7 @@ async function swiftformatAtBase(worktree: string, mb: string, file: string, rep
  * Runs those checks in the worktree, as CI does, and tells the task's own failures from those it found at `base`
  * (where the branch left it): only the first block a push. Run by the app, not the agent.
  */
-export async function lintCheck(repoId: string, worktree: string, base: string): Promise<LintCheck> {
-  const cmds = lintCommands(repoId)
+export async function lintCheck(repoId: string, worktree: string, base: string, cmds = lintCommands(repoId)): Promise<LintCheck> {
   if (!cmds.length) return PASS
   const mb = base
     ? (await run('git', ['merge-base', `origin/${base}`, 'HEAD'], { cwd: worktree }).then((r) => r.stdout.trim(), () => '')) ||

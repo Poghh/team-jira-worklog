@@ -118,7 +118,7 @@ export interface TaskTesting {
   /** The descriptions of the tasks whose manual cases show here too (the SDK's on the app's page). */
   foreignGuides: Array<{ label: string; guide: TestGuide }>
   cases: CaseView[]
-  /** Cases of other tasks that need this task's code — they hold this PR too. */
+  /** Hand tests of other tasks that need this task's code — they hold this PR's «Ready» too, never its push. */
   foreign: CaseView[]
   /** Why push / PR are held; null = may go. */
   prBlocked: string | null
@@ -509,7 +509,8 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
       }
   for (const t of out) {
     const keys = new Set(tasks.find((x) => x.id === t.taskId)?.keys ?? [])
-    t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.needs.some((n) => keys.has(n.key))))
+    // Only the hand tests done together: the other task's auto cases are run there and hold its own push, not this one's.
+    t.foreign = out.filter((o) => o.taskId !== t.taskId).flatMap((o) => o.cases.filter((c) => c.kind === 'manual' && c.needs.some((n) => keys.has(n.key))))
     t.foreignGuides = out.flatMap((o) => (o.guide && t.foreign.some((c) => c.taskId === o.taskId && c.kind === 'manual') ? [{ label: o.label.split(',')[0], guide: o.guide }] : []))
     t.prBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign])
     t.pushBlocked = t.state === 'merged' ? null : gate([...t.cases, ...t.foreign].filter((c) => c.kind === 'auto'), 'auto')
