@@ -48,8 +48,8 @@ export const KIND_DIR: Record<ItemKind, string> = {
 
 /** What a task does: code in its own branch, analyse the requirement, or investigate a bug (both read-only). */
 /** resolve: a work's branch merged with an environment it conflicts with, on a resolve branch (rules §5). */
-export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact' | 'change' | 'resolve'
-export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact' || v === 'change' || v === 'resolve'
+export type TaskMode = 'code' | 'analyze' | 'investigate' | 'doc' | 'lessons' | 'plan' | 'impact' | 'change' | 'resolve' | 'sync'
+export const isTaskMode = (v: unknown): v is TaskMode => v === 'code' || v === 'analyze' || v === 'investigate' || v === 'doc' || v === 'lessons' || v === 'plan' || v === 'impact' || v === 'change' || v === 'resolve' || v === 'sync'
 
 /** A TDD draft for one repo, in the shared folder: docs/tdd-ios-lite.md */
 export const docFileFor = (repoName: string) => `docs/tdd-${slugify(repoName, 30) || 'repo'}.md`

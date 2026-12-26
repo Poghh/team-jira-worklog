@@ -6,7 +6,7 @@ import path from 'node:path'
 import { getCodingConfig } from './config'
 import { parseMergeDiff, resolveCounts } from './combined-diff'
 import { hasMarkers, hunksOf, type ConflictHunk } from './conflict-text'
-import { changes, contains, currentBranch, mergeConflicts, blobText, mergeEnv, merging, unmergedFiles, worktreeEdits, diffFiles, mergeCommitDiff, mergeBaseText, mergeSidesText } from './git'
+import { changes, contains, currentBranch, mergeConflicts, blobText, mergeEnv, merging, unmergedFiles, worktreeEdits, diffFiles, mergeCommitDiff, mergeBaseText, mergeSidesText, rebasing } from './git'
 import { resolveEnvOf } from './guard'
 import { type TaskRow, getTaskRow, patchTask } from './store'
 
@@ -159,7 +159,8 @@ export interface ResolveFile {
 export async function resolveState(t: TaskRow): Promise<{ merging: boolean; merged: boolean; files: ResolveFile[]; extra: string[] }> {
   const r = resolveBasisOf(t.basis)
   const dir = t.worktree
-  const inMerge = await merging(dir)
+  // A sync task's rebase stopped at a conflict reads like a merge in progress (unmerged index, stages 1–3).
+  const inMerge = (await merging(dir)) || (await rebasing(dir))
   const merged = !inMerge && r ? Boolean(await contains(dir, 'HEAD', `refs/remotes/origin/${r.env}`)) : false
   const files: ResolveFile[] = []
   for (const f of r?.files ?? []) {
