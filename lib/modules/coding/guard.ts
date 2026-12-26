@@ -58,16 +58,80 @@ export function isAppBranch(ref: string, prefixes?: string[]): boolean {
 const allowed = (prefixes?: string[]) => (prefixes ?? ['ctalk/']).map((p) => `${p}task/* / ${p}resolve/*`).join(' / ')
 
 // merge-tree: a merge tried in memory (objects only, no ref or file moves) — to tell an environment's conflict before any branch.
-const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file', 'merge-tree'])
+const READS = new Set(['rev-parse', 'rev-list', 'for-each-ref', 'status', 'diff', 'log', 'ls-files', 'merge-base', 'show', 'cat-file', 'merge-tree', 'range-diff'])
+
+/** What the user's click allows, carried with each git command. */
+export interface CodingApproval {
+  commit?: string
+  push?: string
+  prefixes?: string[]
+  amend?: boolean
+  /** Syncing a work's branch: `target` rebased onto / merged with `origin/<onto>`, in a detached worktree; pushed back with `lease` (the sha origin had when it started) when rewritten. */
+  sync?: SyncApproval
+}
+
+export interface SyncApproval {
+  target: string
+  onto: string
+  /** Push: the sha origin's target must still have (--force-with-lease); none = a plain fast-forward push. */
+  lease?: string
+  push?: boolean
+}
+
+/** Branches everyone builds on: never rebased / pushed by the module. */
+const SHARED = new Set(['master', 'main', 'develop', 'staging', 'ctalk/develop', 'cxp/develop'])
+export const isSyncTarget = (b: string) => !!b && !SHARED.has(b) && !/^(release|hotfix)\//.test(b) && !b.startsWith('-') && !/\s|\.\.|:|^refs\//.test(b)
+
+/**
+ * Syncing a work's branch (feature / bugfix parent, or a task from its parent), in a detached worktree made for it:
+ * rebase onto (or merge) `origin/<onto>`, settle conflicts, then push `HEAD` to the branch — with
+ * `--force-with-lease=<branch>:<the sha it started from>` after a rebase. Never plain --force, never a shared branch.
+ */
+function assertSyncGit(args: string[], a: SyncApproval) {
+  const [cmd] = args
+  const rest = args.slice(1)
+  if (!isSyncTarget(a.target)) throw new ForbiddenAction(`Chặn đồng bộ nhánh "${a.target}" — nhánh chung, không rebase / push đè.`)
+  if (!a.onto || a.onto === a.target || /\s|\.\.|^-/.test(a.onto)) throw new ForbiddenAction(`Chặn đồng bộ từ "${a.onto}".`)
+  const from = `refs/remotes/origin/${a.onto}`
+  if (cmd === 'rebase') {
+    if (rest.length === 1 && (rest[0] === '--continue' || rest[0] === '--skip' || rest[0] === '--abort' || rest[0] === from)) return
+    throw new ForbiddenAction(`Chặn "git rebase" ngoài dạng "${from}" / "--continue" / "--skip" / "--abort".`)
+  }
+  if (cmd === 'merge') {
+    if (rest.length === 1 && rest[0] === '--abort') return
+    if (rest.length === 3 && rest[0] === '--no-commit' && rest[1] === '--no-ff' && rest[2] === from) return
+    throw new ForbiddenAction(`Chặn "git merge" ngoài dạng "--no-commit --no-ff ${from}" / "--abort".`)
+  }
+  if (cmd === 'add') {
+    if (rest[0] === '--' && rest.length >= 2) return
+    throw new ForbiddenAction('Chặn "git add" không liệt kê file.')
+  }
+  if (cmd === 'commit') {
+    if (rest.length === 2 && rest[0] === '-F') return
+    throw new ForbiddenAction('Chặn "git commit" ngoài dạng "-F <file message>".')
+  }
+  if (cmd === 'push') {
+    if (!a.push) throw new ForbiddenAction('Chặn "git push" — chỉ chạy khi bạn duyệt.')
+    const ref = `HEAD:refs/heads/${a.target}`
+    if (a.lease) {
+      if (!/^[0-9a-f]{40}$/.test(a.lease)) throw new ForbiddenAction('Chặn push đè không rõ bản gốc.')
+      if (rest.length === 3 && rest[0] === `--force-with-lease=refs/heads/${a.target}:${a.lease}` && rest[1] === 'origin' && rest[2] === ref) return
+    } else if (rest.length === 2 && rest[0] === 'origin' && rest[1] === ref) return
+    throw new ForbiddenAction(`Chặn "git push" ngoài dạng push ${a.lease ? '--force-with-lease ' : ''}HEAD lên "${a.target}".`)
+  }
+  throw new ForbiddenAction(`Chặn lệnh git "${cmd}" khi đồng bộ nhánh.`)
+}
 
 /**
  * Every git command the app runs for this module. `approved` is set only by
  * the commit / push actions the user clicked; everything else is reads,
  * fetches into remote-tracking refs, and worktrees.
  */
-export function assertCodingGit(args: string[], approved: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean } = {}) {
+export function assertCodingGit(args: string[], approved: CodingApproval = {}) {
   const [cmd, sub] = args
   if (READS.has(cmd)) return
+  // Bringing new code into a work's branch (rules §2), on the user's click: its own rules, nothing else passes them.
+  if (approved.sync) return assertSyncGit(args, approved.sync)
   if (cmd === 'config') {
     if (args.length === 3 && args[1] === '--get' && ['user.name', 'user.email'].includes(args[2])) return
     throw new ForbiddenAction('Chặn "git config" — chỉ được đọc user.name / user.email.')

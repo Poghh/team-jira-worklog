@@ -15,7 +15,7 @@ const run = promisify(execFile)
  * Git for the Coding module. Every command passes `assertCodingGit`; commit
  * and push pass only with the approval the user's click carries.
  */
-async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean }; okCodes?: number[] } = {}): Promise<string> {
+async function git(cwd: string, args: string[], opts: { timeout?: number; approved?: import('./guard').CodingApproval; okCodes?: number[] } = {}): Promise<string> {
   assertCodingGit(args, opts.approved)
   // The module moving HEAD (approved commit / cherry-pick): outside commits under it kept, then HEAD noted as the module's.
   const moves = (args[0] === 'commit' || args[0] === 'cherry-pick') && !args.includes('--abort')
@@ -25,7 +25,8 @@ async function git(cwd: string, args: string[], opts: { timeout?: number; approv
     const { stdout } = await run('git', ['-C', cwd, ...args], {
       timeout: opts.timeout ?? 60_000,
       maxBuffer: 64 * 1024 * 1024,
-      env: { ...process.env, GIT_TERMINAL_PROMPT: '0' },
+      // No editor ever opens (rebase --continue keeps the commit's own message).
+      env: { ...process.env, GIT_TERMINAL_PROMPT: '0', GIT_EDITOR: 'true' },
     })
     if (outside) await outside.noteAppHead(cwd).catch(() => {})
     return stdout
@@ -479,4 +480,123 @@ export async function mergeBaseText(dir: string, file: string, sha?: string): Pr
 export async function mergeSidesText(dir: string, file: string, sha?: string): Promise<string> {
   const [a, b] = sha ? [`${sha}^1:${file}`, `${sha}^2:${file}`] : [`:2:${file}`, `:3:${file}`]
   return `${await git(dir, ['show', a]).catch(() => '')}\n${await git(dir, ['show', b]).catch(() => '')}`
+}
+
+/* ── syncing a work's branch (rebase / merge the new code in) ───────────── */
+
+/**
+ * A detached worktree at `startSha` for syncing a branch: never the branch itself checked out, so it does not clash
+ * with a task worktree on it (or the user's clone), and nothing moves on the branch until the push. Reused when there.
+ */
+export async function ensureSyncWorktree(repoPath: string, root: string, name: string, startSha: string): Promise<string> {
+  await rootReady(root)
+  const dir = path.join(root, name)
+  if (await fs.stat(path.join(dir, '.git')).then(() => true).catch(() => false)) return fs.realpath(dir)
+  await fs.mkdir(root, { recursive: true })
+  return withRepoLock(repoPath, async () => {
+    await git(repoPath, ['worktree', 'prune'])
+    await git(repoPath, ['worktree', 'add', '--detach', dir, startSha], { timeout: 300_000 })
+    return fs.realpath(dir)
+  })
+}
+
+async function gitPath(dir: string, name: string): Promise<string> {
+  const p = (await git(dir, ['rev-parse', '--git-path', name])).trim()
+  return path.isAbsolute(p) ? p : path.join(dir, p)
+}
+
+/** A rebase stopped in `dir` (conflict, or not continued yet). */
+export async function rebasing(dir: string): Promise<boolean> {
+  for (const n of ['rebase-merge', 'rebase-apply']) if (await fs.stat(await gitPath(dir, n)).then(() => true).catch(() => false)) return true
+  return false
+}
+
+/** Where a stopped rebase is: commit n of total, the commit being replayed. */
+export async function rebaseStep(dir: string): Promise<{ n: number; total: number; sha: string; subject: string } | null> {
+  const base = await gitPath(dir, 'rebase-merge')
+  const read = (f: string) => fs.readFile(path.join(base, f), 'utf8').then((x) => x.trim()).catch(() => '')
+  const n = Number(await read('msgnum'))
+  if (!n) return null
+  const sha = (await read('stopped-sha')) || (await read('done')).split('\n').filter(Boolean).at(-1)?.split(/\s+/)[1] || ''
+  const subject = sha ? (await git(dir, ['log', '-1', '--format=%s', sha]).catch(() => '')).trim() : ''
+  return { n, total: Number(await read('end')) || n, sha, subject }
+}
+
+const SYNC_TIMEOUT = 300_000
+
+/** Starts the sync: rebase onto / merge `origin/<onto>`. Stops at a conflict (left for the agent) — not an error. */
+export async function startSync(dir: string, sync: { target: string; onto: string }, op: 'rebase' | 'merge'): Promise<void> {
+  const from = `refs/remotes/origin/${sync.onto}`
+  await git(dir, op === 'rebase' ? ['rebase', from] : ['merge', '--no-commit', '--no-ff', from], { approved: { sync }, okCodes: [1], timeout: SYNC_TIMEOUT })
+}
+
+/** The settled files staged and the rebase carried on to the next commit (stops again at the next conflict). */
+export async function continueRebase(dir: string, sync: { target: string; onto: string }, files: string[]): Promise<void> {
+  if (files.length) await git(dir, ['add', '--', ...files], { approved: { sync } })
+  await git(dir, ['rebase', '--continue'], { approved: { sync }, okCodes: [1], timeout: SYNC_TIMEOUT })
+}
+
+/** A replayed commit left empty once settled (the branch already had it): dropped, the rebase carried on. */
+export async function skipRebaseStep(dir: string, sync: { target: string; onto: string }): Promise<void> {
+  await git(dir, ['rebase', '--skip'], { approved: { sync }, okCodes: [1], timeout: SYNC_TIMEOUT })
+}
+
+export async function abortSync(dir: string, sync: { target: string; onto: string }, op: 'rebase' | 'merge'): Promise<void> {
+  await git(dir, [op, '--abort'], { approved: { sync } })
+}
+
+/** The merge of a sync committed (git's own message), as the user. */
+export async function commitSyncMerge(dir: string, sync: { target: string; onto: string }, files: string[], message: string): Promise<string> {
+  const msgFile = path.join(os.tmpdir(), `jira-logwork-sync-${process.pid}-${Date.now()}.txt`)
+  await fs.writeFile(msgFile, `${message}\n`)
+  try {
+    if (files.length) await git(dir, ['add', '--', ...files], { approved: { sync } })
+    await git(dir, ['commit', '-F', msgFile], { approved: { sync }, timeout: 120_000 })
+  } finally {
+    await fs.rm(msgFile, { force: true })
+  }
+  return headSha(dir)
+}
+
+/** Approved by the user: HEAD pushed to the branch — with a lease on the sha it started from when rewritten (rebase). */
+export async function pushSync(dir: string, sync: { target: string; onto: string }, lease?: string): Promise<void> {
+  const ref = `HEAD:refs/heads/${sync.target}`
+  await git(dir, lease ? ['push', `--force-with-lease=refs/heads/${sync.target}:${lease}`, 'origin', ref] : ['push', 'origin', ref], { approved: { sync: { ...sync, lease, push: true } }, timeout: 180_000 })
+}
+
+/** A ref's sha on this clone ('' when it is not there). */
+export async function shaOf(repoPath: string, ref: string): Promise<string> {
+  return (await git(repoPath, ['rev-parse', '--verify', '--quiet', `${ref}^{commit}`]).catch(() => '')).trim()
+}
+
+export interface RangeEntry {
+  /** = same patch · ! changed while replayed · < dropped (the new code had it) · > new. */
+  status: '=' | '!' | '<' | '>'
+  old: string
+  new: string
+  subject: string
+  /** For a changed commit: the diff between its old and new patch. */
+  body: string
+}
+
+/** The branch's commits before (`base..start`) and after the rebase (`onto..HEAD`), patch against patch. */
+export async function rangeDiff(dir: string, start: string, onto: string): Promise<RangeEntry[]> {
+  const base = (await git(dir, ['merge-base', start, onto]).catch(() => '')).trim()
+  if (!base) return []
+  const out = await git(dir, ['range-diff', '--no-color', '--creation-factor=95', `${base}..${start}`, `${onto}..HEAD`], { timeout: 120_000 }).catch(() => '')
+  const entries: RangeEntry[] = []
+  for (const line of out.split('\n')) {
+    const m = /^\s*(?:-|\d+):\s+(-+|[0-9a-f]+)\s+([=!<>])\s+(?:-|\d+):\s+(-+|[0-9a-f]+)\s?(.*)$/.exec(line)
+    if (m) entries.push({ status: m[2] as RangeEntry['status'], old: /^-+$/.test(m[1]) ? '' : m[1], new: /^-+$/.test(m[3]) ? '' : m[3], subject: m[4], body: '' })
+    else if (entries.length) entries[entries.length - 1].body += line + '\n'
+  }
+  for (const e of entries) e.body = e.body.replace(/\s+$/, '')
+  // A commit the conflict changed a lot is told as dropped + new: one entry, with its patch after the rebase.
+  const merged: RangeEntry[] = []
+  for (const e of entries) {
+    const twin = e.status === '>' ? merged.find((x) => x.status === '<' && x.subject === e.subject) : undefined
+    if (twin) Object.assign(twin, { status: '!', new: e.new, body: `(nội dung đổi nhiều — patch sau rebase)\n${(await git(dir, ['show', '--no-color', '--format=', e.new]).catch(() => '')).trim()}` })
+    else merged.push(e)
+  }
+  return merged
 }

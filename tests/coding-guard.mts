@@ -4,7 +4,7 @@
  *
  * Run: npx tsx tests/coding-guard.mts
  */
-import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isAppBranch, isTaskBranch, resolveEnvOf, secretsIn, taskPrefixes } from '@/lib/modules/coding/guard'
+import { type CodingApproval, AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, ForbiddenAction, assertCodingGit, cleanCommitMessage, isAppBranch, isTaskBranch, resolveEnvOf, secretsIn, taskPrefixes } from '@/lib/modules/coding/guard'
 import { folderIssue, isFeatureBranch, parentRule, parentSyncAdvice, parseAgentResult, prTarget, suggestBranch, taskSyncAdvice } from '@/lib/modules/coding/model'
 import { INVESTIGATE_ALLOWED_TOOLS } from '@/lib/modules/coding/guard'
 
@@ -17,7 +17,7 @@ function eq(a: unknown, b: unknown, m: string) {
     console.log('FAIL', m, '\n  got: ', JSON.stringify(a), '\n  want:', JSON.stringify(b))
   }
 }
-const blocked = (args: string[], approved?: { commit?: string; push?: string; prefixes?: string[]; amend?: boolean }) => {
+const blocked = (args: string[], approved?: CodingApproval) => {
   try {
     assertCodingGit(args, approved)
     return false
@@ -181,6 +181,29 @@ eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/develop'], {
 eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/develop']), true, 'merge without approval blocked')
 eq(blocked(['merge', 'refs/remotes/origin/develop'], { commit: 'ctalk/resolve/VT-1_develop' }), true, 'committing merge blocked')
 eq(blocked(['merge-tree', '--write-tree', '--name-only', '--no-messages', 'a', 'b']), false, 'merge-tree reads')
+
+// Syncing a work's branch (rules §2): rebase / merge onto origin/<onto>, push HEAD with a lease — nothing else.
+const sy = { target: 'ctalk/feature/VT-1_x', onto: 'master' }
+const lease = 'a'.repeat(40)
+eq(blocked(['rebase', 'refs/remotes/origin/master'], { sync: sy }), false, 'sync rebase onto origin/master')
+eq(blocked(['rebase', '--continue'], { sync: sy }), false, 'sync rebase --continue')
+eq(blocked(['rebase', '--skip'], { sync: sy }), false, 'sync rebase --skip')
+eq(blocked(['rebase', '--abort'], { sync: sy }), false, 'sync rebase --abort')
+eq(blocked(['rebase', '-i', 'refs/remotes/origin/master'], { sync: sy }), true, 'interactive rebase blocked')
+eq(blocked(['rebase', 'refs/remotes/origin/develop'], { sync: sy }), true, 'rebase onto another branch blocked')
+eq(blocked(['rebase', 'refs/remotes/origin/master']), true, 'rebase without the click blocked')
+eq(blocked(['merge', '--no-commit', '--no-ff', 'refs/remotes/origin/master'], { sync: sy }), false, 'sync merge')
+eq(blocked(['add', '--', 'a.txt'], { sync: sy }), false, 'sync add files')
+eq(blocked(['add', '.'], { sync: sy }), true, 'sync add without files blocked')
+eq(blocked(['commit', '-F', '/tmp/m'], { sync: sy }), false, 'sync commit -F')
+eq(blocked(['push', 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: { ...sy, push: true } }), false, 'sync plain push')
+eq(blocked(['push', `--force-with-lease=refs/heads/ctalk/feature/VT-1_x:${lease}`, 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: { ...sy, push: true, lease } }), false, 'sync push with lease')
+eq(blocked(['push', '--force', 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: { ...sy, push: true, lease } }), true, 'plain --force blocked')
+eq(blocked(['push', `--force-with-lease=refs/heads/ctalk/feature/VT-1_x:${lease}`, 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: { ...sy, push: true } }), true, 'lease without approval blocked')
+eq(blocked(['push', 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: sy }), true, 'sync push without the click blocked')
+eq(blocked(['push', 'origin', 'HEAD:refs/heads/master'], { sync: { target: 'master', onto: 'develop', push: true } }), true, 'shared branch never synced')
+eq(blocked(['rebase', 'refs/remotes/origin/master'], { sync: { target: 'ctalk/develop', onto: 'master' } }), true, 'ctalk/develop never rebased')
+eq(blocked(['reset', '--hard', 'HEAD'], { sync: sy }), true, 'other commands blocked while syncing')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

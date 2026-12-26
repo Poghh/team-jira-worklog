@@ -3108,6 +3108,11 @@ export interface SyncRow {
   move?: boolean
   /** Origin's task branch was rewritten elsewhere (rebased, force-pushed): the app's worktree still holds these commits of the old history. */
   stale?: string[]
+  repoId?: string
+  /** The app can do it (iOS Lite / Lite SDK, rules §2): rebase onto / merge `onto`. `wait` = the parent branch syncs first. */
+  auto?: { op: 'rebase' | 'merge'; onto: string; wait?: string }
+  /** A sync task for this branch, not pushed yet (or just pushed). */
+  syncTask?: { taskId: number; state: string }
 }
 
 /** A task moved to its parent task's branch while its code still sits on the branch it was cut from. */
@@ -3317,10 +3322,240 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
         const parentAhead = await aheadCount(repo.localPath, tref, parentRef)
         if (parentAhead === null) continue
         rows.push({ repo: repo.name, branch: t.branch, level: 'task', taskId: t.id, parent: label, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
+        // The app rebases the task from its parent — once the parent has the new code (rules: parent first).
+        const last = rows.at(-1)!
+        if (appSyncs(sync) && last.advice.action === 'rebase') last.auto = { op: 'rebase', onto: w.baseRef, ...(nm ? { wait: w.baseRef } : {}) }
       }
+      // The parent row of this branch (pushed above, before its tasks).
+      const pr = rows.find((r) => r.level === 'parent' && r.branch === w.baseRef && !r.taskId)
+      if (pr && appSyncs(sync) && (pr.advice.action === 'rebase' || pr.advice.action === 'merge')) pr.auto = { op: pr.advice.action, onto: sync.from }
     }
+    for (const r of rows) if (!r.repoId && r.repo === repo.name) r.repoId = fr.repoId
+  }
+  // Sync tasks already made for these branches (not merged away): opened instead of a new one.
+  for (const r of rows) {
+    const st = listTasks(f.id).find((t) => t.mode === 'sync' && t.repoId === r.repoId && syncTargetOf(getTaskRow(t.id)?.basis ?? null) === r.branch && !['pushed', 'merged'].includes(t.state))
+    if (st) r.syncTask = { taskId: st.id, state: st.state }
   }
   return { ok: true, message: '', rows }
+}
+
+/** Repos where the app itself brings new code in (iOS Lite / Lite SDK: from master by §2). iOS Classic (develop) stays advice only. */
+function appSyncs(sync: { from: string }): boolean {
+  return sync.from === 'master'
+}
+
+function syncTargetOf(basis: string | null): string {
+  try {
+    return String((JSON.parse(basis || '{}') as { sync?: { target?: string } }).sync?.target ?? '')
+  } catch {
+    return ''
+  }
+}
+
+/**
+ * The user's click «Rebase / Merge & giao agent» on a sync line: a sync task made (mode sync, a detached worktree at
+ * the branch's sha on origin), the rebase / merge run, the agent settles the conflicts. The line is read again first:
+ * only what the rules say now, and a task branch only once its parent is synced, clean and fully pushed.
+ */
+export async function startSyncAction(featureId: number, repoId: string, branch: string, pause = false): Promise<Result & { taskId?: number }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  const repo = getRepo(repoId)
+  if (!f || !repo?.localPath) return { ok: false, message: 'Không thấy việc / repo.' }
+  const rows = (await syncAction(featureId)).rows ?? []
+  const row = rows.find((r) => r.repoId === repoId && r.branch === branch && !r.stale && !r.move)
+  if (row?.syncTask) return { ok: true, message: 'Đã có task đồng bộ cho nhánh này.', taskId: row.syncTask.taskId }
+  if (!row?.auto) return { ok: false, message: row ? `Nhánh ${branch} không đồng bộ tự động được: ${row.advice.text}` : `${branch} đã có đủ code mới.` }
+  if (row.auto.wait) return { ok: false, message: `Đợi nhánh cha ${row.auto.wait} đồng bộ và push xong rồi mới rebase task.` }
+  const { isSyncTarget } = await import('@/lib/modules/coding/guard')
+  if (!isSyncTarget(branch)) return { ok: false, message: `${branch} là nhánh chung — không rebase / push đè.` }
+  const { shaOf } = await import('@/lib/modules/coding/git')
+  const startSha = await shaOf(repo.localPath, `refs/remotes/origin/${branch}`)
+  if (!startSha) return { ok: false, message: `origin không có nhánh ${branch} — push nhánh trước.` }
+  let codeTaskId: number | undefined
+  if (row.level === 'task' && row.taskId) {
+    const ct = getTaskRow(row.taskId)
+    if (!ct) return { ok: false, message: 'Không thấy task.' }
+    if (listMessages(ct.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent của task đang chạy — đợi xong lượt.' }
+    if (ct.worktree && (await folderExists(ct.worktree))) {
+      if ((await changes(ct.worktree)).length) return { ok: false, message: 'Worktree của task còn thay đổi chưa commit — commit hoặc bỏ trước (rebase chạy trên bản đã push).' }
+      if ((await unpushed(ct.worktree, ct.branch, taskScope(ct, f).base)).length) return { ok: false, message: 'Task còn commit chưa push — push trước (rebase chạy trên bản đã push).' }
+    }
+    codeTaskId = ct.id
+  }
+  const op = row.auto.op
+  const id = insertTask({
+    featureId: f.id,
+    jiraKey: f.jiraKey,
+    title: op === 'rebase' ? `Rebase ${branch} lên ${row.auto.onto}` : `Merge ${row.auto.onto} vào ${branch}`,
+    mode: 'sync',
+    repoId,
+    baseRef: row.auto.onto,
+    branch: '',
+    basis: JSON.stringify({ src: {}, sync: { target: branch, onto: row.auto.onto, op, level: row.level, startSha, ...(codeTaskId ? { codeTaskId } : {}), ...(pause && op === 'rebase' ? { pause: true } : {}) } }),
+  })
+  insertMessage({ taskId: id, role: 'app', body: `Đồng bộ ${branch} (${startSha.slice(0, 9)}): ${op === 'rebase' ? `rebase lên origin/${row.auto.onto}` : `merge origin/${row.auto.onto} vào`} theo quy tắc §2 — app chạy trong worktree riêng (detached), agent sửa conflict từng bước, bạn duyệt rồi push${op === 'rebase' ? ' (--force-with-lease)' : ''}.`, state: 'done' })
+  const r = await talkToAgent(id, '', true)
+  return { ...r, taskId: id }
+}
+
+export interface SyncView {
+  target: string
+  onto: string
+  op: 'rebase' | 'merge'
+  level: 'parent' | 'task'
+  codeTaskId: number | null
+  /** A rebase / merge stopped in the worktree. */
+  inProgress: boolean
+  step: { n: number; total: number; sha: string; subject: string } | null
+  steps: import('@/lib/modules/coding/sync').SyncStep[]
+  /** Stopping after each commit in conflict for the user. */
+  pause: boolean
+  /** Paused: the agent settled this commit, it waits for «Duyệt & chạy tiếp». */
+  awaiting: boolean
+  /** After the rebase: the branch's commits before / after, patch against patch. */
+  range: import('@/lib/modules/coding/git').RangeEntry[]
+  /** Ready to push: the rebase went through / the merge is committed. */
+  done: boolean
+  /** The merge (op merge) has no conflict left and waits for the user's commit. */
+  toCommit: boolean
+  pushedSha: string
+  /** Commits of the branch on top of the new code, after the rebase. */
+  commits: string[]
+  message: string
+}
+
+export async function syncViewAction(taskId: number): Promise<Result & { data?: SyncView; resolve?: ResolveView }> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'sync') return { ok: false, message: 'Không thấy task đồng bộ.' }
+  const { syncBasisOf } = await import('@/lib/modules/coding/sync')
+  const s = syncBasisOf(t.basis)
+  if (!s) return { ok: false, message: 'Task đồng bộ thiếu thông tin.' }
+  const base: SyncView = { target: s.target, onto: s.onto, op: s.op, level: s.level, codeTaskId: s.codeTaskId ?? null, inProgress: false, step: null, steps: s.steps ?? [], pause: Boolean(s.pause), awaiting: false, range: [], done: false, toCommit: false, pushedSha: s.pushedSha ?? '', commits: [], message: '' }
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: true, message: '', data: base }
+  const g = await import('@/lib/modules/coding/git')
+  const rebasingNow = await g.rebasing(t.worktree)
+  const mergingNow = await g.merging(t.worktree)
+  const step = rebasingNow ? await g.rebaseStep(t.worktree) : null
+  const { resolveState } = await import('@/lib/modules/coding/resolve')
+  const st = await resolveState(t)
+  const open = st.files.some((x) => x.open)
+  const done = s.started === true && (s.op === 'rebase' ? !rebasingNow : !mergingNow && Boolean(s.mergeSha))
+  const commits = done ? (await g.unpushed(t.worktree, '__none__', s.onto).catch(() => [] as string[])) : []
+  const range = done && s.op === 'rebase' ? await g.rangeDiff(t.worktree, s.startSha, `refs/remotes/origin/${s.onto}`) : []
+  const running = listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')
+  const settledStep = rebasingNow && !open && st.files.length > 0 && (s.steps ?? []).some((x) => x.sha === step?.sha && !x.passed)
+  const rv = await resolveViewAction(taskId, true)
+  return { ok: true, message: '', data: { ...base, inProgress: rebasingNow || mergingNow, step, done, toCommit: s.op === 'merge' && mergingNow && !open, commits, range, awaiting: Boolean(s.pause) && settledStep && !running && t.state === 'ready' }, resolve: rv.data ? { ...rv.data, swap: s.op === 'rebase' } : undefined }
+}
+
+/** Paused after a commit in conflict: the user approved it — the rebase carried on, a next conflict to the agent. */
+export async function continueSyncAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'sync' || !t.worktree) return { ok: false, message: 'Không thấy task đồng bộ.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent đang làm — chờ xong lượt.' }
+  const { advanceSync } = await import('@/lib/modules/coding/sync')
+  const a = await advanceSync(t).catch((err: unknown) => ({ state: 'open' as const, message: gitSays(err) }))
+  if (a.message) insertMessage({ taskId, role: 'app', body: a.message, state: 'done' })
+  if (a.state === 'open') return { ok: false, message: a.message || 'Chưa chạy tiếp được.' }
+  if (a.state === 'again') {
+    const r = await talkToAgent(taskId, '', true)
+    return { ok: r.ok, message: r.ok ? `${a.message} Agent đang sửa.` : r.message }
+  }
+  return { ok: true, message: a.message || 'Đã chạy tiếp.' }
+}
+
+/** The user approved the merge of a merge-sync: settled files staged, git's merge message, as the user. */
+export async function commitSyncAction(taskId: number, message: string): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'sync' || !t.worktree) return { ok: false, message: 'Không thấy task đồng bộ.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent đang làm — chờ xong lượt.' }
+  const { syncBasisOf, saveSync } = await import('@/lib/modules/coding/sync')
+  const s = syncBasisOf(t.basis)
+  if (!s || s.op !== 'merge') return { ok: false, message: 'Chỉ commit khi đồng bộ bằng merge.' }
+  const g = await import('@/lib/modules/coding/git')
+  if (!(await g.merging(t.worktree))) return { ok: false, message: 'Không có merge nào đang dở.' }
+  const { resolveState } = await import('@/lib/modules/coding/resolve')
+  const st = await resolveState(t)
+  const open = st.files.filter((x) => x.open)
+  if (open.length) return { ok: false, message: `Còn dấu conflict trong: ${open.map((x) => x.path).join(', ')}.` }
+  const msg = cleanCommitMessage(message.trim())
+  if (!msg) return { ok: false, message: 'Message commit trống.' }
+  const files = [...new Set([...(await g.unmergedFiles(t.worktree)), ...st.files.map((x) => x.path), ...(await g.worktreeEdits(t.worktree))])]
+  if (secretsIn(await g.diffFiles(t.worktree, files)).length) return { ok: false, message: 'Thay đổi có vẻ chứa token / bí mật — xem lại trước khi commit.' }
+  try {
+    const sha = await g.commitSyncMerge(t.worktree, { target: s.target, onto: s.onto }, files, msg)
+    saveSync(taskId, { mergeSha: sha, done: true })
+    const { saveMergeSha } = await import('@/lib/modules/coding/resolve')
+    saveMergeSha(taskId, sha)
+    insertMessage({ taskId, role: 'app', body: `Đã commit merge ${sha.slice(0, 9)} (origin/${s.onto} vào ${s.target}).`, state: 'done' })
+    patchTask(taskId, { state: 'committed' })
+    return { ok: true, message: 'Đã commit merge.' }
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+}
+
+/**
+ * The user approved: HEAD pushed to the branch — `--force-with-lease` on the sha it started from after a rebase (a
+ * teammate's push meanwhile makes it refuse), a plain push after a merge. A task's own worktree then goes to the new
+ * history on origin.
+ */
+export async function pushSyncAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'sync' || !t.worktree) return { ok: false, message: 'Không thấy task đồng bộ.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent đang làm — chờ xong lượt.' }
+  const { syncBasisOf, saveSync } = await import('@/lib/modules/coding/sync')
+  const s = syncBasisOf(t.basis)
+  if (!s) return { ok: false, message: 'Task đồng bộ thiếu thông tin.' }
+  const g = await import('@/lib/modules/coding/git')
+  if (s.op === 'rebase' ? await g.rebasing(t.worktree) : await g.merging(t.worktree)) return { ok: false, message: s.op === 'rebase' ? 'Rebase chưa xong.' : 'Merge chưa commit — commit merge trước.' }
+  if (!s.started) return { ok: false, message: 'Chưa đồng bộ.' }
+  const repo = getRepo(t.repoId)
+  try {
+    await g.pushSync(t.worktree, { target: s.target, onto: s.onto }, s.op === 'rebase' ? s.startSha : undefined)
+  } catch (err) {
+    const why = gitSays(err)
+    return { ok: false, message: /stale info|rejected|fetch first/i.test(why) ? `origin/${s.target} đã có commit mới từ lúc đồng bộ (người khác push) — không đè. Tạo lại task đồng bộ. (${why})` : why }
+  }
+  const head = await g.headSha(t.worktree)
+  saveSync(taskId, { pushedSha: head })
+  if (repo?.localPath) await fetchOrigin(repo.localPath).catch(() => {})
+  insertMessage({ taskId, role: 'app', body: `Đã push ${head.slice(0, 9)} lên ${s.target}${s.op === 'rebase' ? ' (--force-with-lease)' : ''}.`, state: 'done' })
+  patchTask(taskId, { state: 'pushed' })
+  let note = ''
+  if (s.codeTaskId) {
+    const r = await resetWorktreeAction(s.codeTaskId).catch((err: unknown) => ({ ok: false, message: String(err) }))
+    note = r.ok ? ' Worktree của task đã về bản mới.' : ` Worktree của task chưa về bản mới: ${r.message}`
+  }
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: `Đã push lên ${s.target}.${note}${s.level === 'parent' && s.op === 'rebase' ? ' Các task đang làm giờ rebase từ nhánh cha.' : ''}` }
+}
+
+/** Gives up a sync in progress: the rebase / merge aborted in its worktree (the branch on origin was never touched). */
+export async function abortSyncAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t || t.mode !== 'sync' || !t.worktree) return { ok: false, message: 'Không thấy task đồng bộ.' }
+  if (listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent đang làm — dừng agent trước.' }
+  const { syncBasisOf } = await import('@/lib/modules/coding/sync')
+  const s = syncBasisOf(t.basis)
+  if (!s) return { ok: false, message: 'Task đồng bộ thiếu thông tin.' }
+  const g = await import('@/lib/modules/coding/git')
+  try {
+    if (await g.rebasing(t.worktree)) await g.abortSync(t.worktree, { target: s.target, onto: s.onto }, 'rebase')
+    else if (await g.merging(t.worktree)) await g.abortSync(t.worktree, { target: s.target, onto: s.onto }, 'merge')
+  } catch (err) {
+    return { ok: false, message: gitSays(err) }
+  }
+  insertMessage({ taskId, role: 'app', body: `Đã huỷ đồng bộ — ${s.target} trên origin không đổi.`, state: 'done' })
+  patchTask(taskId, { state: 'merged' })
+  return { ok: true, message: 'Đã huỷ đồng bộ.' }
 }
 
 /** A read-only scan of master's new commits against this work in one repo (a new scan each time). */
@@ -5152,7 +5387,7 @@ export interface EmbedView {
   packageDir: string
   /** The SDK version the app's project.yml pins. */
   pinned: string
-  /** The latest release of the SDK task's branch (Release SDK module). */
+  /** The latest release of the SDK task's branch (Release SDK module or the GitHub workflow). */
   release: import('@/lib/modules/coding/sdk-pin').SdkRelease | null
 }
 
@@ -5180,8 +5415,8 @@ async function embedsOf(featureId: number, deps: import('@/lib/modules/coding/de
     const sdkRow = getTaskRow(sdk.taskId!)
     const v = sdkRow ? await sdkLocalView(sdk.taskId!, sdk.worktree, taskScope(sdkRow, f).base) : null
     const built = v?.jobs.build
-    const { sdkReleaseOf, pinnedSdkVersion } = await import('@/lib/modules/coding/sdk-pin')
-    const release = sdkRow ? await sdkReleaseOf(sdk.worktree, sdkRow.branch).catch(() => null) : null
+    const { sdkReleaseOf, pinnedSdkVersion, componentsRepoOf } = await import('@/lib/modules/coding/sdk-pin')
+    const release = sdkRow ? await sdkReleaseOf(sdk.worktree, sdkRow.branch, await componentsRepoOf(app.worktree)).catch(() => null) : null
     const pinned = await pinnedSdkVersion(app.worktree)
     out.push({ pinned, release, appTaskId: app.taskId!, appLabel: app.key, sdkTaskId: sdk.taskId!, sdkLabel: sdk.key, supported: st.supported, embedded: st.embedded, sdkBuilt: !!v?.packageReady, sdkStale: !!(v?.packageReady && built && v.codeChangedAt > built.startedAt), sdkTarget: v?.packageReady && built?.state === 'ok' ? (built.target ?? null) : null, packageDir: v?.packagePath ?? path.join(sdk.worktree, 'matrix-rust-sdk') })
   }
@@ -5373,15 +5608,32 @@ export async function planEditAction(featureId: number, itemId: string, apply: b
  * project.yml (xcodegen), and — unless `agent` is false — ask the app's agent to resolve, build, run the unit tests
  * and add the version bump to its commits (one paid turn).
  */
-export async function pinSdkReleaseAction(appTaskId: number, sdkTaskId: number, version: string, agent = true): Promise<Result> {
+export async function pinSdkReleaseAction(appTaskId: number, sdkTaskId: number, version: string, agent = true, typed = false): Promise<Result> {
   if (!on()) return OFF
   const app = getTaskRow(appTaskId)
   const sdk = getTaskRow(sdkTaskId)
   if (!app?.worktree || !sdk?.worktree) return { ok: false, message: 'Cả hai task phải có worktree.' }
   if (listMessages(appTaskId).some((m) => m.role === 'agent' && m.state === 'running')) return { ok: false, message: 'Agent của task app đang chạy — đợi xong rồi ghim.' }
-  const { sdkReleaseOf, pinSdkVersion } = await import('@/lib/modules/coding/sdk-pin')
-  const rel = await sdkReleaseOf(sdk.worktree, sdk.branch)
-  if (!rel || rel.version !== version) return { ok: false, message: 'Không còn thấy bản phát hành này — tải lại trang.' }
+  const { sdkReleaseOf, pinSdkVersion, componentsRepoOf } = await import('@/lib/modules/coding/sdk-pin')
+  const repo = await componentsRepoOf(app.worktree)
+  let rel: { commitSha: string } | null
+  if (typed) {
+    // Typed by the user (the guess from the branch missed): the tag must be a release of the package repo.
+    version = version.trim()
+    const { parseReleaseTag } = await import('@/lib/modules/sdk-release/model')
+    if (!parseReleaseTag(version) || /\s/.test(version)) return { ok: false, message: `«${version}» không phải tên phiên bản SDK (vd 2026.12.24-ctalkvt7442.1).` }
+    if (repo) {
+      const { releaseExists } = await import('@/lib/modules/code-review/github')
+      const ok = await releaseExists(repo, version).catch((err: unknown) => (err instanceof Error ? err.message : String(err)))
+      if (ok === false) return { ok: false, message: `Không thấy bản ${version} trong release của ${repo}.` }
+      if (typeof ok === 'string') return { ok: false, message: `Không kiểm được bản ${version} trên GitHub: ${ok}` }
+    }
+    rel = { commitSha: '' }
+  } else {
+    const found = await sdkReleaseOf(sdk.worktree, sdk.branch, repo)
+    if (!found || found.version !== version) return { ok: false, message: 'Không còn thấy bản phát hành này — tải lại trang.' }
+    rel = found
+  }
   const m = await import('@/lib/modules/coding/sdk-embed')
   let basis: Record<string, unknown> = {}
   try {
@@ -5403,7 +5655,7 @@ export async function pinSdkReleaseAction(appTaskId: number, sdkTaskId: number, 
   const label = taskLinks(sdk.basis).extraKeys[0] ?? sdk.jiraKey ?? '#' + sdk.id
   const t = await talkToAgent(
     appTaskId,
-    `[SDK đã phát hành] SDK của task đi cùng ${label} đã phát hành bản ${version} (nhánh ${sdk.branch}, commit ${rel.commitSha.slice(0, 10)}). App đã bỏ SDK local và ghi \`exactVersion: ${version}\` vào project.yml, chạy xcodegen. Việc của bạn: resolve lại package (xcodebuild -resolvePackageDependencies) để Package.resolved trỏ đúng ${version}, build và chạy lại unit test với bản SDK này; lỗi do API SDK khác bản local thì sửa. Thêm vào \`commits\` một commit riêng cho đổi version SDK (project.yml, project.pbxproj, Package.resolved), vd «chore: bump MatrixRustSDK ${version}». Không nhúng lại SDK local.`,
+    `[SDK đã phát hành] SDK của task đi cùng ${label} đã phát hành bản ${version} (nhánh ${sdk.branch}${rel.commitSha ? `, commit ${rel.commitSha.slice(0, 10)}` : ''}). App đã bỏ SDK local và ghi \`exactVersion: ${version}\` vào project.yml, chạy xcodegen. Việc của bạn: resolve lại package (xcodebuild -resolvePackageDependencies) để Package.resolved trỏ đúng ${version}, build và chạy lại unit test với bản SDK này; lỗi do API SDK khác bản local thì sửa. Thêm vào \`commits\` một commit riêng cho đổi version SDK (project.yml, project.pbxproj, Package.resolved), vd «chore: bump MatrixRustSDK ${version}». Không nhúng lại SDK local.`,
   )
   return { ok: t.ok, message: t.ok ? `Đã ghim ${version}; agent đang build / test lại.` : t.message }
 }
@@ -5848,6 +6100,8 @@ export interface ResolveView {
   /** What resolving did per settled file (lines kept / written / dropped), and the agent's own conclusion. */
   impact: import('@/lib/modules/coding/resolve').ImpactFile[]
   agentImpact: { level: 'none' | 'behavior'; text: string } | null
+  /** A rebase: HEAD (column 1 of the diff) is the new code, the other side the branch's commit — labels swapped. */
+  swap?: boolean
   /** Commits not on origin yet (or the branch was never pushed). */
   unpushed: number
   pushedOnce: boolean
@@ -5856,12 +6110,12 @@ export interface ResolveView {
   ruleNote: string
 }
 
-export async function resolveViewAction(taskId: number): Promise<Result & { data?: ResolveView }> {
+export async function resolveViewAction(taskId: number, sync = false): Promise<Result & { data?: ResolveView }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
-  if (!t || !f || t.mode !== 'resolve') return { ok: false, message: 'Không thấy task resolve.' }
-  const env = resolveEnvOf(t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
+  if (!t || !f || t.mode !== (sync ? 'sync' : 'resolve')) return { ok: false, message: 'Không thấy task resolve.' }
+  const env = sync ? String((JSON.parse(t.basis || '{}') as { sync?: { onto?: string } }).sync?.onto ?? '') : resolveEnvOf(t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
   const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: env })
   const empty: ResolveView = { env, branch: t.branch, merging: false, merged: false, files: [], extra: [], decisions: {}, impact: [], agentImpact: null, unpushed: 0, pushedOnce: false, message: '', compose: `/m/code-review?${q}`, ruleNote: resolveAdvice(t.baseRef, env, [f.jiraKey]).note }
   if (!t.worktree || !(await folderExists(t.worktree))) return { ok: true, message: '', data: empty }
@@ -5944,13 +6198,13 @@ export async function pushResolveAction(taskId: number): Promise<Result> {
 export async function resolveFileAction(taskId: number, file: string): Promise<Result & { diff?: string; cut?: boolean }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
-  if (!t || t.mode !== 'resolve' || !t.worktree) return { ok: false, message: 'Không thấy task resolve.' }
+  if (!t || (t.mode !== 'resolve' && t.mode !== 'sync') || !t.worktree) return { ok: false, message: 'Không thấy task resolve.' }
   const { resolveBasisOf } = await import('@/lib/modules/coding/resolve')
-  const { diffFiles, merging, mergeCommitDiff } = await import('@/lib/modules/coding/git')
+  const { diffFiles, merging, mergeCommitDiff, rebasing } = await import('@/lib/modules/coding/git')
   const rb = resolveBasisOf(t.basis)
   const known = new Set([...(rb?.files ?? []), ...Object.keys(rb?.decisions ?? {})])
   const { worktreeEdits } = await import('@/lib/modules/coding/git')
   if (!known.has(file) && !(await worktreeEdits(t.worktree)).includes(file)) return { ok: false, message: 'File không thuộc phần resolve.' }
-  const diff = (await merging(t.worktree)) ? await diffFiles(t.worktree, [file]) : rb?.mergeSha ? await mergeCommitDiff(t.worktree, rb.mergeSha, file) : ''
+  const diff = (await merging(t.worktree)) || (await rebasing(t.worktree)) ? await diffFiles(t.worktree, [file]) : rb?.mergeSha ? await mergeCommitDiff(t.worktree, rb.mergeSha, file) : ''
   return { ok: true, message: '', diff: diff.slice(0, DIFF_SHOWN), cut: diff.length > DIFF_SHOWN }
 }
