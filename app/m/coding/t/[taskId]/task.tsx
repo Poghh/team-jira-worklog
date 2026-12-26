@@ -40,6 +40,7 @@ import { HandBackBanner } from './hand-back'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { currentJob } from '@/lib/modules/coding/turn-job'
 import { ResolvePanel } from './resolve-view'
+import { SyncPanel } from './sync-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
@@ -75,7 +76,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const impacting = initial.task?.mode === 'impact'
   const changing = initial.task?.mode === 'change'
   /** Settling an environment's conflict on a resolve branch: its own panel (merge commit, push), no code-task steps. */
-  const resolving = initial.task?.mode === 'resolve'
+  const syncing = initial.task?.mode === 'sync'
+  // A resolve or a sync task: conflicts settled by the agent, none of a code task's panels.
+  const resolving = initial.task?.mode === 'resolve' || syncing
   /** Starting the agent creates the branch: confirmed in a dialog first. `text` = a message waiting on it. */
   const [branchAsk, setBranchAsk] = useState<{ text: string } | null>(autoStart && !investigating && !initial.task?.worktree ? { text: '' } : null)
   const [msg, setMsg] = useState('')
@@ -539,7 +542,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
             </>
           ) : (
             <>
-              {resolving && <ResolvePanel taskId={t.id} running={running} stamp={String(t.updatedAt)} onChanged={load} />}
+              {resolving && !syncing && <ResolvePanel taskId={t.id} running={running} stamp={String(t.updatedAt)} onChanged={load} />}
+              {syncing && <SyncPanel taskId={t.id} running={running} stamp={String(t.updatedAt)} onChanged={load} />}
               {/* A document / an analysis already written stays in view while the agent works on it (a part fixed, a talk
                   answered): what it is doing shows above, not instead of it. */}
               {(documenting || (analyzing && result)) && running && lastAgent && <Activity turn={lastAgent} />}
@@ -1381,7 +1385,7 @@ function TaskSyncBanner({ featureId, taskId }: { featureId: number; taskId: numb
   if (!row) return null
   return (
     <div className="flex flex-col gap-1 rounded-md border border-warn/40 bg-warn-soft px-3 py-1.5" title="Chạy trong worktree của task (“Mở trong Terminal”). Sau rebase, push lại bằng lệnh (--force-with-lease) — nút push của app không push force.">
-      <SyncLine row={{ ...row, repo: 'Nhánh task' }} onChanged={() => setRow(null)} />
+      <SyncLine row={{ ...row, repo: 'Nhánh task' }} featureId={featureId} onChanged={() => setRow(null)} />
     </div>
   )
 }

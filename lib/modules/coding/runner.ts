@@ -274,7 +274,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   const blocked = await agentBlocked(task.id)
   if (blocked) return { ok: false, message: blocked }
   const owner = getFeature(task.featureId)
-  const investigating = owner ? !['code', 'resolve'].includes(modeOf(task, owner)) : false
+  const investigating = owner ? !['code', 'resolve', 'sync'].includes(modeOf(task, owner)) : false
   // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
   const sketching = Boolean(task.uiMockup && text.startsWith(SKETCH_TAG))
   if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
@@ -283,7 +283,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
     // A branch that exists already (a teammate's, pushed) is not cut here: the agent carries on from its code.
     const repoPath = getRepo(task.repoId)?.localPath
     const cut = !repoPath || !task.branch || (await branchWhere(repoPath, task.branch).catch(() => 'new' as const)) === 'new'
-    const waiting = task.uiMockup || task.mode === 'resolve' || !cut ? [] : await unmergedTasks(task.featureId, task.id)
+    const waiting = task.uiMockup || task.mode === 'resolve' || task.mode === 'sync' || !cut ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
@@ -422,14 +422,22 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
     try {
       const sketchAsk = task.uiMockup ? (extra.startsWith(SKETCH_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(SKETCH_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const mode = sketchAsk ? 'investigate' : modeOf(task, feature)
-      const readOnly = mode !== 'code' && mode !== 'resolve'
+      const readOnly = mode !== 'code' && mode !== 'resolve' && mode !== 'sync'
       const addDirs = [feature.folder, KIT].filter(Boolean)
       let peerText = ''
       let compareNote = ''
       let workdir: string
       const others: Array<{ name: string; dir: string; base: string }> = []
       let resolveText = ''
-      if (mode === 'resolve') {
+      if (mode === 'sync') {
+        // A detached worktree of its own at the sha the branch had: the app rebases / merges there, the agent settles.
+        const { syncBasisOf, prepareSync } = await import('./sync')
+        const sb = syncBasisOf(task.basis)
+        if (!sb) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
+        const { ensureSyncWorktree } = await import('./git')
+        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}`, sb.startSha)
+        resolveText = await prepareSync({ ...task, worktree: workdir }, workdir)
+      } else if (mode === 'resolve') {
         // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const { prepareResolve } = await import('./resolve')
@@ -546,8 +554,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         ? await reviewFixPrompt(task, feature, fixAsk)
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
-        : resume
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+        : resume && !(mode === 'sync' && resolveText)
+          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
           : resolveText
           ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
@@ -567,7 +575,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : mode === 'resolve' ? RESOLVE_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : mode === 'resolve' || mode === 'sync' ? RESOLVE_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -1156,7 +1164,7 @@ async function finalize(m: MessageRow) {
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
   // A resolve turn: what was decided per file, kept across turns (a later turn names only the files it touched).
-  if (mode === 'resolve') {
+  if (mode === 'resolve' || mode === 'sync') {
     const { saveResolutions } = await import('./resolve')
     saveResolutions(task.id, res?.structured_output as { resolutions?: unknown; impact?: unknown } | undefined)
   }
@@ -1166,7 +1174,7 @@ async function finalize(m: MessageRow) {
     const afterDoc = (await docFile(feature, task, mode).catch(() => ({ raw: '' }))).raw
     if (afterDoc && afterDoc !== beforeDoc) recordTurn(task.id, m, beforeDoc, afterDoc, out.settled)
   }
-  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' || mode === 'resolve' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
+  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' || mode === 'resolve' || mode === 'sync' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
@@ -1185,6 +1193,23 @@ async function finalize(m: MessageRow) {
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   if (mode === 'doc') await forwardPeerAsks(m, task, out).catch((err) => console.error('[coding] peer asks', err))
+  // A sync turn done: the app carries the rebase on — a next commit in conflict goes back to the agent by itself.
+  if (mode === 'sync' && state === 'ready' && !queuedMessages(task.id).length) {
+    const { advanceSync, syncBasisOf } = await import('./sync')
+    const sb = syncBasisOf(getTaskRow(task.id)?.basis ?? null)
+    const { rebasing } = await import('./git')
+    // The user chose to look at each commit: it waits for «Duyệt & chạy tiếp».
+    if (sb?.pause && sb.op === 'rebase' && task.worktree && (await rebasing(task.worktree))) {
+      insertMessage({ taskId: task.id, role: 'app', body: 'Agent sửa xong commit này — xem lại rồi bấm «Duyệt & chạy tiếp» (hoặc nhắn agent sửa).', state: 'done' })
+      return
+    }
+    const a = await advanceSync(getTaskRow(task.id)!).catch((err: unknown) => ({ state: 'open' as const, message: err instanceof Error ? err.message.split('\n')[0] : String(err) }))
+    if (a.message) insertMessage({ taskId: task.id, role: 'app', body: a.message, state: 'done' })
+    if (a.state === 'again') {
+      await startTurn(task.id)
+      return
+    }
+  }
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
   if (queuedMessages(task.id).length && state !== 'question') {
     await startTurn(task.id)
@@ -2373,7 +2398,7 @@ function stageOf(mode: TaskMode, uiMockup: boolean, sectionTurn: boolean): Stage
   if (mode === 'analyze') return sectionTurn ? 'docEdit' : 'analyze'
   if (mode === 'doc') return sectionTurn ? 'docEdit' : 'docWrite'
   if (mode === 'code') return uiMockup ? 'mockup' : 'code'
-  if (mode === 'resolve') return 'code'
+  if (mode === 'resolve' || mode === 'sync') return 'code'
   if (mode === 'change' || mode === 'impact') return 'scan'
   if (mode === 'plan') return 'plan'
   if (mode === 'lessons') return 'lessons'

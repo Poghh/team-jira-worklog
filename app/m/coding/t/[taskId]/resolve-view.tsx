@@ -158,7 +158,7 @@ const STATE_WORD: Record<FileState, string> = { open: 'Còn conflict', done: 'Đ
  * The resolve's files as a folder tree (conflicted, and those changed beside them), each with where it stands; the
  * one picked shows what collided, what the agent decided and the diff it left.
  */
-function ResolveFiles({ taskId, view: v, stamp, pick, onPick: setPick }: { taskId: number; view: ResolveView; stamp: string; pick: string; onPick: (f: string) => void }) {
+export function ResolveFiles({ taskId, view: v, stamp, pick, onPick: setPick }: { taskId: number; view: ResolveView; stamp: string; pick: string; onPick: (f: string) => void }) {
   const stateOf = useCallback(
     (p: string): FileState => {
       const f = v.files.find((x) => x.path === p)
@@ -280,7 +280,7 @@ function ResolveFiles({ taskId, view: v, stamp, pick, onPick: setPick }: { taskI
               ) : !diff.text.trim() ? (
                 <span className="text-[12px] text-ink-3">{st === 'open' ? 'Còn dấu conflict — chưa có kết quả gộp.' : 'Kết quả giống hệt một phía — không có gì để so.'}</span>
               ) : (
-                <MergeDiffView text={diff.text} cut={diff.cut} env={v.env} />
+                <MergeDiffView text={diff.text} cut={diff.cut} env={v.env} swap={v.swap} />
               )}
             </div>
           </>
@@ -300,12 +300,22 @@ const KIND: Record<MergeLineKind, { label: string; row: string; tag: string; bar
   dropBoth: { label: 'bỏ', row: 'bg-crit-soft/40 text-ink-3 line-through decoration-crit/60', tag: 'bg-crit-soft text-crit', bar: 'bg-crit' },
 }
 
+/** A rebase's diff: column 1 (HEAD) is the new code, column 2 the branch's commit — the two sides' kinds swapped. */
+function swapSides(d: ReturnType<typeof parseMergeDiff>): ReturnType<typeof parseMergeDiff> {
+  const k: Partial<Record<MergeLineKind, MergeLineKind>> = { work: 'env', env: 'work', dropWork: 'dropEnv', dropEnv: 'dropWork' }
+  return {
+    ...d,
+    hunks: d.hunks.map((h) => ({ ...h, lines: h.lines.map((l) => ({ ...l, kind: k[l.kind] ?? l.kind })) })),
+    counts: { ...d.counts, work: d.counts.env, env: d.counts.work, dropWork: d.counts.dropEnv, dropEnv: d.counts.dropWork },
+  }
+}
+
 /**
  * The resolved file, hunk by hunk, each line told by where it came from — kept from the work's branch, kept from
  * the environment, written while resolving, or dropped — instead of git's two-column +/- signs.
  */
-function MergeDiffView({ text, cut, env }: { text: string; cut: boolean; env: string }) {
-  const d = useMemo(() => parseMergeDiff(text), [text])
+function MergeDiffView({ text, cut, env, swap = false }: { text: string; cut: boolean; env: string; swap?: boolean }) {
+  const d = useMemo(() => (swap ? swapSides(parseMergeDiff(text)) : parseMergeDiff(text)), [text, swap])
   const label = (k: MergeLineKind) => (k === 'env' ? env : k === 'dropEnv' ? `bỏ (${env})` : KIND[k].label)
   if (d.binary) return <span className="text-[12px] text-ink-3">File nhị phân — không hiện được nội dung.</span>
   const dropped = d.counts.dropWork + d.counts.dropEnv + d.counts.dropBoth
@@ -369,7 +379,7 @@ function MergeDiffView({ text, cut, env }: { text: string; cut: boolean; env: st
  * After resolving: did it change how either side behaves? The app's own reading of the diffs (files merged word for
  * word, lines written or dropped while resolving, files changed beside the merge) and the agent's conclusion.
  */
-function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (file: string) => void }) {
+export function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (file: string) => void }) {
   const open = v.files.filter((f) => f.open).length
   const risky = v.impact.filter((f) => f.written || f.dropped || f.extra)
   const pure = v.impact.filter((f) => !f.extra && !f.written && !f.dropped)

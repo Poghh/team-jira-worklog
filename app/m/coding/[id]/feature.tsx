@@ -16,7 +16,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { useNow } from '@/lib/use-now'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, openAsksAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type StageChoice, type StageInfo, nextStageAction, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction } from '../actions'
+import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, openAsksAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type StageChoice, type StageInfo, nextStageAction, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction, startSyncAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
@@ -442,11 +442,11 @@ function SyncBanner({ feature: f }: { feature: FeatureInfo }) {
     // One line per repo; the commands open on demand.
     <section aria-label="Có code mới cần đồng bộ" className="flex flex-col gap-1 rounded-[10px] border border-warn/40 bg-warn-soft px-3.5 py-2">
       {todo.map((r) => (
-        <SyncLine key={`${r.repo}-${r.branch}-${r.stale ? 'stale' : r.level}`} row={r} busy={busy} onChanged={() => void load(true)} onScan={r.level === 'parent' ? () => start(async () => { const res = await impactAction(f.id, repoId(r.repo)); if (res.taskId) router.push(`/m/coding/t/${res.taskId}`); else setMsg(res.message) }) : undefined} />
+        <SyncLine key={`${r.repo}-${r.branch}-${r.stale ? 'stale' : r.level}`} featureId={f.id} row={r} busy={busy} onChanged={() => void load(true)} onScan={r.level === 'parent' ? () => start(async () => { const res = await impactAction(f.id, repoId(r.repo)); if (res.taskId) router.push(`/m/coding/t/${res.taskId}`); else setMsg(res.message) }) : undefined} />
       ))}
       <div className="flex items-center gap-2 text-[11.5px] text-ink-3">
-        <span className="min-w-0 flex-1 truncate" title="App không tự rebase / merge hay push force — bạn chạy lệnh trong repo. Sync và push xong thì app tự nhận ra (khoảng 1 phút) rồi tự quét ảnh hưởng; các repo còn code mới thì chờ sync hết để quét một lượt.">
-          Bạn chạy lệnh trong repo; sync + push xong app tự quét ảnh hưởng.
+        <span className="min-w-0 flex-1 truncate" title="iOS Lite / Lite SDK: bấm «Rebase / Merge & giao agent» — app đồng bộ trong worktree riêng, agent sửa conflict, bạn duyệt push (--force-with-lease sau rebase). Repo khác (iOS Classic): bạn chạy lệnh trong repo. Sync và push xong thì app tự nhận ra (khoảng 1 phút) rồi tự quét ảnh hưởng.">
+          Lite / SDK: app rebase / merge + agent sửa conflict; repo khác bạn chạy lệnh. Xong thì app tự quét ảnh hưởng.
         </span>
         <button type="button" className={BTN_GHOST + ' !py-0.5 text-[11.5px]'} disabled={checking} onClick={() => void load(true)}>
           {checking ? 'Đang kiểm tra…' : '↻ Kiểm tra lại'}
@@ -525,7 +525,7 @@ const shortTitle = (title: string) => {
 }
 
 /** A branch to sync, in one line: repo, branch, what to do; the advice in the tooltip, the commands on demand. */
-export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: SyncRow; busy?: boolean; onScan?: () => void; onChanged?: () => void }) {
+export function SyncLine({ row: r, busy = false, onScan, onChanged, featureId }: { row: SyncRow; busy?: boolean; onScan?: () => void; onChanged?: () => void; featureId?: number }) {
   const [open, setOpen] = useState(false)
   return (
     <div className="flex flex-col gap-1.5 text-[13px]">
@@ -547,6 +547,7 @@ export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: Syn
           </button>
         )}
         {r.stale && r.taskId && <ResetWorktreeButton taskId={r.taskId} branch={r.branch} onDone={onChanged} />}
+        {featureId && r.auto && !r.stale && !r.move && <SyncStart featureId={featureId} row={r} />}
         {onScan && (
           <button type="button" className={BTN + ' shrink-0 !py-1 text-[12px]'} disabled={busy} title="Agent chỉ đọc: code mới đụng tới chỗ việc này đang làm không (trước khi sync)" onClick={onScan}>
             Quét trước
@@ -564,6 +565,82 @@ export function SyncLine({ row: r, busy = false, onScan, onChanged }: { row: Syn
         </div>
       )}
     </div>
+  )
+}
+
+/**
+ * The app brings the new code in itself (iOS Lite / Lite SDK, rules §2): a sync task — rebase / merge in a worktree
+ * of its own, the agent settles the conflicts, the user approves the push. A task waits for its parent.
+ */
+function SyncStart({ featureId, row: r }: { featureId: number; row: SyncRow }) {
+  const router = useRouter()
+  const [ask, setAsk] = useState(false)
+  const [pause, setPause] = useState(false)
+  const [err, setErr] = useState('')
+  const [busy, start] = useTransition()
+  if (!r.auto || !r.repoId) return null
+  if (r.syncTask)
+    return (
+      <Link href={`/m/coding/t/${r.syncTask.taskId}`} className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'}>
+        Mở task đồng bộ →
+      </Link>
+    )
+  if (r.auto.wait)
+    return (
+      <span className="shrink-0 text-[12px] text-ink-3" title={`Theo quy tắc: nhánh cha ${r.auto.wait} đồng bộ và push xong thì task mới rebase từ nó.`}>
+        đợi nhánh cha
+      </span>
+    )
+  const verb = r.auto.op === 'rebase' ? 'Rebase' : 'Merge'
+  return (
+    <>
+      <button type="button" className={BTN_PRI + ' shrink-0 !py-1 text-[12px]'} onClick={() => (setErr(''), setAsk(true))}>
+        {verb} & giao agent…
+      </button>
+      {ask && (
+        <ConfirmDialog
+          title={`${verb} ${r.branch}`}
+          intro={r.auto.op === 'rebase' ? `App rebase ${r.branch} lên origin/${r.auto.onto} trong một worktree riêng; dừng ở commit nào conflict thì agent sửa (kiểm logic, build), app chạy tiếp tới hết.` : `App merge origin/${r.auto.onto} vào ${r.branch} trong một worktree riêng; agent sửa conflict, bạn duyệt commit merge.`}
+          rows={[
+            { label: 'Nhánh', value: r.branch },
+            { label: 'Lấy code từ', value: `origin/${r.auto.onto}` },
+            { label: 'Cách', value: r.auto.op === 'rebase' ? 'rebase (theo quy tắc §2)' : 'merge (nhánh đã từng merge vào nhánh tích hợp)' },
+          ]}
+          notes={[
+            'Nhánh trên origin không đổi cho tới khi bạn bấm push ở trang task đồng bộ.',
+            r.auto.op === 'rebase' ? 'Push bằng --force-with-lease trên bản lúc bắt đầu: ai push thêm trong lúc đó thì push bị từ chối, không đè.' : 'Push thường (không force).',
+            r.level === 'task' ? 'Push xong, worktree của task tự về bản mới.' : 'Push xong, các task đang làm rebase từ nhánh cha (cũng có nút này).',
+            'Mỗi bước conflict là một lượt agent — tốn chi phí.',
+          ]}
+          error={err}
+          busy={busy}
+          actions={[
+            {
+              label: `${verb} & giao agent`,
+              primary: true,
+              onClick: () =>
+                start(async () => {
+                  const res = await startSyncAction(featureId, r.repoId!, r.branch, pause)
+                  if (!res.ok && !res.taskId) return setErr(res.message)
+                  setAsk(false)
+                  if (res.taskId) router.push(`/m/coding/t/${res.taskId}`)
+                }),
+            },
+          ]}
+          onClose={() => setAsk(false)}
+        >
+          {r.auto.op === 'rebase' && (
+            <label className="flex items-start gap-2 text-[12.5px]">
+              <input type="checkbox" className="mt-0.5" checked={pause} onChange={(e) => setPause(e.target.checked)} />
+              <span>
+                Dừng sau mỗi commit conflict để tôi duyệt
+                <span className="block text-[11.5px] text-ink-3">Agent sửa xong một commit thì chờ bạn bấm «Duyệt & chạy tiếp» (hoặc nhắn agent sửa lại). Không chọn: app tự chạy tới hết, bạn review toàn bộ trước khi push.</span>
+              </span>
+            </label>
+          )}
+        </ConfirmDialog>
+      )}
+    </>
   )
 }
 

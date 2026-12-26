@@ -56,6 +56,8 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
   }, [load, stamp])
   // Folded to one line per pair (remembered): the page's tabs come first, the versions still in sight.
   const [fold, setFold] = useState(false)
+  /** A version typed by hand per app task (the guess from the branch name missed, or found none). */
+  const [typed, setTyped] = useState<Record<number, string>>({})
   useEffect(() => {
     try {
       setFold(localStorage.getItem('coding.deps.fold') === '1')
@@ -84,13 +86,15 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
       worktreeChanged(e.appTaskId)
       await load()
     })
-  const pin = (e: EmbedView, agent: boolean) =>
+  const pin = (e: EmbedView, agent: boolean, typed?: string) =>
     start(async () => {
-      if (!e.release) return
-      setMsg(`Đang bỏ SDK local, ghim ${e.release.version} và chạy xcodegen…`)
-      const r = await pinSdkReleaseAction(e.appTaskId, e.sdkTaskId, e.release.version, agent)
+      const version = typed ?? e.release?.version
+      if (!version) return
+      setMsg(`Đang bỏ SDK local, ghim ${version} và chạy xcodegen…`)
+      const r = await pinSdkReleaseAction(e.appTaskId, e.sdkTaskId, version, agent, typed !== undefined)
       setMsg(r.message)
       worktreeChanged(e.appTaskId)
+      if (r.ok && typed !== undefined) setTyped((x) => ({ ...x, [e.appTaskId]: '' }))
       await load()
     })
   return (
@@ -185,7 +189,9 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
                         <div className="flex min-w-0 flex-col gap-0.5">
                           <span className="flex flex-wrap items-center gap-1.5">
                             <Version v={em.release.version} />
-                            <span className="text-[11.5px] text-ink-3">{new Date(em.release.at * 1000).toLocaleString('vi-VN')}</span>
+                            <span className="text-[11.5px] text-ink-3">
+                              {em.release.source === 'github' ? 'GitHub Actions' : 'Release SDK'} · {new Date(em.release.at * 1000).toLocaleString('vi-VN')}
+                            </span>
                             {em.release.current ? <Pill tone="good">có đủ code SDK hiện tại</Pill> : <Pill tone="warn">thiếu code mới</Pill>}
                           </span>
                           <span className="truncate text-[11.5px] text-ink-3" title={em.release.title}>
@@ -218,6 +224,38 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
                         </div>
                       </>
                     )}
+
+                    <span className="pt-1 text-ink-3">{em.release ? 'Bản khác' : 'Bản phát hành'}</span>
+                    <div className="flex min-w-0 flex-col gap-1">
+                      {!em.release && (
+                        <span className="text-[11.5px] text-ink-3">
+                          Chưa thấy bản phát hành của nhánh {em.sdkLabel} (Release SDK / GitHub Actions — đoán theo tên nhánh). {em.appLabel} đang ghim <Version v={em.pinned || '?'} dim />.
+                        </span>
+                      )}
+                      <form
+                        className="flex flex-wrap items-center gap-1.5"
+                        onSubmit={(ev) => {
+                          ev.preventDefault()
+                          const v = (typed[em.appTaskId] ?? '').trim()
+                          if (v) pin(em, false, v)
+                        }}
+                      >
+                        <input
+                          value={typed[em.appTaskId] ?? ''}
+                          onChange={(ev) => setTyped((x) => ({ ...x, [em.appTaskId]: ev.target.value }))}
+                          placeholder="Tự nhập phiên bản, vd 2026.12.24-ctalkvt7442.1"
+                          aria-label={`Phiên bản SDK cho ${em.appLabel}`}
+                          className="min-w-0 flex-1 rounded-md border border-line bg-surface px-2 py-0.5 font-mono text-[12px] sm:max-w-[320px]"
+                        />
+                        <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || !(typed[em.appTaskId] ?? '').trim()} onClick={() => pin(em, true, (typed[em.appTaskId] ?? '').trim())}>
+                          Ghim + nhờ agent build / test
+                        </button>
+                        <button type="submit" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || !(typed[em.appTaskId] ?? '').trim()}>
+                          Chỉ ghim
+                        </button>
+                        <Help align="left" text="App đoán bản phát hành của nhánh SDK theo tên nhánh (quy tắc đặt tên của Release SDK) và theo commit. Đặt tên khác quy tắc thì app không thấy — nhập đúng tên phiên bản ở đây (app kiểm có release đó trên GitHub), rồi ghim như bản app tìm được." />
+                      </form>
+                    </div>
                   </div>
                 )}
                 {em.supported && em.release && !em.release.current && (
