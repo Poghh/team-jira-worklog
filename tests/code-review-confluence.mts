@@ -4,6 +4,7 @@
  * Run: npx tsx tests/code-review-confluence.mts
  */
 import {
+  decodeEntities,
   locateQuote,
   markdownToStorage,
   parsePageUrl,
@@ -66,6 +67,11 @@ has(st, '<p>Nên <strong>đổi</strong> <code>a&lt;b</code>:</p>', 'comment par
 has(st, '<ac:structured-macro ac:name="code"><ac:parameter ac:name="language">swift</ac:parameter><ac:plain-text-body><![CDATA[let x = 1]]>', 'comment code block')
 has(st, '<ul><li>một</li><li>hai</li></ul>', 'comment list')
 has(st, '<blockquote><p>trích</p></blockquote>', 'comment quote')
+
+// Named entities Confluence writes (a page title «A &middot; B», a section mark…) come out as the characters.
+eq(decodeEntities('User story &middot; Cài đặt &sect;2 &rsaquo; 3 &times; 4 &laquo;x&raquo; &rArr; y'), 'User story · Cài đặt §2 › 3 × 4 «x» ⇒ y', 'more named entities')
+eq(decodeEntities('fn key_id(&self) -> &str;'), 'fn key_id(&self) -> &str;', 'unknown entity-like text kept')
+has(storageToMarkdown('<h2>User story &middot; Cài đặt</h2>').markdown, 'User story · Cài đặt', 'heading middot')
 
 console.log(bad ? `${bad}/${n} failed` : `code-review confluence: ${n} ok`)
 process.exit(bad ? 1 : 0)
