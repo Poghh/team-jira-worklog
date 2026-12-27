@@ -68,6 +68,8 @@ export interface CodingApproval {
   amend?: boolean
   /** Syncing a work's branch: `target` rebased onto / merged with `origin/<onto>`, in a detached worktree; pushed back with `lease` (the sha origin had when it started) when rewritten. */
   sync?: SyncApproval
+  /** A resolve branch whose PR merged: deleted on the user's click (rule: a resolve branch goes once its conflict is in). */
+  drop?: string
 }
 
 export interface SyncApproval {
@@ -132,6 +134,12 @@ export function assertCodingGit(args: string[], approved: CodingApproval = {}) {
   if (READS.has(cmd)) return
   // Bringing new code into a work's branch (rules §2), on the user's click: its own rules, nothing else passes them.
   if (approved.sync) return assertSyncGit(args, approved.sync)
+  if (approved.drop) {
+    if (!resolveEnvOf(approved.drop, approved.prefixes)) throw new ForbiddenAction(`Chặn xoá nhánh "${approved.drop}" — chỉ xoá nhánh ${(approved.prefixes ?? ['ctalk/']).map((p) => `${p}resolve/*`).join(' / ')}.`)
+    if (cmd === 'branch' && args.length === 3 && args[1] === '-D' && args[2] === approved.drop) return
+    if (cmd === 'push' && args.length === 4 && args[1] === 'origin' && args[2] === '--delete' && args[3] === `refs/heads/${approved.drop}`) return
+    throw new ForbiddenAction(`Chặn lệnh git "${cmd}" khi xoá nhánh resolve.`)
+  }
   if (cmd === 'config') {
     if (args.length === 3 && args[1] === '--get' && ['user.name', 'user.email'].includes(args[2])) return
     throw new ForbiddenAction('Chặn "git config" — chỉ được đọc user.name / user.email.')

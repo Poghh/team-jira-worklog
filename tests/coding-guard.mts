@@ -205,5 +205,15 @@ eq(blocked(['push', 'origin', 'HEAD:refs/heads/master'], { sync: { target: 'mast
 eq(blocked(['rebase', 'refs/remotes/origin/master'], { sync: { target: 'ctalk/develop', onto: 'master' } }), true, 'ctalk/develop never rebased')
 eq(blocked(['reset', '--hard', 'HEAD'], { sync: sy }), true, 'other commands blocked while syncing')
 
+// Deleting a resolve branch whose PR merged (the user's click).
+const rb = 'ctalk/resolve/VT-1_ctalk-develop'
+eq(blocked(['push', 'origin', '--delete', `refs/heads/${rb}`], { drop: rb }), false, 'drop resolve branch on origin')
+eq(blocked(['branch', '-D', rb], { drop: rb }), false, 'drop resolve branch locally')
+eq(blocked(['push', 'origin', '--delete', 'refs/heads/ctalk/develop'], { drop: rb }), true, 'drop another branch blocked')
+eq(blocked(['branch', '-D', 'ctalk/task/VT-1'], { drop: rb }), true, 'drop a task branch blocked')
+eq(blocked(['push', 'origin', '--delete', 'refs/heads/ctalk/task/VT-1'], { drop: 'ctalk/task/VT-1' }), true, 'drop approval only for resolve branches')
+eq(blocked(['branch', '-D', rb]), true, 'branch -D without approval blocked')
+eq(blocked(['push', 'origin', '--delete', `refs/heads/${rb}`]), true, 'push --delete without approval blocked')
+
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

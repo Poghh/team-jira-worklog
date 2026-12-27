@@ -245,6 +245,19 @@ export async function pushBranch(dir: string, branch: string, prefixes?: string[
   await git(dir, ['push', '-u', 'origin', `${branch}:refs/heads/${branch}`], { approved: { push: branch, prefixes }, timeout: 180_000 })
 }
 
+/** Approved by the user, once its PR merged: the resolve branch deleted on origin and on this clone (what is still there). */
+export async function dropResolveBranch(repoPath: string, branch: string, prefixes?: string[]): Promise<{ remote: boolean; local: boolean }> {
+  await fetchOrigin(repoPath).catch(() => {})
+  const remote = await refExists(repoPath, `refs/remotes/origin/${branch}`)
+  // GitHub may have deleted it on merge already (the remote-tracking ref is then stale): gone is what we want.
+  if (remote) await git(repoPath, ['push', 'origin', '--delete', `refs/heads/${branch}`], { approved: { drop: branch, prefixes }, timeout: 120_000 }).catch((err) => {
+    if (!/remote ref does not exist/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) throw err
+  })
+  const local = await refExists(repoPath, `refs/heads/${branch}`)
+  if (local) await git(repoPath, ['branch', '-D', branch], { approved: { drop: branch, prefixes } })
+  return { remote, local }
+}
+
 /** Commits on the branch not yet on origin (or not on base, before the first push). */
 export async function unpushed(dir: string, branch: string, base: string): Promise<string[]> {
   const upstream = (await refExists(dir, `refs/remotes/origin/${branch}`)) ? `origin/${branch}` : `origin/${base}`

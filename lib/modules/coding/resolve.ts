@@ -27,6 +27,8 @@ export interface ResolveBasis {
   mergeSha?: string
   /** The agent's conclusion: whether resolving changed how either side behaves. */
   impact?: { level: 'none' | 'behavior'; text: string }
+  /** When the branch was deleted (its PR merged): worktree, build and branch gone. */
+  dropped?: string
 }
 
 export interface ResolveDecision {
@@ -82,6 +84,12 @@ export function decisionFromSummary(summaries: string[], file: string): string {
 export function saveMergeSha(taskId: number, sha: string) {
   const r = resolveBasisOf(getTaskRow(taskId)?.basis ?? null)
   if (r) saveBasis(taskId, { ...r, mergeSha: sha })
+}
+
+/** The resolve branch is gone (deleted after its PR merged). */
+export function markResolveDropped(taskId: number) {
+  const r = resolveBasisOf(getTaskRow(taskId)?.basis ?? null)
+  if (r) saveBasis(taskId, { ...r, dropped: new Date().toISOString() })
 }
 
 function saveBasis(taskId: number, r: ResolveBasis) {
