@@ -682,6 +682,7 @@ async function firstPrompt(
           }`,
         ].join('\n')
       : '',
+    mode === 'plan' && parseSteps(feature.steps).inProgress ? '- Việc đang làm dở: subtask "Rà soát & sửa code đã làm" (nếu bản phân tích có) giữ thành subtask riêng của repo đó; mọi subtask khác cùng repo đụng phần code đã làm ghi `after` subtask rà soát đó.' : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
@@ -1121,7 +1122,8 @@ export async function inProgressLines(feature: NonNullable<ReturnType<typeof get
     '- Lệnh git chỉ chạy được ở THƯ MỤC HIỆN TẠI, gọi thẳng từng lệnh: `git log …`, `git show <sha>`, `git diff A...B` — không `cd`, không `git -C`, không nối `&&` / `|` / `;`, không `git branch` (bị chặn). Repo khác không chạy git được: dùng danh sách bên dưới + Read.',
     '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
     '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
-    '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Đề xuất task (`tasks`) cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Phần ĐÃ LÀM còn việc (code lệch tài liệu, lỗi thấy được, US đã làm mà thiếu test): thêm ĐÚNG MỘT task "Rà soát & sửa code đã làm" cho mỗi repo có việc như vậy, đặt ĐẦU danh sách task của repo đó (task SDK vẫn trước task app). `note` liệt kê từng mục cần sửa / test cần viết (US · file: symbol · lệch gì / lỗi gì / thiếu test nào) — task này chỉ đưa code đã có về đúng tài liệu và đủ test, không làm US mới; các task khác tách nhánh sau khi nó merge (trừ khi không đụng phần code cũ). Repo không có mục nào như vậy: không thêm task rà soát.',
     ip.note ? `- Người dùng mô tả hiện trạng: ${ip.note}` : '',
     await inProgressGit(feature),
   ]
