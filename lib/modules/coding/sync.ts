@@ -4,6 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { getCodingConfig, syncOf } from './config'
+import { lintCommands } from './lint'
 import { hasMarkers } from './conflict-text'
 import { getRepo } from '../code-review/config'
 import { featureRepos } from './model'
@@ -177,7 +178,7 @@ export async function prepareSync(task: TaskRow, workdir: string): Promise<strin
     saveSync(task.id, { sdkWarned: true })
   }
 
-  const lint = (getCodingConfig().repoTests[task.repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
+  const lint = lintCommands(task.repoId, workdir)
   const sides =
     s.op === 'rebase'
       ? `Đang rebase: HEAD (ours, stage 2) = \`origin/${s.onto}\` cộng các commit của nhánh đã áp lại trước đó; phía kia (theirs, stage 3) = commit ${step ? `${step.n}/${step.total} \`${step.sha.slice(0, 10)}\` «${step.subject}»` : ''} của nhánh \`${s.target}\` đang được áp lại lên code mới.`

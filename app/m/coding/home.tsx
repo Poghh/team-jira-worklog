@@ -1403,7 +1403,7 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
               <span className="sm:col-span-3">
                 {field(
                   'Kiểm format / lint như CI (mỗi dòng một lệnh)',
-                  'vd iOS Lite: swiftformat --lint . và swiftlint lint --quiet — agent phải chạy sạch trước khi xong lượt; app chạy lại trước khi push, lỗi thì không push. Trống = không kiểm.',
+                  'vd iOS Lite: swiftformat --lint . và swiftlint lint --quiet — agent phải chạy sạch trước khi xong lượt; app chạy lại trước khi push, lỗi thì không push. Trống = không kiểm, riêng SDK Rust thì app tự lấy lệnh style của CI (cargo fmt bản nightly ghi trong xtask).',
                   <textarea value={v.lint ?? ''} onChange={(e) => put({ lint: e.target.value })} rows={2} placeholder={'swiftformat --lint .\nswiftlint lint --quiet'} className={INPUT + ' font-mono text-[12px]'} />,
                 )}
               </span>

@@ -3,7 +3,7 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { getCodingConfig } from './config'
+import { lintCommands } from './lint'
 import { parseMergeDiff, resolveCounts } from './combined-diff'
 import { hasMarkers, hunksOf, type ConflictHunk } from './conflict-text'
 import { changes, contains, currentBranch, mergeConflicts, blobText, mergeEnv, merging, unmergedFiles, worktreeEdits, diffFiles, mergeCommitDiff, mergeBaseText, mergeSidesText, rebasing } from './git'
@@ -134,7 +134,7 @@ export async function prepareResolve(task: TaskRow, workdir: string, base: strin
     if (!files.length) note = `Merge origin/${env} không còn conflict nào (môi trường đã đổi từ lúc kiểm) — chỉ cần kiểm build rồi kết thúc.`
   }
   saveBasis(task.id, { ...(had ?? {}), env, files })
-  const lint = (getCodingConfig().repoTests[task.repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
+  const lint = lintCommands(task.repoId, workdir)
   return [
     `# Resolve conflict ${task.jiraKey} · ${base} → ${env}`,
     '',

@@ -19,6 +19,7 @@ import { getBatch, saveBatch } from '@/lib/batch/store'
 import { blankItem } from '@/lib/batch/model'
 import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
+import { lintCommands } from './lint'
 import { PAUSED_MSG, isPaused } from '@/lib/pause'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { heldByMate, noSpecRepos, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
@@ -674,10 +675,10 @@ async function notesLine(names: string[]): Promise<string> {
 }
 
 /** The repo's CI format / lint checks: the agent leaves them clean before ending a turn (the app checks again before a push). */
-function lintRule(repoId: string): string {
-  const cmds = (getCodingConfig().repoTests[repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
+function lintRule(repoId: string, workdir: string): string {
+  const cmds = lintCommands(repoId, workdir)
   if (!cmds.length) return ''
-  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — chạy từng lệnh riêng, không nối bằng && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`; Rust: đúng lệnh trên, bỏ \`-- --check\`), không format cả repo bằng tay, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`). Lỗi có sẵn ở file task không đụng (từ nhánh gốc): không sửa, chỉ nêu trong câu trả lời — app tách riêng phần đó. Kết quả lint KHÔNG ghi vào \`tests\` (\`tests\` chỉ là unit / UI test).`
+  return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — đứng ở \`${workdir}\`, chạy từng lệnh riêng đúng nguyên văn, không nối thêm && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`; Rust: đúng lệnh trên, bỏ \`-- --check\` — KHÔNG dùng \`cargo fmt\` thường: bản stable bỏ qua luật xuống dòng comment nên báo sạch mà CI vẫn đỏ), không format cả repo bằng tay, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`). Lỗi có sẵn ở file task không đụng (từ nhánh gốc): không sửa, chỉ nêu trong câu trả lời — app tách riêng phần đó. Kết quả lint KHÔNG ghi vào \`tests\` (\`tests\` chỉ là unit / UI test).`
 }
 
 function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
@@ -768,7 +769,7 @@ async function firstPrompt(
     mode === 'code' ? '- Dòng trắng có thụt lề (`    `): Edit / Write làm mất khoảng trắng, app TỰ trả lại sau mỗi lượt (cả các file chỉ bị mất thụt lề cũng về đúng bản gốc). Đừng tìm cách sửa, đừng báo vướng vì chuyện này.' : '',
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
-    mode === 'code' ? lintRule(task.repoId) : '',
+    mode === 'code' ? lintRule(task.repoId, workdir) : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
