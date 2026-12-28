@@ -722,3 +722,29 @@ export async function pullsForHead(repo: string, head: string, base: string): Pr
   )
   return rows.map((p) => ({ number: p.number, url: p.html_url, title: p.title, state: p.state, merged: Boolean(p.merged_at), mergedAt: p.merged_at, draft: Boolean(p.draft), author: p.user?.login ?? '' }))
 }
+
+export interface GithubRelease {
+  tag: string
+  /** Created (ms). */
+  at: number
+  body: string
+  draft: boolean
+  prerelease: boolean
+}
+
+/** The newest releases of a repository (one call; cached like every read). */
+export async function listReleases(repo: string, perPage = 30): Promise<GithubRelease[]> {
+  const rows = await gh<Array<{ tag_name: string; created_at: string; body: string | null; draft: boolean; prerelease: boolean }>>(`/repos/${repo}/releases?per_page=${perPage}`)
+  return rows.map((r) => ({ tag: r.tag_name, at: Date.parse(r.created_at), body: r.body ?? '', draft: r.draft, prerelease: r.prerelease }))
+}
+
+/** Whether a release with this tag exists (one call, on the user's click). */
+export async function releaseExists(repo: string, tag: string): Promise<boolean> {
+  try {
+    await gh(`/repos/${repo}/releases/tags/${encodeURIComponent(tag)}`)
+    return true
+  } catch (err) {
+    if (err instanceof GithubError && /404|Not Found/i.test(err.message)) return false
+    throw err
+  }
+}

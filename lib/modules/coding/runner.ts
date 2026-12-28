@@ -26,7 +26,7 @@ import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, 
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, gitSays, mergeBase, taskBranchesOf } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
@@ -258,7 +258,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
   const blocked = await agentBlocked(task.id)
   if (blocked) return { ok: false, message: blocked }
   const owner = getFeature(task.featureId)
-  const investigating = owner ? !['code', 'resolve'].includes(modeOf(task, owner)) : false
+  const investigating = owner ? !['code', 'resolve', 'sync'].includes(modeOf(task, owner)) : false
   // A layout sketch for a mockup task reads the code only: no branch, no worktree of its own yet.
   const sketching = Boolean(task.uiMockup && text.startsWith(SKETCH_TAG))
   if (!investigating && !sketching && !(task.worktree && (await folderExists(task.worktree)))) {
@@ -267,7 +267,7 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
     // A branch that exists already (a teammate's, pushed) is not cut here: the agent carries on from its code.
     const repoPath = getRepo(task.repoId)?.localPath
     const cut = !repoPath || !task.branch || (await branchWhere(repoPath, task.branch).catch(() => 'new' as const)) === 'new'
-    const waiting = task.uiMockup || task.mode === 'resolve' || !cut ? [] : await unmergedTasks(task.featureId, task.id)
+    const waiting = task.uiMockup || task.mode === 'resolve' || task.mode === 'sync' || !cut ? [] : await unmergedTasks(task.featureId, task.id)
     if (waiting.length) {
       return { ok: false, message: `Chưa tách nhánh mới được: ${waiting.map((w) => `${w.jiraKey || w.title} (${w.label})`).join(', ')}. Task trước phải PR vào nhánh feature, review ok và merge xong.` }
     }
@@ -366,14 +366,22 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
     try {
       const sketchAsk = task.uiMockup ? (extra.startsWith(SKETCH_TAG) ? extra : queued.length > 0 && queued.every((q) => q.body.startsWith(SKETCH_TAG)) ? queued.map((q) => q.body).join('\n\n') : '') : ''
       const mode = sketchAsk ? 'investigate' : modeOf(task, feature)
-      const readOnly = mode !== 'code' && mode !== 'resolve'
+      const readOnly = mode !== 'code' && mode !== 'resolve' && mode !== 'sync'
       const addDirs = [feature.folder, KIT].filter(Boolean)
       let peerText = ''
       let compareNote = ''
       let workdir: string
       const others: Array<{ name: string; dir: string; base: string }> = []
       let resolveText = ''
-      if (mode === 'resolve') {
+      if (mode === 'sync') {
+        // A detached worktree of its own at the sha the branch had: the app rebases / merges there, the agent settles.
+        const { syncBasisOf, prepareSync } = await import('./sync')
+        const sb = syncBasisOf(task.basis)
+        if (!sb) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
+        const { ensureSyncWorktree } = await import('./git')
+        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}`, sb.startSha)
+        resolveText = await prepareSync({ ...task, worktree: workdir }, workdir)
+      } else if (mode === 'resolve') {
         // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const { prepareResolve } = await import('./resolve')
@@ -490,8 +498,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         ? await reviewFixPrompt(task, feature, fixAsk)
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
-        : resume
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+        : resume && !(mode === 'sync' && resolveText)
+          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
           : resolveText
           ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
@@ -511,7 +519,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         'stream-json',
         '--verbose',
         '--json-schema',
-        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : mode === 'resolve' ? RESOLVE_SCHEMA : AGENT_SCHEMA),
+        JSON.stringify(sketchAsk ? SKETCH_SCHEMA : manualAsk ? MANUAL_SCHEMA : sectionTurn ? SECTION_SCHEMA : mode === 'analyze' ? ANALYZE_SCHEMA : mode === 'investigate' ? (feature.kind === 'request' ? REQUEST_SCHEMA : INVESTIGATE_SCHEMA) : mode === 'doc' ? DOC_SCHEMA : mode === 'lessons' ? LESSONS_SCHEMA : mode === 'plan' ? PLAN_SCHEMA : mode === 'impact' ? IMPACT_SCHEMA : mode === 'change' ? CHANGE_SCHEMA : mode === 'resolve' || mode === 'sync' ? RESOLVE_SCHEMA : AGENT_SCHEMA),
         '--allowedTools',
         (readOnly ? INVESTIGATE_ALLOWED_TOOLS : AGENT_ALLOWED_TOOLS).join(','),
         '--disallowedTools',
@@ -717,7 +725,7 @@ async function firstPrompt(
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
-    mode === 'analyze' ? inProgressLines(feature) : '',
+    mode === 'analyze' ? await inProgressLines(feature) : '',
     mode === 'impact' && impactRanges(task.basis)
       ? impactRangeLines(feature, task, workdir, others)
       : mode === 'impact'
@@ -731,6 +739,7 @@ async function firstPrompt(
           }`,
         ].join('\n')
       : '',
+    mode === 'plan' && parseSteps(feature.steps).inProgress ? '- Việc đang làm dở: subtask "Rà soát & sửa code đã làm" (nếu bản phân tích có) giữ thành subtask riêng của repo đó; mọi subtask khác cùng repo đụng phần code đã làm ghi `after` subtask rà soát đó.' : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
@@ -1084,13 +1093,13 @@ async function finalize(m: MessageRow) {
     addUserParts(task.id, [...out.parts.map((x) => x.title), ...out.edits.map((x) => x.part)].filter((t) => askedParts(task.id, m.id).includes(t)))
   }
   // A resolve turn: what was decided per file, kept across turns (a later turn names only the files it touched).
-  if (mode === 'resolve') {
+  if (mode === 'resolve' || mode === 'sync') {
     const { saveResolutions } = await import('./resolve')
     saveResolutions(task.id, res?.structured_output as { resolutions?: unknown; impact?: unknown } | undefined)
   }
   // Blank lines that lost their indent (the agent's Edit / Write drop trailing spaces; the team rejects it): put back.
   if (mode === 'code' && feature && task.worktree) await fixBlankIndent(task.id, task.worktree, taskScope(task, feature).base)
-  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' || mode === 'resolve' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
+  const state: TaskState = out.status === 'done' ? (mode === 'code' || mode === 'doc' || mode === 'resolve' || mode === 'sync' ? 'ready' : 'reported') : out.status === 'question' ? 'question' : 'failed'
   // A turn about one part (insert images, fix a review point) often lists none or only the screen it touched:
   // the screens listed before stay, the turn's own list updates / renames the ones it names.
   if (mode === 'doc' || mode === 'analyze') out.screens = mergeScreens(task.result, out.screens ?? [])
@@ -1104,6 +1113,23 @@ async function finalize(m: MessageRow) {
   patchTask(task.id, { state, result: JSON.stringify(out), costUsd: task.costUsd + cost })
   await refreshStatus(task.featureId)
   if (mode === 'doc') await forwardPeerAsks(m, task, out).catch((err) => console.error('[coding] peer asks', err))
+  // A sync turn done: the app carries the rebase on — a next commit in conflict goes back to the agent by itself.
+  if (mode === 'sync' && state === 'ready' && !queuedMessages(task.id).length) {
+    const { advanceSync, syncBasisOf } = await import('./sync')
+    const sb = syncBasisOf(getTaskRow(task.id)?.basis ?? null)
+    const { rebasing } = await import('./git')
+    // The user chose to look at each commit: it waits for «Duyệt & chạy tiếp».
+    if (sb?.pause && sb.op === 'rebase' && task.worktree && (await rebasing(task.worktree))) {
+      insertMessage({ taskId: task.id, role: 'app', body: 'Agent sửa xong commit này — xem lại rồi bấm «Duyệt & chạy tiếp» (hoặc nhắn agent sửa).', state: 'done' })
+      return
+    }
+    const a = await advanceSync(getTaskRow(task.id)!).catch((err: unknown) => ({ state: 'open' as const, message: err instanceof Error ? err.message.split('\n')[0] : String(err) }))
+    if (a.message) insertMessage({ taskId: task.id, role: 'app', body: a.message, state: 'done' })
+    if (a.state === 'again') {
+      await startTurn(task.id)
+      return
+    }
+  }
   // The user wrote while the agent worked: carry on with that, unless it is waiting on an answer.
   if (queuedMessages(task.id).length && state !== 'question') {
     await startTurn(task.id)
@@ -1194,20 +1220,56 @@ function workScope(feature: NonNullable<ReturnType<typeof getFeature>>): string 
 }
 
 /** A work brought in half-way: the analysis says what is done, in progress and left, from the code itself. */
-function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): string {
+export async function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
   const ip = parseSteps(feature.steps).inProgress
   if (!ip) return ''
   return [
     '## Việc đang làm dở — phân tích theo hiện trạng',
     'Việc này đã có tài liệu (docs/refs/) và đã code một phần trước khi vào module này. Đừng phân tích như làm từ đầu:',
-    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*" "origin/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
+    '- App đã đọc git sẵn cho bạn (mục "Hiện trạng git" bên dưới): commit trên nhánh cha từng repo (kèm file mỗi commit) và các nhánh task. Dùng danh sách đó, đọc code bằng Read / Grep (repo khác: theo đường dẫn ở trên), đối chiếu với tài liệu.',
+    '- Lệnh git chỉ chạy được ở THƯ MỤC HIỆN TẠI, gọi thẳng từng lệnh: `git log …`, `git show <sha>`, `git diff A...B` — không `cd`, không `git -C`, không nối `&&` / `|` / `;`, không `git branch` (bị chặn). Repo khác không chạy git được: dùng danh sách bên dưới + Read.',
     '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
     '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
-    '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Đề xuất task (`tasks`) cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Phần ĐÃ LÀM còn việc (code lệch tài liệu, lỗi thấy được, US đã làm mà thiếu test): thêm ĐÚNG MỘT task "Rà soát & sửa code đã làm" cho mỗi repo có việc như vậy, đặt ĐẦU danh sách task của repo đó (task SDK vẫn trước task app). `note` liệt kê từng mục cần sửa / test cần viết (US · file: symbol · lệch gì / lỗi gì / thiếu test nào) — task này chỉ đưa code đã có về đúng tài liệu và đủ test, không làm US mới; các task khác tách nhánh sau khi nó merge (trừ khi không đụng phần code cũ). Repo không có mục nào như vậy: không thêm task rà soát.',
     ip.note ? `- Người dùng mô tả hiện trạng: ${ip.note}` : '',
+    await inProgressGit(feature),
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** What git says about a half-done work, read by the app (the agent cannot run git outside its own folder). */
+async function inProgressGit(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
+  const cfg = getCodingConfig()
+  const out: string[] = ['### Hiện trạng git (app đọc từ origin)']
+  for (const fr of featureRepos(feature)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    const main = syncOf(cfg, fr.repoId).from
+    const parent = `refs/remotes/origin/${fr.baseRef}`
+    out.push(`#### ${repo.name} — nhánh cha \`${fr.baseRef}\` (so với \`${main}\`)`)
+    const mb = await mergeBase(repo.localPath, parent, `refs/remotes/origin/${main}`).catch(() => null)
+    if (!mb) {
+      out.push('- (không đọc được nhánh cha / nhánh gốc trên origin)')
+      continue
+    }
+    const commits = await commitsWithFiles(repo.localPath, mb, parent, 80)
+    out.push(commits.length ? `- ${commits.length >= 80 ? '80 commit mới nhất' : `${commits.length} commit`} của việc trên nhánh cha (cũ → mới):` : '- Nhánh cha chưa có commit nào của việc.')
+    for (const c of commits) out.push(`  - \`${c.sha}\` ${c.date} ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 12).join(', ')}${c.files.length > 12 ? ` (+${c.files.length - 12})` : ''}` : ''}`)
+    const branches = await taskBranchesOf(repo.localPath, fr.baseRef, main, taskPrefixesOf(cfg, fr.repoId)).catch(() => [])
+    if (!branches.length) {
+      out.push('- Nhánh task: không có.')
+      continue
+    }
+    out.push('- Nhánh task:')
+    for (const b of branches.slice(0, 20)) {
+      out.push(`  - \`${b.branch}\` — ${b.merged ? 'đã merge vào nhánh cha' : `chưa merge, ${b.ahead} commit chưa vào nhánh cha`} (${b.date})`)
+      if (b.merged) continue
+      for (const c of await commitsWithFiles(repo.localPath, parent, `refs/remotes/origin/${b.branch}`, 15)) out.push(`    - \`${c.sha}\` ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 8).join(', ')}${c.files.length > 8 ? ` (+${c.files.length - 8})` : ''}` : ''}`)
+    }
+  }
+  return out.join('\n')
 }
 
 /* ── the other app (iOS Lite ↔ iOS Classic) ─────────────────────────────── */
@@ -2210,7 +2272,7 @@ function stageOf(mode: TaskMode, uiMockup: boolean, sectionTurn: boolean): Stage
   if (mode === 'analyze') return sectionTurn ? 'docEdit' : 'analyze'
   if (mode === 'doc') return sectionTurn ? 'docEdit' : 'docWrite'
   if (mode === 'code') return uiMockup ? 'mockup' : 'code'
-  if (mode === 'resolve') return 'code'
+  if (mode === 'resolve' || mode === 'sync') return 'code'
   if (mode === 'change' || mode === 'impact') return 'scan'
   if (mode === 'plan') return 'plan'
   if (mode === 'lessons') return 'lessons'

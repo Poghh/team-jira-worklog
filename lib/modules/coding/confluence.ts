@@ -165,7 +165,8 @@ export async function updatePage(input: { pageId: string; title: string; storage
  */
 export async function attachmentHashes(pageId: string): Promise<Map<string, string>> {
   const out = new Map<string, string>()
-  let next: string | undefined = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=100`
+  // v2 (the v1 /rest/api/content/<id>/child/attachment read is gone: 410). The upload below stays on v1 — v2 has none.
+  let next: string | undefined = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=250`
   while (next) {
     const j: { results?: Array<{ title?: string; comment?: string }>; _links?: { next?: string } } = await call('GET', next)
     for (const a of j.results ?? []) if (a.title) out.set(a.title, /^sha1:([0-9a-f]{40})$/.exec(a.comment ?? '')?.[1] ?? '')
