@@ -186,3 +186,12 @@ export function parseSectionMessage(body: string): { title: string; text: string
   if (!m) return null
   return { title: m[1], text: m[2].replace(/\n*\(Chỉ sửa phần «[\s\S]*$/, '').trim() }
 }
+
+/** Changes the agent made to parts that are the user's own, not asked about: held back, put in by one click (withheldParts). */
+export const withheldNote = (titles: string[]): string => `**App chưa ghi vào tài liệu**: ${titles.map((t) => `«${t}»`).join(', ')} là phần của bạn mà lượt này không hỏi tới. Bấm «Áp dụng các chỗ sửa này» bên dưới nếu bạn muốn đổi.\n\n`
+
+/** The parts whose changes an answer held back, read off its text (answers from before `withheldNote` too). */
+export function withheldParts(body: string): string[] {
+  const said = /^\*\*App chưa ghi vào tài liệu\*\*: (.+?) là phần của bạn/.exec(body) ?? /^Giữ nguyên phần của bạn: (.+) — agent đề xuất đổi/m.exec(body)
+  return said ? [...said[1].matchAll(/«(.+?)»(?=, «|$)/g)].map((x) => x[1]) : []
+}

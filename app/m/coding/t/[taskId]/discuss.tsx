@@ -32,6 +32,7 @@ export function Discuss({
   onFold,
   onTab,
   onNeedsBranch,
+  agentRunning = false,
   onRan,
 }: {
   taskId: number
@@ -39,6 +40,8 @@ export function Discuss({
   onFold: () => void
   onTab: (tab: string) => void
   onNeedsBranch: (text: string) => void
+  /** The task's agent is at work (or waiting in line): a proposal it would carry out waits until it is done. */
+  agentRunning?: boolean
   onRan: () => Promise<void>
 }) {
   const [list, setList] = useState<DiscussView[] | null>(null)
@@ -231,7 +234,7 @@ export function Discuss({
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="rounded bg-blue-soft px-1.5 text-[11px] font-medium text-blue-ink">{KIND_TAG[a.kind]}</span>
                             {a.part && <span className="text-[11.5px] text-ink-3">phần «{a.part}»</span>}
-                            <button type="button" className={(done ? BTN : BTN_PRI) + ' ml-auto !py-1 text-[12px]'} disabled={busy} onClick={() => run(m, i, a)}>
+                            <button type="button" className={(done ? BTN : BTN_PRI) + ' ml-auto !py-1 text-[12px]'} disabled={busy || agentRunning} title={agentRunning ? 'Agent đang làm — chờ xong lượt.' : undefined} onClick={() => run(m, i, a)}>
                               {done ? '↻ ' : ''}
                               {a.label}
                             </button>

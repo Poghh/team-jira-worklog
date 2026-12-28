@@ -159,7 +159,10 @@ export async function updatePage(input: { pageId: string; title: string; storage
   return pageState(input.pageId)
 }
 
-/** The page's attachments by file name → the content hash this app recorded when it attached them ('' if unknown). */
+/**
+ * API v2: v1's list (GET …/child/attachment) is gone, it answers 410; attaching a file is still v1's.
+ * The page's attachments by file name → the content hash this app recorded when it attached them ('' if unknown).
+ */
 export async function attachmentHashes(pageId: string): Promise<Map<string, string>> {
   const out = new Map<string, string>()
   // v2 (the v1 /rest/api/content/<id>/child/attachment read is gone: 410). The upload below stays on v1 — v2 has none.

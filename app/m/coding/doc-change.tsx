@@ -4,8 +4,10 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useState, useTransition } from 'react'
 
-import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { docChangeAction, dropHeldAction, heldChangesAction, holdChangeAction, sendHeldAction } from './actions'
+import { Ago, BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
+import { DOC_SKIPPED, type DocAsk } from '@/lib/modules/coding/doc-asks'
+
+import { docChangeAction, dropHeldAction, heldChangesAction, holdChangeAction, holdDocAsksAction, sendHeldAction, skipDocAsksAction } from './actions'
 import { Help } from './help'
 
 /**
@@ -48,6 +50,15 @@ export function DocChange({ featureId, taskId, source, suggestion, done, mockup 
           Danh sách chờ gửi →
         </Link>
       </div>
+    )
+  if (done?.id === DOC_SKIPPED)
+    return (
+      <span className="flex flex-wrap items-center gap-1.5 self-start text-[12px] text-ink-3">
+        Bạn đã bỏ qua đề xuất sửa tài liệu này.
+        <button type="button" className={BTN_GHOST + ' !px-1 text-[12px]'} disabled={busy} onClick={() => start(async () => { await skipDocAsksAction(taskId, [Number(source.slice(4))], true); window.dispatchEvent(new Event('held-changed')) })}>
+          Mở lại
+        </button>
+      </span>
     )
   if (done)
     return (
@@ -123,6 +134,86 @@ export function DocChange({ featureId, taskId, source, suggestion, done, mockup 
       {msg && !open && <span className="text-[12px] text-crit">{msg}</span>}
       {open && form}
     </div>
+  )
+}
+
+/**
+ * The document changes the agent suggested in its replies and the user has not settled, on the task's page: in the
+ * chat alone they scroll away under the next turns. Folded to one line; the held ones wait right below it.
+ */
+export function DocAsks({ taskId, featureId, asks, onChanged }: { taskId: number; featureId: number; asks: DocAsk[]; onChanged: () => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  /** Unticked ones: a suggestion that comes in meanwhile starts ticked, as the rest. */
+  const [off, setOff] = useState<Set<number>>(new Set())
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+  const [busy, start] = useTransition()
+  useEffect(() => {
+    // Held, dropped or put back elsewhere on the page (chat, held list): what waits changes too.
+    const again = () => void onChanged()
+    window.addEventListener('held-changed', again)
+    return () => window.removeEventListener('held-changed', again)
+  }, [onChanged])
+  const picked = asks.filter((a) => !off.has(a.id)).map((a) => a.id)
+  const act = (fn: () => Promise<{ ok: boolean; message: string }>) =>
+    start(async () => {
+      const r = await fn()
+      setMsg({ ok: r.ok, text: r.message })
+      // Reads the held list again, and this list (above).
+      window.dispatchEvent(new Event('held-changed'))
+    })
+  return (
+    <>
+      {asks.length > 0 && (
+        <section aria-label="Đề xuất sửa tài liệu" className="flex flex-col gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="min-w-0 flex-1">
+              📄 <b>Agent đề xuất sửa tài liệu: {asks.length} đề xuất chưa xử lý.</b> Tài liệu chưa được sửa theo các đề xuất này.
+            </span>
+            <button type="button" className={open ? BTN : BTN_PRI} aria-expanded={open} onClick={() => setOpen(!open)}>
+              {open ? 'Thu gọn' : 'Xem & xử lý'}
+            </button>
+          </div>
+          {open && (
+            <>
+              <ol className="flex max-h-[50vh] flex-col gap-1.5 overflow-y-auto">
+                {asks.map((a) => (
+                  <li key={a.id} className="flex items-start gap-2 rounded-md border border-line bg-surface px-3 py-2">
+                    <input
+                      type="checkbox"
+                      className="mt-1"
+                      checked={!off.has(a.id)}
+                      onChange={() => setOff((x) => (x.has(a.id) ? new Set([...x].filter((y) => y !== a.id)) : new Set([...x, a.id])))}
+                      aria-label={`Chọn đề xuất: ${a.text.slice(0, 60)}`}
+                    />
+                    <div className="min-w-0 flex-1">
+                      <span className="text-[11.5px] text-ink-3">
+                        <Ago epoch={a.at} />
+                      </span>
+                      <div className="whitespace-pre-wrap break-words text-ink-2">{a.text}</div>
+                    </div>
+                  </li>
+                ))}
+              </ol>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button type="button" className={BTN_PRI} disabled={busy || !picked.length} onClick={() => act(() => holdDocAsksAction(taskId, picked))}>
+                  {busy ? 'Đang ghi…' : `Ghi nhớ ${picked.length} đề xuất`}
+                </button>
+                <Help align="left" text="Đưa các đề xuất đã chọn vào danh sách thay đổi chờ gửi, chưa chạy agent. Sau đó bấm «Gửi gộp» ở khung chờ gửi: một yêu cầu thay đổi, một lượt sửa tài liệu, một lượt duyệt." />
+                <button type="button" className={BTN} disabled={busy || !picked.length} onClick={() => act(() => skipDocAsksAction(taskId, picked))}>
+                  Bỏ qua {picked.length} đề xuất
+                </button>
+                <Help align="left" text="Tài liệu không cần sửa theo các đề xuất đã chọn (vd đã sửa rồi, hoặc có đề xuất mới hơn thay). Mở lại được ở tin nhắn của agent trong khung chat." />
+                <button type="button" className={BTN_GHOST} onClick={() => setOff(picked.length ? new Set(asks.map((a) => a.id)) : new Set())}>
+                  {picked.length ? 'Bỏ chọn hết' : 'Chọn hết'}
+                </button>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+      {msg && <span className={'text-[12px] ' + (msg.ok ? 'text-good' : 'text-crit')}>{msg.text}</span>}
+      <HeldChanges featureId={featureId} compact />
+    </>
   )
 }
 

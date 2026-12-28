@@ -7,6 +7,7 @@
  */
 
 import type { MateAnswer } from './model'
+import { type MateRequest, parseRequests } from './mate-testing-model'
 import type { SectionReview } from './sections'
 
 export const TEAM_VERSION = 1
@@ -70,12 +71,15 @@ export interface TeamFile {
   skipped?: Record<string, { reason: string; at: string; by: string }>
   noMockup?: Record<string, string[]>
   noTdd?: Record<string, { reason: string; at: string; by: string }>
+  noSpec?: Record<string, { reason: string; at: string; by: string }>
   /** The Jira breakdown of the work as it stands on this member's machine (who split it), keys once created. */
   jiraPlan?: { rows: PlanRow[]; /** Created subtasks the breakdown agent proposes to rewrite, not applied / dropped yet (older files: absent). */ edits?: PlanEdit[] }
   /** This member left the work (helped, done): when, and their handover note. Their tasks stay listed for the others to take on. */
   left?: { at: string; note: string }
   /** Answers this member gave to teammates' agent questions: each machine runs its own agent with the ones for it. */
   mateAnswers?: MateAnswer[]
+  /** What this member pressed on teammates' step Testing (mate-testing-model.ts). */
+  mateRequests?: MateRequest[]
   /** Subtasks this member picked to do: Jira key → when. */
   picks?: Record<string, { at: string }>
   /** Breakdown proposals this member decided (FeatureSteps.planDone). */
@@ -116,12 +120,17 @@ export function parseTeamFile(raw: string): TeamFile | null {
       skipped: v.skipped && typeof v.skipped === 'object' ? v.skipped : undefined,
       noMockup: v.noMockup && typeof v.noMockup === 'object' ? v.noMockup : undefined,
       noTdd: v.noTdd && typeof v.noTdd === 'object' ? v.noTdd : undefined,
+      noSpec: v.noSpec && typeof v.noSpec === 'object' ? v.noSpec : undefined,
       jiraPlan: v.jiraPlan && Array.isArray(v.jiraPlan.rows) ? { rows: v.jiraPlan.rows.filter((r) => r && typeof r.id === 'string'), edits: Array.isArray(v.jiraPlan.edits) ? v.jiraPlan.edits.filter((e) => e && typeof e.itemId === 'string' && e.now && e.next).map((e) => ({ ...e, at: Number(e.at) || 0 })) : [] } : undefined,
       picks: v.picks && typeof v.picks === 'object' ? v.picks : undefined,
       planDone: v.planDone && typeof v.planDone === 'object' ? v.planDone : undefined,
       reviews: v.reviews && typeof v.reviews === 'object' ? v.reviews : {},
       tasks: Array.isArray(v.tasks) ? v.tasks.filter((t) => t && typeof t.id === 'number') : [],
       split: parseSplit(v.split),
+      // Kept, not dropped: who left (banner, holders, agents stopped) and answers given for a teammate's agent.
+      ...(v.left && typeof v.left === 'object' && typeof v.left.at === 'string' ? { left: { at: v.left.at, note: String(v.left.note ?? '') } } : {}),
+      ...(Array.isArray(v.mateAnswers) ? { mateAnswers: v.mateAnswers.filter((a) => a && typeof a.member === 'string' && typeof a.taskId === 'number' && typeof a.text === 'string') } : {}),
+      ...(Array.isArray(v.mateRequests) ? { mateRequests: parseRequests(v.mateRequests) } : {}),
     }
   } catch {
     return null
@@ -163,14 +172,15 @@ export function openTeamTasks(team: TeamFile[], takenHere: string[]): Array<Team
  * showing on the machine that took it (or saw someone else take it). `takenBy`: who took it over — `''` for
  * this machine, the member's name for someone else; absent when nobody did.
  */
-export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; takenBy?: string }> {
+/** `fileAt`: when the member's status file was last written (epoch s) — an old one means their changes are not reaching the shared folder. */
+export function teamTaskViews(team: TeamFile[], takenHere: string[]): Array<TeamTask & { member: string; fileAt: number; takenBy?: string }> {
   const here = new Set(takenHere)
   const by = new Map(team.flatMap((m) => m.tasks.filter((t) => t.fromTeam && !t.handedBack).map((t) => [t.fromTeam, m.member] as const)))
   return team.flatMap((m) =>
     m.tasks.filter((t) => !t.handedBack).map((t) => {
       const key = `${m.member}:${t.id}`
       const takenBy = here.has(key) ? '' : by.get(key)
-      return { ...t, member: m.member, ...(takenBy !== undefined ? { takenBy } : {}) }
+      return { ...t, member: m.member, fileAt: Math.floor(Date.parse(m.updatedAt) / 1000) || 0, ...(takenBy !== undefined ? { takenBy } : {}) }
     }),
   )
 }

@@ -37,7 +37,7 @@ interface Step {
  * agent, by the app), the review, the local build, the user's own checks, and how far toward the feature
  * branch it has gone. Each step opens its tab; the open one is outlined.
  */
-export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; onGo: (tab: WorkTab) => void }) {
+export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo = false, tab, lead = [], onGo }: { task: TaskView; running: boolean; review: ReviewResult | null; sdk: SdkLocalView | null; testing: TaskTesting | null; sdkRepo?: boolean; tab: WorkTab; lead?: Array<{ id: WorkTab; icon: string; label: string }>; onGo: (tab: WorkTab) => void }) {
   // Steps whose data loads after the page: shown at once ("đang tải…") so the row does not grow and shift.
   const sdkWait = !sdk && sdkRepo
   const LOADING = 'đang tải…'
@@ -88,7 +88,9 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   }
   // A UI mockup is not reviewed after each round (it is redrawn many times): only when the user asks.
   steps.push(
-    review
+    t.state === 'reviewing'
+      ? { title: 'Tự review', status: 'đang review', tone: 'run', tab: 'self' }
+      : review
       ? mustFix(review).length
         ? { title: 'Tự review', status: `còn ${mustFix(review).length} điểm phải sửa`, tone: 'crit', tab: 'self' }
         : { title: 'Tự review', status: review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn', tone: 'good', tab: 'self' }
@@ -130,7 +132,7 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
     )
   }
   const git: Record<string, [string, Tone]> = {
-    ready: ['chưa commit', 'idle'],
+    ready: ['chờ bạn duyệt · chưa commit', 'warn'],
     committed: ['đã commit · chưa push', 'warn'],
     pushed: ['đã push · chưa có PR', 'warn'],
     pr: ['PR đang mở', 'run'],
@@ -139,17 +141,28 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   const g = git[t.casesPrev ?? t.state]
   steps.push({ title: 'Commit → PR → merge', status: g ? g[0] : 'chưa tới', tone: g ? g[1] : 'idle', tab: 'approve' })
 
-  // One slim bar: a done step is its name with ✓ (its status on hover); a step that needs a look says why.
+  // The page's one tab bar: views that are not a step first (the code, the PR's review), then the steps — a done step is
+  // its name with ✓ (its status on hover), one that needs a look says why. Each opens its tab; the open one is outlined.
+  const open = (x: WorkTab) => (x === 'test' ? 'testing' : x) === tab
   return (
-    <nav aria-label="Tiến độ task" className="flex flex-wrap items-center gap-y-1 rounded-md border border-line bg-surface px-1.5 py-1 text-[12.5px]">
+    <nav aria-label="Tiến độ task" role="tablist" className="sticky top-0 z-[5] flex flex-wrap items-center gap-y-1 rounded-md border border-line bg-surface/95 px-1.5 py-1 text-[12.5px] backdrop-blur">
+      {lead.map((x) => (
+        <button key={x.id} type="button" role="tab" aria-selected={open(x.id)} onClick={() => onGo(x.id)} className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (open(x.id) ? OPEN : 'text-ink-2')}>
+          <span aria-hidden>{x.icon}</span>
+          {x.label}
+        </button>
+      ))}
+      {lead.length > 0 && <span className="mx-1 h-4 w-px bg-line" aria-hidden />}
       {steps.map((s, i) => (
         <span key={s.title} className="flex items-center">
           {i > 0 && <span className="px-0.5 text-ink-3/60" aria-hidden>›</span>}
           <button
             type="button"
+            role="tab"
+            aria-selected={open(s.tab)}
             onClick={() => onGo(s.tab)}
             title={`${i + 1} · ${s.title}: ${s.status}`}
-            className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (s.tone === 'good' || s.tone === 'idle' ? '' : CHIP[s.tone])}
+            className={'flex items-center gap-1.5 rounded px-2 py-1 hover:bg-surface-2 ' + (s.tone === 'good' || s.tone === 'idle' ? '' : CHIP[s.tone]) + (open(s.tab) ? ' ' + OPEN : '')}
           >
             <span className={'flex size-4 shrink-0 items-center justify-center rounded-full text-[10px] font-bold leading-none ' + MARK[s.tone]}>{s.tone === 'good' ? '✓' : s.tone === 'warn' || s.tone === 'crit' ? '!' : s.tone === 'run' ? '' : i + 1}</span>
             <span className={s.tone === 'idle' ? 'text-ink-3' : s.tone === 'good' ? 'text-ink-2' : 'font-medium text-ink'}>{SHORT[s.title] ?? s.title}</span>
@@ -161,34 +174,11 @@ export function TaskProgress({ task: t, running, review, sdk, testing, sdkRepo =
   )
 }
 
+/** The open tab: outlined, so a step keeps its own tone under it. */
+const OPEN = 'font-semibold text-ink ring-2 ring-accent ring-inset'
 const SHORT: Record<string, string> = { 'Test (agent chạy)': 'Test agent', 'Test (app chạy)': 'Test app', 'Build SDK local': 'Build SDK', 'Commit → PR → merge': 'Commit · PR' }
 const CHIP: Record<Tone, string> = { good: '', idle: '', warn: 'bg-warn-soft/60', crit: 'bg-crit-soft/60', run: 'bg-accent-soft/60' }
 const MARK: Record<Tone, string> = { good: 'bg-good-soft text-good', warn: 'bg-warn text-ground', crit: 'bg-crit text-ground', run: 'bg-accent animate-pulse', idle: 'border border-line-strong text-ink-3' }
-
-export function WorkTabs({ tab, onTab, tabs }: { tab: WorkTab; onTab: (t: WorkTab) => void; tabs: Array<{ id: WorkTab; label: string; icon?: string; badge?: string; tone?: 'warn' | 'good' | 'idle'; quiet?: boolean }> }) {
-  return (
-    <div role="tablist" className="sticky top-0 z-[5] -mx-1 flex flex-wrap items-end gap-0.5 border-b border-line bg-ground/95 px-1 pt-1 backdrop-blur">
-      {tabs.map((x) => (
-        <button
-          key={x.id}
-          type="button"
-          role="tab"
-          aria-selected={tab === x.id}
-          onClick={() => onTab(x.id)}
-          className={
-            '-mb-px flex items-center gap-1.5 rounded-t-md border-b-2 px-3.5 py-2 text-[13px] transition-colors ' +
-            (tab === x.id ? 'border-accent bg-surface font-semibold text-ink' : 'border-transparent hover:bg-surface/60 hover:text-ink ' + (x.quiet ? 'text-ink-3' : 'text-ink-2')) +
-            (x.quiet ? ' ml-auto' : '')
-          }
-        >
-          {x.icon && <span aria-hidden>{x.icon}</span>}
-          {x.label}
-          {x.badge && <span className={'rounded-full px-1.5 text-[11px] ' + (x.tone === 'warn' ? 'bg-warn-soft text-warn' : x.tone === 'good' ? 'bg-good-soft text-good' : 'bg-surface-2 text-ink-3')}>{x.badge}</span>}
-        </button>
-      ))}
-    </div>
-  )
-}
 
 const KIND_CLS: Record<string, string> = { A: 'text-good', D: 'text-crit', R: 'text-blue-ink', M: 'text-warn' }
 

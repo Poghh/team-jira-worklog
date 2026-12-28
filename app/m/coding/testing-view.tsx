@@ -7,11 +7,14 @@ import Link from 'next/link'
 import { useRouter } from 'next/navigation'
 import { useEffect, useRef, useState, useTransition } from 'react'
 
-import { BTN, BTN_GHOST, BTN_PRI, INPUT } from '../code-review/ui'
-import { caseAgentAction, caseLogAction, fixAfterMergeAction, caseLogTextAction, logTargetsAction, removeDebugAction, retestCasesAction, sdkJobAction, setCaseAction } from './actions'
+import { BTN, BTN_GHOST, BTN_PRI, INPUT, Markdown } from '../code-review/ui'
+import { caseLogAction, fixAfterMergeAction, caseLogTextAction, logTargetsAction } from './actions'
 import { StatePill } from './home'
+import { OwnLink, useCaseActs, useMate } from './mate-context'
 import { Help } from './help'
 import { RunApp } from './run-view'
+import { CaseTool, TestTools, ToolsScope } from './test-tools-view'
+import { shortSetup } from '@/lib/modules/coding/test-tool-model'
 
 const STATE: Record<CaseState, { text: string; cls: string }> = {
   pass: { text: 'Pass', cls: 'bg-good-soft text-good' },
@@ -41,6 +44,7 @@ const open = (c: CaseView) => c.state !== 'pass' && c.state !== 'skip'
 
 /** The cases of one code task (its own, and the ones of other tasks that need its code), in Manual / Auto tabs, with the PR gate. */
 export function TaskCases({ t, featureId, onChanged, showHeader = true, compact = false }: { t: TaskTesting; featureId: number; onChanged: () => void; showHeader?: boolean; compact?: boolean }) {
+  const mate = useMate()
   // Compact (the task page): only what needs a look — failing, not run, to run again; the passed ones folded.
   const [all_, setAll] = useState(!compact)
   const all = [...t.cases, ...t.foreign]
@@ -58,9 +62,21 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
   const [tab, setTab] = useState<'manual' | 'auto'>(manual.some(open) || !auto.some(open) ? 'manual' : 'auto')
   const shown = tab === 'manual' ? manual : auto
   const logLeft = manual.filter((c) => c.source === 'agent' && c.logCheck && open(c) && !c.needs.some((n) => !n.ready) && c.logRead?.state !== 'done')
+  const embedded = [...new Set(all.flatMap((c) => c.needs.filter((n) => n.via === 'local').map((n) => n.key)))]
   const thin = t.cases.filter((c) => c.source === 'agent' && c.kind === 'manual' && open(c) && caseGaps(c).length > 0).length
-  const runApp = t.iosApp && t.coded ? <RunApp taskId={t.taskId} repoId={t.repoId} worktreeName={t.worktreeName} /> : null
+  const runApp = !(t.iosApp && t.coded) ? null : mate ? (
+    <div className="rounded-md border border-line px-3 py-2 text-[12.5px]">
+      <b className="text-[13px]">Chạy app trên máy</b>
+      <p className="text-ink-2">
+        Máy này chưa có code của task. Build app từ nhánh <span className="font-mono">{t.branch}</span>
+        {embedded.length ? ` kèm SDK local của ${embedded.join(', ')}` : ''}, hoặc cài bản build {mate} gửi, rồi test như bên dưới.
+      </p>
+    </div>
+  ) : (
+    <RunApp taskId={t.taskId} repoId={t.repoId} worktreeName={t.worktreeName} />
+  )
   return (
+    <ToolsScope key={t.casesTurn?.state ?? ''} featureId={featureId}>
     <div className="flex flex-col gap-2">
       {showHeader && (
         <div className="flex flex-wrap items-center gap-2">
@@ -108,8 +124,9 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
             ))}
             {tab === 'manual' && t.coded && !casesBusy(t) && t.cases.some((c) => c.source === 'agent' && c.kind === 'manual') && <AskDetail taskId={t.taskId} thin={thin} onChanged={onChanged} />}
           </div>
-          {tab === 'manual' && manual.length > 0 && <Guide canRun={!!runApp} />}
+          {tab === 'manual' && manual.length > 0 && <Guide canRun={!!runApp && !mate} />}
           {tab === 'manual' && manual.length > 0 && <TestAbout t={t} own={manual.some((c) => c.taskId === t.taskId && c.source === 'agent')} onChanged={onChanged} />}
+          {tab === 'manual' && manual.length > 0 && <TestTools t={t} featureId={featureId} onChanged={onChanged} />}
           {/* Kept mounted on the Auto tab: a build in progress stays followed. */}
           {runApp && <div className={tab === 'manual' ? '' : 'hidden'}>{runApp}</div>}
           {tab === 'manual' && onApp.length > 0 && (
@@ -118,9 +135,9 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
                 <b>{onApp.length} case manual test trên app</b> ({onApp.filter(open).length} chưa xong; {onApp.filter((c) => c.taskId === t.taskId).length} của SDK, {onApp.filter((c) => c.taskId !== t.taskId).length} của app cần SDK này) — SDK không tự chạy được, làm hết ở trang task app (đã nhúng SDK này). Kết quả ở đó tính cho cả hai task:
               </span>
               {apps.map((n) => (
-                <Link key={n.key} href={`/m/coding/t/${n.taskId}?tab=testing`} className={BTN + ' !py-0.5 text-[12px]'}>
+                <OwnLink key={n.key} plain={<b>{n.key}</b>} href={`/m/coding/t/${n.taskId}?tab=testing`} className={BTN + ' !py-0.5 text-[12px]'}>
                   Test ở {n.key} →
-                </Link>
+                </OwnLink>
               ))}
             </div>
           )}
@@ -142,13 +159,14 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
           ) : (
             <ul className="flex flex-col gap-2">
               {shown.filter((c) => all_ || open(c)).map((c) => (
-                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
+                <CaseRow key={`${c.taskId}:${c.id}`} c={c} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} agentBusy={t.agentBusy} onChanged={onChanged} />
               ))}
             </ul>
           )}
         </>
       )}
     </div>
+    </ToolsScope>
   )
 }
 
@@ -158,6 +176,7 @@ export function TaskCases({ t, featureId, onChanged, showHeader = true, compact 
  * Testing goes on here on that build; what fails is fixed on a new task branch from the parent branch.
  */
 function MergedLeft({ t, left }: { t: TaskTesting; left: CaseView[] }) {
+  const mate = useMate()
   const router = useRouter()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
@@ -178,9 +197,9 @@ function MergedLeft({ t, left }: { t: TaskTesting; left: CaseView[] }) {
         <span className="font-mono">{t.prBase}</span>, có PR riêng vào lại nhánh đó, case fail ghi sẵn cho agent. Sửa xong và merge thì test lại các case ở đây.
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <button type="button" disabled={busy} onClick={make} className={(failed ? BTN_PRI : BTN) + ' !py-0.5 text-[12px]'}>
+        {!mate && <button type="button" disabled={busy} onClick={make} className={(failed ? BTN_PRI : BTN) + ' !py-0.5 text-[12px]'}>
           {busy ? 'Đang tạo…' : `Tạo task sửa lỗi${failed ? ` (${failed} case fail)` : ''}`}
-        </button>
+        </button>}
         {msg && <span className="text-crit">{msg}</span>}
       </div>
     </div>
@@ -188,6 +207,9 @@ function MergedLeft({ t, left }: { t: TaskTesting; left: CaseView[] }) {
 }
 
 export const casesBusy = (t: TaskTesting) => t.casesTurn?.state === 'running' || t.casesTurn?.state === 'queued'
+
+/** An agent is reading the log of one of these cases: its answer shows at the case. */
+export const logBusy = (t: TaskTesting) => [...t.cases, ...t.foreign].some((c) => c.logRead?.state === 'running')
 
 /** The turn rewriting the cases: under way (the list below is still the old one), then how it ended. */
 function CasesTurnBar({ t, follow, onChanged }: { t: TaskTesting; /** Reload while waiting (the list of step Testing does it itself). */ follow: boolean; onChanged: () => void }) {
@@ -204,22 +226,22 @@ function CasesTurnBar({ t, follow, onChanged }: { t: TaskTesting; /** Reload whi
     return () => clearInterval(id)
   }, [poll])
   if (!c) return null
-  const what = c.guideOnly ? 'mô tả để test' : c.title ? `case «${c.title}»` : 'cả danh sách case test'
+  const what = c.tool ? 'tool test' : c.guideOnly ? 'mô tả để test' : c.title ? `case «${c.title}»` : 'cả danh sách case test'
   const time = new Date(c.at * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
   return (
     <div role="status" className={'flex flex-col gap-1 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-accent/50 bg-accent-soft/60' : c.state === 'failed' ? 'border-crit/40 bg-crit-soft/50' : 'border-good/40 bg-good-soft/50')}>
       {c.state === 'running' ? (
         <span>
           <span className="mr-1.5 inline-block h-2 w-2 animate-pulse rounded-full bg-accent" aria-hidden />
-          <b>Agent đang {c.guideOnly ? 'viết' : c.title ? 'xem / viết lại' : 'viết lại'} {what}</b> (từ {time}), {c.guideOnly ? 'không đụng code và các case — xong thì hiện ngay bên dưới.' : 'không đụng code. Danh sách bên dưới vẫn là bản cũ, xong sẽ tự đổi — nên đợi xong rồi test tiếp.'}
+          <b>Agent đang {c.guideOnly || c.tool ? 'viết' : c.title ? 'xem / viết lại' : 'viết lại'} {what}</b> (từ {time}), {c.tool ? 'không đụng code. Xong thì tool hiện ở khung «Tool test», phần chuẩn bị của các case dùng tool cũng đổi theo.' : c.guideOnly ? 'không đụng code và các case — xong thì hiện ngay bên dưới.' : 'không đụng code. Danh sách bên dưới vẫn là bản cũ, xong sẽ tự đổi — nên đợi xong rồi test tiếp.'}
         </span>
       ) : c.state === 'queued' ? (
         <span>
-          <b>Đang chờ agent rảnh để viết {c.guideOnly ? '' : 'lại '}{what}.</b>{c.guideOnly ? '' : ' Danh sách bên dưới vẫn là bản cũ.'}
+          <b>Đang chờ agent rảnh để viết {c.guideOnly || c.tool ? '' : 'lại '}{what}.</b>{c.guideOnly || c.tool ? '' : ' Danh sách bên dưới vẫn là bản cũ.'}
         </span>
       ) : c.state === 'failed' ? (
         <span>
-          <b className="text-crit">Lượt viết {c.guideOnly ? '' : 'lại '}{what} bị lỗi / dừng</b> lúc {time}
+          <b className="text-crit">Lượt viết {c.guideOnly || c.tool ? '' : 'lại '}{what} bị lỗi / dừng</b> lúc {time}
           {c.reply ? `: ${c.reply}` : ''}. {c.guideOnly ? 'Các case vẫn giữ nguyên' : 'Danh sách giữ bản cũ'} — gửi lại nếu cần.
         </span>
       ) : (
@@ -227,7 +249,9 @@ function CasesTurnBar({ t, follow, onChanged }: { t: TaskTesting; /** Reload whi
           <summary className="cursor-pointer">
             <b className="text-good">✓ Agent làm xong {what}</b> lúc {time} — xem agent trả lời
           </summary>
-          <div className="mt-1 whitespace-pre-wrap text-ink-2">{c.reply}</div>
+          <div className="mt-1 text-ink-2">
+            <Markdown text={c.reply} doc />
+          </div>
         </details>
       )}
       {waiting && c.note && <span className="whitespace-pre-wrap text-ink-3">Ý của bạn: {c.note}</span>}
@@ -345,7 +369,7 @@ function ManualGroups({ cases, showDone, t, featureId, onChanged }: { cases: Cas
               (list.length ? (
                 <ul className="flex flex-col gap-2 p-2">
                   {list.map((c) => (
-                    <CaseRow key={keyOf(c)} c={c} next={keyOf(c) === next} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} onChanged={onChanged} />
+                    <CaseRow key={keyOf(c)} c={c} next={keyOf(c) === next} featureId={featureId} foreign={c.taskId !== t.taskId} ownKeys={t.keys} agentBusy={t.agentBusy} onChanged={onChanged} />
                   ))}
                 </ul>
               ) : (
@@ -362,9 +386,11 @@ const ABOUT_KEY = 'coding.testAbout'
 
 /** What the feature's tester must know first: what is tested, what each sample name stands for, the feature's own words. */
 function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has manual cases of its own here. */ own: boolean; onChanged: () => void }) {
+  const { askAgent } = useCaseActs()
+  const mate = useMate()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
-  const key = `${ABOUT_KEY}.${t.taskId}`
+  const key = `${ABOUT_KEY}.${mate}${t.taskId}`
   const [show, setShow] = useState(() => {
     try {
       return localStorage.getItem(key) !== 'closed'
@@ -435,7 +461,7 @@ function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has man
                 disabled={busy}
                 onClick={() =>
                   start(async () => {
-                    const r = await caseAgentAction(t.taskId, '', 'guide')
+                    const r = await askAgent(t.taskId, '', 'guide')
                     setMsg(r.ok ? 'Đã gửi — agent đang viết lại mô tả.' : r.message)
                     onChanged()
                   })
@@ -458,7 +484,7 @@ function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has man
             disabled={busy}
             onClick={() =>
               start(async () => {
-                const r = await caseAgentAction(t.taskId, '', 'guide')
+                const r = await askAgent(t.taskId, '', 'guide')
                 setMsg(r.ok ? '' : r.message)
                 onChanged()
               })
@@ -475,13 +501,14 @@ function TestAbout({ t, own, onChanged }: { t: TaskTesting; /** The task has man
 }
 
 function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; onChanged: () => void }) {
+  const { askAgent } = useCaseActs()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const [writing, setWriting] = useState(false)
   const [text, setText] = useState('')
   const send = () =>
     start(async () => {
-      const r = await caseAgentAction(taskId, '', 'detail', undefined, text)
+      const r = await askAgent(taskId, '', 'detail', undefined, text)
       setMsg(r.ok ? 'Đã gửi — agent đang viết lại.' : r.message)
       if (r.ok) {
         setWriting(false)
@@ -532,6 +559,7 @@ function AskDetail({ taskId, thin, onChanged }: { taskId: number; thin: number; 
 }
 
 function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) {
+  const { debugOff } = useCaseActs()
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const files = [...new Set(t.debugTemp.map((d) => d.file))]
@@ -547,7 +575,7 @@ function DebugLines({ t, onChanged }: { t: TaskTesting; onChanged: () => void })
           disabled={busy}
           onClick={() =>
             start(async () => {
-              const r = await removeDebugAction(t.taskId)
+              const r = await debugOff(t.taskId)
               setMsg(r.message)
               onChanged()
             })
@@ -614,6 +642,7 @@ export function PrQuick({ t }: { t: TaskTesting }) {
  * the SDK's own suite the app runs (Test toàn bộ), the rest by the task's agent (a turn, tokens).
  */
 function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) {
+  const { retest, sdkTest } = useCaseActs()
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   if (t.state === 'merged') return null
@@ -641,7 +670,7 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
             disabled={busy}
             onClick={() =>
               start(async () => {
-                const r = await sdkJobAction(t.taskId, 'testAll')
+                const r = await sdkTest(t.taskId)
                 setMsg(r.message)
                 onChanged()
               })
@@ -663,7 +692,7 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
             disabled={busy}
             onClick={() =>
               start(async () => {
-                const r = await retestCasesAction(t.taskId)
+                const r = await retest(t.taskId)
                 setMsg(r.message)
                 onChanged()
               })
@@ -681,6 +710,7 @@ function RetestBar({ t, onChanged }: { t: TaskTesting; onChanged: () => void }) 
 
 /** The agent is running the auto cases again: how many, for how long, where to follow it. */
 function Rerunning({ since, count, taskId }: { since: number; count: number; taskId: number }) {
+  const mate = useMate()
   const [now, setNow] = useState(() => Date.now())
   useEffect(() => {
     const id = setInterval(() => setNow(Date.now()), 1000)
@@ -693,14 +723,17 @@ function Rerunning({ since, count, taskId }: { since: number; count: number; tas
       <span>
         <b className="text-accent-ink">Agent đang chạy lại {count} case auto</b> · <span suppressHydrationWarning>{s >= 60 ? `${Math.floor(s / 60)} phút ${s % 60} giây` : `${s} giây`}</span>. Push khoá tới khi chạy xong và pass.
       </span>
-      <a href={`/m/coding/t/${taskId}?tab=result`} className="ml-auto text-accent-ink hover:underline">
-        Xem agent đang làm →
-      </a>
+      {!mate && (
+        <a href={`/m/coding/t/${taskId}?tab=result`} className="ml-auto text-accent-ink hover:underline">
+          Xem agent đang làm →
+        </a>
+      )}
     </div>
   )
 }
 
 function Gate({ t }: { t: TaskTesting }) {
+  const mate = useMate()
   if (t.state === 'merged') return <div className="text-[12.5px] text-good">✓ Đã merge vào nhánh cha.</div>
   if (!t.coded) return null
   return t.pushBlocked ? (
@@ -715,13 +748,13 @@ function Gate({ t }: { t: TaskTesting }) {
       <span>
         ✓ <b>Được push và tạo PR Draft</b> — để Copilot / Code review xem code và sửa trước. <b>Chưa chuyển Ready for review</b>: {t.prBlocked}
       </span>
-      <PrQuick t={t} />
+      {!mate && <PrQuick t={t} />}
       <Help text="Thứ tự: case auto pass → push, tạo PR Draft → Copilot review, agent sửa → test manual (code đã ổn định, đỡ phải test lại) → chuyển PR sang Ready for review. Code đổi sau khi đã test thì case bị ảnh hưởng chuyển «cần test lại»." />
     </div>
   ) : (
     <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-good">
       <span>✓ Đủ test — được push, tạo PR vào nhánh cha và chuyển Ready for review.</span>
-      <PrQuick t={t} />
+      {!mate && <PrQuick t={t} />}
     </div>
   )
 }
@@ -771,6 +804,8 @@ function StepList({ pairs }: { pairs: NonNullable<ReturnType<typeof pairSteps>> 
 
 /** Talk with the agent about one case: what to change or ask; its answer shows here and the case is rewritten in place. */
 function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
+  const { askAgent } = useCaseActs()
+  const mate = useMate()
   const [writing, setWriting] = useState(false)
   const [text, setText] = useState('')
   const [err, setErr] = useState('')
@@ -789,7 +824,7 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
   }, [waiting])
   const send = () =>
     start(async () => {
-      const r = await caseAgentAction(c.taskId, c.id, 'rewrite', undefined, text)
+      const r = await askAgent(c.taskId, c.id, 'rewrite', undefined, text)
       if (!r.ok) return setErr(r.message)
       setErr('')
       setText('')
@@ -800,13 +835,16 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
     <div className="flex flex-col gap-1.5 text-[12.5px]">
       {c.talk && (
         <div className="flex flex-col gap-1 rounded-md border border-line bg-surface-2/40 px-3 py-2">
-          <div className="whitespace-pre-wrap text-ink-3">Bạn: {c.talk.ask}</div>
+          <div className="whitespace-pre-wrap text-ink-3">{mate || 'Bạn'}: {c.talk.ask}</div>
           {waiting ? (
             <div className="text-accent-ink">{at === 'running' ? 'Agent đang xem — xong thì trả lời ở đây, case tự đổi theo.' : 'Đang chờ agent rảnh.'}</div>
           ) : at === 'failed' ? (
             <div className="text-crit">Lượt này lỗi / bị dừng{c.talk.reply ? `: ${c.talk.reply}` : ''} — gửi lại.</div>
           ) : (
-            <div className="whitespace-pre-wrap text-ink">Agent: {c.talk.reply}</div>
+            <div className="text-ink">
+              <b>Agent:</b>
+              <Markdown text={c.talk.reply} doc />
+            </div>
           )}
         </div>
       )}
@@ -826,7 +864,7 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
             <button type="button" className={BTN + ' !py-0.5 text-[12px]'} onClick={() => setWriting(true)}>
               {c.talk ? 'Trao đổi tiếp về case này' : 'Trao đổi / nhờ viết lại case này'}
             </button>
-            <Help text="Một lượt agent (tốn token) trên máy của bạn, không sửa code, không chạy lại test. Agent trả lời ngay tại case; cần thì viết lại đúng case này, các case khác giữ nguyên. Kết quả đã ghi (Pass / Fail) vẫn còn — case đổi nhiều thì bấm «Xoá kết quả» rồi test lại." />
+            <Help text="Một lượt agent (tốn token) trên máy có task, không sửa code, không chạy lại test. Agent trả lời ngay tại case; cần thì viết lại đúng case này, các case khác giữ nguyên. Kết quả đã ghi (Pass / Fail) vẫn còn — case đổi nhiều thì bấm «Xoá kết quả» rồi test lại." />
           </span>
         )
       )}
@@ -835,7 +873,49 @@ function CaseTalk({ c, onChanged }: { c: CaseView; onChanged: () => void }) {
   )
 }
 
-function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; onChanged: () => void }) {
+/** How long a turn has been going, counted on the page. */
+function Elapsed({ since }: { since: number }) {
+  const [now, setNow] = useState(() => Math.floor(Date.now() / 1000))
+  useEffect(() => {
+    const id = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000)
+    return () => clearInterval(id)
+  }, [])
+  const s = Math.max(0, now - since)
+  return <span className="tabular-nums">{s < 60 ? `${s} giây` : `${Math.floor(s / 60)} phút ${s % 60} giây`}</span>
+}
+
+/** Where the agent stands with a case's log, and what it said. */
+function LogAnswer({ read, log = true }: { read: CaseView['logRead']; /** false: asked from the user's words only. */ log?: boolean }) {
+  const doing = log ? 'Agent đọc log' : 'Agent tìm lỗi'
+  if (!read) return null
+  const at = new Date(read.at * 1000).toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })
+  if (read.state === 'running') return <div className="text-[12.5px] text-accent-ink">Agent đang {log ? 'đọc log và đối chiếu code' : 'tìm lỗi theo mô tả của bạn (không có log)'}: <Elapsed since={read.at} />, thường mất 1–2 phút. Trả lời sẽ hiện ở đây.</div>
+  if (read.state === 'failed') return <div className="text-[12.5px] text-crit">{doing}: lượt bị lỗi / dừng — gửi lại.</div>
+  const [first = '', ...more] = read.text.split('\n')
+  const rest = more.join('\n').trim()
+  return (
+    <div className={'flex flex-col gap-1 rounded border px-3 py-2 text-[12.5px] ' + (read.verdict === 'fail' ? 'border-crit/40' : read.verdict === 'pass' ? 'border-good/40' : 'border-warn/50')}>
+      <div>
+        <b className={read.verdict === 'fail' ? 'text-crit' : read.verdict === 'pass' ? 'text-good' : 'text-warn'}>{`${doing}: ${read.verdict === 'fail' ? 'Fail' : read.verdict === 'pass' ? 'Pass' : 'chưa rõ nguyên nhân / kết quả, xem chi tiết'}`}</b>
+        <span className="text-ink-3"> · gửi lúc {at}</span>
+      </div>
+      <Markdown text={first.replace(/^[\s*#>]*KẾT LUẬN\s*:\s*\**\s*(PASS|FAIL|CHƯA RÕ)\**\s*[—–:.-]*\s*/i, '')} />
+      <details>
+        <summary className="cursor-pointer text-ink-2">Xem chi tiết</summary>
+        <div className="mt-1">
+          {rest && <Markdown text={rest} doc />}
+          <OwnLink href={`/m/coding/t/${read.taskId}`} className="text-accent-ink hover:underline">
+            Xem cả lượt →
+          </OwnLink>
+        </div>
+      </details>
+    </div>
+  )
+}
+
+function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], agentBusy = false, onChanged }: { c: CaseView; /** The manual case to do next: open by itself. */ next?: boolean; featureId: number; foreign: boolean; ownKeys?: string[]; /** The task's agent is at work: a request to it waits until it is done. */ agentBusy?: boolean; onChanged: () => void }) {
+  const { setCase, askAgent } = useCaseActs()
+  const mate = useMate()
   const manual = c.kind === 'manual'
   const pairs = manual ? pairSteps(c) : null
   const [toggled, setToggled] = useState<boolean | null>(null)
@@ -847,17 +927,17 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
   const [busy, start] = useTransition()
   const set = (status: 'pass' | 'fail' | 'skip' | null, why = '') =>
     start(async () => {
-      const r = await setCaseAction(c.taskId, c.id, status, why)
+      const r = await setCase(c.taskId, c.id, status, why)
       if (!r.ok) return setErr(r.message)
-      setErr('')
+      setErr(status === 'fail' && !r.asked ? r.message : '')
       setAsk('')
       setNote('')
       onChanged()
     })
   const agent = (kind: 'log' | 'debug', to?: number) =>
     start(async () => {
-      const r = await caseAgentAction(c.taskId, c.id, kind, to)
-      setInfo(r.ok ? 'Đã gửi cho agent — xem ở trang task.' : r.message)
+      const r = await askAgent(c.taskId, c.id, kind, to)
+      setInfo(r.ok && !mate ? 'Đã gửi cho agent — xem ở trang task.' : r.message)
       onChanged()
     })
   const waiting = c.needs.filter((n) => !n.ready)
@@ -902,7 +982,8 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
       </div>
       {expanded && (
         <div className="flex flex-col gap-2 pl-4">
-          {logNeeded && !waiting.length && c.state !== 'skip' && (
+          {mate && logNeeded && c.state !== 'skip' && <div className="text-[12.5px] text-warn">Case này cần log mới Pass được. Log chỉ ghi được ở máy {mate}: nhờ họ test, hoặc nhận task về máy này.</div>}
+          {!mate && logNeeded && !waiting.length && c.state !== 'skip' && (
             <div className="flex flex-col gap-1.5 rounded-md border border-warn/50 bg-warn-soft/40 px-3 py-2 text-[12.5px]">
               <div className="font-semibold text-warn">Case này cần log để xác nhận — làm đủ 3 bước rồi mới Pass được</div>
               <div className="text-ink-2">Agent sẽ tìm trong log: {c.logCheck}</div>
@@ -920,20 +1001,11 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
                   )}
                 </li>
                 <li className={logStep === 'reading' || logStep === 'done' ? 'font-semibold' : 'text-ink-3'}>
-                  ③ Xem kết luận của agent rồi bấm Pass / Fail.
+                  ③ Agent đọc xong tự ghi Pass / Fail. Log chưa đủ rõ thì bạn tự ghi.
                   {logStep === 'reading' && <span className="text-ink-3"> Agent đang đọc…</span>}
                 </li>
               </ol>
-              {c.logRead?.state === 'done' && (
-                <div className={'rounded border px-2 py-1 whitespace-pre-wrap ' + (c.logRead.verdict === 'fail' ? 'border-crit/40 text-crit' : c.logRead.verdict === 'pass' ? 'border-good/40 text-good' : 'border-line text-ink-2')}>
-                  {c.logRead.verdict ? `Agent kết luận: ${c.logRead.verdict.toUpperCase()}\n` : ''}
-                  {c.logRead.text}
-                  <Link href={`/m/coding/t/${c.logRead.taskId}`} className="ml-2 text-accent-ink hover:underline">
-                    Xem cả lượt →
-                  </Link>
-                </div>
-              )}
-              {c.logRead?.state === 'failed' && <div className="text-crit">Lượt agent đọc log bị lỗi / dừng — gửi lại.</div>}
+              <LogAnswer read={c.logRead} log={!!c.log?.file} />
             </div>
           )}
           {manual && c.source === 'agent' && open(c) && caseGaps(c).length > 0 && (
@@ -941,7 +1013,7 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
               Case chưa đủ chi tiết để test: {caseGaps(c).join('; ')}. Bấm «Trao đổi / nhờ viết lại case này» bên dưới, hoặc viết lại cả danh sách {foreign ? `ở trang task ${c.ownerLabel}` : 'bằng nút ở đầu tab Manual'}.
             </div>
           )}
-          <Section label="Chuẩn bị" text={c.setup} />
+          <CaseTool c={manual ? c : null}>{(has, panel) => <Section label="Chuẩn bị" text={has ? shortSetup(c.setup, panel) : c.setup} />}</CaseTool>
           {pairs ? (
             <StepList pairs={pairs} />
           ) : (
@@ -976,11 +1048,11 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
                 {n.repoName ? ` (${n.repoName})` : ''} — {n.taskId ? 'task chưa code xong.' : 'chưa có task code.'}
               </span>
               {n.taskId ? (
-                <Link href={`/m/coding/t/${n.taskId}`} className={BTN + ' !py-0.5 text-[12px]'}>
+                <OwnLink href={`/m/coding/t/${n.taskId}`} className={BTN + ' !py-0.5 text-[12px]'}>
                   Mở task {n.key}
-                </Link>
+                </OwnLink>
               ) : (
-                n.createHref && (
+                !mate && n.createHref && (
                   <>
                     <Link href={n.createHref} className={BTN_PRI + ' !py-0.5 text-[12px]'}>
                       Tạo task code {n.key}
@@ -993,36 +1065,37 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
           ))}
           {c.source === 'agent' && c.id.startsWith('a:') && <CaseTalk c={c} onChanged={onChanged} />}
           {c.link && (
-            <Link href={c.link.href} className="self-start text-[12px] text-accent-ink hover:underline">
+            <OwnLink href={c.link.href} className="self-start text-[12px] text-accent-ink hover:underline">
               {c.link.label} →
-            </Link>
+            </OwnLink>
           )}
-          {manual && c.source === 'agent' && !waiting.length && <LogBox c={c} featureId={featureId} onChanged={onChanged} />}
+          {!mate && manual && c.source === 'agent' && !waiting.length && <LogBox c={c} featureId={featureId} onChanged={onChanged} />}
           {manual && c.source === 'agent' && !waiting.length && (
             <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
               {agents.map((a) => (
                 <span key={a.id} className="inline-flex items-center gap-1.5">
                   {c.log?.file && (
-                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('log', a.id)}>
+                    <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy || agentBusy} onClick={() => agent('log', a.id)}>
                       Nhờ agent {a.label} đọc log
                     </button>
                   )}
-                  <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => agent('debug', a.id)}>
+                  <button type="button" className={BTN_GHOST + ' !py-0.5 text-[12px]'} disabled={busy || agentBusy} onClick={() => agent('debug', a.id)}>
                     Nhờ agent {a.label} gắn log debug
                   </button>
                 </span>
               ))}
               <Help text="Mỗi nút là một lượt agent (tốn token). «Đọc log»: gửi case, ghi chú của bạn và trích log lần test (dòng ERROR / WARN / DEBUG-TEMP + các dòng cuối) để agent đối chiếu code, tìm nguyên nhân — lỗi ở task mình thì sửa, ở task khác thì chỉ ra. «Gắn log debug»: agent thêm log tạm (đánh dấu DEBUG-TEMP, không đổi logic) dọc luồng của case; test lại có ghi log rồi nhờ đọc. Log tạm không commit được — gỡ bằng «Gỡ log debug»." />
-              {info && <span className="text-ink-3">{info}</span>}
+              {info && !c.logRead && <span className="text-ink-3">{info}</span>}
             </div>
           )}
+          {!(logNeeded && !waiting.length && c.state !== 'skip') && <LogAnswer read={c.logRead} log={!!c.log?.file} />}
         </div>
       )}
       {manual && !expanded ? null : ask ? (
         <div className="flex flex-wrap items-start gap-2">
           <textarea value={note} onChange={(e) => setNote(e.target.value)} rows={2} className={INPUT + ' min-w-[260px] flex-1 text-[12.5px]'} placeholder={ask === 'fail' ? 'Thấy lỗi gì (ngắn gọn)' : 'Vì sao không cần test case này'} aria-label={ask === 'fail' ? 'Lỗi thấy được' : 'Lý do bỏ qua'} autoFocus />
           <button type="button" className={BTN_PRI + ' text-[12px]'} disabled={busy} onClick={() => set(ask, note)}>
-            {ask === 'fail' ? 'Ghi fail' : 'Bỏ qua case'}
+            {busy ? 'Đang ghi…' : ask === 'skip' ? 'Bỏ qua case' : 'Ghi fail, nhờ agent tìm lỗi'}
           </button>
           <button type="button" className={BTN_GHOST + ' text-[12px]'} onClick={() => setAsk('')}>
             Thôi
@@ -1038,8 +1111,13 @@ function CaseRow({ c, next = false, featureId, foreign, ownKeys = [], onChanged 
               <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => setAsk('fail')}>
                 ✗ Fail
               </button>
-              <Help text="Bạn tự làm theo các bước rồi ghi kết quả. Kết quả gắn với code lúc test: code của task (hoặc task nó cần) sửa sau đó thì case chuyển «Cần test lại». Fail: ghi lỗi thấy được — rồi nhờ agent đọc log / sửa." />
+              <Help text="Bạn tự làm theo các bước rồi ghi kết quả. Kết quả gắn với code lúc test: code của task (hoặc task nó cần) sửa sau đó thì case chuyển «Cần test lại». Fail: ghi lỗi thấy được. Agent tự tìm nguyên nhân (đọc log nếu case đã ghi log) và sửa nếu lỗi ở code task này (một lượt agent)." />
             </>
+          )}
+          {c.state === 'pass' && c.result?.auto && (
+            <button type="button" className={BTN + ' !py-0.5 text-[12px]'} disabled={busy} title="Agent ghi Pass theo log. Màn hình không đúng như mong đợi thì đổi ở đây." onClick={() => setAsk('fail')}>
+              Đổi thành Fail
+            </button>
           )}
           {c.state !== 'skip' && c.state !== 'pass' && (
             <>

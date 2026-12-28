@@ -81,7 +81,10 @@ export async function holdChange(folder: string, input: Omit<HeldChange, 'id' | 
   const own = await readOwn(folder)
   const fam = familyOf(input.source)
   const replaced = own.held.filter((h) => h.taskId === input.taskId && familyOf(h.source) === fam && h.source !== input.source)
-  const held: HeldChange = { ...input, id: `H${Date.now().toString(36)}`, at: new Date().toISOString(), member: me() }
+  // Several held in a row can fall in the same millisecond: each keeps an id of its own.
+  let stamp = Date.now()
+  while (own.held.some((h) => h.id === `H${stamp.toString(36)}`)) stamp++
+  const held: HeldChange = { ...input, id: `H${stamp.toString(36)}`, at: new Date().toISOString(), member: me() }
   own.held = [...own.held.filter((h) => !replaced.includes(h) && !(h.taskId === input.taskId && h.source === input.source)), held]
   await writeOwn(folder, own)
   return { held, replaced }

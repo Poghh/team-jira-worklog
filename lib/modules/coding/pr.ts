@@ -4,7 +4,7 @@ import { getRepo } from '../code-review/config'
 import { pullsForHead } from '../code-review/github'
 import { ticketParents } from '../code-review/jira'
 import { splitCommittable } from './commit-rules'
-import { changes, refExists, unpushed } from './git'
+import { changes, contains, refExists, unpushed } from './git'
 import { UNMERGED, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import { taskScope } from './scope'
@@ -43,10 +43,20 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
       await archiveMergedTask(repo.id, pr.number, pr.mergedAt ?? new Date().toISOString(), t.branch).catch(() => {})
     }
     else if (pr?.state === 'open' && t.state === 'pushed') patchTask(t.id, { state: 'pr' })
+    // Pushed without a PR (a UI mockup), its commits then put into the parent branch by hand (merged, or folded into a
+    // commit there): the branch as on origin is inside the parent's — merged. Local refs only, no fetch, no API call.
+    else if (!pr && t.state === 'pushed' && repo.localPath && t.branch && (await inParent(repo.localPath, t.branch, scope.target))) patchTask(t.id, { state: 'merged' })
     return { pr, error: '' }
   } catch (err) {
     return { pr: null, error: (err as Error).message }
   }
+}
+
+async function inParent(repoPath: string, branch: string, target: string): Promise<boolean> {
+  const b = `refs/remotes/origin/${branch}`
+  const p = `refs/remotes/origin/${target}`
+  if (!(await refExists(repoPath, b)) || !(await refExists(repoPath, p))) return false
+  return (await contains(repoPath, p, b)) === true
 }
 
 const prSeen = ((globalThis as { __prSeen?: Map<number, { at: number; r: Promise<{ pr: TaskPr | null; error: string }> }> }).__prSeen ??= new Map())
@@ -199,8 +209,8 @@ export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolea
  */
 export async function settleReady(t: { id: number; branch: string; baseRef: string; worktree: string; state: string; uiMockup?: boolean }): Promise<void> {
   if (t.uiMockup || t.state !== 'ready' || !t.worktree || !t.branch) return
-  const { keep } = splitCommittable(await changes(t.worktree), false)
-  if (keep.length) return
+  const { besidesEmbed } = await import('./sdk-embed')
+  if ((await besidesEmbed(t.worktree, splitCommittable(await changes(t.worktree), false).keep)).length) return
   const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
   const ahead = onOrigin ? await unpushed(t.worktree, t.branch, t.baseRef) : []
   if (onOrigin && !ahead.length) {

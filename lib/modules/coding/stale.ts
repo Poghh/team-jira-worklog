@@ -18,6 +18,8 @@ export interface StaleStep {
   count: number
   /** Said to the user: what changed since it was approved / published. */
   what: string[]
+  /** The document tasks to open to approve the changed parts. */
+  tasks?: number[]
 }
 
 /** A document task's parts not approved as they stand now (0: all approved, or no text yet). */
@@ -70,7 +72,7 @@ export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnaly
     const parts = splitSections(text).filter((p) => sectionState(p, reviews[p.id]) !== 'ok')
     const step: StepId = t.docKind === 'spec' ? 'spec' : 'tdd'
     const cur = out[step] ?? { count: 0, what: [] }
-    out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence${by ? ` (bản đang trên Confluence do ${by} đăng)` : ''}`] }
+    out[step] = { count: cur.count + Math.max(1, parts.length), what: [...cur.what, `${t.title}: ${parts.length ? `${parts.length} phần chưa duyệt lại` : 'đã đổi'} — chưa đăng lại Confluence${by ? ` (bản đang trên Confluence do ${by} đăng)` : ''}`], tasks: [...(cur.tasks ?? []), t.id] }
   }
   // Parts the user edited by hand and has not had the agent check yet.
   for (const t of tasks.filter((x) => x.mode === 'doc' || x.mode === 'analyze')) {
@@ -81,7 +83,7 @@ export async function staleSteps(f: FeatureRow, tasks: TaskView[], approvedAnaly
     if (!edits.length) continue
     const step: StepId = t.mode === 'analyze' ? 'analyze' : t.docKind === 'spec' ? 'spec' : 'tdd'
     const cur = out[step] ?? { count: 0, what: [] }
-    out[step] = { count: cur.count + edits.length, what: [...cur.what, `${t.mode === 'analyze' ? 'Bản phân tích' : t.title}: ${edits.length} phần sửa tay chưa nhờ agent check`] }
+    out[step] = { count: cur.count + edits.length, what: [...cur.what, `${t.mode === 'analyze' ? 'Bản phân tích' : t.title}: ${edits.length} phần sửa tay chưa nhờ agent check`], tasks: [...new Set([...(cur.tasks ?? []), t.id])] }
   }
   return out
 }

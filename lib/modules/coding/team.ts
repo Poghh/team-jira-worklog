@@ -56,9 +56,11 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     skipped: steps.skipped as TeamFile['skipped'],
     noMockup: steps.noMockup,
     noTdd: steps.noTdd,
+    noSpec: steps.noSpec,
     ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
     ...(steps.mateAnswers?.length ? { mateAnswers: steps.mateAnswers } : {}),
+    ...(steps.mateRequests?.length ? { mateRequests: steps.mateRequests } : {}),
     ...(steps.left ? { left: steps.left } : {}),
     ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,
@@ -120,8 +122,18 @@ export async function teamPublishes(folder: string, t: { id: number; fromTeam: s
 }
 
 /**
+ * The agent here finished a turn on this task after `at`. Only where the work is the shared document itself: that
+ * turn read the teammate's text, so there is nothing left to take over. Code still has to be pulled from their push.
+ */
+function workedSince(taskId: number, at: string): boolean {
+  if (getTaskRow(taskId)?.mode === 'code') return false
+  const since = Date.parse(at) / 1000
+  return listMessages(taskId).some((m) => m.role === 'agent' && m.state === 'done' && m.createdAt > since)
+}
+
+/**
  * This machine's tasks a teammate took over, as their copy stands (their status file), by task id. A copy still
- * theirs wins over one given back; `resumed`: this machine already carried on from that give-back.
+ * theirs wins over one given back; `resumed`: this machine already carried on from that give-back (by the button, or by working on).
  */
 export function mateHolds(team: TeamFile[], tasks: Array<{ id: number; basis?: string }>): Record<number, MateHold> {
   const me = memberSlug(getCodingConfig().member)
@@ -137,7 +149,7 @@ export function mateHolds(team: TeamFile[], tasks: Array<{ id: number; basis?: s
       const reclaimed = Date.parse(/"reclaimedAt":"([^"]*)"/.exec(mine.basis ?? '')?.[1] ?? '') || 0
       // Taken back here without waiting for them: settled, unless they worked on it again since (their app not
       // stopping it yet).
-      const resumed = x.handedBack ? seen === x.handedBack : reclaimed > 0 && x.updatedAt * 1000 <= reclaimed + 60_000
+      const resumed = x.handedBack ? seen === x.handedBack || workedSince(id, x.handedBack) : reclaimed > 0 && x.updatedAt * 1000 <= reclaimed + 60_000
       out[id] = { member: m.member, state: x.state, summary: x.summary, updatedAt: x.updatedAt, handedBack: x.handedBack ?? '', resumed }
     }
   return out
@@ -239,4 +251,11 @@ export function absorbTeamSplit(f: FeatureRow, team: TeamFile[]): boolean {
   }
   patchFeature(f.id, { steps: JSON.stringify({ ...steps, split }) })
   return true
+}
+
+/** Apps of a work that need no functional description, by repo id: said here or by a teammate. */
+export async function noSpecRepos(f: { steps: string; folder: string }): Promise<string[]> {
+  const team = await readTeam(f.folder).catch(() => [])
+  const names = new Set([...team.map((t) => t.noSpec), parseSteps(f.steps).noSpec].flatMap((x) => Object.keys(x ?? {})))
+  return [...names].map(localRepoId).filter(Boolean)
 }

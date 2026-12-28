@@ -14,10 +14,12 @@ import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, applyWithheldAction, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
+import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
-import { DocChange, HeldChanges } from '../../doc-change'
+import { DocAsks, DocChange } from '../../doc-change'
+import { openDocAsks } from '@/lib/modules/coding/doc-asks'
 import { type AgentActivity, DocSections } from '../../sections'
 import { SyncLine } from '../../[id]/feature'
 import { PendingChangesBanner } from '../../pending-changes'
@@ -28,7 +30,7 @@ import { SdkLocalPanel } from './sdk-local'
 import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { HandBackBanner } from './hand-back'
-import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
+import { CodeChanges, TaskProgress, type WorkTab } from './work-view'
 import { ResolvePanel } from './resolve-view'
 import { SyncPanel } from './sync-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
@@ -129,12 +131,20 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     if (r.ok) setTesting(r.data ?? null)
   }, [codeTask, initial.task?.id])
   const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
-  const testLeft = testing && testing.coded ? [...testing.cases, ...testing.foreign].filter((c) => c.kind === 'auto' ? c.state !== 'pass' && c.state !== 'skip' : c.state === 'fail').length : 0
   /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
   const goTab = (x: WorkTab) => setTab(x === 'test' ? 'testing' : x)
+  // A turn that starts or ends may answer a case (its log read, its rewrite).
+  const lastTurn = data.turns.at(-1)
+  const turnMark = lastTurn ? `${lastTurn.id}:${lastTurn.state}` : ''
   useEffect(() => {
     void loadTesting()
-  }, [loadTesting, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  }, [loadTesting, turnMark, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  // Read while a turn was just ending: read once more, or the list stays as it was before that turn.
+  useEffect(() => {
+    if (!testing?.agentBusy || running) return
+    const id = setTimeout(() => void loadTesting(), 4000)
+    return () => clearTimeout(id)
+  }, [testing, running, loadTesting])
   // An investigation creates no branch: "Thêm & cho agent điều tra" starts it straight away.
   const started = useRef(false)
   useEffect(() => {
@@ -339,29 +349,28 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
 
       {(analyzing || documenting) && <PendingChangesBanner featureId={feature.id} doc={analyzing ? { kind: 'analysis' } : { kind: t.docKind === 'spec' ? 'spec' : 'tdd', repoId: t.repoId }} />}
 
+      {(t.mode === 'code' || t.mode === 'investigate') && <DocAsks taskId={t.id} featureId={t.featureId} asks={openDocAsks(data.turns, t.docCrs)} onChanged={load} />}
+
       {/* The document and the chat side by side use the whole window (see `main:has(.wide-page)` in globals.css). */}
       <span className="wide-page" hidden />
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
-              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} stamp={`${t.state}-${running}-${t.updatedAt}`} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
-              <WorkTabs
+              <TaskProgress
+                task={t}
+                running={running}
+                review={lastReview}
+                sdk={sdk}
+                testing={testing}
+                sdkRepo={sdkRepo}
                 tab={tab}
-                onTab={goTab}
-                tabs={[
-                  // Most used first: the PR's review, the code, the commit; tests folded; the agent's log last.
-                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : []),
-                  { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
-                  { id: 'self', icon: '◎', label: 'Tự review', badge: lastReview && mustFix(lastReview).length ? `${mustFix(lastReview).length} phải sửa` : undefined, tone: 'warn' },
-                  { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
-                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testing?.rerun ? `đang chạy ${testing.rerun.count} case` : testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testing?.rerun || testLeft ? ('warn' as const) : ('good' as const) }] : []),
-                  { id: 'result', icon: running ? '●' : '≡', label: running ? 'Agent đang làm' : 'Nhật ký agent', quiet: !running },
-                ]}
+                lead={[{ id: 'diff', icon: '⇄', label: 'Thay đổi code' }, ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : [])]}
+                onGo={goTab}
               />
               <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
@@ -557,6 +566,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
             onFold={() => toggleChat(false)}
             onTab={(x) => setTab(x as WorkTab)}
             onNeedsBranch={(text) => setBranchAsk({ text })}
+            agentRunning={running || inLine}
             onRan={load}
           />
         ) : chatOpen ? (
@@ -712,6 +722,8 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
 
   if (err) return <div className={CARD + ' text-[12.5px] text-crit'}>{err}</div>
   if (!doc) return <div className={CARD + ' text-[12.5px] text-ink-3'}>Đang đọc tài liệu…</div>
+  // The agent is writing or reviewing the document (a merge of the page pulled back, too): what is there is not final.
+  const agentBusy = Boolean(activity) || t.state === 'running' || t.state === 'reviewing'
   const fixes = review ? mustFix(review).length : 0
 
   return (
@@ -838,11 +850,12 @@ function DocPanel({ task: t, review, reviewOutdated = false, onChanged, activity
             <input value={rename} onChange={(e) => setRename(e.target.value)} placeholder="Giữ tiêu đề hiện tại của trang (điền nếu muốn đổi tên)" className={INPUT} aria-label="Đổi tên trang" />
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={doc.published ? BTN : BTN_PRI} disabled={busy || !url.trim() || !doc.reviewed || left !== 0} onClick={check}>
+            <button type="button" className={doc.published ? BTN : BTN_PRI} disabled={busy || agentBusy || !url.trim() || !doc.reviewed || left !== 0} onClick={check}>
               {doc.published ? 'Đăng lại bản này…' : <>Kiểm tra trang &amp; đăng…</>}
             </button>
             <Help align="left" text="Đọc trang Confluence (chưa ghi gì) rồi hiện bảng xác nhận; bấm xác nhận mới tạo / cập nhật trang và đính kèm ảnh. Trang có người sửa sau lần đăng trước thì không ghi đè. Cần review sạch và đã duyệt đủ từng phần." />
-            {!doc.reviewed && <span className="text-[12px] text-warn">Cần review sạch bản hiện tại trước.</span>}
+            {agentBusy && <span className="text-[12px] text-warn">{activity?.kind === 'review' ? 'Agent đang review tài liệu' : 'Agent đang sửa tài liệu'} — chờ xong rồi đăng.</span>}
+            {!agentBusy && !doc.reviewed && <span className="text-[12px] text-warn">Cần review sạch bản hiện tại trước.</span>}
             {doc.reviewed && left ? <span className="text-[12px] text-warn">Còn {left} phần bạn chưa duyệt.</span> : null}
             {doc.published && <span className="text-[12px] font-medium text-good">✓ Bản hiện tại đã đăng{doc.publish?.at ? ` (bản ${doc.publish.version}, lúc ${new Date(doc.publish.at).toLocaleString('vi-VN', { hour: '2-digit', minute: '2-digit', day: '2-digit', month: '2-digit' })})` : ""} — không có gì mới. Trang hiện sai (vd chữ đậm lỗi) thì «Đăng lại bản này».</span>}
             {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
@@ -1408,6 +1421,8 @@ function LessonsCard({ result: r, feature }: { result: AgentResult; feature: { i
 
 /** Illustrations for the document: screenshots from the simulator, uploaded images, the agent's wireframes. */
 function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onChanged: () => Promise<void>; task?: TaskView }) {
+  // The agent is at work on the task: what it asked for (screenshots, a design to pick) is not answered twice.
+  const agentOn = task?.state === 'running' || task?.state === 'reviewing'
   const [files, setFiles] = useState<string[] | null>(null)
   const [vers, setVers] = useState<Record<string, number>>({})
   const [name, setName] = useState('')
@@ -1480,7 +1495,7 @@ function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onCha
         <ScreenshotRequests
           requests={task.result.screenshotRequests}
           have={files ?? []}
-          busy={busy}
+          busy={busy || agentOn}
           onShoot={(n) =>
             start(async () => {
               const r = await simScreenshotAction(featureId, n)
@@ -1504,7 +1519,7 @@ function MockupsPanel({ featureId, onChanged, task }: { featureId: number; onCha
           task={task}
           featureId={featureId}
           options={task.result.mockups.filter((m) => m.option)}
-          busy={busy}
+          busy={busy || agentOn}
           onChoose={(screen, option, file) =>
             start(async () => {
               const r = await chooseDesignAction(task.id, screen, option, file)
@@ -1944,6 +1959,14 @@ function Chat({
               ) : m.state === 'done' ? (
                 <>
                   <Markdown text={m.body} doc />
+                  {m.withheld && (
+                    <div className="mt-2 flex flex-col items-start gap-1 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+                      <span>Chưa có trong tài liệu: {m.withheld.map((x) => `«${x}»`).join(', ')}</span>
+                      <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || running} onClick={() => start(async () => { const r = await applyWithheldAction(t.id, m.id); setMsg(r.message); await onSent() })}>
+                        {busy ? 'Đang ghi…' : 'Áp dụng các chỗ sửa này'}
+                      </button>
+                    </div>
+                  )}
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">
@@ -1968,7 +1991,6 @@ function Chat({
       </div>
       {/* The reply area never takes the whole window: long quick answers scroll inside it, the messages above stay scrollable. */}
       <div className="flex min-h-0 shrink flex-col gap-2 overflow-y-auto border-t [&>*]:shrink-0 border-line px-4 py-3">
-      {turns.length > 0 && t.mode === 'code' && !t.uiMockup && <HeldChanges featureId={t.featureId} compact />}
       {turns.length > 0 && (t.mode === 'code' || t.mode === 'investigate') && <DocChange featureId={t.featureId} taskId={t.id} source="msg:new" mockup={t.uiMockup} />}
 
       {question && t.uiMockup && <QuestionShots task={t} turns={turns.length} />}
@@ -2157,7 +2179,7 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, readyHeld = null,
             {info.compose && (
               <span className="inline-flex items-center gap-1.5">
               <a href={readyHeld ? `${info.compose}&draft=1` : info.compose} className={BTN_PRI}>
-                {readyHeld ? 'Soạn PR Draft (Code review)' : 'Soạn PR (Code review)'}
+                {readyHeld ? 'Soạn PR Draft' : 'Soạn PR'}
               </a>
               <Help align="left" text="Mở trang Soạn PR bên Code review: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo PR. App không tự tạo PR — bạn bấm tạo trên GitHub." />
               </span>
@@ -3267,7 +3289,7 @@ function SelfReview({ task: t, review, turns = [], onDone, card }: { task: TaskV
                 })}
               </div>
               <div className="rounded-md border border-line px-3 pb-2 text-[12.5px]">
-                <ReviewList review={{ ...review, findings: sorted }} />
+                <ReviewList review={{ ...review, findings: sorted }} act={(f) => <FindingAsk task={t} finding={f} busy={live || t.state === 'running'} onSent={onDone} />} />
               </div>
             </>
           )}
@@ -3483,19 +3505,10 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
 
       {hasChanges && (
         <div className={CARD + ' flex flex-col gap-2'}>
-          <button type="button" className="self-start text-[12.5px] font-medium text-accent-ink" onClick={() => setShowDiff((v) => !v)}>
-            {showDiff ? 'Ẩn diff' : `Xem diff (${c.files.length} file)`}
+          <button type="button" className="self-start text-[12.5px] font-medium text-accent-ink" onClick={() => setShowDiff(true)}>
+            Xem diff ({c.files.length} file)
           </button>
-          {showDiff && (
-            <pre className="max-h-[560px] overflow-auto rounded-md bg-ground p-3 font-mono text-[11.5px] leading-relaxed">
-              {c.diff.split('\n').map((l, i) => (
-                <div key={i} className={l.startsWith('+') && !l.startsWith('+++') ? 'text-good' : l.startsWith('-') && !l.startsWith('---') ? 'text-crit' : l.startsWith('@@') ? 'text-ink-3' : l.startsWith('diff ') ? 'mt-2 font-semibold text-ink' : 'text-ink-2'}>
-                  {l || ' '}
-                </div>
-              ))}
-              {c.diffCut && <div className="text-warn">… diff quá dài, đã cắt — mở trong Xcode / Terminal để xem đủ.</div>}
-            </pre>
-          )}
+          {showDiff && <DiffScreen title={`${t.title} · ${c.branch}`} files={c.files} diff={c.diff} cut={c.diffCut} onClose={() => setShowDiff(false)} />}
         </div>
       )}
 
@@ -3615,7 +3628,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
 
 const SEV_TONE = { blocker: 'text-crit', major: 'text-orange', minor: 'text-blue-ink', nit: 'text-ink-3' } as const
 
-function ReviewList({ review }: { review: ReviewResult }) {
+function ReviewList({ review, act }: { review: ReviewResult; act?: (f: ReviewResult['findings'][number]) => React.ReactNode }) {
   return (
     <ol className="mt-2 flex flex-col gap-2">
       {review.findings.map((f, i) => (
@@ -3625,9 +3638,59 @@ function ReviewList({ review }: { review: ReviewResult }) {
             {f.file && <span className="font-mono text-[11.5px] text-ink-3"> · {f.file}{f.line ? `:${f.line}` : ''}</span>} — <span className="font-medium">{f.title}</span>
           </span>
           <span className="whitespace-pre-wrap text-ink-2">{f.comment}</span>
+          {act?.(f)}
         </li>
       ))}
     </ol>
+  )
+}
+
+/**
+ * One self-review point, to the task's agent: do what it suggests, or talk it over first (the agent answers in its log,
+ * and changes code only when the user's words ask for it). Waits while the agent or the reviewer is at work.
+ */
+function FindingAsk({ task: t, finding: f, busy: agentBusy, onSent }: { task: TaskView; finding: ReviewResult['findings'][number]; busy: boolean; onSent: () => Promise<void> }) {
+  const [open, setOpen] = useState(false)
+  const [text, setText] = useState('')
+  const [sent, setSent] = useState('')
+  const [busy, start] = useTransition()
+  const head = `[Tự review · ${REVIEW_SEVERITY_LABEL[f.severity]}${f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''}] ${f.title}\n${f.comment}`
+  const send = (body: string, what: string) =>
+    start(async () => {
+      const r = await talkAction(t.id, `${head}\n\n${body}`)
+      if (!r.ok) return setSent(r.needsBranch ? 'Cần xác nhận nhánh — gửi qua khung chat của task.' : r.message)
+      setSent(what)
+      setOpen(false)
+      setText('')
+      await onSent()
+    })
+  const off = busy || agentBusy
+  return (
+    <div className="mt-1 flex flex-col gap-1.5">
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={BTN + ' h-[26px] px-2.5 text-[12px]'} disabled={off} onClick={() => send('Làm theo đề xuất này của reviewer. Xong thì nói ngắn đã đổi gì.', 'Đã nhờ agent làm theo đề xuất — xem ở bước «Agent».')}>
+          Làm theo đề xuất
+        </button>
+        <button type="button" className={BTN_GHOST + ' h-[26px] px-2.5 text-[12px]'} disabled={off} onClick={() => setOpen((v) => !v)}>
+          Trao đổi…
+        </button>
+        {agentBusy && !sent && <span className="text-[11.5px] text-ink-3">Agent đang làm — chờ xong lượt.</span>}
+        {sent && <span className="text-[11.5px] text-accent-ink">{sent}</span>}
+      </div>
+      {open && (
+        <div className="flex flex-col gap-1.5">
+          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Hỏi agent về điểm này, hoặc nói cách bạn muốn xử lý…" className={INPUT + ' text-[12.5px]'} aria-label="Trao đổi về điểm review" />
+          <div className="flex gap-2">
+            <button type="button" className={BTN_PRI + ' h-[26px] px-2.5 text-[12px]'} disabled={off || !text.trim()} onClick={() => send(`${text.trim()}\n\n(Trao đổi về điểm review trên: trả lời trước; chỉ sửa code khi tôi bảo sửa.)`, 'Đã gửi — agent trả lời ở bước «Agent».')}>
+              Gửi
+            </button>
+            <button type="button" className={BTN_GHOST + ' h-[26px] px-2.5 text-[12px]'} onClick={() => setOpen(false)}>
+              Thôi
+            </button>
+          </div>
+        </div>
+      )}
+    </div>
   )
 }
 

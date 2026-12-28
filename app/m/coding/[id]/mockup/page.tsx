@@ -6,10 +6,10 @@ import { connection } from 'next/server'
 import { getRepo } from '@/lib/modules/code-review/config'
 import { mergeNoMockup, mockupGaps } from '@/lib/modules/coding/mockup-gaps'
 import { mockupActivity } from '@/lib/modules/coding/mockup-activity'
-import { parseSteps } from '@/lib/modules/coding/model'
+import { parseSteps, withoutSpecs } from '@/lib/modules/coding/model'
 import { ensureCodingTicker, peerSketches, sketchSlug, sketchesOf } from '@/lib/modules/coding/runner'
 import { getFeature, getTaskRow, listMessages, listTasks, toTask } from '@/lib/modules/coding/store'
-import { readTeam } from '@/lib/modules/coding/team'
+import { noSpecRepos, readTeam } from '@/lib/modules/coding/team'
 import { ModuleGate } from '@/lib/modules/gate'
 import { isModuleEnabled } from '@/lib/modules/state'
 
@@ -36,7 +36,7 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const own = parseSteps(f.steps)
   const team = await readTeam(f.folder).catch(() => [])
   const noMockup = mergeNoMockup([own.noMockup, ...team.map((t) => t.noMockup)])
-  const gapOf = (await mockupGaps(f, tasks, noMockup).catch(() => [])).find((g) => g.repoId === repoId && low(g.screen) === low(name))
+  const gapOf = (await mockupGaps(f, withoutSpecs(tasks, await noSpecRepos(f)), noMockup).catch(() => [])).find((g) => g.repoId === repoId && low(g.screen) === low(name))
   const gap = Boolean(gapOf)
   // The functional description's agent asked to put this screen's images in: running / waiting its turn.
   const specTask = tasks.find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === repoId)

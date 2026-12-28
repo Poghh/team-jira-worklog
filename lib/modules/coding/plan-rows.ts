@@ -11,9 +11,12 @@ export function planRows(steps: FeatureSteps): { batchId: number; rows: PlanRow[
   const plan = steps.jiraPlan
   const b = plan ? getBatch(plan.batchId) : null
   if (!plan || !b) return null
+  // Each task followed by its own subtasks: rows added later sat at the end, under whichever task came last.
+  const tops = b.items.filter((i) => i.parentId === null)
+  const items = [...tops.flatMap((t) => [t, ...b.items.filter((i) => i.parentId === t.id)]), ...b.items.filter((i) => i.parentId !== null && !tops.some((t) => t.id === i.parentId))]
   return {
     batchId: b.id,
-    rows: b.items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [], parentOf: i.parentId })),
+    rows: items.map((i) => ({ id: i.id, parent: i.parentId === null, title: i.title, existingKey: i.existingKey, points: i.points, key: i.key, url: i.url, repo: plan.repoByItem[i.id] ?? '', include: i.include, description: i.description, after: plan.waitByItem?.[i.id] ?? [], parentOf: i.parentId })),
     edits: Object.entries(plan.edits ?? {}).flatMap(([id, e]) => {
       const i = b.items.find((x) => x.id === id)
       return i?.key ? [{ itemId: id, key: i.key, url: i.url, repo: plan.repoByItem[id] ?? '', now: { title: i.title, description: i.description, dod: i.dod, points: i.points }, next: { title: e.title, description: e.description, dod: e.dod, points: e.points }, why: e.why, at: e.at }] : []

@@ -9,11 +9,13 @@ import { getBatch } from '@/lib/batch/store'
 import { getRepo } from '@/lib/modules/code-review/config'
 
 import { getCodingConfig } from './config'
-import { type AgentCase, CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, type TaskState, type TestGuide, caseAskHead, featureRepos, parseSteps } from './model'
+import { type AgentCase, CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TOOL_ASK_HEAD, type TaskState, type TestGuide, caseAskHead, featureRepos, parseSteps } from './model'
 import { taskScope } from './scope'
 import { type DebugLine, findDebugTemp } from './debug-temp'
 import { sdkCompat } from './sdk-compat'
 import { isIosApp } from './ios-run'
+import { logVerdict } from './log-excerpt'
+import { needsServer } from './test-tool-model'
 import { type CaseLog, caseLogs } from './test-logs'
 import { codeChangedAt, isRustSdk, sdkLocalView } from './sdk-local'
 import { lastTestedAt } from './ran-tests'
@@ -36,6 +38,8 @@ export interface CaseResult {
   note: string
   at: number
   by: string
+  /** Recorded from the agent's reading of the log, not by a person. */
+  auto?: boolean
   /** Newest change of the code it was tested on (owner + needed tasks): newer code makes it stale. */
   codeAt: number
 }
@@ -69,6 +73,8 @@ export interface CaseView {
   verify: string
   /** manual: what the agent looks for in the log; set = log recorded + read by the agent before it can pass. */
   logCheck: string
+  /** manual: only a proxy (test tool) can set it up — the agent's call; older cases: read from the text. */
+  needsProxy?: boolean
   /** The agent's reading of the recorded log (the read that started after the last log ended). */
   logRead: { at: number; taskId: number; state: 'running' | 'done' | 'failed'; verdict: 'pass' | 'fail' | null; text: string } | null
   command: string
@@ -91,6 +97,8 @@ export interface CasesTurn {
   title: string
   /** Only the description in front of the cases is being written. */
   guideOnly: boolean
+  /** A test tool is being written or fixed. */
+  tool: boolean
   /** What the user asked for, if they wrote something. */
   note: string
   /** When it started (running) or ended (unix seconds). */
@@ -171,24 +179,27 @@ export function sharedCases(task: { result: { cases?: AgentCase[] } | null }, ba
 }
 
 /** Records (or clears, status null) the user's result for a case of a task. */
-export async function setCaseResult(taskId: number, caseId: string, status: CaseResult['status'] | null, note: string): Promise<{ ok: boolean; message: string }> {
+export async function setCaseResult(taskId: number, caseId: string, status: CaseResult['status'] | null, note: string, auto = false, /** Tested by a teammate on their machine, then (epoch s). */ mate?: { by: string; at: number }): Promise<{ ok: boolean; message: string }> {
   const row = getTaskRow(taskId)
   if (!row) return { ok: false, message: 'Không thấy task.' }
   const all = await featureTesting(row.featureId)
   const c = all.flatMap((t) => t.cases).find((x) => x.id === caseId && x.taskId === taskId)
   if (!c) return { ok: false, message: 'Không thấy case — tải lại.' }
+  if (mate && c.result && c.result.at > mate.at) return { ok: false, message: `Case «${c.title}» đã có kết quả mới hơn của ${c.result.by}, giữ kết quả đó.` }
   const why = note.trim()
   if (status === 'skip' && why.length < 5) return { ok: false, message: 'Ghi lý do bỏ qua case này (vài chữ).' }
   if (status === 'fail' && !why) return { ok: false, message: 'Ghi ngắn lỗi thấy được.' }
   if (status === 'pass' && c.logCheck && !c.log?.file) return { ok: false, message: 'Case này cần log: bấm «Bắt đầu ghi log», test, «Xong, lấy log», rồi gửi agent đọc — sau đó mới Pass được.' }
-  if (status === 'pass' && c.logCheck && c.logRead?.state !== 'done') return { ok: false, message: c.logRead ? 'Agent đang đọc log — đợi trả lời rồi Pass.' : 'Gửi log cho agent đọc trước («Nhờ agent … đọc log»), xong mới Pass được.' }
+  if (status === 'pass' && !auto && c.logCheck && c.logRead?.state !== 'done') return { ok: false, message: c.logRead ? 'Agent đang đọc log — đợi trả lời rồi Pass.' : 'Gửi log cho agent đọc trước («Nhờ agent … đọc log»), xong mới Pass được.' }
   if (status === 'pass' && c.needs.some((n) => !n.ready)) return { ok: false, message: `Case này cần code của ${c.needs.filter((n) => !n.ready).map((n) => n.key).join(', ')} — chưa test được.` }
+  // A teammate tested what was there at that time: code changed since makes it stale.
+  const codeAt = mate ? mate.at : status ? await codeAtOf(row.featureId, c) : 0
   let basis: Record<string, unknown> = {}
   try {
     basis = JSON.parse(getTaskRow(taskId)?.basis || '{}')
   } catch {}
   const testing = { ...((basis.testing as Record<string, CaseResult>) ?? {}) }
-  if (status) testing[caseId] = { status, note: why, at: Math.floor(Date.now() / 1000), by: getCodingConfig().member, codeAt: await codeAtOf(row.featureId, c) }
+  if (status) testing[caseId] = { status, note: why, at: mate?.at ?? Math.floor(Date.now() / 1000), by: mate?.by ?? (auto ? 'agent đọc log' : getCodingConfig().member), ...(auto ? { auto } : {}), codeAt }
   else delete testing[caseId]
   patchTask(taskId, { basis: JSON.stringify({ src: {}, ...basis, testing }) })
   return { ok: true, message: status === 'pass' ? 'Đã ghi: pass.' : status === 'fail' ? 'Đã ghi: fail.' : status === 'skip' ? 'Đã bỏ qua case.' : 'Đã xoá kết quả.' }
@@ -224,18 +235,71 @@ export function noteLogRead(ownerTaskId: number, caseId: string, readerTaskId: n
   patchTask(ownerTaskId, { basis: JSON.stringify({ src: {}, ...basis, logReads }) })
 }
 
+/**
+ * A task's messages, for reading its cases next to them. A turn's answer is saved a moment before what it changed (the
+ * cases rewritten, a log's verdict): until the task has left «running» that turn still counts as running, or the page
+ * shows the answer beside the old cases and stops following.
+ */
+function messagesOf(taskId: number): ReturnType<typeof listMessages> {
+  const msgs = listMessages(taskId)
+  if (getTaskRow(taskId)?.state !== 'running') return msgs
+  const last = msgs.findLastIndex((m) => m.role === 'agent')
+  const m = msgs[last]
+  if (m?.state !== 'done' || Date.now() / 1000 - (m.endedAt ?? 0) > 120) return msgs
+  return msgs.with(last, { ...m, state: 'running' })
+}
+
+/** The first agent turn started after an ask: the one that answers it. */
+const turnAfter = <M extends { role: string; createdAt: number }>(msgs: M[], at: number) => msgs.find((m) => m.role === 'agent' && m.createdAt >= at - 5)
+
+/** How many cases' logs one turn was sent (asks made while the agent was busy go together): its one conclusion then belongs to none of them. */
+function casesReadIn(readerTaskId: number, turnId: number, msgs: ReturnType<typeof listMessages>): number {
+  const featureId = getTaskRow(readerTaskId)?.featureId
+  if (!featureId) return 0
+  return listTasks(featureId)
+    .flatMap((t) => Object.values(logReadsOf(getTaskRow(t.id)?.basis)))
+    .filter((a) => a.taskId === readerTaskId && turnAfter(msgs, a.at)?.id === turnId).length
+}
+
 /** The agent turn that answered the read (first agent turn started after the ask), with its «KẾT LUẬN: PASS|FAIL». Only for the log recorded last. */
 function readOf(ask: LogReadAsk | undefined, log: CaseLog | undefined): CaseView['logRead'] {
-  if (!ask || !log?.file || ask.logEnd !== (log.end ?? 0)) return null
-  const turn = listMessages(ask.taskId).find((m) => m.role === 'agent' && m.createdAt >= ask.at - 5)
+  // Asked without a log (a fail the user described): logEnd 0, until one is recorded.
+  if (!ask || ask.logEnd !== (log?.end ?? 0) || (ask.logEnd && !log?.file)) return null
+  const msgs = messagesOf(ask.taskId)
+  const turn = turnAfter(msgs, ask.at)
   if (!turn) return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
   if (turn.state === 'running' || turn.state === 'queued') return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
   let summary = turn.body
   try {
     summary = String((JSON.parse(turn.result || '{}') as { summary?: string }).summary ?? '') || turn.body
   } catch {}
-  const m = /KẾT LUẬN\s*:\s*(PASS|FAIL)/i.exec(summary)
-  return { at: ask.at, taskId: ask.taskId, state: turn.state === 'done' ? 'done' : 'failed', verdict: m ? (m[1].toLowerCase() as 'pass' | 'fail') : null, text: summary.slice(0, 1200) }
+  const together = turn.state === 'done' ? casesReadIn(ask.taskId, turn.id, msgs) : 1
+  if (together > 1) return { at: ask.at, taskId: ask.taskId, state: 'done', verdict: null, text: `Agent đọc log của ${together} case trong cùng một lượt nên app không tự ghi kết quả: xem chi tiết rồi chọn Pass / Fail, hoặc gửi lại riêng case này.\n${summary.slice(0, 4000)}` }
+  return { at: ask.at, taskId: ask.taskId, state: turn.state === 'done' ? 'done' : 'failed', verdict: logVerdict(summary)?.verdict ?? null, text: summary.slice(0, 4000) }
+}
+
+/**
+ * A turn that read a case's log has ended: its PASS / FAIL becomes the case's result, without a click. Not clear: left
+ * for the user, and so is a turn that read several cases' logs. What a person recorded after that test stays.
+ */
+export async function applyLogVerdict(readerTaskId: number, messageId: number, summary: string): Promise<void> {
+  const said = logVerdict(summary)
+  const reader = getTaskRow(readerTaskId)
+  if (!said || !reader) return
+  const msgs = listMessages(readerTaskId)
+  if (casesReadIn(readerTaskId, messageId, msgs) !== 1) return
+  for (const t of listTasks(reader.featureId)) {
+    const row = getTaskRow(t.id)
+    for (const [caseId, ask] of Object.entries(logReadsOf(row?.basis))) {
+      if (ask.taskId !== readerTaskId) continue
+      const log = caseLogs(row?.basis)[caseId]
+      if (!log?.file || ask.logEnd !== (log.end ?? 0)) continue
+      if (turnAfter(msgs, ask.at)?.id !== messageId) continue
+      const had = results(row?.basis)[caseId]
+      if (had && !had.auto && had.at >= ask.logEnd) continue
+      await setCaseResult(t.id, caseId, said.verdict, said.verdict === 'fail' ? (said.why || 'Agent đọc log kết luận fail.').slice(0, 300) : '', true)
+    }
+  }
 }
 
 /** The last message about this case (caseAskHead) and the turn that answered it. */
@@ -257,12 +321,13 @@ function casesTurnOf(msgs: ReturnType<typeof listMessages>): CasesTurn | null {
   const title = /^ Case «([\s\S]*?)»: /.exec(ask.body.slice(CASES_ONLY_TAG.length))?.[1] ?? ''
   const note = title ? ask.body.slice(`${caseAskHead(title)}: `.length).split('\n\nCase test: «')[0] : (new RegExp(`${CASES_NOTE_HEAD}\\n([\\s\\S]*?)\\n\\nCase manual viết`).exec(ask.body)?.[1] ?? '')
   const guideOnly = ask.body.startsWith(GUIDE_ASK_HEAD)
+  const tool = ask.body.startsWith(TOOL_ASK_HEAD)
   const turn = ask.state === 'queued' ? undefined : msgs.find((m) => m.role === 'agent' && m.id > ask.id)
-  if (!turn) return { state: 'queued', title, guideOnly, note, at: ask.createdAt, reply: '' }
-  if (turn.state === 'running') return { state: 'running', title, guideOnly, note, at: turn.createdAt, reply: '' }
+  if (!turn) return { state: 'queued', title, guideOnly, tool, note, at: ask.createdAt, reply: '' }
+  if (turn.state === 'running') return { state: 'running', title, guideOnly, tool, note, at: turn.createdAt, reply: '' }
   const at = turn.endedAt ?? turn.createdAt
   if (Date.now() / 1000 - at > 3600) return null
-  return turn.state === 'done' ? { state: 'done', title, guideOnly, note, at, reply: turn.body.slice(0, 1500) } : { state: 'failed', title, guideOnly, note, at, reply: turn.message ?? '' }
+  return turn.state === 'done' ? { state: 'done', title, guideOnly, tool, note, at, reply: turn.body.slice(0, 1500) } : { state: 'failed', title, guideOnly, tool, note, at, reply: turn.message ?? '' }
 }
 
 /** Newest code change the case rests on: its task and the tasks it needs. */
@@ -286,8 +351,8 @@ async function taskCodeAt(taskId: number): Promise<number> {
   return v
 }
 
-/** Every code task of a work with its cases (UI mockup tasks have none: they are only looked at). */
-export async function featureTesting(featureId: number): Promise<TaskTesting[]> {
+/** Every code task of a work with its cases (UI mockup tasks have none: they are only looked at). `live` false: GitHub is not asked for the PRs. */
+export async function featureTesting(featureId: number, live = true): Promise<TaskTesting[]> {
   const f = getFeature(featureId)
   if (!f) return []
   const tasks = listTasks(featureId).filter((t) => t.mode === 'code' && !t.uiMockup)
@@ -311,8 +376,11 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
   }
 
   const out: TaskTesting[] = []
-  for (const t of tasks) {
-    const row = getTaskRow(t.id)
+  for (const listed of tasks) {
+    // Read again with its messages: the tasks before this one took a while, and a turn may have ended meanwhile.
+    const row = getTaskRow(listed.id)
+    const t = row ? toTask(row) : listed
+    const msgs = messagesOf(t.id)
     const stored = results(row?.basis)
     const own = new Set(t.keys)
     const keysIn = (s: string) => [...new Set(s.toUpperCase().match(/\b[A-Z][A-Z0-9]+-\d+\b/g) ?? [])].filter((k) => known.has(k) && !own.has(k))
@@ -320,7 +388,6 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
     const agentCases: AgentCase[] = t.result?.cases?.length
       ? t.result.cases
       : (t.result?.selftest ?? []).map((s) => ({ title: s, kind: 'manual' as const, setup: '', steps: '', expect: '', verify: '', logCheck: '', needs: keysIn(s), command: '', result: null }))
-    const msgs = listMessages(t.id)
     const agentBusy = t.state === 'running' || t.state === 'reviewing' || msgs.some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')
     // Asked again and no agent turn started since has ended: those cases are being run (or wait in line for the turn).
     const ask = retestOf(row?.basis)
@@ -349,6 +416,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
         steps: c.steps,
         expect: c.expect,
         verify: c.verify,
+        needsProxy: c.kind === 'manual' && (c.needsProxy ?? needsServer(c)),
         logCheck: c.kind === 'manual' ? c.logCheck || (/\blog\b/i.test(c.verify) ? c.verify : '') : '',
         logRead: readOf(reads[`a:${hash(c.title)}`], logs[`a:${hash(c.title)}`]),
         command: c.command,
@@ -484,7 +552,7 @@ export async function featureTesting(featureId: number): Promise<TaskTesting[]> 
       if (!t?.worktree || !t.branch || t.state === 'merged' || !existsSync(t.worktree)) return
       o.git = await branchGit(t.worktree, t.branch).catch(() => null)
       // Pushed: its PR may exist already (a fix after review puts the task back to «ready»; the PR stays).
-      if (o.git?.pushed && t.state !== 'pr') {
+      if (live && o.git?.pushed && t.state !== 'pr') {
         const { syncTaskPrSoft } = await import('./pr')
         const pr = (await syncTaskPrSoft(t.id).catch(() => ({ pr: null }))).pr
         o.openPr = pr && pr.state === 'open' ? { number: pr.number, url: pr.url, draft: pr.draft } : null

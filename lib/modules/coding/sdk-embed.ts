@@ -54,6 +54,20 @@ export async function embedState(appWorktree: string): Promise<EmbedState> {
   return { supported: true, pkg: pkg.name, embedded: !!p, path: p?.[1] ?? '' }
 }
 
+/**
+ * The changes left once the local SDK's own edits are set aside (project.yml's package lines, the regenerated project,
+ * the pins): those are never committed. A project.yml with any other edit counts whole.
+ */
+export async function besidesEmbed<T extends { path: string }>(appWorktree: string, files: T[]): Promise<T[]> {
+  if (!files.length || !(await embedState(appWorktree)).embedded) return files
+  const diff = await run('git', ['-C', appWorktree, 'diff', 'HEAD', '-U0', '--', 'project.yml'])
+    .then((r) => r.stdout)
+    .catch(() => null)
+  const edits = diff?.split('\n').filter((l) => /^[+-](?![+-]{2} )/.test(l))
+  if (!edits || edits.some((l) => !/^[+-]\s*(#.*|(url|path|exactVersion|version|from|branch|revision):.*)?$/.test(l))) return files
+  return files.filter((f) => f.path !== 'project.yml' && !f.path.startsWith('ElementX.xcodeproj/') && !RESOLVED.includes(f.path))
+}
+
 const RESOLVED = ['Package.resolved', 'ElementX.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved']
 
 async function dirtyFiles(worktree: string, files: string[]): Promise<string[]> {
