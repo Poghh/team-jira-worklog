@@ -3,7 +3,8 @@
 import { useCallback, useEffect, useMemo, useState, useTransition } from 'react'
 
 import { BTN_PRI, CARD, INPUT } from '../../../code-review/ui'
-import { type ResolveView, commitResolveAction, pushResolveAction, resolveFileAction, resolveViewAction } from '../../actions'
+import { type ResolveView, commitResolveAction, dropResolveAction, pushResolveAction, resolveFileAction, resolveViewAction } from '../../actions'
+import { ConfirmDialog } from '../../confirm'
 import { Help } from '../../help'
 import { type MergeLineKind, parseMergeDiff } from '@/lib/modules/coding/combined-diff'
 
@@ -18,6 +19,7 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
   const [pick, setPick] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
+  const [asking, setAsking] = useState(false)
   const load = useCallback(async () => {
     const r = await resolveViewAction(taskId)
     if (r.ok && r.data) {
@@ -38,11 +40,12 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
 
   if (!v) return <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg || 'Đang đọc worktree…'}</div>
   const open = v.files.filter((f) => f.open)
-  const started = v.merging || v.merged
+  const finished = Boolean(v.prMerged || v.dropped)
+  const started = v.merging || v.merged || finished
   const settled = v.files.length - open.length
-  // Where the task stands: 0 settle the files · 1 commit the merge · 2 push · 3 the PR.
-  const at = !started ? 0 : v.merging ? (open.length ? 0 : 1) : v.unpushed > 0 || !v.pushedOnce ? 2 : 3
-  const steps = ['Sửa conflict', 'Commit merge', 'Push nhánh', 'Tạo PR']
+  // Where the task stands: 0 settle the files · 1 commit the merge · 2 push · 3 the PR · 4 delete the branch (PR merged) · 5 all done.
+  const at = v.dropped ? 5 : v.prMerged ? 4 : !started ? 0 : v.merging ? (open.length ? 0 : 1) : v.unpushed > 0 || !v.pushedOnce ? 2 : 3
+  const steps = ['Sửa conflict', 'Commit merge', 'Push nhánh', 'Tạo PR', 'Xoá nhánh']
   return (
     <section aria-labelledby="rs-h" className={CARD + ' flex flex-col gap-3'}>
       <div className="flex flex-wrap items-center gap-2">
@@ -55,7 +58,7 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
         </button>
       </div>
 
-      <ol className="grid grid-cols-2 gap-1.5 md:grid-cols-4" aria-label="Các bước">
+      <ol className="grid grid-cols-2 gap-1.5 md:grid-cols-5" aria-label="Các bước">
         {steps.map((label, i) => (
           <li key={label} className={'flex items-center gap-2 rounded-[9px] border px-2.5 py-1.5 text-[12.5px] ' + (i < at ? 'border-good/40 bg-good-soft/50 text-good' : i === at ? 'border-accent/60 bg-accent-soft/60 font-medium text-accent-ink' : 'border-line text-ink-3')}>
             <span className={'flex size-5 shrink-0 items-center justify-center rounded-full text-[11px] ' + (i < at ? 'bg-good text-surface' : i === at ? 'bg-accent text-surface' : 'bg-surface-2')}>{i < at ? '✓' : i + 1}</span>
@@ -63,6 +66,43 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
           </li>
         ))}
       </ol>
+      {at === 4 && (
+        <div className="flex flex-wrap items-center gap-2 rounded-md border border-good/40 bg-good-soft/50 px-3 py-2 text-[12.5px]">
+          <span className="min-w-0 flex-1">PR đã merge vào {v.env}. Theo quy tắc, xoá nhánh resolve.</span>
+          <button type="button" className={BTN_PRI} disabled={busy || running} onClick={() => setAsking(true)}>
+            Xoá nhánh resolve…
+          </button>
+          <Help text={`Mở hộp xác nhận để xoá ${v.branch}: worktree, build Xcode, nhánh trên máy và trên origin. Code đã vào ${v.env} qua PR nên không mất gì.`} />
+        </div>
+      )}
+      {at === 5 && <p className="rounded-md bg-good-soft/50 px-3 py-2 text-[12.5px] text-good">✓ Xong — PR đã merge vào {v.env}, nhánh resolve đã xoá.</p>}
+      {asking && (
+        <ConfirmDialog
+          title="Xoá nhánh resolve"
+          intro={`PR của nhánh này đã merge vào ${v.env}; theo quy tắc nhánh resolve được xoá.`}
+          rows={[
+            { label: 'Nhánh', value: v.branch, mono: true },
+            { label: 'Xoá', value: 'Worktree + build Xcode của nó, nhánh trên máy, nhánh trên origin (nếu GitHub chưa tự xoá)' },
+            { label: 'Giữ', value: `Code trong ${v.env}, task và lịch sử resolve trong app` },
+          ]}
+          warnings={['Xoá nhánh trên origin không hoàn tác bằng app được (khôi phục được trên GitHub ở PR đã merge).']}
+          busy={busy}
+          onClose={() => setAsking(false)}
+          actions={[
+            {
+              label: busy ? 'Đang xoá…' : 'Xoá nhánh',
+              primary: true,
+              disabled: busy,
+              onClick: () =>
+                act(async () => {
+                  const r = await dropResolveAction(taskId)
+                  if (r.ok) setAsking(false)
+                  return r
+                }),
+            },
+          ]}
+        />
+      )}
 
       {!started ? (
         <p className="rounded-md bg-surface-2 px-3 py-2 text-[12.5px] text-ink-2">Chưa merge {v.env} vào nhánh. Bấm «Cho agent làm»: app tách nhánh, merge {v.env} vào, rồi agent sửa conflict.</p>

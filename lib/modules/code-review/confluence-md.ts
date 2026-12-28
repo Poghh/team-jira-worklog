@@ -19,6 +19,10 @@ const VOID = new Set(['br', 'hr', 'img', 'col', 'ri:attachment', 'ri:page', 'ri:
 const ENTITIES: Record<string, string> = {
   amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', ndash: '–', mdash: '—', hellip: '…',
   lsquo: '‘', rsquo: '’', ldquo: '“', rdquo: '”', bull: '•', rarr: '→', larr: '←', copy: '©', reg: '®', trade: '™',
+  middot: '·', sect: '§', para: '¶', lsaquo: '‹', rsaquo: '›', laquo: '«', raquo: '»', sbquo: '‚', bdquo: '„', times: '×', divide: '÷',
+  minus: '−', plusmn: '±', deg: '°', micro: 'µ', frac12: '½', frac14: '¼', frac34: '¾', le: '≤', ge: '≥', ne: '≠', asymp: '≈', infin: '∞',
+  uarr: '↑', darr: '↓', harr: '↔', rArr: '⇒', lArr: '⇐', hArr: '⇔', crarr: '↵', check: '✓', cross: '✗', dagger: '†', Dagger: '‡', prime: '′', Prime: '″',
+  euro: '€', pound: '£', yen: '¥', cent: '¢', iexcl: '¡', iquest: '¿', shy: '', zwj: '\u200D', zwnj: '\u200C', ensp: '\u2002', emsp: '\u2003', thinsp: '\u2009',
 }
 
 const ACCENTS: Record<string, string> = {

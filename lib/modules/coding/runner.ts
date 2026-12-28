@@ -26,7 +26,7 @@ import { type ChangeRequest, UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApp
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, gitSays, mergeBase, taskBranchesOf } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
@@ -805,7 +805,7 @@ async function firstPrompt(
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
-    mode === 'analyze' ? inProgressLines(feature) : '',
+    mode === 'analyze' ? await inProgressLines(feature) : '',
     mode === 'impact' && impactRanges(task.basis)
       ? impactRangeLines(feature, task, workdir, others)
       : mode === 'impact'
@@ -819,6 +819,7 @@ async function firstPrompt(
           }`,
         ].join('\n')
       : '',
+    mode === 'plan' && parseSteps(feature.steps).inProgress ? '- Việc đang làm dở: subtask "Rà soát & sửa code đã làm" (nếu bản phân tích có) giữ thành subtask riêng của repo đó; mọi subtask khác cùng repo đụng phần code đã làm ghi `after` subtask rà soát đó.' : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
@@ -1332,20 +1333,56 @@ function workScope(feature: NonNullable<ReturnType<typeof getFeature>>): string 
 }
 
 /** A work brought in half-way: the analysis says what is done, in progress and left, from the code itself. */
-function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): string {
+export async function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
   const ip = parseSteps(feature.steps).inProgress
   if (!ip) return ''
   return [
     '## Việc đang làm dở — phân tích theo hiện trạng',
     'Việc này đã có tài liệu (docs/refs/) và đã code một phần trước khi vào module này. Đừng phân tích như làm từ đầu:',
-    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*" "origin/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
+    '- App đã đọc git sẵn cho bạn (mục "Hiện trạng git" bên dưới): commit trên nhánh cha từng repo (kèm file mỗi commit) và các nhánh task. Dùng danh sách đó, đọc code bằng Read / Grep (repo khác: theo đường dẫn ở trên), đối chiếu với tài liệu.',
+    '- Lệnh git chỉ chạy được ở THƯ MỤC HIỆN TẠI, gọi thẳng từng lệnh: `git log …`, `git show <sha>`, `git diff A...B` — không `cd`, không `git -C`, không nối `&&` / `|` / `;`, không `git branch` (bị chặn). Repo khác không chạy git được: dùng danh sách bên dưới + Read.',
     '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
     '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
-    '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Đề xuất task (`tasks`) cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Phần ĐÃ LÀM còn việc (code lệch tài liệu, lỗi thấy được, US đã làm mà thiếu test): thêm ĐÚNG MỘT task "Rà soát & sửa code đã làm" cho mỗi repo có việc như vậy, đặt ĐẦU danh sách task của repo đó (task SDK vẫn trước task app). `note` liệt kê từng mục cần sửa / test cần viết (US · file: symbol · lệch gì / lỗi gì / thiếu test nào) — task này chỉ đưa code đã có về đúng tài liệu và đủ test, không làm US mới; các task khác tách nhánh sau khi nó merge (trừ khi không đụng phần code cũ). Repo không có mục nào như vậy: không thêm task rà soát.',
     ip.note ? `- Người dùng mô tả hiện trạng: ${ip.note}` : '',
+    await inProgressGit(feature),
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** What git says about a half-done work, read by the app (the agent cannot run git outside its own folder). */
+async function inProgressGit(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
+  const cfg = getCodingConfig()
+  const out: string[] = ['### Hiện trạng git (app đọc từ origin)']
+  for (const fr of featureRepos(feature)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    const main = syncOf(cfg, fr.repoId).from
+    const parent = `refs/remotes/origin/${fr.baseRef}`
+    out.push(`#### ${repo.name} — nhánh cha \`${fr.baseRef}\` (so với \`${main}\`)`)
+    const mb = await mergeBase(repo.localPath, parent, `refs/remotes/origin/${main}`).catch(() => null)
+    if (!mb) {
+      out.push('- (không đọc được nhánh cha / nhánh gốc trên origin)')
+      continue
+    }
+    const commits = await commitsWithFiles(repo.localPath, mb, parent, 80)
+    out.push(commits.length ? `- ${commits.length >= 80 ? '80 commit mới nhất' : `${commits.length} commit`} của việc trên nhánh cha (cũ → mới):` : '- Nhánh cha chưa có commit nào của việc.')
+    for (const c of commits) out.push(`  - \`${c.sha}\` ${c.date} ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 12).join(', ')}${c.files.length > 12 ? ` (+${c.files.length - 12})` : ''}` : ''}`)
+    const branches = await taskBranchesOf(repo.localPath, fr.baseRef, main, taskPrefixesOf(cfg, fr.repoId)).catch(() => [])
+    if (!branches.length) {
+      out.push('- Nhánh task: không có.')
+      continue
+    }
+    out.push('- Nhánh task:')
+    for (const b of branches.slice(0, 20)) {
+      out.push(`  - \`${b.branch}\` — ${b.merged ? 'đã merge vào nhánh cha' : `chưa merge, ${b.ahead} commit chưa vào nhánh cha`} (${b.date})`)
+      if (b.merged) continue
+      for (const c of await commitsWithFiles(repo.localPath, parent, `refs/remotes/origin/${b.branch}`, 15)) out.push(`    - \`${c.sha}\` ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 8).join(', ')}${c.files.length > 8 ? ` (+${c.files.length - 8})` : ''}` : ''}`)
+    }
+  }
+  return out.join('\n')
 }
 
 /* ── the other app (iOS Lite ↔ iOS Classic) ─────────────────────────────── */

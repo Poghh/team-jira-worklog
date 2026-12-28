@@ -46,7 +46,7 @@ import { dedupeTarget, overlapOf } from '@/lib/modules/coding/change-overlap'
 import { type ChangeAttachment, type ChangeRequest, UPDATE_ITEMS_TAG, dedupeMessage, setChangeApplier, updateItemsMessage, writeAgreedDecision, unreadReplies, backupDoc, backupsOf, dropBackups, listChanges, newChange, saveChange, threadsOf } from '@/lib/modules/coding/changes'
 import { docUnsettled, docsOfTask } from '@/lib/modules/coding/held-items'
 import { latestCopilotRound } from '@/lib/modules/coding/copilot-review'
-import { type TurnView, askedBy, compareDirOf, fixFromReview, reviewToFix, collectMockups, agentBlocked, docPath, ensureCodingTicker, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates, SWEEP_TAG, patchBasis, prAutoOf, advisable, pollPrSoon } from '@/lib/modules/coding/runner'
+import { type TurnView, askedBy, compareDirOf, fixFromReview, reviewToFix, collectMockups, agentBlocked, docPath, ensureCodingTicker, inProgressLines, listTurns, refreshStatus, startReview, stopAgent, talkToAgent, partStatesOf, isPreparing, startLoop, updatePartStates, SWEEP_TAG, patchBasis, prAutoOf, advisable, pollPrSoon } from '@/lib/modules/coding/runner'
 import { type TaskView, getFeature, getTaskRow, listFeatures, insertFeature, insertMessage, insertTask, listMessages, listTasks, patchFeature, patchTask, queuedMessages, taskLinks, tasksWithQueue, toTask, updateMessage, listTasksOf } from '@/lib/modules/coding/store'
 import { isModuleEnabled } from '@/lib/modules/state'
 import { isPointAsk } from '@/lib/modules/coding/point-talks'
@@ -4850,7 +4850,9 @@ export async function analyzeAction(featureId: number): Promise<Result & { taskI
   ensureCodingTicker()
   const existing = listTasks(f.id).find((t) => t.mode === 'analyze')
   const id = existing?.id ?? insertTask({ featureId: f.id, jiraKey: f.jiraKey, title: 'Phân tích yêu cầu', mode: 'analyze', repoId: featureRepos(f)[0]?.repoId ?? f.repoId, baseRef: featureRepos(f)[0]?.baseRef ?? f.baseRef })
-  const r = await talkToAgent(id, existing ? 'Phân tích lại: đọc lại docs/refs/ (có thể có tài liệu / thông tin mới) và các repo, viết lại bản phân tích và đề xuất task.' : '')
+  // A resumed session keeps its first prompt: a half-done work gets the app's fresh read of git again.
+  const again = existing ? ['Phân tích lại: đọc lại docs/refs/ (có thể có tài liệu / thông tin mới) và các repo, viết lại bản phân tích và đề xuất task.', await inProgressLines(f)].filter(Boolean).join('\n\n') : ''
+  const r = await talkToAgent(id, again)
   revalidatePath(`/m/coding/${f.id}`)
   return { ...r, taskId: id }
 }
@@ -7566,6 +7568,53 @@ export interface ResolveView {
   message: string
   compose: string
   ruleNote: string
+  /** The task's PR into the environment merged: the branch is to be deleted (rule). */
+  prMerged?: boolean
+  /** When the resolve branch was deleted. */
+  dropped?: string
+}
+
+/**
+ * The rule: once a resolve branch's PR merged into the environment, the branch goes — its worktree and build, the
+ * branch on this clone and on origin. On the user's click (confirmed); nothing else of the task changes.
+ */
+export async function dropResolveAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  const repo = t ? getRepo(t.repoId) : undefined
+  const prefixes = t ? taskPrefixesOf(getCodingConfig(), t.repoId) : []
+  if (!t || !f || !repo || t.mode !== 'resolve' || !resolveEnvOf(t.branch, prefixes)) return { ok: false, message: 'Không thấy task resolve.' }
+  if (t.state !== 'merged') return { ok: false, message: 'PR của nhánh resolve chưa merge — chưa xoá được.' }
+  if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) return { ok: false, message: 'Agent đang chạy trên task này.' }
+  const { dropResolveBranch } = await import('@/lib/modules/coding/git')
+  const { markResolveDropped } = await import('@/lib/modules/coding/resolve')
+  const done: string[] = []
+  try {
+    if (t.worktree && (await folderExists(t.worktree))) {
+      const left = await changes(t.worktree)
+      if (left.length) return { ok: false, message: `Worktree còn ${left.length} file chưa commit — xem lại trước khi xoá.` }
+      await removeWorktreeDir(repo.localPath, t.worktree)
+      done.push('worktree')
+    }
+    if (t.worktree) {
+      const build = path.join(path.dirname(t.worktree), `.derived-${path.basename(t.worktree)}`)
+      if (await folderExists(build)) {
+        await fs.rm(build, { recursive: true, force: true })
+        done.push('build Xcode')
+      }
+      patchTask(taskId, { worktree: '' })
+    }
+    const r = await dropResolveBranch(repo.localPath, t.branch, prefixes)
+    if (r.local) done.push('nhánh trên máy')
+    if (r.remote) done.push('nhánh trên origin')
+  } catch (err) {
+    return { ok: false, message: `${done.length ? `Đã xoá ${done.join(', ')}; ` : ''}lỗi: ${gitSays(err)}` }
+  }
+  markResolveDropped(taskId)
+  insertMessage({ taskId, role: 'app', body: `Đã xoá nhánh resolve \`${t.branch}\` (PR đã merge vào ${resolveEnvOf(t.branch, prefixes)}): ${done.join(', ') || 'không còn gì để xoá'}.`, state: 'done' })
+  revalidatePath(`/m/coding/t/${taskId}`)
+  return { ok: true, message: `Đã xoá: ${done.join(', ') || 'không còn gì để xoá'}.` }
 }
 
 export async function resolveViewAction(taskId: number, sync = false): Promise<Result & { data?: ResolveView }> {
@@ -7576,8 +7625,10 @@ export async function resolveViewAction(taskId: number, sync = false): Promise<R
   const env = sync ? String((JSON.parse(t.basis || '{}') as { sync?: { onto?: string } }).sync?.onto ?? '') : resolveEnvOf(t.branch, taskPrefixesOf(getCodingConfig(), t.repoId))
   const q = new URLSearchParams({ view: 'carry', repo: t.repoId, head: t.branch, base: env })
   const empty: ResolveView = { env, branch: t.branch, merging: false, merged: false, files: [], extra: [], decisions: {}, impact: [], agentImpact: null, unpushed: 0, pushedOnce: false, message: '', compose: `/m/code-review?${q}`, ruleNote: resolveAdvice(t.baseRef, env, [f.jiraKey]).note }
-  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: true, message: '', data: empty }
   const { resolveState, resolveBasisOf, decisionFromSummary, resolveImpact } = await import('@/lib/modules/coding/resolve')
+  empty.prMerged = !sync && t.state === 'merged'
+  empty.dropped = resolveBasisOf(t.basis)?.dropped
+  if (!t.worktree || !(await folderExists(t.worktree))) return { ok: true, message: '', data: empty }
   const { mergeMessage } = await import('@/lib/modules/coding/git')
   const st = await resolveState(t)
   const rb = resolveBasisOf(t.basis)

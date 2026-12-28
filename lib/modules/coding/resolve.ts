@@ -27,6 +27,8 @@ export interface ResolveBasis {
   mergeSha?: string
   /** The agent's conclusion: whether resolving changed how either side behaves. */
   impact?: { level: 'none' | 'behavior'; text: string }
+  /** When the branch was deleted (its PR merged): worktree, build and branch gone. */
+  dropped?: string
 }
 
 export interface ResolveDecision {
@@ -82,6 +84,12 @@ export function decisionFromSummary(summaries: string[], file: string): string {
 export function saveMergeSha(taskId: number, sha: string) {
   const r = resolveBasisOf(getTaskRow(taskId)?.basis ?? null)
   if (r) saveBasis(taskId, { ...r, mergeSha: sha })
+}
+
+/** The resolve branch is gone (deleted after its PR merged). */
+export function markResolveDropped(taskId: number) {
+  const r = resolveBasisOf(getTaskRow(taskId)?.basis ?? null)
+  if (r) saveBasis(taskId, { ...r, dropped: new Date().toISOString() })
 }
 
 function saveBasis(taskId: number, r: ResolveBasis) {
@@ -140,11 +148,17 @@ export async function prepareResolve(task: TaskRow, workdir: string, base: strin
     '3. File sinh ra / cấu hình (project.pbxproj, Package.resolved, *.lock, project.yml, file strings): gộp đủ mục của cả hai phía (không trùng id, không mất file / target / package). Package.resolved và lock: đúng phiên bản mà cấu hình gói sau khi gộp yêu cầu. Repo dùng XcodeGen: sửa project.yml cho hết conflict rồi chạy `xcodegen generate` (không nối lệnh khác bằng && / |) để sinh lại project.pbxproj; Package.resolved: `xcodebuild -resolvePackageDependencies`. Chỉ báo bị chặn quyền khi đã chạy thử và bị từ chối thật.',
     '4. Xoá hết dấu `<<<<<<<` `=======` `>>>>>>>`. Chỉ sửa những gì cần để hết conflict và build được; sửa thêm chỗ khác (vd code của việc gọi API môi trường vừa đổi) thì nói rõ trong summary.',
     '5. Không chạy lệnh git ghi (add, commit, merge, checkout, restore, reset, stash, rebase) — app tự stage và tạo merge commit khi người dùng duyệt.',
-    `6. Kiểm: build / compile được thì chạy (không cần chạy cả bộ test).${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong các file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} \`tests\`: lệnh đã chạy, hoặc command rỗng, passed 0, failed 0 và note vì sao không chạy.`,
+    `6. Kiểm: build / compile được thì chạy (không cần chạy cả bộ test). ${buildDirRule(workdir)}${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong các file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} \`tests\`: lệnh đã chạy, hoặc command rỗng, passed 0, failed 0 và note vì sao không chạy.`,
     '7. Kết quả theo schema: status `done` khi mọi file hết conflict; `question` khi hai phía đổi cùng một hành vi theo hai cách và không đoán được nên giữ cách nào (nêu rõ 2 phương án). `resolutions`: một mục cho MỖI file conflict (và mỗi file sửa thêm, state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận cho người duyệt — `none` khi chỉ ghép nguyên văn code hai phía (hành vi mỗi bên như cũ), `behavior` khi phải viết / sửa / bỏ code làm hành vi khác đi so với một phía (đổi ở đâu, hành vi gì, nên test gì). `summary` tiếng Việt, ngắn: tổng thể và điều còn chờ. `commits`, `cases` để rỗng.',
   ]
     .filter((x) => x !== '')
     .join('\n')
+}
+
+/** Where an Xcode build of this worktree goes: the folder Dung lượng knows and cleans with the worktree. */
+export function buildDirRule(workdir: string): string {
+  const dir = path.join(path.dirname(workdir), `.derived-${path.basename(workdir)}`)
+  return `Build Xcode: luôn \`-derivedDataPath '${dir}'\` — không tự đặt thư mục build khác (app không biết để dọn).`
 }
 
 export interface ResolveFile {

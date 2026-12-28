@@ -165,7 +165,7 @@ export async function updatePage(input: { pageId: string; title: string; storage
  */
 export async function pageAttachments(pageId: string): Promise<Map<string, { sha1: string; download: string }>> {
   const out = new Map<string, { sha1: string; download: string }>()
-  let next: string | undefined = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=100`
+  let next: string | undefined = `/wiki/api/v2/pages/${encodeURIComponent(pageId)}/attachments?limit=250`
   while (next) {
     const j: { results?: Array<{ title?: string; comment?: string; downloadLink?: string }>; _links?: { next?: string } } = await call('GET', next)
     for (const a of j.results ?? [])
