@@ -6,7 +6,7 @@ import type { CaseView } from './testing'
  */
 
 export interface TestGroup {
-  id: 'app' | 'data' | 'other' | 'proxy' | 'ipad' | 'env'
+  id: 'app' | 'data' | 'other' | 'tool' | 'proxy' | 'ipad' | 'env'
   title: string
   /** What to get ready, in one line. */
   prepare: string
@@ -16,6 +16,7 @@ const GROUPS: TestGroup[] = [
   { id: 'app', title: 'Chỉ cần app', prepare: 'Một máy, một tài khoản có vài phòng là test được ngay.' },
   { id: 'data', title: 'Cần tạo sẵn dữ liệu', prepare: 'Xem phần «Chuẩn bị» của từng case và tạo dữ liệu đó trước khi làm các bước.' },
   { id: 'other', title: 'Cần thêm web, máy hoặc tài khoản khác', prepare: 'Đăng nhập sẵn web / máy / tài khoản thứ hai như case ghi, để cạnh máy đang test.' },
+  { id: 'tool', title: 'Dùng tool test', prepare: 'Bật tool ở khung «Tool test» phía trên, đặt proxy trên máy test theo hướng dẫn ở đó rồi mới mở app.' },
   { id: 'proxy', title: 'Cần proxy (Proxyman / Charles)', prepare: 'Bật proxy và giải mã HTTPS cho server trước khi mở app. Chưa quen proxy thì nhờ người đã làm qua.' },
   { id: 'ipad', title: 'Cần iPad', prepare: 'Chọn iPad thật hoặc simulator iPad ở khung «Chạy app trên máy».' },
   { id: 'env', title: 'Cần staging / production', prepare: 'App và tài khoản đúng môi trường case ghi. Thường QC làm sau khi có bản build môi trường đó.' },
@@ -28,6 +29,7 @@ export function groupOf(c: Text): TestGroup['id'] {
   // «Tắt mọi luật trong proxy» only says the proxy must not interfere.
   const text = `${need}\n${c.steps}`.replace(/tắt (mọi|hết|các) luật trong proxy/gi, '')
   if (/\biPad\b/i.test(need)) return 'ipad'
+  if (/tool test «/i.test(text)) return 'tool'
   if (/\b(proxy|proxyman|charles)\b/i.test(text)) return 'proxy'
   if (/\b(staging|production)\b/i.test(need)) return 'env'
   if (/(^|[^\p{L}])(web|classic|android|máy khác|tài khoản khác|thiết bị khác|hai tài khoản|2 tài khoản|hai máy|2 máy)(?!\p{L})/iu.test(text)) return 'other'

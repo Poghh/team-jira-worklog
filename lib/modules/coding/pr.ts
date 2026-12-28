@@ -209,8 +209,8 @@ export async function syncMockupPrs(tasks: Array<{ id: number; uiMockup?: boolea
  */
 export async function settleReady(t: { id: number; branch: string; baseRef: string; worktree: string; state: string; uiMockup?: boolean }): Promise<void> {
   if (t.uiMockup || t.state !== 'ready' || !t.worktree || !t.branch) return
-  const { keep } = splitCommittable(await changes(t.worktree), false)
-  if (keep.length) return
+  const { besidesEmbed } = await import('./sdk-embed')
+  if ((await besidesEmbed(t.worktree, splitCommittable(await changes(t.worktree), false).keep)).length) return
   const onOrigin = await refExists(t.worktree, `refs/remotes/origin/${t.branch}`)
   const ahead = onOrigin ? await unpushed(t.worktree, t.branch, t.baseRef) : []
   if (onOrigin && !ahead.length) {

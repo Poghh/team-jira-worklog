@@ -16,7 +16,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { useNow } from '@/lib/use-now'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction, startSyncAction } from '../actions'
+import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction, startSyncAction, mateTestingAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
@@ -27,10 +27,12 @@ import { usePoll } from '../use-poll'
 import { PendingChangesBanner } from '../pending-changes'
 import { ImpactApply } from '../impact-apply'
 import { type PlanEdit, type TeamTask, askOf } from '@/lib/modules/coding/team-model'
-import { staleLabel } from '@/lib/modules/coding/stale-label'
+import { MARK, staleLabel } from '@/lib/modules/coding/stale-label'
 import { HeldChanges } from '../doc-change'
 import { Help } from '../help'
-import { TaskCases, caseCounts, casesBusy } from '../testing-view'
+import { TaskCases, caseCounts, casesBusy, logBusy } from '../testing-view'
+import { MateScope, OwnLink } from '../mate-context'
+import type { MateTesting } from '@/lib/modules/coding/mate-testing-model'
 import { DepsPanel } from '../deps-view'
 import { SplitButton } from './split'
 import { EnvPipeline } from './env-conflict'
@@ -130,6 +132,11 @@ export function FeatureView({
     window.history.replaceState(null, '', `${window.location.pathname}?${q}`)
   }
   const running = tasks.some((t) => t.state === 'running' || t.state === 'reviewing')
+  /** All this step waits on the user for has its own card in the same panel: no line repeating it. */
+  const saidBelow = (x: StepId) => {
+    const what = stale[x]?.what ?? []
+    return what.every((w) => w.startsWith(MARK.act)) && what.length === chain.filter((c) => c.kind === 'act' && c.step === x).length
+  }
   usePoll(running, 5000)
 
   const blockers = blockersOf(f.kind, step, status, reached)
@@ -206,9 +213,9 @@ export function FeatureView({
 
       {Object.keys(stale).length > 0 && (
         <section aria-label="Cần xem lại" className="flex flex-col gap-1 rounded-[10px] border border-crit/40 bg-crit-soft px-3.5 py-2">
-          <div className="text-[12px] font-semibold text-crit">Việc của bạn: bước nào còn phần tài liệu đã sửa chưa duyệt lại</div>
+          <div className="text-[12px] font-semibold text-crit">Việc của bạn</div>
           {order
-            .filter((x) => stale[x])
+            .filter((x) => stale[x] && !saidBelow(x))
             .map((x) => (
               // One short line per step; the details are on the step itself (and in the tooltip).
               <div key={x} className="flex items-center gap-2 text-[13px]" title={stale[x]!.what.join('\n')}>
@@ -4133,8 +4140,8 @@ function TestingStep({ featureId }: { featureId: number }) {
   useEffect(() => {
     void load()
   }, [load])
-  // An agent rewriting cases: the row follows it, open or not.
-  const writing = Boolean(data?.some(casesBusy))
+  // An agent rewriting cases or reading a case's log: the row follows it, open or not.
+  const writing = Boolean(data?.some((t) => casesBusy(t) || logBusy(t)))
   useEffect(() => {
     if (!writing) return
     const id = setInterval(() => document.visibilityState === 'visible' && void load(), 15_000)
@@ -4142,7 +4149,13 @@ function TestingStep({ featureId }: { featureId: number }) {
   }, [writing, load])
   if (err) return <div className="text-[12.5px] text-crit">{err}</div>
   if (!data) return <LoadingPanel bare lines={6} note="Đang đọc case test của các task…" />
-  if (!data.length) return <div className="text-[12.5px] text-ink-3">Chưa có task code nào.</div>
+  if (!data.length)
+    return (
+      <div className="flex flex-col gap-4">
+        <div className="text-[12.5px] text-ink-3">Máy này chưa có task code nào.</div>
+        <MatesTesting featureId={featureId} />
+      </div>
+    )
   const open = data.filter((t) => t.state !== 'merged')
   // The agent at work holds the push too: not a case that failed.
   const held = open.filter((t) => t.coded && t.pushBlocked && !t.agentBusy).length
@@ -4164,8 +4177,52 @@ function TestingStep({ featureId }: { featureId: number }) {
           <TestingRow key={t.taskId} t={t} featureId={featureId} onChanged={() => void load()} />
         ))}
       </ul>
+      <MatesTesting featureId={featureId} />
     </div>
   )
+}
+
+/** Teammates' tasks to test, on the same screen as one's own: the tool runs here, results and requests go to their machine. */
+function MatesTesting({ featureId }: { featureId: number }) {
+  const [mates, setMates] = useState<MateTesting[]>([])
+  const load = useCallback(async () => {
+    const r = await mateTestingAction(featureId)
+    if (r.ok) setMates(r.mates ?? [])
+  }, [featureId])
+  useEffect(() => {
+    void load()
+  }, [load])
+  // Something of theirs is under way (a request not taken yet, their agent at work): their file is read again.
+  const busy = mates.some((m) => m.waiting > 0 || m.tasks.some((t) => casesBusy(t) || logBusy(t) || t.rerun))
+  useEffect(() => {
+    if (!busy) return
+    const id = setInterval(() => document.visibilityState === 'visible' && void load(), 30_000)
+    return () => clearInterval(id)
+  }, [busy, load])
+  return mates.map((m) => (
+    <MateScope.Provider key={m.member} value={{ featureId, member: m.member }}>
+      <section aria-label={`Task của ${m.member}`} className="flex flex-col gap-2">
+        <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-ink-2">
+          <b className="text-[13.5px] text-ink">Task của {m.member}</b>
+          <span className="text-ink-3">
+            {m.member} chia sẻ <Ago epoch={Math.floor(Date.parse(m.updatedAt) / 1000) || 0} />
+          </span>
+          {m.waiting > 0 && <span className="rounded-full bg-accent-soft px-2 py-[1px] text-[12px] text-accent-ink">{m.waiting} yêu cầu chờ máy {m.member} nhận</span>}
+          <Help text={`Bạn test được các case này ngay trên máy mình, tool test cũng chạy trên máy bạn. Kết quả và yêu cầu cho agent gửi về máy ${m.member} qua thư mục chung, máy đó đang mở app thì nhận sau khi Drive đồng bộ. Agent chạy trên máy ${m.member}.`} />
+        </div>
+        {m.refused.map((x, i) => (
+          <div key={i} className="text-[12.5px] text-crit">
+            Máy {m.member} không làm được: {x}
+          </div>
+        ))}
+        <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
+          {m.tasks.map((t) => (
+            <TestingRow key={t.taskId} t={t} featureId={featureId} onChanged={() => void load()} />
+          ))}
+        </ul>
+      </section>
+    </MateScope.Provider>
+  ))
 }
 
 /** One task / PR in the step Testing: a line with where it stands; its cases open below on a click. */
@@ -4214,9 +4271,9 @@ function TestingRow({ t, featureId, onChanged }: { t: TaskTesting; featureId: nu
       {open && (
         <div className="border-t border-line px-3 py-3">
           <TaskCases t={t} featureId={featureId} showHeader={false} onChanged={onChanged} />
-          <Link href={`/m/coding/t/${t.taskId}?tab=testing`} className="mt-2 inline-block text-[12px] text-accent-ink hover:underline">
+          <OwnLink href={`/m/coding/t/${t.taskId}?tab=testing`} className="mt-2 inline-block text-[12px] text-accent-ink hover:underline">
             Mở trang task →
-          </Link>
+          </OwnLink>
         </div>
       )}
     </li>

@@ -5,7 +5,7 @@
  * Run: npx tsx tests/coding-sections.mts
  */
 import { mergeReviews, openTeamTasks, parseTeamFile } from '@/lib/modules/coding/team-model'
-import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections } from '@/lib/modules/coding/sections'
+import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, withheldNote, withheldParts } from '@/lib/modules/coding/sections'
 
 let n = 0
 let bad = 0
@@ -98,6 +98,12 @@ const tf2 = parseTeamFile(JSON.stringify({ member: 'binh', tasks: [{ id: 7, from
 eq(openTeamTasks([tf, tf2], ['an:1']).map((t) => `${t.member}:${t.id}`), ['an:2', 'binh:8'], 'taken over here / by someone else are hidden')
 eq(parseTeamFile('{bad'), null, 'broken file ignored')
 eq(parseTeamFile(JSON.stringify({ tasks: [] })), null, 'file without member ignored')
+eq(parseTeamFile(JSON.stringify({ member: 'an', left: { at: 'x', note: 'n' }, mateAnswers: [{ member: 'binh', taskId: 1, text: 'ok' }, { member: 'binh' }] }))?.mateAnswers?.length, 1, 'answers for a teammate and who left are read back')
+
+// Changes to the user's own parts held back: which parts, read off the answer.
+eq(withheldParts(`${withheldNote(['A', 'B (x ↔ y)'])}Đã sửa «C».`), ['A', 'B (x ↔ y)'], 'held back parts')
+eq(withheldParts('Xong.\n\nGiữ nguyên phần của bạn: «A», «B» — agent đề xuất đổi, xem lại nếu cần.'), ['A', 'B'], 'an older answer')
+eq(withheldParts('Đã sửa «A».'), [], 'nothing held back')
 
 console.log(bad ? `coding sections: ${bad}/${n} FAIL` : `coding sections: ${n} ok`)
 if (bad) process.exit(1)

@@ -19,7 +19,7 @@ async function git(cwd: string, args: string[], opts: { timeout?: number; approv
   assertCodingGit(args, opts.approved)
   // The module moving HEAD (approved commit / cherry-pick): outside commits under it kept, then HEAD noted as the module's.
   const moves = (args[0] === 'commit' || args[0] === 'cherry-pick') && !args.includes('--abort')
-  const outside = moves ? await import('./outside') : null
+  const outside = moves ? await import('@/lib/modules/coding/outside') : null
   if (outside) await outside.beforeAppWrite(cwd).catch(() => {})
   try {
     const { stdout } = await run('git', ['-C', cwd, ...args], {
@@ -59,6 +59,13 @@ export async function refExists(repoPath: string, ref: string): Promise<boolean>
   }
 }
 
+/** Where a branch is checked out, from `git worktree list --porcelain`. */
+export const worktreeOf = (list: string, branch: string) =>
+  list
+    .split('\n\n')
+    .find((x) => x.split('\n').includes(`branch refs/heads/${branch}`))
+    ?.match(/^worktree (.+)$/m)?.[1] ?? ''
+
 /**
  * The task's worktree on its branch: reused when it is there; otherwise made
  * from the branch (local, or origin's if someone pushed it), or a new branch
@@ -78,6 +85,9 @@ export async function ensureWorktree(repoPath: string, root: string, name: strin
   await fetchOrigin(repoPath)
   return withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'prune'])
+    // The worktree folder was changed in the settings since: git lets a branch be in one place only, so the old one goes on.
+    const old = worktreeOf(await git(repoPath, ['worktree', 'list', '--porcelain']), branch)
+    if (old && path.basename(old) === name) return fs.realpath(old)
     if (await refExists(repoPath, `refs/heads/${branch}`)) {
       // An existing local branch may hold commits made by hand: the first check takes HEAD as the module's (outside.ts).
       await git(repoPath, ['worktree', 'add', dir, branch], { timeout: 300_000 })

@@ -269,12 +269,31 @@ export async function appRunView(taskId: number): Promise<AppRunView | null> {
 
 const q = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`
 
-/** Builds the scheme for the destination, installs and opens the app. One run per task at a time. */
-export async function startAppRun(taskId: number, worktree: string, repoId: string, dest: RunDest, scheme: string, force = false): Promise<{ ok: boolean; message: string; busy?: boolean }> {
+/**
+ * The build, and once more from scratch when it stops on what the last SDK left behind: the package swapped (local ⇄
+ * released) or built again puts new headers under modules compiled from the old ones, and Xcode does not rebuild those.
+ */
+export const buildOnceMore = (build: string, derived: string): string[] => [
+  'OUT=$(mktemp)',
+  `build() { ${build} 2>&1 | tee "$OUT"; }`,
+  'if ! build; then',
+  `  if ! grep -q 'has been modified since the module file' "$OUT"; then rm -f "$OUT"; exit 1; fi`,
+  '  echo "### SDK vừa đổi: xoá cache build cũ, build lại từ đầu"',
+  `  rm -rf ${q(path.join(derived, 'Build', 'Intermediates.noindex'))} ${q(path.join(derived, 'Build', 'Products'))}`,
+  '  build',
+  'fi',
+  'rm -f "$OUT"',
+]
+
+/**
+ * Builds the scheme for the destination, installs and opens the app. One run per task at a time.
+ * `installed`: the bundle id of an app already there, only opened again — nothing is built (a proxy that breaks builds may stay on).
+ */
+export async function startAppRun(taskId: number, worktree: string, repoId: string, dest: RunDest, scheme: string, force = false, installed = ''): Promise<{ ok: boolean; message: string; busy?: boolean }> {
   if (!isIosApp(worktree)) return { ok: false, message: 'Worktree này không phải app iOS.' }
   if ((await appRunView(taskId))?.state === 'running') return { ok: false, message: 'Đang build / chạy app cho task này — đợi xong hoặc dừng trước.' }
   if (!dest.usable) return { ok: false, message: `Không chạy được trên ${dest.name}: ${dest.note}.` }
-  if (!force) {
+  if (!force && !installed) {
     const { busyBuilds, busyText } = await import('./busy')
     const b = busyText(await busyBuilds())
     if (b) return { ok: false, message: b, busy: true }
@@ -290,8 +309,12 @@ export async function startAppRun(taskId: number, worktree: string, repoId: stri
     'set -eo pipefail',
     ...Object.entries(env).map(([k, v]) => `export ${k}=${q(v)}`),
     ...(sim ? ['echo "### Mở simulator"', `xcrun simctl boot ${q(dest.id)} 2>/dev/null || true`, `open -a Simulator --args -CurrentDeviceUDID ${q(dest.id)} || true`] : []),
+    ...(installed ? [`BID=${q(installed)}`, 'echo "BUNDLE_ID=$BID"'] : [
     'echo "### Build"',
-    `xcodebuild build -quiet -scheme ${q(scheme)} ${containerArgs(worktree, repoId).map(q).join(' ')} -destination ${q(dest.destination)} -derivedDataPath ${q(derived)}${sim ? '' : ' -allowProvisioningUpdates'}`,
+    ...buildOnceMore(
+      `xcodebuild build -quiet -scheme ${q(scheme)} ${containerArgs(worktree, repoId).map(q).join(' ')} -destination ${q(dest.destination)} -derivedDataPath ${q(derived)}${sim ? '' : ' -allowProvisioningUpdates'}`,
+      derived,
+    ),
     `APP=$(ls -td ${products}/*.app 2>/dev/null | grep -v -i -E '(tests|runner)\\.app$' | head -1 || true)`,
     'if [ -z "$APP" ]; then echo "Không thấy file .app sau khi build"; exit 1; fi',
     `BID=$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")`,
@@ -314,6 +337,7 @@ export async function startAppRun(taskId: number, worktree: string, repoId: stri
     'fi',
     'echo "### Cài app"',
     sim ? `xcrun simctl install ${q(dest.id)} "$APP"` : `xcrun devicectl device install app --device ${q(dest.id)} "$APP"`,
+    ]),
     'echo "### Mở app"',
     // Like Xcode's Run: an app already running is stopped and started again. The pid is kept for «Dừng app».
     sim
@@ -324,7 +348,7 @@ export async function startAppRun(taskId: number, worktree: string, repoId: stri
   const f = files(taskId)
   await fs.mkdir(JOB_DIR, { recursive: true })
   await fs.rm(f.status, { force: true })
-  await fs.writeFile(f.log, `# ${scheme} → ${dest.name}${dest.os ? ` (iOS ${dest.os})` : ''}\n# ${worktree}\n`)
+  await fs.writeFile(f.log, `# ${installed || scheme} → ${dest.name}${dest.os ? ` (iOS ${dest.os})` : ''}\n# ${worktree}\n`)
   const child = spawn(process.execPath, [SUPERVISE, f.log, f.status, '/bin/bash', '-lc', lines.join('\n')], { cwd: worktree, detached: true, stdio: 'ignore', env: { ...process.env, ...env } })
   child.unref()
   await fs.writeFile(f.meta, JSON.stringify({ pid: child.pid ?? 0, startedAt: Math.floor(Date.now() / 1000), dest: { kind: dest.kind, id: dest.id, name: `${dest.name}${dest.os ? ` · iOS ${dest.os}` : ''}` }, scheme }))

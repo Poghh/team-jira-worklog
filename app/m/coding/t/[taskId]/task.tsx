@@ -14,7 +14,7 @@ import type { MateHold, TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../../code-review/ui'
 import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
-import { type ChangesView, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
+import { type ChangesView, applyWithheldAction, settleRemockAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
@@ -133,9 +133,18 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
   /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
   const goTab = (x: WorkTab) => setTab(x === 'test' ? 'testing' : x)
+  // A turn that starts or ends may answer a case (its log read, its rewrite).
+  const lastTurn = data.turns.at(-1)
+  const turnMark = lastTurn ? `${lastTurn.id}:${lastTurn.state}` : ''
   useEffect(() => {
     void loadTesting()
-  }, [loadTesting, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  }, [loadTesting, turnMark, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  // Read while a turn was just ending: read once more, or the list stays as it was before that turn.
+  useEffect(() => {
+    if (!testing?.agentBusy || running) return
+    const id = setTimeout(() => void loadTesting(), 4000)
+    return () => clearTimeout(id)
+  }, [testing, running, loadTesting])
   // An investigation creates no branch: "Thêm & cho agent điều tra" starts it straight away.
   const started = useRef(false)
   useEffect(() => {
@@ -1950,6 +1959,14 @@ function Chat({
               ) : m.state === 'done' ? (
                 <>
                   <Markdown text={m.body} doc />
+                  {m.withheld && (
+                    <div className="mt-2 flex flex-col items-start gap-1 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+                      <span>Chưa có trong tài liệu: {m.withheld.map((x) => `«${x}»`).join(', ')}</span>
+                      <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || running} onClick={() => start(async () => { const r = await applyWithheldAction(t.id, m.id); setMsg(r.message); await onSent() })}>
+                        {busy ? 'Đang ghi…' : 'Áp dụng các chỗ sửa này'}
+                      </button>
+                    </div>
+                  )}
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">
