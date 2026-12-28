@@ -3,11 +3,15 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
-import { getCodingConfig } from './config'
+import { getCodingConfig, syncOf } from './config'
 import { hasMarkers } from './conflict-text'
-import { changes, continueRebase, merging, rebaseStep, rebasing, skipRebaseStep, startSync, unmergedFiles, worktreeEdits } from './git'
+import { getRepo } from '../code-review/config'
+import { featureRepos } from './model'
+import { componentsRepoIn, pinnedIn, sdkReleaseOf } from './sdk-pin'
+import { isRustSdk } from './sdk-local'
+import { contains, fetchOrigin, fileAt, changes, continueRebase, merging, rebaseStep, rebasing, skipRebaseStep, startSync, unmergedFiles, worktreeEdits } from './git'
 import { buildDirRule, resolveBasisOf } from './resolve'
-import { type TaskRow, getTaskRow, patchTask } from './store'
+import { type TaskRow, getFeature, getTaskRow, insertMessage, patchTask } from './store'
 
 /**
  * New code brought into a work's branch (rules §2), by the app on the user's click — iOS Lite / Lite SDK: master into
@@ -35,6 +39,8 @@ export interface SyncBasis {
   steps?: SyncStep[]
   /** The user's choice: after each commit in conflict, wait for «Duyệt & chạy tiếp» instead of carrying on. */
   pause?: boolean
+  /** The SDK version note was put in the chat. */
+  sdkWarned?: boolean
   /** Nothing left to settle: the rebase went through / the merge is committed. */
   done?: boolean
   /** The merge commit (op merge), once the user committed it. */
@@ -88,6 +94,58 @@ const name = (s: SyncBasis) => (s.op === 'rebase' ? `rebase ${s.target} lên ori
  * Before each agent turn: the rebase / merge run once, then where it stands — the commit in hand and its conflicted
  * files. Returns the agent's prompt.
  */
+/**
+ * An app repo's parent branch (iOS Lite) synced while the work has an SDK branch: the SDK version the app pins after
+ * it. Master pins a release of the SDK's master; the branch pinned a release of the SDK branch. Once both carry the
+ * new code, the app takes the SDK branch's newest release that has the SDK's master too — none yet: a new SDK build
+ * is needed (the SDK branch synced first, then released), and the sync is not «green» until then.
+ */
+export async function sdkPinNote(task: TaskRow, s: SyncBasis, editable = true): Promise<{ prompt: string; warn: string }> {
+  const none = { prompt: '', warn: '' }
+  const f = getFeature(task.featureId)
+  const app = getRepo(task.repoId)
+  if (!f || !app || s.level !== 'parent' || isRustSdk(app.localPath)) return none
+  const sdkRepo = featureRepos(f).map((r) => ({ r, repo: getRepo(r.repoId) })).find((x) => x.repo && isRustSdk(x.repo.localPath))
+  if (!sdkRepo?.repo) return none
+  const sdk = sdkRepo.repo
+  const sdkBranch = sdkRepo.r.baseRef
+  const ymlOnto = await fileAt(app.localPath, `refs/remotes/origin/${s.onto}`, 'project.yml')
+  const ymlBranch = await fileAt(app.localPath, s.startSha, 'project.yml')
+  const pinOnto = pinnedIn(ymlOnto)
+  const pinBranch = pinnedIn(ymlBranch)
+  if (!pinOnto && !pinBranch) return none
+  await fetchOrigin(sdk.localPath).catch(() => {})
+  const sdkFrom = syncOf(getCodingConfig(), sdk.id).from
+  const sdkSynced = await contains(sdk.localPath, `refs/remotes/origin/${sdkBranch}`, `refs/remotes/origin/${sdkFrom}`)
+  const rel = await sdkReleaseOf(sdk.localPath, sdkBranch, componentsRepoIn(ymlBranch) || componentsRepoIn(ymlOnto)).catch(() => null)
+  const relFresh = rel ? await contains(sdk.localPath, rel.commitSha, `refs/remotes/origin/${sdkFrom}`) : false
+  const relAll = rel ? await contains(sdk.localPath, rel.commitSha, `refs/remotes/origin/${sdkBranch}`).then(async (x) => x && (await contains(sdk.localPath, `refs/remotes/origin/${sdkBranch}`, rel.commitSha))) : false
+  const head = [
+    `## Phiên bản Rust SDK (${sdk.name}, nhánh \`${sdkBranch}\`)`,
+    `- \`${s.onto}\` ghim \`${pinOnto || '?'}\`; nhánh \`${s.target}\` trước khi đồng bộ ghim \`${pinBranch || '?'}\`.`,
+    `- Nhánh SDK ${sdkSynced ? `đã có code mới của \`${sdkFrom}\`` : `CHƯA có code mới của \`${sdkFrom}\` (chưa đồng bộ)`}.`,
+    rel ? `- Bản phát hành mới nhất của nhánh SDK: \`${rel.version}\` (commit ${rel.commitSha.slice(0, 9)}${relFresh ? `, có code ${sdkFrom} của SDK` : `, CHƯA có code ${sdkFrom} của SDK`}${relAll ? ', đúng bản mới nhất của nhánh' : ', nhánh SDK có commit sau bản này'}).` : '- Nhánh SDK chưa có bản phát hành nào.',
+  ]
+  // Through without a conflict: an edit now is not in the commits the app pushes — said, not made.
+  const frozen = 'Rebase đã xong nên KHÔNG sửa project.yml / Package.resolved lúc này (chỗ sửa sẽ không được push). Đọc project.yml hiện tại, ghi trong `summary` phiên bản đang ghim và phiên bản nên ghim.'
+  if (!editable)
+    return {
+      prompt: [...head, frozen, rel && relFresh ? `Nên ghim: \`${rel.version}\`.` : `Chưa có bản SDK nào có cả code nhánh lẫn code \`${sdkFrom}\` của SDK: cần build SDK bản mới.`].join('\n'),
+      warn: rel && relFresh ? `Sau đồng bộ, iOS Lite nên ghim SDK ${rel.version} (ghim ở task code của nhánh).` : `Cần build SDK bản mới cho nhánh ${sdkBranch} rồi ghim vào iOS Lite.`,
+    }
+  if (rel && relFresh) {
+    return {
+      prompt: [...head, `Ghim SDK \`${rel.version}\` ở gói Rust SDK trong project.yml (\`exactVersion: ${rel.version}\`, thay cho cả hai phía), rồi chạy \`xcodegen generate\`. Package.resolved: mục của gói SDK lấy theo phía \`${s.onto}\` nếu conflict (Xcode resolve lại theo project.yml khi build). Nói rõ phiên bản đã ghim trong \`summary\`.${relAll ? '' : ' Nhánh SDK còn commit sau bản này: ghi trong `summary` là nên build SDK bản mới.'}`].join('\n'),
+      warn: relAll ? '' : `Nhánh SDK ${sdkBranch} có commit sau bản ${rel.version}: nên build SDK bản mới rồi ghim lại.`,
+    }
+  }
+  const why = !sdkSynced ? `nhánh SDK ${sdkBranch} chưa đồng bộ ${sdkFrom}` : rel ? `bản ${rel.version} của nhánh SDK được build trước khi nhánh SDK có code ${sdkFrom}` : 'nhánh SDK chưa có bản phát hành nào'
+  return {
+    prompt: [...head, `Chưa có bản SDK nào vừa có code của nhánh vừa có code \`${sdkFrom}\` của SDK (${why}). Cần build SDK bản mới; app chưa ghim được. Gói SDK trong project.yml: giữ phiên bản của nhánh (\`${pinBranch || '?'}\`) cho hết conflict, KHÔNG tự đổi sang bản khác. Code của \`${s.onto}\` gọi API mới của SDK thì build có thể lỗi: đó là do thiếu SDK bản mới, ghi rõ trong \`summary\` (không sửa code cho khớp SDK cũ). Câu đầu \`summary\`: «Cần build SDK bản mới cho nhánh ${sdkBranch} rồi ghim lại.»`].join('\n'),
+    warn: `Cần build SDK bản mới cho nhánh ${sdkBranch} (${why}), rồi ghim vào iOS Lite. Đồng bộ xong vẫn chưa build chạy được với code mới của ${s.onto} cho tới khi ghim bản đó.`,
+  }
+}
+
 export async function prepareSync(task: TaskRow, workdir: string): Promise<string> {
   const s = syncBasisOf(task.basis)
   if (!s) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
@@ -112,6 +170,12 @@ export async function prepareSync(task: TaskRow, workdir: string): Promise<strin
   if (files.length) saveStepFiles(task.id, s.onto, files)
   const finished = s.op === 'rebase' ? !(await rebasing(workdir)) : !(await merging(workdir))
   if (finished && s.op === 'rebase') saveSync(task.id, { done: true })
+  const sdkNote = await sdkPinNote(task, s, !finished).catch(() => ({ prompt: '', warn: '' }))
+  // Said once in the chat, on the first turn: the user sees it before the agent's answer.
+  if (sdkNote.warn && !s.sdkWarned) {
+    insertMessage({ taskId: task.id, role: 'app', body: `📦 ${sdkNote.warn}`, state: 'done' })
+    saveSync(task.id, { sdkWarned: true })
+  }
 
   const lint = (getCodingConfig().repoTests[task.repoId]?.lint ?? '').split('\n').map((x) => x.trim()).filter(Boolean)
   const sides =
@@ -134,6 +198,7 @@ export async function prepareSync(task: TaskRow, workdir: string): Promise<strin
     '3. Xoá hết dấu `<<<<<<<` `=======` `>>>>>>>`. Chỉ sửa những gì cần để hết conflict và build được; sửa thêm chỗ khác thì nói rõ.',
     `4. Không chạy lệnh git ghi (add, commit, rebase, merge, checkout, restore, reset, stash) — app tự stage${s.op === 'rebase' ? ', chạy `git rebase --continue` (và giao lại bạn nếu commit sau còn conflict)' : ' và tạo merge commit khi người dùng duyệt'}.`,
     `5. Kiểm: build / compile được thì chạy (không cần cả bộ test). ${buildDirRule(workdir)}${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} Chỉ báo bị chặn quyền khi đã chạy thử và bị từ chối thật.`,
+    sdkNote.prompt,
     '6. Kết quả theo schema: status `done` khi mọi file của bước này hết conflict; `question` khi không đoán được nên giữ cách nào (nêu 2 phương án). `resolutions`: một mục cho MỖI file conflict (và file sửa thêm, state `extra`) — conflict gì, gộp ra sao, chỗ nên xem kỹ. `impact`: `none` khi chỉ ghép nguyên văn, `behavior` khi đổi hành vi so với một phía (ở đâu, nên test gì). `summary` tiếng Việt, ngắn. `commits`, `cases` để rỗng.',
   ]
     .filter((x) => x !== '')

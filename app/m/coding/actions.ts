@@ -3404,8 +3404,8 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
           if (parentAhead === null) continue
           rows.push({ repo: repo.name, branch: t.branch, level: 'task', parent: label, member: m.member, advice: taskSyncAdvice({ branch: t.branch, parent: w.baseRef, parentAhead, parentBehindMaster: nm?.files.length ?? 0, from: sync.from }) })
         }
-      // The parent row of this branch (pushed above, before its tasks).
-      const pr = rows.find((r) => r.level === 'parent' && r.branch === w.baseRef && !r.taskId)
+      // The parent row of this branch in this repo (pushed above, before its tasks) — the repos share branch names.
+      const pr = rows.find((r) => r.repo === repo.name && r.level === 'parent' && r.branch === w.baseRef && !r.taskId)
       if (pr && appSyncs(sync) && (pr.advice.action === 'rebase' || pr.advice.action === 'merge')) pr.auto = { op: pr.advice.action, onto: sync.from }
     }
     for (const r of rows) if (!r.repoId && r.repo === repo.name) r.repoId = fr.repoId

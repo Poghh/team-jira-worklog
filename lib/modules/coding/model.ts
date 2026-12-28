@@ -22,6 +22,16 @@ export const TASK_STATE_LABEL: Record<TaskState, string> = {
   reported: 'Đã có báo cáo',
 }
 
+/** The state as said of this kind of task: a sync (rebase / merge master) or a UI mockup pushed is done — nothing to PR. */
+export function taskStateLabel(state: TaskState, mode?: string, uiMockup?: boolean): string {
+  if (state === 'pushed' && mode === 'sync') return 'Đã push · xong'
+  if (state === 'pushed' && uiMockup) return 'Đã push · không PR'
+  return TASK_STATE_LABEL[state] ?? state
+}
+
+/** Pushed and nothing left: a sync pushes onto the branch itself, a mockup is never PR'd. */
+export const pushedDone = (t: { state: string; mode?: string; uiMockup?: boolean }) => t.state === 'pushed' && (t.mode === 'sync' || !!t.uiMockup)
+
 /* ── kinds of work ───────────────────────────────────────────────────────── */
 
 export type ItemKind = 'feature' | 'bugfix' | 'hotfix' | 'improve' | 'investigate' | 'request'

@@ -50,6 +50,11 @@ export async function fetchOrigin(repoPath: string) {
   await withRepoLock(repoPath, () => git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], { timeout: 180_000 }))
 }
 
+/** A file as a ref has it ('' when the ref or the file is not there). Read only. */
+export async function fileAt(repoPath: string, ref: string, file: string): Promise<string> {
+  return git(repoPath, ['show', `${ref}:${file}`]).catch(() => '')
+}
+
 export async function refExists(repoPath: string, ref: string): Promise<boolean> {
   try {
     await git(repoPath, ['rev-parse', '--verify', '--quiet', ref])
@@ -71,11 +76,20 @@ export const worktreeOf = (list: string, branch: string) =>
  * from the branch (local, or origin's if someone pushed it), or a new branch
  * from origin/<base>.
  */
+/** The folder is a worktree of this clone (the repos share branch names: one repo's folder must not serve another). */
+async function ofRepo(dir: string, repoPath: string): Promise<boolean> {
+  const common = async (d: string) => fs.realpath(path.resolve(d, (await git(d, ['rev-parse', '--git-common-dir'])).trim()))
+  return (await common(dir).catch(() => '')) === (await common(repoPath).catch(() => '-'))
+}
+
+const otherRepo = (dir: string) => `Thư mục ${dir} là worktree của repo khác (cùng tên nhánh) — dời thư mục đó đi rồi chạy lại.`
+
 export async function ensureWorktree(repoPath: string, root: string, name: string, branch: string, base: string, prefixes?: string[]): Promise<string> {
   await rootReady(root)
   const dir = path.join(root, name)
   try {
     const top = (await git(dir, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim()
+    if (!(await ofRepo(dir, repoPath))) throw new Error(otherRepo(dir))
     if (top === branch) return fs.realpath(dir)
     throw new Error(`Thư mục ${dir} đang ở nhánh "${top}", không phải "${branch}" — dời thư mục đó đi rồi chạy lại.`)
   } catch (err) {
@@ -539,7 +553,10 @@ export async function mergeSidesText(dir: string, file: string, sha?: string): P
 export async function ensureSyncWorktree(repoPath: string, root: string, name: string, startSha: string): Promise<string> {
   await rootReady(root)
   const dir = path.join(root, name)
-  if (await fs.stat(path.join(dir, '.git')).then(() => true).catch(() => false)) return fs.realpath(dir)
+  if (await fs.stat(path.join(dir, '.git')).then(() => true).catch(() => false)) {
+    if (!(await ofRepo(dir, repoPath))) throw new Error(otherRepo(dir))
+    return fs.realpath(dir)
+  }
   await fs.mkdir(root, { recursive: true })
   return withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'prune'])

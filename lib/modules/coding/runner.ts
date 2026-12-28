@@ -393,11 +393,12 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         const sb = syncBasisOf(task.basis)
         if (!sb) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
         const { ensureSyncWorktree } = await import('./git')
-        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}`, sb.startSha)
+        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, sb.startSha)
         resolveText = await prepareSync({ ...task, worktree: workdir }, workdir)
       } else if (mode === 'resolve') {
         // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
-        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
+        // The repos share resolve branch names (same work, same environment): the folder names the repo too.
+        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, `${task.branch.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const { prepareResolve } = await import('./resolve')
         resolveText = await prepareResolve(task, workdir, scope.base, scope.target, taskPrefixesOf(cfg, repo.id))
       } else if (mode === 'code') {
@@ -3445,7 +3446,7 @@ export async function refreshStatus(featureId: number) {
     f.folder,
     memberSlug(cfg.member),
     f.jiraKey,
-    listTasks(featureId).map((t) => ({ jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, summary: t.result?.summary ?? '' })),
+    listTasks(featureId).map((t) => ({ jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, mode: t.mode, uiMockup: t.uiMockup, summary: t.result?.summary ?? '' })),
   ).catch((err) => console.error('[coding] status', err))
   // The same, machine-readable, so teammates' apps show this member's tasks, approvals and reviews.
   await writeTeamFile(featureId, (feat, t) => docPath(feat, t)).catch((err) => console.error('[coding] team file', err))

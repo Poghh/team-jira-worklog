@@ -47,7 +47,12 @@ const mineMemo = (gg.__sdkGhMine ??= new Map())
 
 /** `owner/name` of the Swift package the app pins (its project.yml SDK package `url:`). */
 export async function componentsRepoOf(appWorktree: string): Promise<string> {
-  const lines = (await fs.readFile(path.join(appWorktree, 'project.yml'), 'utf8').catch(() => '')).split('\n')
+  return componentsRepoIn(await fs.readFile(path.join(appWorktree, 'project.yml'), 'utf8').catch(() => ''))
+}
+
+/** The same, from a project.yml text. */
+export function componentsRepoIn(projectYml: string): string {
+  const lines = projectYml.split('\n')
   const pkg = sdkPackage(lines)
   if (!pkg) return ''
   for (const l of lines.slice(pkg.start + 1, pkg.end)) {
@@ -161,7 +166,12 @@ const VERSION_LINE = new RegExp(`^(\\s*)(?:#\\s*${EMBED_MARK}-ORIG\\s+)?(exactVe
 
 /** The SDK version the app's project.yml pins (the released one, also while the local build is embedded). */
 export async function pinnedSdkVersion(appWorktree: string): Promise<string> {
-  const lines = (await fs.readFile(path.join(appWorktree, 'project.yml'), 'utf8').catch(() => '')).split('\n')
+  return pinnedIn(await fs.readFile(path.join(appWorktree, 'project.yml'), 'utf8').catch(() => ''))
+}
+
+/** The SDK version a project.yml text pins ('' = none found). */
+export function pinnedIn(projectYml: string): string {
+  const lines = projectYml.split('\n')
   const pkg = sdkPackage(lines)
   if (!pkg) return ''
   for (const l of lines.slice(pkg.start + 1, pkg.end)) {

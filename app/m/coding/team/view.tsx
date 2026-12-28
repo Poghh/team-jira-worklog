@@ -3,7 +3,7 @@
 import Link from 'next/link'
 import { useRef, useState } from 'react'
 
-import { type ItemKind, KIND_LABEL, STEP_LABEL, type StepId, type StepStatus, TASK_STATE_LABEL, type TaskState } from '@/lib/modules/coding/model'
+import { type ItemKind, KIND_LABEL, STEP_LABEL, type StepId, type StepStatus, type TaskState, taskStateLabel } from '@/lib/modules/coding/model'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../code-review/ui'
 import { KIND_TONE } from '../home'
@@ -295,7 +295,7 @@ function TaskDetail({ t, member, kind, name, docs, onOpenDoc }: { t: TeamTaskDat
           {t.summary && <span className="line-clamp-2 text-ink-2 group-open:hidden">{t.summary}</span>}
         </span>
         <span className="flex flex-col text-[12px] text-ink-2">
-          {TASK_STATE_LABEL[t.state as TaskState] ?? t.state}
+          {taskStateLabel(t.state as TaskState, t.mode, t.uiMockup)}
           {doc && doc.parts.length > 0 && (
             <span className="text-[11.5px] text-ink-3">
               {doc.parts.filter((p) => p.state === 'ok').length}/{doc.parts.length} phần đã duyệt{t.published ? ' · đã lên Confluence' : ''}
