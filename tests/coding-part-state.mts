@@ -70,7 +70,7 @@ eq([needsReview(t.A), needsReview(t.B), t.B!.along, t.A!.points.R1?.parts], [fal
 t = turn([{ title: 'A', text: 'Thêm dòng ba' }], { A: A2 })
 eq([needsReview(t.A), t.A!.by], [true, 'request'], 'nhờ agent sửa điều mới: thay đổi của người dùng, Góp ý hiện lại')
 t = turn([{ text: 'Đổi tên X thành Y cả tài liệu' }], { A: A2, B: B1 })
-eq([needsReview(t.A), needsReview(t.B)], [true, true], 'tin chung (chat): mọi phần agent đổi đều là thay đổi của người dùng')
+eq([needsReview(t.A), needsReview(t.B)], [false, false], 'tin chung (chat): agent đổi theo lời nhờ, không bật Góp ý ở từng phần')
 
 // ── not the user's own: undo notes, the loop, retries ─────────────────
 eq([askKind('[Gửi lại chỗ sửa] App chưa…'), askKind('[Gửi lại đủ phần] Bản…'), askKind('[Hoàn tác] Tôi đã…'), askKind('[Sửa theo review] …'), askKind('[Đầu vào đổi] …'), askKind('[Người dùng tự sửa]\n…'), askKind(fix('R1')), askKind('(Nối tiếp trao đổi về góp ý R6)\nsửa đi'), askKind('Thêm dòng')], ['retry', 'retry', 'none', 'none', 'none', 'none', 'points', 'points', 'request'], 'loại lời nhờ')

@@ -77,7 +77,7 @@ const ed = applyEdits(docMd, [
   { part: 'Không có', find: 'a', replace: 'b' },
 ])
 eq(ed.text, '## 1. Thông tin\nA dòng một.\n\n## 2. Yêu cầu\nUS 1: nút Xoá dữ liệu.\nUS 2: nút Huỷ.', 'áp đúng chỗ, giữ phần còn lại')
-eq([ed.touched, ed.failed.map((e) => e.find)], [['2. Yêu cầu'], ['nút', 'a']], 'đoạn cũ khớp nhiều chỗ / phần không có: không áp')
+eq([ed.touched, ed.failed.map((e) => e.find)], [['Yêu cầu'], ['nút', 'a']], 'đoạn cũ khớp nhiều chỗ / phần không có: không áp')
 
 // A sub-section dropped on purpose (named in `removed`, or by edits on the current text) is merged; one just left out is not.
 const subMd = '## 3. FR\n### Thuật ngữ\nA\n### 3.1 US\nB'
