@@ -101,6 +101,9 @@ export interface PrGuideView {
   label: { label: string | null; note: string };
 }
 
+/** Mục «đã chốt» dài nhất chừng này: chừa chỗ cho mô tả và mẫu PR (GitHub nhận tối đa 65.536 ký tự). */
+const CARRY_MAX = 40_000;
+
 /**
  * Mục "đã chốt" cho mô tả PR, để Copilot và người review không nêu lại điểm
  * đã trao đổi — Copilot không nhớ gì giữa các lượt và các PR. Hai nguồn:
@@ -109,6 +112,8 @@ export interface PrGuideView {
  *    kể cả PR task con vào nhánh cha;
  *  - PR trước trên GitHub của cùng việc, khi PR này đưa code đã review sang
  *    nhánh khác: nhánh resolve, nhánh làm việc PR thẳng vào môi trường;
+ *  - PR trước của chính nhánh / mã task này đã đóng (đóng rồi mở PR mới): chỉ
+ *    các điểm chốt KHÔNG sửa — điểm đã sửa thì code đã khác, không cần nhắc;
  *  - PR con đã merge vào nhánh này (task → feature, task con → task).
  * PR môi trường của Tech Lead gom nhiều task — không gợi ý. Lỗi thì bỏ qua,
  * mô tả vẫn gợi ý được.
@@ -126,16 +131,18 @@ async function carriedForward(
     const carries = isResolveBranch(o.head) || o.direct;
     // Việc mà code PR này mang đi: nhánh gốc (feature) của nhánh resolve, hoặc chính nhánh làm việc.
     const work = o.origin || (isResolveBranch(o.head) ? "" : o.head);
+    const keys = o.keys.length ? o.keys : [keyInBranch(o.head)].filter(Boolean);
+    const exclude = o.current ? [o.current] : [];
     const pulls = carries
       ? await earlierPulls(repo, {
           heads: [o.head, o.origin],
-          keys: o.keys.length ? o.keys : [keyInBranch(o.head)].filter(Boolean),
-          exclude: o.current ? [o.current] : [],
+          keys,
+          exclude,
           // Mọi nhánh resolve tách từ feature, vào bất kỳ môi trường nào: xem như PR của feature vào đó.
           also: (h) => Boolean(work) && isResolveBranch(h) && originOfResolve(h, [work]) === work,
           limit: 30,
         })
-      : [];
+      : (await earlierPulls(repo, { heads: [o.head, o.origin], keys, exclude, limit: 30 })).filter((p) => p.closedAs);
     // PR con đã merge vào nhánh này (task → feature, task con → task): điểm đã
     // chốt ở đó cũng là của code PR này mang đi — mọi nhánh vào feature.
     const children = await mergedChildren(repo, [o.head, o.origin], {
@@ -145,7 +152,9 @@ async function carriedForward(
     }).catch(() => []);
     const earlier = await Promise.all(
       [...pulls, ...children].map((p) =>
-        settledOf(repo, p.number, repoId ? (findPrItem(repoId, p.number)?.id ?? null) : null).catch(() => null),
+        settledOf(repo, p.number, repoId ? (findPrItem(repoId, p.number)?.id ?? null) : null)
+          .then((s) => (carries || !pulls.includes(p) ? s : { ...s, points: s.points.filter((x) => !x.fixed) }))
+          .catch(() => null),
       ),
     );
     const prs = [...earlier.filter((p) => p !== null), ...(own ? [own] : [])];
@@ -160,9 +169,9 @@ async function carriedForward(
     const kept = trimCarried(prs, files);
     const any = kept.some((p) => p.points.length || p.dismissed.length);
     return {
-      markdown: any ? carryoverMarkdown({ base: o.base, prs: kept }) : "",
+      markdown: any ? carryoverMarkdown({ base: o.base, prs: kept, max: CARRY_MAX }) : "",
       // Dòng `Replaces` của nhánh resolve: PR vào cùng đích đã đóng không merge.
-      replaces: pulls.filter((p) => p.closedAs === "closed" && p.baseRef === o.base).map((p) => p.number),
+      replaces: !carries ? [] : pulls.filter((p) => p.closedAs === "closed" && p.baseRef === o.base).map((p) => p.number),
     };
   } catch {
     return null;
@@ -272,7 +281,7 @@ export async function prGuideAction(input: {
         ? compare.files.map((f) => f.path)
         : null;
     const sdkChanged = paths ? paths.some((p) => /(^|\/)project\.yml$/.test(p)) : undefined;
-    const carried = await carriedForward(repo, { route, direct, head, origin, base, keys, current: gh.facts?.number ?? null });
+    const carried = await carriedForward(repo, { route, direct, head, origin, base, keys, current: gh.facts?.state === "OPEN" ? gh.facts.number : null }); // PR đã đóng là PR trước, không phải PR đang soạn
     const pair = { repo, head, base };
     const ctx = {
       repo,

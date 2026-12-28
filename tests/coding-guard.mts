@@ -112,6 +112,7 @@ eq(cleanCommitMessage('fix(chat): fix avatar not updating\n\nRef: VT-245\nCo-Aut
 eq(folderIssue('status/tankadev.md'), '', 'status ok')
 eq(folderIssue('status/tankadev (1).md') !== '', true, 'drive duplicate')
 eq(folderIssue('decisions/20261205-1407-tankadev-banner-only.md'), '', 'decision ok')
+eq(folderIssue('test-tools/het-phien/panel.html'), '', 'a test tool panel is ok')
 eq(folderIssue('decisions/banner.md'), 'sai quy ước đặt tên', 'decision bad name')
 eq(parseAgentResult({ status: 'done', summary: 'x', commits: [{ message: 'feat: a', files: ['a'] }, { message: '', files: ['b'] }] })?.commits.length, 1, 'drop empty commit')
 eq(parseAgentResult({ status: 'nope' }), null, 'bad status')
@@ -210,6 +211,16 @@ eq(blocked(['push', 'origin', 'HEAD:refs/heads/ctalk/feature/VT-1_x'], { sync: s
 eq(blocked(['push', 'origin', 'HEAD:refs/heads/master'], { sync: { target: 'master', onto: 'develop', push: true } }), true, 'shared branch never synced')
 eq(blocked(['rebase', 'refs/remotes/origin/master'], { sync: { target: 'ctalk/develop', onto: 'master' } }), true, 'ctalk/develop never rebased')
 eq(blocked(['reset', '--hard', 'HEAD'], { sync: sy }), true, 'other commands blocked while syncing')
+
+// Deleting a resolve branch whose PR merged (the user's click).
+const rb = 'ctalk/resolve/VT-1_ctalk-develop'
+eq(blocked(['push', 'origin', '--delete', `refs/heads/${rb}`], { drop: rb }), false, 'drop resolve branch on origin')
+eq(blocked(['branch', '-D', rb], { drop: rb }), false, 'drop resolve branch locally')
+eq(blocked(['push', 'origin', '--delete', 'refs/heads/ctalk/develop'], { drop: rb }), true, 'drop another branch blocked')
+eq(blocked(['branch', '-D', 'ctalk/task/VT-1'], { drop: rb }), true, 'drop a task branch blocked')
+eq(blocked(['push', 'origin', '--delete', 'refs/heads/ctalk/task/VT-1'], { drop: 'ctalk/task/VT-1' }), true, 'drop approval only for resolve branches')
+eq(blocked(['branch', '-D', rb]), true, 'branch -D without approval blocked')
+eq(blocked(['push', 'origin', '--delete', `refs/heads/${rb}`]), true, 'push --delete without approval blocked')
 
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

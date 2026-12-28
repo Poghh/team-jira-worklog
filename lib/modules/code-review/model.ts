@@ -1041,6 +1041,9 @@ export function isFixReply(body: string): boolean {
   // A note that the point went into the description's settled section ("(Đã thêm vào mục
   // "Đã chốt".)", "Đã sửa điểm 7 trong mục Đã chốt") is bookkeeping, not a code fix.
   const t = body.replace(SETTLED_NOTE, ' ').replace(/\s+/g, ' ')
+  // It opens by saying it was fixed: that is the call. "không đổi", "giữ nguyên" further down describe the fix.
+  const opening = t.replace(/`[^`]*`/g, '`').trim().split(/[.:;!]/)[0]!
+  if (/^(đúng|chính xác|nhận xét đúng|ok)?[\s,]*đã (tái hiện[^,]* và )?(sửa|fix|siết|bổ sung)(?![^,]*(comment|chú thích|ghi chú))/i.test(opening) && !/không|giữ nguyên/i.test(opening)) return true
   if (/không (cần )?(sửa|fix|đổi|thêm|xử lý)|giữ nguyên|không đáng|won'?t fix|will not fix|not (going to|gonna) (fix|change)|no (code )?change|not needed|by design|intended|as designed|keep (it )?as is/i.test(t)) return false
   return /đã (sửa|fix|cập nhật|thêm|đổi|bỏ|xoá|xóa|xử lý|chuyển|tách|update)|(sửa|fix) (rồi|xong|ở commit|trong commit|in )|\b(fixed|done|addressed|updated|applied|changed|resolved in|good catch)\b|(?:^|[\s(,:;])(ở|tại|in|trong|at|commit)\s+`?(?=[0-9a-f]*\d)[0-9a-f]{7,40}\b/i.test(t)
 }
@@ -1235,7 +1238,18 @@ export function trimCarried(prs: CarryPr[], files?: string[] | null): CarryPr[] 
  * loses its "only when …" reads as a blanket claim, and the next review raises
  * the case the premise excluded.
  */
-export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en'; files?: string[] | null }): string {
+export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en'; files?: string[] | null; max?: number }): string {
+  // Many points: every one stays, each said shorter, so the description still fits (GitHub: 65 536 characters).
+  const sizes = [[500, 160], [320, 130], [220, 110], [150, 90]] as const
+  let md = ''
+  for (const [decision, raised] of sizes) {
+    md = carryoverText(o, decision, raised)
+    if (!o.max || md.length <= o.max) break
+  }
+  return md
+}
+
+function carryoverText(o: { base: string; prs: CarryPr[]; lang?: 'vi' | 'en'; files?: string[] | null }, decisionMax: number, raisedMax: number): string {
   const en = o.lang === 'en'
   const prs = trimCarried(o.prs, o.files).filter((p) => p.points.length || p.dismissed.length)
   const refs = prs.map((p) => carrySource(p, en)).join(', ')
@@ -1252,11 +1266,11 @@ export function carryoverMarkdown(o: { base: string; prs: CarryPr[]; lang?: 'vi'
       const at = p.path ? `\`${p.path}${p.line ? `:${p.line}` : ''}\`` : en ? 'General comment' : 'Comment chung'
       const label = p.fixed ? (en ? 'Fixed' : 'Đã sửa') : en ? 'Settled' : 'Đã chốt'
       const decision = p.decision
-        ? defuseMentions(`${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, 500)}`)
+        ? defuseMentions(`${p.decidedBy ? ` (${p.decidedBy})` : ''}: ${gist(p.decision, decisionMax)}`)
         : p.fixed
           ? en ? ' there; the code here has the fix' : ' ở PR đó; code ở đây đã gồm bản sửa'
           : en ? ': kept as is (resolved without a code change)' : ': giữ nguyên (đã resolve, không đổi code)'
-      return [`- ${at} — ${defuseMentions(`${p.raisedBy}: ${gist(p.raised, 160)}`)}`, `  → ${label}${decision}${p.url ? ` ([thread](${p.url}))` : ''}`]
+      return [`- ${at} — ${defuseMentions(`${p.raisedBy}: ${gist(p.raised, raisedMax)}`)}`, `  → ${label}${decision}${p.url ? ` ([thread](${p.url}))` : ''}`]
     }
     const kept = pr.points.filter((p) => !p.fixed)
     const fixed = pr.points.filter((p) => p.fixed)

@@ -562,23 +562,53 @@ const toComment = (c: RawComment): GhComment => ({
   url: c.url,
 })
 
+interface RawThreads {
+  pageInfo: { hasNextPage: boolean; endCursor: string | null }
+  nodes: Array<{
+    id: string
+    path: string
+    line: number | null
+    originalLine: number | null
+    isResolved: boolean
+    isOutdated: boolean
+    comments: { nodes: RawComment[] }
+  }>
+}
+
+const THREAD_FIELDS = `pageInfo { hasNextPage endCursor }
+            nodes { id path line originalLine isResolved isOutdated comments(first: 100) { nodes { ${COMMENT_FIELDS} } } }`
+
+/** The threads after the first 100, oldest first: the newest comments of a long PR are there. One more call per 100. */
+async function moreThreads(owner: string, name: string, number: number, first: RawThreads): Promise<RawThreads['nodes']> {
+  const out: RawThreads['nodes'] = []
+  for (let at = first.pageInfo, page = 0; at.hasNextPage && at.endCursor && page < 9; page++) {
+    const d = await graphql<{ repository: { pullRequest: { reviewThreads: RawThreads } | null } }>(
+      `query($owner: String!, $name: String!, $number: Int!, $after: String!) {
+      repository(owner: $owner, name: $name) {
+        pullRequest(number: $number) {
+          reviewThreads(first: 100, after: $after) {
+            ${THREAD_FIELDS}
+          }
+        }
+      }
+    }`,
+      { owner, name, number, after: at.endCursor },
+    )
+    const next = d.repository.pullRequest?.reviewThreads
+    if (!next) break
+    out.push(...next.nodes)
+    at = next.pageInfo
+  }
+  return out
+}
+
 export async function getDiscussion(repo: string, number: number): Promise<Discussion> {
   const [owner, name] = repo.split('/')
   const data = await graphql<{
     viewer: { login: string }
     repository: {
       pullRequest: {
-        reviewThreads: {
-          nodes: Array<{
-            id: string
-            path: string
-            line: number | null
-            originalLine: number | null
-            isResolved: boolean
-            isOutdated: boolean
-            comments: { nodes: RawComment[] }
-          }>
-        }
+        reviewThreads: RawThreads
         comments: { nodes: RawComment[] }
         reviews: {
           nodes: Array<{ databaseId: number; author: { login: string } | null; state: string; body: string; submittedAt: string; url: string; commit: { oid: string } | null }>
@@ -591,7 +621,7 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
       repository(owner: $owner, name: $name) {
         pullRequest(number: $number) {
           reviewThreads(first: 100) {
-            nodes { id path line originalLine isResolved isOutdated comments(first: 100) { nodes { ${COMMENT_FIELDS} } } }
+            ${THREAD_FIELDS}
           }
           comments(last: 100) { nodes { ${COMMENT_FIELDS} } }
           reviews(last: 50) { nodes { databaseId author { login } state body submittedAt url commit { oid } } }
@@ -602,9 +632,10 @@ export async function getDiscussion(repo: string, number: number): Promise<Discu
   )
   const pr = data.repository.pullRequest
   if (!pr) throw new GithubError('Không thấy PR này trên GitHub.')
+  const threads = [...pr.reviewThreads.nodes, ...(await moreThreads(owner, name, number, pr.reviewThreads))]
   return {
     viewer: data.viewer.login,
-    threads: pr.reviewThreads.nodes.map((t) => ({
+    threads: threads.map((t) => ({
       id: t.id,
       path: t.path,
       line: t.line ?? t.originalLine,

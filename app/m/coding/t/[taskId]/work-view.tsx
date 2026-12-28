@@ -67,6 +67,9 @@ export function TaskProgress({ task: t, takenFrom = '', running, review, sdk, te
       ? { title: 'Agent tự test', status: rerunNote(sdk, r.tests.failed), tone: 'good', tab: 'test' }
       : r?.tests && !r.tests.failed && testing?.cases.some((c) => c.kind === 'auto' && c.source === 'agent' && c.state === 'stale')
       ? { title: 'Agent tự test', status: 'code đổi sau lần chạy — chạy lại', tone: 'warn', tab: 'testing' }
+      : r?.tests && t.mode === 'code' && (r.tests.failed ? sdkWait : !testing)
+      ? // Whether the run still holds (code changed since, run again by the app) is not known yet: no ✓ to take back.
+        { title: 'Agent tự test', status: LOADING, tone: 'idle', tab: 'result' }
       : r?.tests
       ? { title: 'Agent tự test', status: r.tests.failed ? `chưa pass · ${r.tests.failed}/${r.tests.passed + r.tests.failed} lỗi` : `pass hết · ${r.tests.passed} test`, tone: r.tests.failed ? 'warn' : 'good', tab: 'result' }
       : { title: 'Agent tự test', status: 'chưa báo', tone: 'idle', tab: 'result' },

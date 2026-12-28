@@ -22,19 +22,23 @@ import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from '.
 import { PAUSED_MSG, isPaused } from '@/lib/pause'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { heldByMate, noSpecRepos, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
-import { UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
+import { type ChangeRequest, UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApplier, changeOfTask, listChanges, saveChange, threadsOf, threadsOfAsk, updateItemsMessage, writeAgreedDecision } from './changes'
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { branchWhere, ensureDetachedWorktree, ensureWorktree, gitSays } from './git'
+import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, gitSays, mergeBase, taskBranchesOf } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
-import { applyEdits, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, notApplied } from './sections'
+import { applyEdits, impactAsked, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, notApplied, withheldNote, withheldParts } from './sections'
 import { type PartStates, apply as applyPart, applyTurn, freshBatch, lastAskKind, migrate, next as nextPart, askKind, pointStatus } from './part-state'
 import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talksByPoint } from './point-talks'
 import { hunks } from './line-diff'
-import { CASES_ONLY_TAG, isNoCodeAsk, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, RESOLVE_SCHEMA } from './model'
+import { PEER_ASK, PEER_REPLY, peerRefusal, peerRounds } from './peer-asks'
+import { CASES_ONLY_TAG, TOOL_ASK_HEAD, isNoCodeAsk, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, RESOLVE_SCHEMA } from './model'
+import { mergeCases } from './merge-cases'
+import { shareTestingSoon, takeMateRequests } from './mate-testing'
+import { othersBlock, othersOpen, replaceItems } from './change-overlap'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -118,6 +122,8 @@ export async function codingTick() {
     )
     // Teammates' answers to this machine's agent questions (their status files): the agent carries on with them.
     await takeMateAnswers().catch(() => {})
+    // …and what they pressed on this machine's step Testing.
+    await takeMateRequests().catch((err) => console.error('[coding] mate requests', err))
     // What waits for an agent (refused earlier: too many agents running) starts as soon as one is free.
     await drainQueue()
     // Change-request items for code tasks held until the task's documents are approved again.
@@ -170,20 +176,6 @@ function casesPrevFor(task: { state: string; basis: string | null }, asks: strin
   return task.state === 'running' || task.state === 'failed' ? casesPrevOf(task.basis) : task.state
 }
 
-/** The rewritten cases over the ones the task had: one left out of the answer stays, an auto case keeps its run. */
-function mergeCases(old: AgentResult['cases'], now: AgentResult['cases'], drop: string[] = []): AgentResult['cases'] {
-  const key = (t: string) => t.trim().toLowerCase()
-  const had = new Map(old.map((c) => [key(c.title), c]))
-  const got = new Set([...now.map((c) => key(c.title)), ...drop.map(key)])
-  return [
-    ...now.map((c) => {
-      const o = had.get(key(c.title))
-      return o ? { ...c, kind: o.kind, needs: c.needs.length ? c.needs : o.needs, command: c.command || o.command, result: c.result ?? o.result } : c
-    }),
-    ...old.filter((c) => !got.has(key(c.title))),
-  ]
-}
-
 /** What a turn said of the points it was given over the earlier ones; a fixed Code review point needs nothing more. */
 function mergeReplies(old: AgentResult['replies'], now: AgentResult['replies']): AgentResult['replies'] {
   const given = new Set(now.map((r) => r.commentId))
@@ -193,7 +185,7 @@ function mergeReplies(old: AgentResult['replies'], now: AgentResult['replies']):
 /** The new test description over the old one: none given keeps the old; asked about single cases only, its names and words are added to it. */
 function mergeGuide(old: AgentResult['testGuide'], now: AgentResult['testGuide'], asks: string[]): AgentResult['testGuide'] {
   if (!now || !old) return now ?? old
-  if (!asks.length || !asks.every((b) => b.startsWith(`${CASES_ONLY_TAG} Case «`))) return now
+  if (!asks.length || !asks.every((b) => b.startsWith(`${CASES_ONLY_TAG} Case «`) || b.startsWith(TOOL_ASK_HEAD))) return now
   const name = (s: string) => s.trim().toLowerCase()
   return {
     about: now.about || old.about,
@@ -300,11 +292,11 @@ export async function talkToAgent(taskId: number, text: string, branchConfirmed 
       if (on) {
         routed = on.title
         // The talk it carries on goes to the agent word for word (sectionPrompt); about points, it may fix them where they are felt.
-        body = sectionMessage(on.title, `${continueMark(on.ids)}\n${body}`, [], on.ids.length > 0)
+        body = sectionMessage(on.title, `${continueMark(on.ids)}\n${body}`, [], on.ids.length > 0 || 'chat')
       }
     }
   }
-  const via = routed ? `Gửi vào trao đổi của phần «${routed}» (nối tiếp câu bạn vừa hỏi về phần đó) — agent chỉ sửa phần này nên trả lời nhanh. Muốn nói về cả tài liệu thì bắt đầu tin bằng "Chung:".` : ''
+  const via = routed ? `Gửi vào trao đổi của phần «${routed}» (nối tiếp câu bạn vừa hỏi về phần đó) — phần khác mà tin này nói tới cũng được sửa. Muốn agent đọc lại cả tài liệu thì bắt đầu tin bằng "Chung:".` : ''
   if (listMessages(taskId).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running') || preparing.has(taskId)) {
     // Branch confirmed while the agent is on something that needs none (a sketch): the first coding turn waits in line.
     if (!body && branchConfirmed && !task.worktree) {
@@ -377,6 +369,23 @@ async function startTurn(taskId: number, extra = ''): Promise<Started> {
   }
 }
 
+/** Does this turn of a change's agent (re)write its items? The first scan, an ask to update them, the answer to its own question. The rest is talk. */
+function writesItems(before: MessageRow[], asks: string[]): boolean {
+  const last = before.findLast((m) => m.role === 'agent' && m.state === 'done')
+  if (!last || asks.some((b) => b.startsWith(UPDATE_ITEMS_TAG))) return true
+  try {
+    return parseAgentResult(JSON.parse(last.result || 'null'))?.status === 'question'
+  } catch {
+    return false
+  }
+}
+
+/** A scan of a change request, while another one of the same work is being scanned (or talked over). */
+function changeWaits(task: { id: number; featureId: number; mode: string }, extra = ''): boolean {
+  if (task.mode !== 'change' || !writesItems(listMessages(task.id), [extra, ...queuedMessages(task.id).map((q) => q.body)])) return false
+  return listTasks(task.featureId).some((t) => t.mode === 'change' && t.id !== task.id && (preparing.has(t.id) || listMessages(t.id).some((m) => m.role === 'agent' && m.state === 'running')))
+}
+
 async function startTurnClaimed(taskId: number, extra: string): Promise<Started> {
   const task = getTaskRow(taskId)
   const feature = task ? getFeature(task.featureId) : undefined
@@ -403,6 +412,11 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
     if (extra || !waiting.length) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
     const ahead = tasksWithQueue().indexOf(taskId)
     return { ok: true, queued: true, message: `Đang chạy đủ ${cfg.concurrency} agent — đã xếp hàng${ahead > 0 ? ` (thứ ${ahead + 1})` : ''}, tự chạy khi có agent rảnh.` }
+  }
+  // Change requests of one work are scanned one after the other: the later one reads what the earlier ones found.
+  if (changeWaits(task, extra)) {
+    if (extra || !queuedMessages(taskId).length) insertMessage({ taskId, role: 'user', body: extra, state: 'queued' })
+    return { ok: true, queued: true, message: 'Đang phân tích một CR khác của việc này — CR này chạy ngay sau đó để đối chiếu, bỏ phần trùng.' }
   }
   const claude = await checkClaude()
   if (!claude.ok) return { ok: false, message: claude.problem }
@@ -447,6 +461,9 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '', xcodeEnv(cfg, repo.id))
         const peer = await peerApps(feature, task).catch(() => ({ text: '', dirs: [] as string[] }))
         addDirs.push(...peer.dirs)
+        // A hand test's log the message points at: read whole, not only the excerpt in the message.
+        const { logDirsIn } = await import('./test-logs')
+        addDirs.push(...logDirsIn(queued.map((q) => q.body).join('\n')))
         // Tasks it goes with (SDK ⇄ app, not merged yet): their worktrees are read for the other side of the change.
         if (!task.uiMockup) {
           const { pairedTasks } = await import('./deps')
@@ -562,7 +579,8 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
 
       // How the user wants documents written (learnt from their own edits): every document turn reads it.
       const lessons = !sketchAsk && (mode === 'doc' || mode === 'analyze') ? await docLessonsText(mode === 'analyze' ? 'analysis' : isSpec(task) ? 'spec' : 'tdd').catch(() => '') : ''
-      const fullPrompt = `${prompt}${lessons}`
+      const otherText = mode === 'change' && writesItems(listMessages(taskId).filter((m) => m.id < replyId), [extra, ...queued.map((q) => q.body)]) ? await otherChanges(feature, taskId) : ''
+      const fullPrompt = `${prompt}${lessons}${otherText}`
       await fs.mkdir(LOG_DIR, { recursive: true })
       const logPath = path.join(LOG_DIR, `t${taskId}-m${replyId}${sketchAsk ? SKETCH_LOG : sectionTurn ? SECTION_LOG : ''}.jsonl`)
       await fs.writeFile(logPath, '')
@@ -621,6 +639,7 @@ async function drainQueue() {
     if (!task || !feature || feature.status === 'released') continue
     // Left the work / given back / held by a teammate: waits there (it runs once back), the rest of the queue goes on.
     if (await agentBlocked(id)) continue
+    if (changeWaits(task)) continue
     const q = queuedMessages(id)
     if (modeOf(task, feature) === 'code' && !(task.uiMockup && q.length && q.every((m) => m.body.startsWith(SKETCH_TAG))) && !(task.worktree && (await folderExists(task.worktree)))) continue
     if (q.length && q.every((m) => m.body === REVIEW_MARK)) {
@@ -787,7 +806,7 @@ async function firstPrompt(
     await notesLine(mode === 'analyze' || mode === 'lessons' || mode === 'plan' || mode === 'change' ? [repoName, ...others.map((o) => o.name)] : [repoName]),
     mode === 'change' ? await changeContext(feature) : '',
     workScope(feature),
-    mode === 'analyze' ? inProgressLines(feature) : '',
+    mode === 'analyze' ? await inProgressLines(feature) : '',
     mode === 'impact' && impactRanges(task.basis)
       ? impactRangeLines(feature, task, workdir, others)
       : mode === 'impact'
@@ -801,6 +820,7 @@ async function firstPrompt(
           }`,
         ].join('\n')
       : '',
+    mode === 'plan' && parseSteps(feature.steps).inProgress ? '- Việc đang làm dở: subtask "Rà soát & sửa code đã làm" (nếu bản phân tích có) giữ thành subtask riêng của repo đó; mọi subtask khác cùng repo đụng phần code đã làm ghi `after` subtask rà soát đó.' : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
@@ -869,7 +889,7 @@ function relatedTaskLines(feature: NonNullable<ReturnType<typeof getFeature>>, t
  * the agent builds and tests against the new SDK. Only when the SDK task has a
  * package built and nothing is embedded yet; the commit guard keeps it out of commits.
  */
-async function autoEmbedSdk(taskId: number, workdir: string): Promise<void> {
+export async function autoEmbedSdk(taskId: number, workdir: string): Promise<void> {
   const task = getTaskRow(taskId)
   if (!task) return
   const { isRustSdk } = await import('./sdk-local')
@@ -1007,9 +1027,6 @@ function asksOf(m: MessageRow): MessageRow[] {
 
 /* ── TDDs of one work talk to each other (SDK ⇄ app) ─────────────────────────────── */
 
-const PEER_ASK = '[Hỏi từ TDD '
-const PEER_REPLY = '[Trả lời từ TDD '
-
 /** The TDD tasks of the work's other repos, here: where a question of this TDD goes. */
 function peerDocTasks(task: { id: number; featureId: number; repoId: string }) {
   return listTasks(task.featureId).filter((t) => t.mode === 'doc' && !isSpec(t) && t.id !== task.id && t.repoId && t.repoId !== task.repoId)
@@ -1018,7 +1035,8 @@ function peerDocTasks(task: { id: number; featureId: number; repoId: string }) {
 /**
  * After a TDD turn: what it asked the other repo's TDD (`peer_asks`) goes to that TDD's agent, once each; and a turn
  * that answered such a question sends its answer back to the asking TDD. The two documents settle between themselves
- * what one could answer for the other — no open question left for the user to carry across.
+ * what one could answer for the other — no open question left for the user to carry across. Not without end: see
+ * peerRefusal for when the question goes to the user instead.
  */
 async function forwardPeerAsks(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult) {
   if (task.mode !== 'doc' || isSpec(task)) return
@@ -1035,20 +1053,33 @@ async function forwardPeerAsks(m: MessageRow, task: NonNullable<ReturnType<typeo
   const b = basisOf(task.id)
   const sent = (b.peerSent as Record<string, number> | undefined) ?? {}
   const left: string[] = []
+  // One message per TDD however many questions: one turn there, one answer back.
+  const byPeer = new Map<number, { to: (typeof peers)[number]; repo: string; texts: string[] }>()
   for (const a of out.peerAsks) {
     const to = peers.find((t) => (getRepo(t.repoId)?.name ?? '').toLowerCase() === a.repo.toLowerCase())
     if (!to) {
       left.push(`«${a.text}» (${a.repo}: chưa có task TDD ở máy này)`)
       continue
     }
-    const key = `${to.id}|${a.text}`
-    if (sent[key]) continue
-    const r = await talkToAgent(to.id, `${PEER_ASK}${me} · #${task.id}]\n${a.text}\n\nTDD ${me} (\`${docFileFor(me)}\`) cần điều này để hai tài liệu khớp. Trả lời trong \`reply\` (ngắn, cụ thể: API, kiểu, ai xử lý gì); nếu TDD của bạn thiếu / sai điểm này thì sửa luôn trong tài liệu. Câu hỏi chỉ PO / BE / khách quyết được thì nói rõ là vậy.`).catch(() => null)
-    if (r?.ok) sent[key] = Math.floor(Date.now() / 1000)
-    else left.push(`«${a.text}» (${a.repo}: ${r?.message ?? 'không gửi được'})`)
+    if (sent[`${to.id}|${a.text}`]) continue
+    const g = byPeer.get(to.id) ?? { to, repo: a.repo, texts: [] }
+    if (!g.texts.includes(a.text)) g.texts.push(a.text)
+    byPeer.set(to.id, g)
+  }
+  for (const { to, repo, texts } of byPeer.values()) {
+    const rounds = peerRounds({ id: task.id, msgs: listMessages(task.id) }, { id: to.id, msgs: listMessages(to.id) }, (x) => APP_ASK.test(x))
+    const no = peerRefusal({ state: to.state, published: Boolean(to.publish?.hash) }, rounds)
+    const ask = texts.length > 1 ? texts.map((t, i) => `${i + 1}. ${t}`).join('\n') : texts[0]!
+    const r = no
+      ? { ok: false, message: no }
+      : await talkToAgent(to.id, `${PEER_ASK}${me} · #${task.id}]\n${ask}\n\nTDD ${me} (\`${docFileFor(me)}\`) cần điều này để hai tài liệu khớp. Trả lời trong \`reply\` (ngắn, cụ thể: API, kiểu, ai xử lý gì${texts.length > 1 ? '; đủ từng câu theo số' : ''}); nếu TDD của bạn thiếu / sai điểm này thì sửa luôn trong tài liệu. Câu hỏi chỉ PO / BE / khách quyết được thì nói rõ là vậy.`).catch(() => null)
+    for (const t of texts) {
+      if (r?.ok) sent[`${to.id}|${t}`] = Math.floor(Date.now() / 1000)
+      else left.push(`«${t}» (${repo}: ${r?.message ?? 'không gửi được'})`)
+    }
   }
   patchBasis(task.id, { peerSent: sent })
-  if (left.length) insertMessage({ taskId: task.id, role: 'app', body: `Chưa chuyển được câu hỏi sang TDD repo kia:\n${left.map((x) => `- ${x}`).join('\n')}`, state: 'done' })
+  if (left.length) insertMessage({ taskId: task.id, role: 'app', body: `Chưa chuyển được câu hỏi sang TDD repo kia:\n${left.map((x) => `- ${x}`).join('\n')}\n\nBạn trả lời thẳng ở đây, hoặc xử lý xong thì nhắn agent hỏi lại.`, state: 'done' })
 }
 
 async function finalize(m: MessageRow) {
@@ -1126,6 +1157,14 @@ async function finalize(m: MessageRow) {
   if (!finishMessage(m.id, 'done', { body: `${out.reply || out.summary}${merged?.note ?? ''}${editNote}`, result: JSON.stringify(out), costUsd: cost })) return
   // Only to write down: kept for the one go once the code is done — nothing to click (`global`: the user decides, on the task).
   if (owner && isCoding(task) && out.docChange.length >= 10 && out.docScope === 'doc') await holdFromTurn(owner, task, m.id, out.docChange).catch((err) => console.error('[coding] hold', err))
+  // It read the log of a hand test: its conclusion is the case's result.
+  if (isCoding(task) && out.status === 'done') await (await import('./testing')).applyLogVerdict(task.id, m.id, out.summary).catch((err) => console.error('[coding] log verdict', err))
+  // Asked for a test tool: kept in the work's folder; it runs only when the user turns it on.
+  if (isCoding(task) && (out.testTools.length || out.testToolsBad.length) && asksOf(m).some((x) => x.body.startsWith(TOOL_ASK_HEAD))) {
+    const { saveTestTools } = await import('./test-tools')
+    const bad = [...out.testToolsBad, ...(await saveTestTools(task.featureId, out.testTools).catch((err: unknown) => [String(err)]))]
+    if (bad.length) insertMessage({ taskId: task.id, role: 'app', body: `Tool test agent viết có lỗi: ${bad.join('; ')}. Bấm «Nhờ agent sửa tool» ở tab Test.`, state: 'done' })
+  }
   // No code changed (cases rewritten, suggestions, points kept): the code, its commits, its tests and where the task stands stay as they were.
   const casesPrev = casesPrevOf(task.basis)
   // It changed code all the same (a note of the user asked for it): an ordinary turn, to approve and review.
@@ -1240,6 +1279,13 @@ async function finalize(m: MessageRow) {
   // The turn only rewrote the test cases (asked from the Testing step): the code did not change, nothing to review.
   const asked = asksOf(m)
   const casesOnly = mode === 'code' && asked.length > 0 && asked.every((x) => x.body.startsWith(CASES_ONLY_TAG))
+  // It left nothing to commit or push (read a test's log, answered a question): nothing to review, the task goes back to its PR.
+  if (mode === 'code' && state === 'ready' && !casesOnly && !task.uiMockup) {
+    const { settleReady } = await import('./pr')
+    const now = getTaskRow(task.id)
+    if (now) await settleReady(now).catch((err) => console.error('[coding] settle', err))
+    if (['pushed', 'pr'].includes(getTaskRow(task.id)?.state ?? '')) return
+  }
   // A document the user is editing waits for them to ask (userEditing).
   if (state === 'ready' && !casesOnly && !task.uiMockup && (mode === 'code' || (mode === 'doc' && !external && !userEditing(task.id, m.id))) && reviewsSinceUser(task.id) < reviewCap(mode)) await startReview(task.id)
 }
@@ -1247,39 +1293,37 @@ async function finalize(m: MessageRow) {
 /** How often each task's PR is asked for new comments (one GitHub query each). */
 const PR_POLL_MS = 3 * 60_000
 
+/** The user is looking at a PR with something nobody handled: read it at the next tick, not minutes later. */
+export const pollPrSoon = (taskId: number) => void g.__prPolled?.delete(taskId)
+
+/** A task whose PR the ticker looks after. */
+export const advisable = (t: { mode: string; branch: string; worktree: string; state: string }) => t.mode === 'code' && !!t.branch && !!t.worktree && ['pr', 'ready', 'committed', 'pushed'].includes(t.state)
+
+/** What the ticker handed to the agent already, one entry per try (see autoAdviceAction). */
+export function prAutoOf(basis: string | null): number[] {
+  try {
+    return (JSON.parse(basis || '{}') as { prAuto?: number[] }).prAuto ?? []
+  } catch {
+    return []
+  }
+}
+
 /**
- * New comments on a task's open PR (Copilot, teammates) go to its agent as they come, without a click: it checks
- * each and suggests, the user decides; nothing is changed or sent to GitHub by itself. Each comment is handed over
- * once (basis.prAuto), and again when the reviewer writes more in its thread; one closed, answered or already
- * spoken of is left alone.
+ * New comments on a task's open PR (Copilot, teammates) and Code review points go to its agent as they come, without a
+ * click: it checks each and suggests, the user decides; nothing is changed or sent to GitHub by itself.
  */
 async function tickPrComments(): Promise<void> {
   const polled = (g.__prPolled ??= new Map<number, number>())
   const now = Date.now()
-  const { prCommentsAction, fixCommentsAction } = await import('@/app/m/coding/actions')
+  const { autoAdviceAction } = await import('@/app/m/coding/actions')
   for (const f of listFeatures('active'))
     for (const t of listTasks(f.id)) {
-      if (t.mode !== 'code' || !t.branch || !t.worktree || !['pr', 'ready', 'committed', 'pushed'].includes(t.state)) continue
+      if (!advisable(t)) continue
       if (now - (polled.get(t.id) ?? 0) < PR_POLL_MS) continue
       polled.set(t.id, now)
       // Busy (a turn, a review or messages waiting): next time.
       if (preparing.has(t.id) || queuedMessages(t.id).length || listMessages(t.id).some((m) => (m.role === 'agent' || m.role === 'review') && m.state === 'running')) continue
-      const c = await prCommentsAction(t.id).catch(() => null)
-      if (!c?.ok || !c.pr || c.pr.state !== 'open') continue
-      const row = getTaskRow(t.id)
-      let handled: number[] = []
-      try {
-        handled = (JSON.parse(row?.basis || '{}') as { prAuto?: number[] }).prAuto ?? []
-      } catch {
-        /* none */
-      }
-      // What the agent already spoke of has an `action`; the rest is told apart by its newest comment, so a thread the
-      // reviewer wrote in again goes once more, and a turn that failed is not started over every few minutes.
-      const todo = (c.threads ?? []).filter((th) => !th.answered && !th.closed && !th.action && !handled.includes(th.lastId))
-      if (todo.length) patchBasis(t.id, { prAuto: [...handled, ...todo.map((th) => th.lastId)] })
-      const fresh = todo.map((th) => th.commentId)
-      if (!fresh.length) continue
-      const r = await fixCommentsAction(t.id, fresh).catch((err: unknown) => ({ ok: false, message: String(err) }))
+      const r = await autoAdviceAction(t.id).catch((err: unknown) => ({ ok: false, message: String(err) }))
       if (!r.ok) console.error('[coding] pr comments', t.id, r.message)
     }
 }
@@ -1301,20 +1345,56 @@ function workScope(feature: NonNullable<ReturnType<typeof getFeature>>): string 
 }
 
 /** A work brought in half-way: the analysis says what is done, in progress and left, from the code itself. */
-function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): string {
+export async function inProgressLines(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
   const ip = parseSteps(feature.steps).inProgress
   if (!ip) return ''
   return [
     '## Việc đang làm dở — phân tích theo hiện trạng',
     'Việc này đã có tài liệu (docs/refs/) và đã code một phần trước khi vào module này. Đừng phân tích như làm từ đầu:',
-    '- Đọc code trên nhánh cha của từng repo (đường dẫn ở trên) và các nhánh task của việc (`git branch -r --list "origin/ctalk/task/*" "origin/task/*"`, `git log origin/<nhánh cha>..origin/<nhánh>`), đối chiếu với tài liệu.',
+    '- App đã đọc git sẵn cho bạn (mục "Hiện trạng git" bên dưới): commit trên nhánh cha từng repo (kèm file mỗi commit) và các nhánh task. Dùng danh sách đó, đọc code bằng Read / Grep (repo khác: theo đường dẫn ở trên), đối chiếu với tài liệu.',
+    '- Lệnh git chỉ chạy được ở THƯ MỤC HIỆN TẠI, gọi thẳng từng lệnh: `git log …`, `git show <sha>`, `git diff A...B` — không `cd`, không `git -C`, không nối `&&` / `|` / `;`, không `git branch` (bị chặn). Repo khác không chạy git được: dùng danh sách bên dưới + Read.',
     '- Trong bản phân tích có mục `## Hiện trạng` với bảng cho TỪNG repo: yêu cầu · trạng thái (Đã làm / Đang làm / Chưa làm / Không làm (phạm vi)) · dẫn chứng (file: symbol, nhánh, commit) · chỗ code đang lệch tài liệu.',
     '- Repo chưa có dòng code nào của việc (vd iOS Classic): mọi yêu cầu trong phạm vi là "Chưa làm" — vẫn chỉ ra file / màn cần sửa; phần app kia đã làm là mẫu tham chiếu cho logic dùng chung.',
-    '- Đề xuất task (`tasks`) CHỈ cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Đề xuất task (`tasks`) cho phần còn lại (đang làm dở + chưa làm), không lặp lại phần đã xong.',
+    '- Phần ĐÃ LÀM còn việc (code lệch tài liệu, lỗi thấy được, US đã làm mà thiếu test): thêm ĐÚNG MỘT task "Rà soát & sửa code đã làm" cho mỗi repo có việc như vậy, đặt ĐẦU danh sách task của repo đó (task SDK vẫn trước task app). `note` liệt kê từng mục cần sửa / test cần viết (US · file: symbol · lệch gì / lỗi gì / thiếu test nào) — task này chỉ đưa code đã có về đúng tài liệu và đủ test, không làm US mới; các task khác tách nhánh sau khi nó merge (trừ khi không đụng phần code cũ). Repo không có mục nào như vậy: không thêm task rà soát.',
     ip.note ? `- Người dùng mô tả hiện trạng: ${ip.note}` : '',
+    await inProgressGit(feature),
   ]
     .filter(Boolean)
     .join('\n')
+}
+
+/** What git says about a half-done work, read by the app (the agent cannot run git outside its own folder). */
+async function inProgressGit(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
+  const cfg = getCodingConfig()
+  const out: string[] = ['### Hiện trạng git (app đọc từ origin)']
+  for (const fr of featureRepos(feature)) {
+    const repo = getRepo(fr.repoId)
+    if (!repo) continue
+    const main = syncOf(cfg, fr.repoId).from
+    const parent = `refs/remotes/origin/${fr.baseRef}`
+    out.push(`#### ${repo.name} — nhánh cha \`${fr.baseRef}\` (so với \`${main}\`)`)
+    const mb = await mergeBase(repo.localPath, parent, `refs/remotes/origin/${main}`).catch(() => null)
+    if (!mb) {
+      out.push('- (không đọc được nhánh cha / nhánh gốc trên origin)')
+      continue
+    }
+    const commits = await commitsWithFiles(repo.localPath, mb, parent, 80)
+    out.push(commits.length ? `- ${commits.length >= 80 ? '80 commit mới nhất' : `${commits.length} commit`} của việc trên nhánh cha (cũ → mới):` : '- Nhánh cha chưa có commit nào của việc.')
+    for (const c of commits) out.push(`  - \`${c.sha}\` ${c.date} ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 12).join(', ')}${c.files.length > 12 ? ` (+${c.files.length - 12})` : ''}` : ''}`)
+    const branches = await taskBranchesOf(repo.localPath, fr.baseRef, main, taskPrefixesOf(cfg, fr.repoId)).catch(() => [])
+    if (!branches.length) {
+      out.push('- Nhánh task: không có.')
+      continue
+    }
+    out.push('- Nhánh task:')
+    for (const b of branches.slice(0, 20)) {
+      out.push(`  - \`${b.branch}\` — ${b.merged ? 'đã merge vào nhánh cha' : `chưa merge, ${b.ahead} commit chưa vào nhánh cha`} (${b.date})`)
+      if (b.merged) continue
+      for (const c of await commitsWithFiles(repo.localPath, parent, `refs/remotes/origin/${b.branch}`, 15)) out.push(`    - \`${c.sha}\` ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 8).join(', ')}${c.files.length > 8 ? ` (+${c.files.length - 8})` : ''}` : ''}`)
+    }
+  }
+  return out.join('\n')
 }
 
 /* ── the other app (iOS Lite ↔ iOS Classic) ─────────────────────────────── */
@@ -1375,6 +1455,25 @@ async function peerApps(feature: NonNullable<ReturnType<typeof getFeature>>, tas
 
 /* ── change requests ───────────────────────────────────────────────────── */
 
+/** The open requests the turn's prompt carried (otherChanges). */
+function checkedWithOf(basis: string): string[] | undefined {
+  try {
+    return (JSON.parse(basis || '{}') as { checkedWith?: string[] }).checkedWith
+  } catch {
+    return undefined
+  }
+}
+
+/** What the other open change requests still have to do, for a turn that writes this one's items; notes which were compared. */
+async function otherChanges(feature: NonNullable<ReturnType<typeof getFeature>>, taskId: number): Promise<string> {
+  const cr = await changeOfTask(feature.folder, taskId)
+  if (!cr) return ''
+  const all = await listChanges(feature.folder)
+  patchBasis(taskId, { checkedWith: othersOpen(all, cr).map((c) => c.id) })
+  const text = othersBlock(all, cr)
+  return text ? `\n\n${text}` : ''
+}
+
 /** What the change-request agent needs to place its items: every document with its parts, every task with its branch. */
 async function changeContext(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
   const docs: string[] = []
@@ -1418,10 +1517,9 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
   const msgs = listMessages(taskId)
   const idx = msgId ? msgs.findIndex((m) => m.id === msgId) : -1
   const before = idx > 0 ? msgs.slice(0, idx) : []
-  const firstScan = !before.some((m) => m.role === 'agent' && m.state === 'done')
   const prevAgent = [...before].reverse().findIndex((m) => m.role === 'agent')
   const asks = (prevAgent >= 0 ? before.slice(before.length - prevAgent) : before).filter((m) => m.role === 'user')
-  const update = firstScan || asks.some((m) => m.body.startsWith(UPDATE_ITEMS_TAG))
+  const update = writesItems(before, asks.map((m) => m.body))
   if (!update) {
     // A thread handed to the agent: its reading goes into that thread, beside the answer it read.
     const about = [...new Set(asks.flatMap((m) => threadsOfAsk(m.body)))]
@@ -1455,8 +1553,10 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     return
   }
   const applyNext = Boolean(cr.applyNext && out && out.status !== 'blocked')
-  await saveChange(feature.folder, {
+  const checkedWith = out && out.status !== 'blocked' ? checkedWithOf(getTaskRow(taskId)?.basis ?? '') : undefined
+  const saved: ChangeRequest = {
     ...cr,
+    ...(checkedWith ? { checkedWith } : {}),
     applyNext: false,
     // The items now carry these outcomes.
     syncedOutcomes: out && out.status !== 'blocked' ? outcomesKey(threads) : cr.syncedOutcomes,
@@ -1469,9 +1569,17 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     // A turn that only answered (no items back) keeps the list; a re-scan keeps what was already ticked off (same title).
     items: !out?.changeItems.length ? cr.items : out.changeItems.map((it, i) => {
       const prev = cr.items.find((x) => x.title === it.title && x.state !== 'todo')
-      return { ...it, n: i + 1, state: prev?.state ?? 'todo', why: prev?.why ?? '', at: prev?.at ?? at }
+      return { ...it, n: i + 1, state: prev?.state ?? 'todo', why: prev?.why ?? '', at: prev?.at ?? at, ...(prev?.mergedInto ? { mergedInto: prev.mergedInto } : {}) }
     }),
-  })
+  }
+  await saveChange(feature.folder, saved)
+  // Items of other open requests this one carries now: ticked off there, after this one is safely written.
+  if (out?.replaces.length) {
+    const merged = replaceItems(await listChanges(feature.folder), saved, out.replaces, at)
+    for (const c of merged) await saveChange(feature.folder, c)
+    if (merged.length)
+      insertMessage({ taskId, role: 'app', body: `Đã bỏ phần trùng với CR khác: ${merged.map((c) => `${c.id} mục ${c.items.filter((i) => i.mergedInto === saved.id && i.at === at).map((i) => i.n).join(', ')}`).join('; ')}. Cần giữ riêng thì bấm «Mở lại» ở mục đó.`, state: 'done' })
+  }
   // Hands-off: the items now carry what was agreed — apply the document ones (undo stays possible).
   if (applyNext) {
     const apply = changeApplier()
@@ -1608,7 +1716,9 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
   const onPoints = asks.some((a) => isPointAsk(a.text))
   // «Cập nhật đồng bộ»: the whole document made consistent in this one turn — a fix held to one part put others out of step.
   const sync = asks.some((a) => impactAsked(a.text))
-  const wide = onPoints || sync
+  // Typed in the chat: about whatever it names, not only the part whose talk it carries on.
+  const chat = asks.some((a) => isContinuation(a.text))
+  const wide = onPoints || sync || chat
   // Parts the user wrote stay theirs unless asked about (finalizeSections drops such edits): said here, so the agent reports instead.
   const byHand = sync && !onPoints && mode === 'doc' ? userPartsOf(task.id).filter((t) => !targets.includes(t)) : []
   // Earlier feedback on the same parts, so the agent does not undo what was agreed (a part whose talk is carried on gets it whole above).
@@ -1633,6 +1743,8 @@ async function sectionPrompt(task: NonNullable<ReturnType<typeof getTaskRow>>, f
       ? `Người dùng đang duyệt ${what} theo từng phần và vừa nhờ xử lý góp ý của reviewer. Sửa ở MỌI phần góp ý cần đổi (xem "Khi xử lý góp ý của reviewer"); trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`
       : sync
         ? `Người dùng đang duyệt ${what} theo từng phần; vài phần đang lệch nhau sau các lần sửa trước và người dùng nhờ ĐỒNG BỘ CẢ TÀI LIỆU trong một lượt. Sửa mọi phần cần đổi để tài liệu khớp nhau; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — chỗ không liên quan giữ nguyên văn.`
+        : chat
+        ? `Người dùng đang duyệt ${what} và nhắn từ khung chat (nối tiếp trao đổi về một phần). Sửa MỌI chỗ tin nhắn nói tới, kể cả ở phần khác; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — chỗ không liên quan giữ nguyên.`
         : `Người dùng đang duyệt ${what} theo từng phần và vừa góp ý. Sửa ĐÚNG phần được góp ý; trả chỗ sửa trong \`edits\` (sửa nhỏ) hoặc cả phần trong \`parts\` (viết lại phần lớn), app tự ghép vào tài liệu — các phần khác giữ nguyên.`,
     `Bạn ở bản sao CHỈ ĐỌC của repo (và các thư mục được thêm: thư mục dùng chung ${feature.folder}, coding-kit). Không sửa file. Cần kiểm chứng thì đọc nhanh đúng chỗ (grep / đọc vài file) — KHÔNG phân tích lại từ đầu. Mỗi lần gọi Bash một lệnh.`,
     mode === 'doc' && !isSpec(task) ? peerDocLine(feature, task, getRepo(task.repoId)?.name ?? '') : '',
@@ -2589,6 +2701,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
   const askedFor: string[] = []
   // The reviewer's points it was asked about (to fix, or talked over).
   const askedPoints: string[] = []
+  // Typed in the chat (or the app's retry of a turn already let through): it may change whatever part it names.
+  let anyPart = false
   if (mode === 'doc') {
     const before = listMessages(task.id).filter((x) => x.id < m.id)
     const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
@@ -2596,15 +2710,17 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       const sec = x.role === 'user' && x.state !== 'cancelled' ? parseSectionMessage(x.body) : null
       if (!sec) continue
       askedFor.push(sec.title)
+      if (isContinuation(sec.text) || sec.text.startsWith(EDIT_TAG)) anyPart = true
       if (isPointAsk(sec.text)) askedPoints.push(...pointIdsOf(sec.text))
     }
   }
-  const theirs = (t: string) => !askedPoints.length && mine.includes(t) && !askedFor.includes(t)
+  const theirs = (t: string) => !anyPart && !askedPoints.length && mine.includes(t) && !askedFor.includes(t)
   if (mode === 'doc' && !out.doc && !out.parts.length && !out.edits.length && KEEP_MARK.test(out.reply || out.summary || '') && feature) await settleTalkedPoints(feature, task, m.id)
   const kept = [...new Set([...out.parts.map((p) => p.title), ...out.edits.map((x) => x.part)].filter(theirs))]
   if (kept.length) {
-    out = { ...out, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
-    note += notApplied(kept.map((t) => ({ part: t, why: 'phần của bạn (bạn tự sửa / nhờ sửa theo ý bạn) mà lượt này không hỏi tới — app giữ nguyên bản của bạn; agent đề xuất đổi, xem lại nếu cần' })))
+    const now = feature ? (await docFile(feature, task, mode).catch(() => ({ raw: '' }))).raw : ''
+    const withheld = { base: Object.fromEntries(splitSections(now).filter((p) => kept.includes(p.title)).map((p) => [p.title, p.hash])), parts: out.parts.filter((p) => theirs(p.title)), edits: out.edits.filter((x) => theirs(x.part)) }
+    out = { ...out, withheld, parts: out.parts.filter((p) => !theirs(p.title)), edits: out.edits.filter((x) => !theirs(x.part)) }
   }
   // The reviewer's points this fix dealt with (asked for, or settled along the way): marked fixed — once the change is in.
   const sent = Boolean(out.parts.length || out.edits.length)
@@ -2672,7 +2788,8 @@ async function finalizeSections(m: MessageRow, task: NonNullable<ReturnType<type
       note += `\n\nĐã xử lý xong góp ý của reviewer: ${done.map((x) => x.id).join(', ')}.`
     }
   }
-  const reply = `${out.reply || out.summary || (out.status === 'question' ? out.question : '')}${note}`
+  // First, not under an answer that reads as if everything went in.
+  const reply = `${kept.length ? withheldNote(kept) : ''}${out.reply || out.summary || (out.status === 'question' ? out.question : '')}${note}`
   if (!finishMessage(m.id, out.status === 'blocked' ? 'failed' : 'done', { body: reply, message: out.status === 'blocked' ? reply : '', result: JSON.stringify(out), costUsd: cost })) return
   // Back to where it was (reported analysis / ready document); a document changed this way needs a new review before publishing.
   patchTask(task.id, { state: mode === 'analyze' ? 'reported' : 'ready', costUsd: task.costUsd + cost })
@@ -2782,6 +2899,23 @@ function userEditing(taskId: number, turnId: number): boolean {
   // The messages this turn answers: the user's since the last agent / review / app message.
   const from = before.map((x) => x.role !== 'user').lastIndexOf(true)
   return before.slice(from + 1).some((x) => x.role === 'user' && x.state !== 'cancelled' && !loopAsk(x.body))
+}
+
+/** The latest answer, when its changes to the user's own parts were held back and not put in since. */
+export function lastWithheld(taskId: number): { id: number; parts: string[] } | null {
+  const m = listMessages(taskId).findLast((x) => x.role === 'agent' && x.state === 'done')
+  return m && withheldParts(m.body).length && basisOf(taskId).withheldDone !== m.id ? { id: m.id, parts: withheldParts(m.body) } : null
+}
+
+/** Those changes: kept with the answer, or (answers from before that) read from the turn's log. */
+export async function withheldChanges(taskId: number, msgId: number): Promise<NonNullable<AgentResult['withheld']> | null> {
+  const held = lastWithheld(taskId)
+  const m = held?.id === msgId ? listMessages(taskId).find((x) => x.id === msgId) : undefined
+  if (!held || !m) return null
+  const saved = parseResult(m.result)?.withheld
+  if (saved) return saved
+  const out = m.logPath ? parseAgentResult(lastResult(await readLog(m.logPath))?.structured_output) : null
+  return out ? { parts: out.parts.filter((p) => held.parts.includes(p.title)), edits: out.edits.filter((x) => held.parts.includes(x.part)) } : null
 }
 
 /**
@@ -3937,6 +4071,7 @@ export async function refreshStatus(featureId: number) {
   ).catch((err) => console.error('[coding] status', err))
   // The same, machine-readable, so teammates' apps show this member's tasks, approvals and reviews.
   await writeTeamFile(featureId, (feat, t) => docPath(feat, t)).catch((err) => console.error('[coding] team file', err))
+  shareTestingSoon(featureId)
 }
 
 export async function stopAgent(taskId: number, message = 'Bạn đã dừng agent.') {
@@ -4000,11 +4135,14 @@ export interface TurnView {
   activity: LogLine[]
   /** A running turn: when its log last grew (epoch seconds) — quiet for long means it is writing its answer. */
   lastLogAt?: number
+  /** The parts it changed that the app held back: «Áp dụng các chỗ sửa này». */
+  withheld?: string[]
 }
 
 export async function listTurns(taskId: number): Promise<TurnView[]> {
   // Line-keeping markers (an empty start, a review waiting) are not something anyone said.
   const rows = listMessages(taskId).filter((m) => !(m.role === 'user' && (m.body === REVIEW_MARK || !m.body.trim())))
+  const held = lastWithheld(taskId)
   return Promise.all(
     rows.map(async (m) => {
       let result: AgentResult | null = null
@@ -4013,7 +4151,7 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
       } catch {}
       // The chat never shows the document a turn wrote (the document panel reads the file): sent whole on
       // every poll it made the task page megabytes. What the turn changed stays — part titles, edit places.
-      if (result) result = { ...result, doc: '', parts: result.parts.map((x) => ({ ...x, markdown: '' })), edits: result.edits.map((x) => ({ part: x.part, find: '', replace: '' })) }
+      if (result) result = { ...result, withheld: undefined, doc: '', parts: result.parts.map((x) => ({ ...x, markdown: '' })), edits: result.edits.map((x) => ({ part: x.part, find: '', replace: '' })) }
       return {
         id: m.id,
         role: (m.role === 'agent' || m.role === 'app' || m.role === 'review' ? m.role : 'user') as TurnView['role'],
@@ -4021,6 +4159,7 @@ export async function listTurns(taskId: number): Promise<TurnView[]> {
         state: m.state,
         message: m.message,
         result,
+        ...(held?.id === m.id ? { withheld: held.parts } : {}),
         costUsd: m.costUsd,
         createdAt: m.createdAt,
         review: m.role === 'review' && m.result ? (() => { try { return parseReviewResult(JSON.parse(m.result)) } catch { return null } })() : null,

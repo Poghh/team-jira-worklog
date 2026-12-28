@@ -59,7 +59,8 @@ export function LeaveButton({ featureId }: { featureId: number }) {
           error={err}
           actions={[
             {
-              label: busy ? 'Agent đang soạn bàn giao…' : 'Rời việc',
+              label: 'Rời việc',
+              busyLabel: 'Agent đang soạn bàn giao…',
               primary: true,
               onClick: () =>
                 start(async () => {

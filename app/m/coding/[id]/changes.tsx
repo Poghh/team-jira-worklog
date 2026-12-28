@@ -10,7 +10,7 @@ import { REF_ACCEPT, REF_FORMATS } from '@/lib/modules/coding/model'
 import { BACK_BTN, BTN, BTN_GHOST, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { ConfirmDialog } from '../confirm'
 import { Help } from '../help'
-import { type ChangeView, type HistoryEvent, type TakeOverDoc, takeOverAndApplyAction, setChangeAutoAction, undoChangeAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
+import { type ChangeView, type HistoryEvent, type TakeOverDoc, takeOverAndApplyAction, setChangeAutoAction, undoChangeAction, dedupeChangesAction, setChangeItemAction, threadAction, updateChangeItemsAction, applyAllDocItemsAction, changeLinkAction, changeRequestsAction, createChangeAction, historyAction, historyFileAction } from '../actions'
 
 const KIND = { doc: 'Sửa tài liệu', update: 'Sửa code đã làm', task: 'Việc code mới' } as const
 
@@ -28,6 +28,33 @@ function Head({ feature: f, title, back }: { feature: FeatureHead; title: string
         <span className="font-mono font-normal text-ink-3">{f.jiraKey}</span> {title}
       </h1>
     </header>
+  )
+}
+
+/** Open requests that ask for the same things: one button has an agent merge them. */
+function OverlapBar({ featureId, ids, onDone }: { featureId: number; ids: string[]; onDone: () => Promise<void> }) {
+  const [msg, setMsg] = useState('')
+  const [busy, start] = useTransition()
+  return (
+    <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+      <span className="min-w-0 flex-1">{ids.join(', ')} cùng sửa một số chỗ. Gộp trước khi áp dụng để không sửa hai lần.</span>
+      <button
+        type="button"
+        className={BTN_PRI}
+        disabled={busy}
+        onClick={() =>
+          start(async () => {
+            const r = await dedupeChangesAction(featureId)
+            setMsg(r.message)
+            await onDone()
+          })
+        }
+      >
+        {busy ? 'Đang gửi…' : 'Bỏ phần trùng'}
+      </button>
+      <Help text="Agent của CR trùng nhiều nhất đối chiếu các CR này (một lượt, tốn phí): gộp mục trùng về CR đó, đánh dấu bỏ mục cũ (mở lại được). Chỗ hai CR trái nhau thì agent hỏi bạn. Chưa sửa tài liệu nào." />
+      {msg && <span className="basis-full text-ink-2">{msg}</span>}
+    </div>
   )
 }
 
@@ -83,6 +110,10 @@ export function ChangesScreen({ feature: f }: { feature: FeatureHead }) {
           + Thay đổi yêu cầu mới
         </button>
       )}
+      {(() => {
+        const ids = (list ?? []).filter((c) => c.overlap.length).map((c) => c.id)
+        return ids.length > 1 && list?.some((c) => c.mine && c.overlap.length) ? <OverlapBar featureId={f.id} ids={ids} onDone={load} /> : null
+      })()}
       <section aria-label="Danh sách thay đổi yêu cầu" className="overflow-hidden rounded-[9px] border border-line bg-surface">
         {list === null ? (
           <div className="p-4 text-[12.5px] text-ink-3">{msg || 'Đang đọc…'}</div>
@@ -577,6 +608,7 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
             </details>
           )}
           <TeamThreads featureId={featureId} c={c} reload={reload} />
+          {c.mine && c.overlap.length > 0 && <OverlapBar featureId={featureId} ids={[c.id, ...c.overlap]} onDone={reload} />}
           {c.mine && c.items.some((i) => i.state === 'todo') && (
             <div className={'flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-[12.5px] ' + (waiting ? 'border-line bg-surface-2' : 'border-accent/40 bg-accent-soft')}>
               <span className="min-w-0 flex-1">
@@ -701,13 +733,31 @@ function ChangeCard({ featureId, c, reload, defaultOpen, detail }: { featureId: 
                   {[it.kind === 'doc' ? `${DOC[it.doc]}${it.repo ? ` ${it.repo}` : ''}${it.part ? ` — phần «${it.part}»` : ''}` : '', it.task ? `task ${it.task}` : '', it.kind === 'task' && it.repo ? it.repo : ''].filter(Boolean).join(' · ')}
                 </div>
                 <div className="whitespace-pre-wrap text-ink-2">{it.note}</div>
-                {it.state === 'skipped' && it.why && <div className="text-[12px] text-ink-3">Không cần: {it.why}</div>}
+                {it.state === 'skipped' && it.why && <div className="text-[12px] text-ink-3">{it.mergedInto ? it.why : `Không cần: ${it.why}`}</div>}
                 {it.state === 'done' && it.why && <div className="text-[12px] text-good">✓ {it.why}</div>}
                 {it.state === 'todo' && it.waitDocs ? <div className="text-[12px] text-ink-2">⏳ {it.why}</div> : null}
 
               </div>
+              {it.mergedInto && c.mine && c.status === 'ready' && (
+                <button
+                  type="button"
+                  className={BTN_GHOST}
+                  disabled={busy}
+                  title="Mục này lại chờ áp dụng riêng ở CR này"
+                  onClick={() =>
+                    start(async () => {
+                      const r = await setChangeItemAction(featureId, c.base, it.n, 'todo')
+                      setBad(!r.ok)
+                      setMsg(r.message)
+                      await reload()
+                    })
+                  }
+                >
+                  Mở lại
+                </button>
+              )}
               <span className={'shrink-0 rounded px-1.5 py-[1px] text-[11px] font-semibold ' + (it.state === 'done' ? 'bg-good-soft text-good' : it.state === 'skipped' ? 'bg-surface-2 text-ink-3' : waiting ? 'bg-surface-2 text-ink-2' : 'bg-warn-soft text-warn')}>
-                {it.state === 'done' ? 'Đã áp dụng' : it.state === 'skipped' ? 'Không làm' : waiting ? 'Chờ chốt trao đổi' : it.waitDocs ? 'Chờ duyệt tài liệu' : 'Chờ áp dụng'}
+                {it.state === 'done' ? 'Đã áp dụng' : it.state === 'skipped' ? (it.mergedInto ? 'Đã gộp / bỏ trùng' : 'Không làm') : waiting ? 'Chờ chốt trao đổi' : it.waitDocs ? 'Chờ duyệt tài liệu' : 'Chờ áp dụng'}
               </span>
             </div>
           ))}

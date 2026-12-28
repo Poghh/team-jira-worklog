@@ -319,9 +319,11 @@ export const SECTION_TAG = (title: string) => `[Phần «${title}»]`
  * too), so the note does not hold the agent to this part (it refused the other parts R6 needed changed). The same
  * for a sync of the parts out of step (impactAsk): held to one part, each fix put another part out of step.
  */
-export function sectionMessage(title: string, text: string, approved: string[], wide = false): string {
+export function sectionMessage(title: string, text: string, approved: string[], wide: boolean | 'chat' = false): string {
   const note = impactAsked(text)
     ? `(Đồng bộ tài liệu: sửa mọi phần cần đổi để cả tài liệu khớp nhau, kể cả phần đã duyệt — nói rõ đã sửa phần nào. Trả lời ngắn trong \`reply\`.)`
+    : wide === 'chat'
+    ? `(Nhắn từ khung chat: sửa mọi chỗ tin này nói tới, kể cả ở phần khác và phần đã duyệt — nói rõ đã sửa phần nào; chỗ không liên quan giữ nguyên văn. Trả lời ngắn trong \`reply\`.)`
     : wide
     ? `(Góp ý của reviewer: sửa mọi phần mà góp ý cần đổi, kể cả phần đã duyệt — nói rõ đã sửa phần nào. Trả lời ngắn trong \`reply\`.)`
     : `(Chỉ sửa phần «${title}»; các phần khác giữ nguyên văn${approved.length ? ` — đã duyệt: ${approved.map((t) => `«${t}»`).join(', ')}` : ''}. Trả lời ngắn trong \`reply\`.)`
@@ -332,7 +334,7 @@ export function sectionMessage(title: string, text: string, approved: string[], 
 export function parseSectionMessage(body: string): { title: string; text: string } | null {
   const m = /^\[Phần «(.+?)»\]\s*([\s\S]*)$/.exec(body)
   if (!m) return null
-  return { title: m[1], text: m[2].replace(/\n*\((Chỉ sửa phần «|Góp ý của reviewer: sửa mọi phần|Đồng bộ tài liệu: sửa mọi phần)[\s\S]*$/, '').trim() }
+  return { title: m[1], text: m[2].replace(/\n*\((Chỉ sửa phần «|Góp ý của reviewer: sửa mọi phần|Đồng bộ tài liệu: sửa mọi phần|Nhắn từ khung chat: sửa mọi chỗ)[\s\S]*$/, '').trim() }
 }
 
 /**
@@ -347,4 +349,16 @@ export function notApplied(items: Array<{ part: string; why: string }>): string 
     per.set(x.part, list)
   }
   return per.size ? `\n\n${[...per].map(([part, why]) => `Chưa áp dụng vào «${part}»: ${why.join('; ')}.`).join('\n')}` : ''
+}
+
+const NOT_ASKED = 'phần của bạn (bạn tự sửa / nhờ sửa theo ý bạn) mà lượt này không hỏi tới'
+
+/** Changes the agent made to parts that are the user's own, not asked about: held back, put in by one click (withheldParts). */
+export const withheldNote = (titles: string[]): string => `**App chưa ghi vào tài liệu**: ${titles.map((t) => `«${t}»`).join(', ')} là phần của bạn mà lượt này không hỏi tới. Bấm «Áp dụng các chỗ sửa này» bên dưới nếu bạn muốn đổi.\n\n`
+
+/** The parts whose changes an answer held back, read off its text (answers from before `withheldNote` too). */
+export function withheldParts(body: string): string[] {
+  const now = /^\*\*App chưa ghi vào tài liệu\*\*: (.+?) là phần của bạn/.exec(body)
+  if (now) return [...now[1].matchAll(/«(.+?)»(?=, «|$)/g)].map((x) => x[1])
+  return [...body.matchAll(/^Chưa áp dụng vào «(.+)»: (.*)$/gm)].filter((x) => x[2].includes(NOT_ASKED)).map((x) => x[1])
 }

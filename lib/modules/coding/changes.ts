@@ -22,6 +22,8 @@ export interface ChangeItem extends ChangeItemOut {
   at: string
   /** update: held until these document tasks (the code task's own spec / TDD, changed by the same request) are approved again (held-items.ts); empty = only for the code to be let go on (`stopsCode`). */
   waitDocs?: number[]
+  /** skipped: the change request whose scan took this item over (change-overlap.ts). */
+  mergedInto?: string
 }
 
 /** A document attached to a change request: a file / Confluence page saved in docs/refs/, or a plain link. */
@@ -64,6 +66,8 @@ export interface ChangeRequest {
   stopsCode?: { at: string; by: string }
   /** The agreed outcomes the items were last updated with (outcomesKey): nothing new to fold in while they match. */
   syncedOutcomes?: string
+  /** The other open requests its last scan was compared with. */
+  checkedWith?: string[]
 }
 
 /** What was agreed with the teams, as one comparable string. */
@@ -240,6 +244,9 @@ export async function backupsOf(folder: string, base: string): Promise<Array<{ f
 export async function dropBackups(folder: string, base: string) {
   await fs.rm(backupDir(folder, base), { recursive: true, force: true })
 }
+
+/** Asks the change's agent to compare its items with the other open requests (the prompt carries theirs: change-overlap.ts). */
+export const dedupeMessage = (ids: string[]): string => `${UPDATE_ITEMS_TAG} Đối chiếu với ${ids.join(', ')} và bỏ phần trùng: gộp các mục trùng vào danh sách của bạn, khai mục đã gộp trong replaces, trả lại đầy đủ items, cập nhật summary và report. Chỗ nào trái nhau thì hỏi tôi.`
 
 /** The message that folds what was agreed with the teams into the items. */
 export function updateItemsMessage(cr: ChangeRequest): string {

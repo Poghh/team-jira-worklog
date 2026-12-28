@@ -194,8 +194,8 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
   const discussing = new Set(db.select().from(codingDiscuss).where(eq(codingDiscuss.state, 'running')).all().map((m) => m.taskId))
 
   for (const t of db.select().from(codingTasks).all()) {
-    // Only a code task owns its worktree; the others point at a read-only one (listed below with those).
-    if (!t.worktree || t.mode !== 'code') continue
+    // Code, resolve and sync tasks own their worktree; the others point at a read-only one (listed below with those).
+    if (!t.worktree || !['code', 'resolve', 'sync'].includes(t.mode)) continue
     const wt = t.worktree
     const f = getFeature(t.featureId)
     const key = t.jiraKey || t.title
@@ -203,7 +203,7 @@ export async function buildItems(): Promise<{ root: string; items: StorageItem[]
     const busyName = busy.filter((b) => b.worktree === name || b.worktree === `${name}-${syncOf(cfg, t.repoId).from}`)
     const live = running(t.id) ? 'Agent đang chạy' : discussing.has(t.id) ? 'Đang trao đổi với Claude trên task này' : ''
     const done = t.state === 'merged' || f?.status === 'released' || f?.status === 'archived'
-    const label = `${key}${t.uiMockup ? ` (mockup ${t.branch.replace(/^.*\//, '')})` : ''}`
+    const label = `${key}${t.uiMockup ? ` (mockup ${t.branch.replace(/^.*\//, '')})` : t.mode === 'resolve' ? ' (resolve)' : t.mode === 'sync' ? ' (đồng bộ)' : ''}`
     const where = `${f?.title ?? ''} · ${t.branch}`.replace(/^ · /, '')
     known.add(path.resolve(wt))
     const d = derivedOf(wt)

@@ -59,6 +59,13 @@ export async function refExists(repoPath: string, ref: string): Promise<boolean>
   }
 }
 
+/** Where a branch is checked out, from `git worktree list --porcelain`. */
+export const worktreeOf = (list: string, branch: string) =>
+  list
+    .split('\n\n')
+    .find((x) => x.split('\n').includes(`branch refs/heads/${branch}`))
+    ?.match(/^worktree (.+)$/m)?.[1] ?? ''
+
 /**
  * The task's worktree on its branch: reused when it is there; otherwise made
  * from the branch (local, or origin's if someone pushed it), or a new branch
@@ -78,6 +85,9 @@ export async function ensureWorktree(repoPath: string, root: string, name: strin
   await fetchOrigin(repoPath)
   return withRepoLock(repoPath, async () => {
     await git(repoPath, ['worktree', 'prune'])
+    // The worktree folder was changed in the settings since: git lets a branch be in one place only, so the old one goes on.
+    const old = worktreeOf(await git(repoPath, ['worktree', 'list', '--porcelain']), branch)
+    if (old && path.basename(old) === name) return fs.realpath(old)
     if (await refExists(repoPath, `refs/heads/${branch}`)) {
       // An existing local branch may hold commits made by hand: the first check takes HEAD as the module's (outside.ts).
       await git(repoPath, ['worktree', 'add', dir, branch], { timeout: 300_000 })
@@ -245,6 +255,19 @@ export async function pushBranch(dir: string, branch: string, prefixes?: string[
   await git(dir, ['push', '-u', 'origin', `${branch}:refs/heads/${branch}`], { approved: { push: branch, prefixes }, timeout: 180_000 })
 }
 
+/** Approved by the user, once its PR merged: the resolve branch deleted on origin and on this clone (what is still there). */
+export async function dropResolveBranch(repoPath: string, branch: string, prefixes?: string[]): Promise<{ remote: boolean; local: boolean }> {
+  await fetchOrigin(repoPath).catch(() => {})
+  const remote = await refExists(repoPath, `refs/remotes/origin/${branch}`)
+  // GitHub may have deleted it on merge already (the remote-tracking ref is then stale): gone is what we want.
+  if (remote) await git(repoPath, ['push', 'origin', '--delete', `refs/heads/${branch}`], { approved: { drop: branch, prefixes }, timeout: 120_000 }).catch((err) => {
+    if (!/remote ref does not exist/i.test(String((err as { stderr?: string }).stderr ?? (err as Error).message))) throw err
+  })
+  const local = await refExists(repoPath, `refs/heads/${branch}`)
+  if (local) await git(repoPath, ['branch', '-D', branch], { approved: { drop: branch, prefixes } })
+  return { remote, local }
+}
+
 /** Commits on the branch not yet on origin (or not on base, before the first push). */
 export async function unpushed(dir: string, branch: string, base: string): Promise<string[]> {
   const upstream = (await refExists(dir, `refs/remotes/origin/${branch}`)) ? `origin/${branch}` : `origin/${base}`
@@ -297,7 +320,6 @@ export async function taskBranchesOf(repoPath: string, parent: string, mainline:
   return out
 }
 
-/** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
 /** The last commit on a ref: short sha, subject, when (epoch s); null when the ref is not there. */
 export async function lastCommit(repoPath: string, ref: string): Promise<{ sha: string; subject: string; at: number } | null> {
   try {
@@ -308,6 +330,7 @@ export async function lastCommit(repoPath: string, ref: string): Promise<{ sha: 
   }
 }
 
+/** How many commits `b` has that `a` lacks (both refs on this clone); null when a ref is missing. */
 export async function aheadCount(repoPath: string, a: string, b: string): Promise<number | null> {
   try {
     return Number((await git(repoPath, ['rev-list', '--count', `${a}..${b}`])).trim()) || 0
@@ -405,6 +428,21 @@ export async function commitsIn(repoPath: string, from: string, to: string, max 
   } catch {
     return null
   }
+}
+
+/** Commits in from..to, oldest first, each with the files it touched (the newest `max`). */
+export async function commitsWithFiles(repoPath: string, from: string, to: string, max = 60): Promise<Array<{ sha: string; date: string; subject: string; files: string[] }>> {
+  const out = await git(repoPath, ['log', '--no-merges', `--max-count=${max}`, '--name-only', '--format=%x1e%h%x09%ad%x09%s', '--date=short', `${from}..${to}`]).catch(() => '')
+  return out
+    .split('\x1e')
+    .map((c) => c.trim())
+    .filter(Boolean)
+    .map((c) => {
+      const [head, ...files] = c.split('\n')
+      const [sha, date, subject] = head.split('\t')
+      return { sha, date: date ?? '', subject: subject ?? '', files: files.map((f) => f.trim()).filter(Boolean) }
+    })
+    .reverse()
 }
 
 /** Subjects of the branch's own commits not yet in `base` (origin), oldest first — what a squash merge folds into one. */
