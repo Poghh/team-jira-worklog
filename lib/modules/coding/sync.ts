@@ -197,7 +197,11 @@ export async function prepareSync(task: TaskRow, workdir: string): Promise<strin
     '2. File sinh ra / cấu hình (project.pbxproj, Package.resolved, *.lock, project.yml, file strings): gộp đủ mục của cả hai phía. Repo dùng XcodeGen: sửa project.yml cho hết conflict rồi chạy `xcodegen generate` (không nối lệnh khác) để sinh lại project.pbxproj.',
     '3. Xoá hết dấu `<<<<<<<` `=======` `>>>>>>>`. Chỉ sửa những gì cần để hết conflict và build được; sửa thêm chỗ khác thì nói rõ.',
     `4. Không chạy lệnh git ghi (add, commit, rebase, merge, checkout, restore, reset, stash) — app tự stage${s.op === 'rebase' ? ', chạy `git rebase --continue` (và giao lại bạn nếu commit sau còn conflict)' : ' và tạo merge commit khi người dùng duyệt'}.`,
-    `5. Kiểm: build / compile được thì chạy (không cần cả bộ test). ${buildDirRule(workdir)}${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} Chỉ báo bị chặn quyền khi đã chạy thử và bị từ chối thật.`,
+    // A rebase step with commits still to come: those change the code again, and an Xcode / cargo build per step
+    // takes long — the build is run once, on the last commit.
+    step && step.n < step.total
+      ? `5. Kiểm: bước ${step.n}/${step.total} — CHƯA build (còn ${step.total - step.n} commit sau sẽ đổi code tiếp). Đọc lại các file đã gộp cho đúng cú pháp và đủ ý hai phía; build một lần ở bước cuối.${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ trên file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''}`
+      : `5. Kiểm: build / compile được thì chạy (không cần cả bộ test). ${buildDirRule(workdir)} Lỗi build / lint đã có sẵn ở \`origin/${s.onto}\` (không do nhánh) thì ghi rõ, không sửa.${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} Chỉ báo bị chặn quyền khi đã chạy thử và bị từ chối thật.`,
     sdkNote.prompt,
     '6. Kết quả theo schema: status `done` khi mọi file của bước này hết conflict; `question` khi không đoán được nên giữ cách nào (nêu 2 phương án). `resolutions`: một mục cho MỖI file conflict (và file sửa thêm, state `extra`) — conflict gì, gộp ra sao, chỗ nên xem kỹ. `impact`: `none` khi chỉ ghép nguyên văn, `behavior` khi đổi hành vi so với một phía (ở đâu, nên test gì). `summary` tiếng Việt, ngắn. `commits`, `cases` để rỗng.',
   ]
