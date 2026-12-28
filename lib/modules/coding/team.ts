@@ -60,6 +60,7 @@ export async function writeTeamFile(featureId: number, docPathOf: (f: FeatureRow
     ...(planRows(steps) ? { jiraPlan: { rows: planRows(steps)!.rows, edits: planRows(steps)!.edits } } : {}),
     ...(steps.picks ? { picks: steps.picks } : {}),
     ...(steps.mateAnswers?.length ? { mateAnswers: steps.mateAnswers } : {}),
+    ...(steps.mateRequests?.length ? { mateRequests: steps.mateRequests } : {}),
     ...(steps.left ? { left: steps.left } : {}),
     ...(steps.planDone ? { planDone: steps.planDone } : {}),
     reviews,

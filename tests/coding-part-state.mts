@@ -7,7 +7,7 @@
  */
 import { type PartStates, apply, applyTurn, askKind, canApprove, freshBatch, initState, lastAskKind, migrate, needsReview, next, pointStatus, pointsLeft, undoPart } from '@/lib/modules/coding/part-state'
 import { POINT_RULES, continueMark, fixIdsOf, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talkIdsOf, talksByPoint } from '@/lib/modules/coding/point-talks'
-import { notApplied, parseSectionMessage, sectionMessage } from '@/lib/modules/coding/sections'
+import { notApplied, parseSectionMessage, sectionMessage, withheldNote, withheldParts } from '@/lib/modules/coding/sections'
 import { DOC_COMMENT_RULE, DOC_REVIEW_SCHEMA, REVIEW_SCHEMA } from '@/lib/modules/coding/model'
 import { type DocFindings, reopenFixed, resolvePoint } from '@/lib/modules/coding/doc-findings'
 import { docHash } from '@/lib/modules/coding/doc-storage'
@@ -164,6 +164,11 @@ eq(parseSectionMessage(sectionMessage('A', 'Thêm dòng', ['B'])), { title: 'A',
 eq([isPointAsk(`${continueMark(['R6'])}\nsửa đi`), talkIdsOf(`${continueMark(['R6', 'R7'])}\nok`), isPointAsk(`${continueMark([])}\nok`)], [true, ['R6', 'R7'], false], 'nối tiếp từ khung chat: về góp ý là lời nhờ về góp ý, về phần thì không')
 eq([fixIdsOf('Sửa theo các góp ý của reviewer:\n- R2 · a: b\n- R5 · c: d\n(…)'), pointIdsOf(`Về góp ý R6 của reviewer: x`)], [['R2', 'R5'], ['R6']], 'mã góp ý trong lời nhờ')
 eq(notApplied([{ part: 'B', why: 'không thấy nguyên văn đoạn này trong phần' }, { part: 'B', why: 'không thấy nguyên văn đoạn này trong phần' }, { part: 'C', why: 'x' }]), '\n\nChưa áp dụng vào «B»: không thấy nguyên văn đoạn này trong phần.\nChưa áp dụng vào «C»: x.', 'chỗ app không áp dụng: nói rõ dưới câu trả lời')
+const typed = sectionMessage('A', `${continueMark([])}\náp dụng cho tất cả các phần`, [], 'chat')
+eq([typed.includes('Chỉ sửa phần'), parseSectionMessage(typed)?.text], [false, `${continueMark([])}\náp dụng cho tất cả các phần`], 'nhắn từ khung chat: không bó vào một phần')
+eq(withheldParts(`${withheldNote(['A', 'Translation (EN ↔ VN)'])}Đã sửa «X».`), ['A', 'Translation (EN ↔ VN)'], 'phần bị giữ lại: đọc được từ câu trả lời')
+eq(withheldParts(`Xong.${notApplied([{ part: 'B', why: 'phần của bạn (bạn tự sửa / nhờ sửa theo ý bạn) mà lượt này không hỏi tới — app giữ' }, { part: 'C', why: 'không thấy phần này' }])}`), ['B'], 'câu trả lời cũ cũng đọc được')
+eq(withheldParts('Đã sửa «X».'), [], 'câu trả lời thường: không có gì chờ')
 eq(notApplied([]), '', 'áp dụng hết: không ghi gì')
 
 // R6: the user said "bỏ", the agent agreed and listed the changes, then "sửa đi" — the agent must see all of it, word for word.

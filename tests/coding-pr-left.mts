@@ -6,7 +6,7 @@
  */
 import { askParts } from '@/lib/modules/coding/ask-options'
 import { DECIDED_HEAD, KEEP_ONLY_MARK, SUGGEST_ONLY_TAG, isNoCodeAsk } from '@/lib/modules/coding/model'
-import { type ReplyAction, findingAction, keepsCode, prLeft, replyAction, threadTurn } from '@/lib/modules/coding/pr-left'
+import { type ReplyAction, autoTryLeft, findingAction, keepsCode, prLeft, replyAction, threadTurn } from '@/lib/modules/coding/pr-left'
 
 let n = 0
 let bad = 0
@@ -61,6 +61,9 @@ eq([tight.options[1].text, tight.pick, tight.advice], ['Không sửa: hiếm.', 
 eq(isNoCodeAsk(`${SUGGEST_ONLY_TAG} Comment…`), true, 'suggestions change no code')
 eq(isNoCodeAsk(`${DECIDED_HEAD}\n- comment_id 1`), false, 'decisions may change code')
 eq(isNoCodeAsk(`${DECIDED_HEAD}\n- comment_id 1\n${KEEP_ONLY_MARK}`), true, 'all kept: no code')
+
+// Handed to the agent by itself a few times at most: a turn that failed is tried again, not for ever.
+eq([autoTryLeft([], 7), autoTryLeft([7, 8, 7], 7), autoTryLeft([7, 8, 7, 7], 7), autoTryLeft([7, 7, 7], 8)], [true, true, false, true], 'three tries each')
 
 console.log(bad ? `${bad}/${n} failed` : `coding pr-left: ${n} ok`)
 process.exit(bad ? 1 : 0)

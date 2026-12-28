@@ -7,6 +7,7 @@
  */
 
 import type { MateAnswer } from './model'
+import { type MateRequest, parseRequests } from './mate-testing-model'
 import type { SectionReview } from './sections'
 
 export const TEAM_VERSION = 1
@@ -79,6 +80,8 @@ export interface TeamFile {
   left?: { at: string; note: string }
   /** Answers this member gave to teammates' agent questions: each machine runs its own agent with the ones for it. */
   mateAnswers?: MateAnswer[]
+  /** What this member pressed on teammates' step Testing (mate-testing-model.ts). */
+  mateRequests?: MateRequest[]
   /** Subtasks this member picked to do: Jira key → when. */
   picks?: Record<string, { at: string }>
   /** Breakdown proposals this member decided (FeatureSteps.planDone). */
@@ -129,6 +132,7 @@ export function parseTeamFile(raw: string): TeamFile | null {
       // Kept, not dropped: who left (banner, holders, agents stopped) and answers given for a teammate's agent.
       ...(v.left && typeof v.left === 'object' && typeof v.left.at === 'string' ? { left: { at: v.left.at, note: String(v.left.note ?? '') } } : {}),
       ...(Array.isArray(v.mateAnswers) ? { mateAnswers: v.mateAnswers.filter((a) => a && typeof a.member === 'string' && typeof a.taskId === 'number' && typeof a.text === 'string') } : {}),
+      ...(Array.isArray(v.mateRequests) ? { mateRequests: parseRequests(v.mateRequests) } : {}),
     }
   } catch {
     return null

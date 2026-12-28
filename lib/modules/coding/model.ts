@@ -2,7 +2,9 @@
  * Shapes and pure helpers of the Coding module — no server imports, so client
  * components and tests use the same code.
  */
+import { TEST_TOOLS_SCHEMA, type TestTool, parseTestTools } from './test-tool-model'
 import { type ReplyAction, replyAction } from './pr-left'
+import type { Replaced } from './change-overlap'
 
 export type TaskState = 'new' | 'running' | 'reviewing' | 'question' | 'ready' | 'failed' | 'stopped' | 'committed' | 'pushed' | 'pr' | 'merged' | 'reported'
 
@@ -230,6 +232,8 @@ export interface AgentCase {
   verify: string
   /** manual: what the agent looks for in the app's log — set = the user records the log while testing and the agent reads it before the case can pass. */
   logCheck: string
+  /** manual: the agent's own call — the situation can only be made by changing the server's answers through a proxy (a test tool). Absent = not said (older cases). */
+  needsProxy?: boolean
   /** Jira keys of other tasks whose code this case needs. */
   needs: string[]
   command: string
@@ -247,6 +251,8 @@ export interface AgentResult {
   mockupOptions: Array<{ screen: string; slug: string; option: string; title: string; states?: Array<{ key: string; title: string }> }>
   /** A change request scanned: what to update, item by item. */
   changeItems: ChangeItemOut[]
+  /** A change request scanned: items of other open requests this one now carries (change-overlap.ts). */
+  replaces: Replaced[]
   /** Reading of each talk with another team, by thread id. */
   threadNotes: Array<{ thread: string; note: string; agreed: boolean; outcome: string }>
   /** Messages drafted for other teams (web, BE…). */
@@ -268,6 +274,8 @@ export interface AgentResult {
   /** The documents must change after this talk (the user can make it a change request). */
   docChange: string
   /** 'doc' = only to write down (held, one go once the code is done) · 'global' = the direction changes (stop the code) · '' = not said. */
+  /** Changes to parts that are the user's own, not asked about: not in the document until the user puts them in. */
+  withheld?: { parts: AgentResult['parts']; edits: AgentResult['edits']; /** Each part's hash then: one sent whole goes in only over that text. */ base?: Record<string, string> }
   docScope: 'doc' | 'global' | ''
   /** UI mockup: rules settled that the app's other screens must follow too. */
   sharedRules: string[]
@@ -282,6 +290,9 @@ export interface AgentResult {
   dropCases: string[]
   /** The description that goes with the manual cases; null = none written. */
   testGuide: TestGuide | null
+  /** Asked for a test tool: the scripts it wrote (the app keeps and runs them), and what was wrong with the ones refused. */
+  testTools: TestTool[]
+  testToolsBad: string[]
   /** Code tasks: what another task (the one it goes with) must change — the user forwards it to that task's agent. */
   requests: Array<{ key: string; text: string }>
   /** TDD turns: what this TDD needs the other repo's TDD to answer or add — the app sends it to that TDD's agent itself. */
@@ -342,6 +353,9 @@ export const CASES_NOTE_HEAD = 'Ý của người dùng cho lượt này — áp
 /** How an ask to write only the test description starts. */
 export const GUIDE_ASK_HEAD = `${CASES_ONLY_TAG} Viết mô tả để test`
 
+/** How an ask to write or fix a test tool starts. */
+export const TOOL_ASK_HEAD = `${CASES_ONLY_TAG} Viết tool test`
+
 /** The description in front of the manual cases: the tester learns the sample names and the feature's words here, once. */
 export const TEST_GUIDE_RULE = [
   'Mô tả để test (`test_guide`) hiện ngay trên danh sách case manual, cho người CHƯA biết gì về tính năng này. Có case manual thì phải có; đổi case thì cập nhật theo.',
@@ -354,6 +368,8 @@ export const TEST_GUIDE_RULE = [
 export const MANUAL_CASE_RULE = [
   'Case manual viết cho người CHƯA đọc code, spec hay TDD: GỌN, đọc một lượt là hiểu, làm theo từng bước và biết mỗi bước phải thấy gì. Gọn là bỏ chữ thừa, không bỏ thông tin cần để test.',
   '- CHỈ viết case người test làm được và nhìn thấy được trên app (thao tác trên màn hình, kết quả hiện trên màn hình). Điều chỉ kiểm được bằng code, log, database, server hay công cụ dev thì để case auto (unit / integration test) hoặc bỏ — không viết thành case manual.',
+  '- KHÔNG viết case bắt người test nhờ BE đổi cài đặt môi trường (vd «Môi trường test đặt thời hạn phiên ngắn»): chỉnh BE ảnh hưởng nhiều bên. Tình huống đó dựng bằng tool test (proxy).',
+  '- Tool test CHỈ dành cho case phải đi qua proxy. Tự đánh giá từng case và ghi `needs_proxy`; làm được bằng thao tác trên app hay cài đặt máy thì `false`, không nhắc tới tool. Case `true`: đã có tool hợp thì ghi bật tool ở `setup`, chưa có thì trang tự hiện nút nhờ viết.',
   '- Case manual để tự kiểm (self check) trước khi giao QC, không phải bộ test đầy đủ: GOM các ý cùng màn, cùng dữ liệu chuẩn bị vào một case (mỗi case một luồng, khoảng 4-8 bước), không tách mỗi chi tiết một case. Cả task thường khoảng 10-20 case manual; nhiều hơn thì gom tiếp.',
   '- Một case có nhiều phần rời nhau (A / B, cần chuẩn bị khác nhau) thì tách, mỗi case tự làm được riêng.',
   '- `setup`: chỉ thứ phải có trước khi test, mỗi dòng một thứ: build / môi trường, tài khoản, dữ liệu kèm tên cụ thể (vd thư mục `Thư mục 1` có «Các phòng»). Thao tác quen (tạo thư mục, tắt thông báo) chỉ nêu kết quả cần có; chỉ ghi cách tạo khi khó đoán. Không ghi «như case …».',
@@ -452,6 +468,7 @@ export const AGENT_SCHEMA = {
           steps: { type: 'string', description: 'manual: các bước ĐÁNH SỐ, mỗi dòng một thao tác ngắn trên màn hình (vào màn nào, bấm gì, nhập gì). auto: test nào / lệnh nào.' },
           expect: { type: 'string', description: 'Kết quả mong đợi, cụ thể thấy gì trên màn / dữ liệu ra sao. manual: mỗi dòng «Bước N: …» theo số ở `steps`.' },
           verify: { type: 'string', description: 'manual: cách xác nhận ngoài màn hình nếu cần — dòng log nào (app ghi log theo case), gọi API / xem account data thế nào.' },
+          needs_proxy: { type: 'boolean', description: 'manual: bạn tự đánh giá. true = CHỈ dựng được tình huống khi đổi / chặn phản hồi của server qua proxy (vd phiên hết hạn, server trả lỗi). false = làm được bằng thao tác trên app hay cài đặt máy (chế độ máy bay, mạng chậm, tắt app, tài khoản / máy thứ hai).' },
           log_check: { type: 'string', description: 'manual: case chỉ xác nhận chắc được qua log (luồng ngầm, dữ liệu gửi / nhận, sync, không thấy rõ trên màn): ghi dòng / sự kiện log bạn sẽ tìm khi đọc (có sẵn hoặc log DEBUG-TEMP bạn đã gắn). Có thì người test BẮT BUỘC ghi log khi test và gửi bạn đọc trước khi pass. Nhìn màn hình là đủ thì để trống.' },
           needs: { type: 'array', items: { type: 'string' }, description: 'Mã Jira của task khác phải có code mới test được case này.' },
           command: { type: 'string', description: 'auto: lệnh đã chạy.' },
@@ -475,6 +492,7 @@ export const AGENT_SCHEMA = {
       },
       required: ['about', 'data'],
     },
+    test_tools: TEST_TOOLS_SCHEMA,
     requests: {
       type: 'array',
       description: 'Task code có task ĐI CÙNG (repo khác): việc phía task kia phải làm để hai bên khớp (API SDK thiếu / khác, chỗ app gọi phải sửa) — mỗi dòng một yêu cầu cụ thể (file / hàm / kiểu). Người dùng chuyển sang agent của task đó. Không có thì để trống.',
@@ -574,6 +592,11 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
           .filter((x) => x.title || x.note)
           .slice(0, 40)
       : [],
+    replaces: Array.isArray(r.replaces)
+      ? (r.replaces as Array<Record<string, unknown>>)
+          .map((x) => ({ cr: String(x?.cr ?? '').trim(), n: Number(x?.n) || 0, by: String(x?.by ?? '').trim(), why: String(x?.why ?? '').trim() }))
+          .filter((x) => x.cr && x.n)
+      : [],
     screens: Array.isArray(r.screens)
       ? (r.screens as Array<Record<string, unknown>>)
           .map((x) => ({
@@ -633,6 +656,8 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
       }
       return guide.about || guide.data.length || guide.terms.length ? guide : null
     })(),
+    testTools: parseTestTools(r.test_tools).tools,
+    testToolsBad: parseTestTools(r.test_tools).bad,
     peerAsks: Array.isArray(r.peer_asks)
       ? (r.peer_asks as Array<Record<string, unknown>>)
           .map((x) => ({ repo: String(x?.repo ?? '').trim(), text: String(x?.text ?? '').trim() }))
@@ -655,6 +680,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
             expect: String(c?.expect ?? '').trim(),
             verify: String(c?.verify ?? '').trim(),
             logCheck: String(c?.log_check ?? c?.logCheck ?? '').trim(),
+            ...(typeof (c?.needs_proxy ?? c?.needsProxy) === 'boolean' ? { needsProxy: (c?.needs_proxy ?? c?.needsProxy) as boolean } : {}),
             needs: strs(c?.needs).map((k) => k.toUpperCase()).filter((k) => /^[A-Z][A-Z0-9]+-\d+$/.test(k)),
             command: String(c?.command ?? '').trim(),
             result: c?.result === 'pass' ? ('pass' as const) : c?.result === 'fail' ? ('fail' as const) : null,
@@ -1135,6 +1161,20 @@ export const CHANGE_SCHEMA = {
         required: ['kind', 'title', 'note'],
       },
     },
+    replaces: {
+      type: 'array',
+      description: 'Chỉ khi prompt có «Các CR khác đang mở»: mục của CR khác mà danh sách này đã gộp, hoặc không còn cần.',
+      items: {
+        type: 'object',
+        properties: {
+          cr: { type: 'string', description: 'Mã CR kia, vd "CR-32".' },
+          n: { type: 'integer', description: 'Số mục trong CR kia.' },
+          by: { type: 'string', description: 'Tiêu đề ĐÚNG của mục trong `items` của bạn đã gộp nó; trống nếu việc đó không còn cần.' },
+          why: { type: 'string', description: 'Ngắn: trùng ở đâu, hoặc vì sao không còn cần.' },
+        },
+        required: ['cr', 'n', 'by', 'why'],
+      },
+    },
   },
   required: ['status', 'summary'],
   additionalProperties: false,
@@ -1384,6 +1424,7 @@ export function folderIssue(rel: string): string {
   if (/^status\/[a-z0-9-]+\.json$/.test(rel)) return ''
   if (/^changes\/CR-\d+-\d{8}-\d{4}-[a-z0-9-]+\.json$/.test(rel)) return ''
   if (/^status\/[a-z0-9-]+\.json\.tmp$/.test(rel)) return ''
+  if (/^test-tools\/[a-z0-9-]+\/tool\.(json|py|mjs)$/.test(rel)) return ''
   if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/') && !rel.startsWith('docs/mockups/')) return 'không phải file .md'
   if (NAME_RULES.some(([re]) => re.test(rel))) return ''
   return 'sai quy ước đặt tên'
@@ -1520,6 +1561,10 @@ export interface FeatureSteps {
   nextStage?: { parents: Record<string, string>; subtasks: Record<string, string> }
   /** Answers this member gave to a teammate's agent question (equal rights): their machine runs its agent with it. */
   mateAnswers?: MateAnswer[]
+  /** What this member pressed on a teammate's step Testing: their machine carries it out. */
+  mateRequests?: import('./mate-testing-model').MateRequest[]
+  /** Teammates' requests carried out (or refused) here, by requestKey. */
+  mateSeen?: Record<string, { ok: boolean; message: string }>
   /** This member left the work (came to help, done): its handover note. Cleared on «Vào lại». */
   left?: { at: string; note: string }
   /** Teammates' leaving seen here: member → the `left.at` read (their handover banner goes). */

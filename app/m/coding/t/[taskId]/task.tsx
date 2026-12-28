@@ -15,8 +15,8 @@ import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_LG_PRI, BTN_PRI, CARD, CopyB
 import { type CompareWorktree, type LintView, compareWorktreeAction, formatLintAction, lintCheckAction, mockupCodeAction, pickMockupAction, setCompareWorktreeAction, type SincePublish, sincePublishAction, taskTestingAction } from '../../actions'
 import type { MockupCode } from '@/lib/modules/coding/mockup-code'
 import { askParts } from '@/lib/modules/coding/ask-options'
-import { isFormatPoint } from '@/lib/modules/coding/pr-left'
-import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, fixFindingsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
+import { AUTO_TRIES, isFormatPoint } from '@/lib/modules/coding/pr-left'
+import { type ChangesView, type TakenState, takenStateAction, checkTakenAction, settleRemockAction, settleTaskAction, branchPlanAction, waitToPairAction, parallelAction, openersAction, outsideAction, acknowledgeOutsideAction, changesAction, chooseDesignAction, chooseMockupAction, type SyncRow, collectMockupsAction, commitAction, docAction, mockupsAction, saveLessonsAction, simScreenshotAction, uiMockupTaskAction, fixCommentsAction, translateCommentsAction, decideQuestionsAction, answersInFlightAction, reviewMarksAction, skippedPointsAction, selfSettledAction, settleAskAction, reviewPointsListAction, dismissPointAction, type ReviewPointView, prCommentsAction, prReviewAction, queuePrReviewAction, type PrReviewView, type PrThread, sendReplyAction, type DocView, openAction, prAction, setTaskLinksAction, publishAction, publishPlanAction, type PublishPlan, pullPageAction, pushAction, reviewAction, docReviewAction, settleKeptPointAction, fixReviewAction, stopAction, talkAction, applyWithheldAction, retryTurnAction, turnsAction, closeDocRoundAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { DiffScreen } from '../../diff-screen'
 import { ImpactApply } from '../../impact-apply'
@@ -37,6 +37,7 @@ import { selfPointId, talkForAgent } from '@/lib/modules/coding/review-talk'
 
 import { PointTalk, type PointTalks, usePointTalks } from './point-talk'
 import { HandBackBanner } from './hand-back'
+import { PastAnswers } from './past-answers'
 import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { currentJob } from '@/lib/modules/coding/turn-job'
 import { ResolvePanel } from './resolve-view'
@@ -155,9 +156,21 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   /** Review questions waiting on the user, as the replies panel counts them (it stays mounted under the other tabs). */
   const [asksOpen, setAsksOpen] = useState(0)
   const asks = reviewTab && t?.result?.replies.length ? asksOpen : 0
+  /** Answers for the PR's comments written, their code pushed, and not sent yet (same panel). */
+  const [toSend, setToSend] = useState(0)
+  const unsent = reviewTab && t?.result?.replies.length ? toSend : 0
+  // A turn that starts or ends may answer a case (its log read, its rewrite).
+  const lastTurn = data.turns.at(-1)
+  const turnMark = lastTurn ? `${lastTurn.id}:${lastTurn.state}` : ''
   useEffect(() => {
     void loadTesting()
-  }, [loadTesting, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  }, [loadTesting, turnMark, data.task?.updatedAt, data.task?.state, tab, sdk?.jobs.test?.state, sdk?.jobs.testAll?.state])
+  // Read while a turn was just ending: read once more, or the list stays as it was before that turn.
+  useEffect(() => {
+    if (!testing?.agentBusy || running) return
+    const id = setTimeout(() => void loadTesting(), 4000)
+    return () => clearTimeout(id)
+  }, [testing, running, loadTesting])
   // An investigation creates no branch: "Thêm & cho agent điều tra" starts it straight away.
   const started = useRef(false)
   useEffect(() => {
@@ -196,9 +209,12 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
       if (document.visibilityState !== 'visible') return
       void settleTaskAction(initial.task?.id ?? 0).then((moved) => (moved ? load() : undefined), () => {})
     }
+    // Also when a turn has just ended: one that changed nothing leaves no commit to approve, its answers can go to the PR.
+    const soon = setTimeout(again, 3000)
     window.addEventListener('focus', again)
     document.addEventListener('visibilitychange', again)
     return () => {
+      clearTimeout(soon)
       window.removeEventListener('focus', again)
       document.removeEventListener('visibilitychange', again)
     }
@@ -412,7 +428,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                 onTab={goTab}
                 tabs={[
                   // Most used first: the PR's review, the code, the commit; tests folded; the agent's log last.
-                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR', badge: asks ? `${asks} câu hỏi chờ bạn` : undefined, tone: 'warn' as const }] : []),
+                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR', badge: asks ? `${asks} câu hỏi chờ bạn` : unsent ? `${unsent} trả lời chưa gửi` : undefined, tone: 'warn' as const }] : []),
                   { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
                   { id: 'self', icon: '◎', label: 'Tự review', badge: lastReview && mustFix(lastReview).length ? `${mustFix(lastReview).length} phải sửa` : undefined, tone: 'warn' },
                   { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
@@ -430,7 +446,19 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                   </button>
                 </div>
               )}
+              {unsent > 0 && tab !== 'review' && (
+                <div className="flex flex-wrap items-center gap-2 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+                  <span className="min-w-0 flex-1">
+                    💬 <b>Code đã push, còn {unsent} comment trên PR chưa trả lời.</b> Câu trả lời đã soạn sẵn, bạn xem rồi gửi.
+                  </span>
+                  <button type="button" className={BTN_PRI} onClick={() => setTab('review')}>
+                    Xem & gửi
+                  </button>
+                </div>
+              )}
               <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
+              {/* What it was told, above what it does: an answer «B» can be a fix. */}
+              {reviewTab && running && <PastAnswers taskId={t.id} stamp={`${running}-${data.turns.length}`} pendingOnly />}
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
               {documenting ? (
                 <DocPanel task={t} review={reviewOutdated ? null : lastReview} reviewOutdated={reviewOutdated} onChanged={load} activity={activity} />
@@ -498,7 +526,8 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               {reviewTab && (
                 <div className={tab === 'review' ? 'flex flex-col gap-4' : 'hidden'}>
                   {/* What waits for the user first (questions, replies to send), then how the PR stands. */}
-                  {t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} unpushed={t.state === 'ready' || t.state === 'committed'} onStarted={load} onAsks={setAsksOpen} />}
+                  {t.result && t.result.replies.length > 0 && <RepliesPanel taskId={t.id} replies={t.result.replies} running={running} unpushed={t.state === 'ready' || t.state === 'committed'} onStarted={load} onAsks={setAsksOpen} onUnsent={setToSend} />}
+                  <PastAnswers taskId={t.id} stamp={`${running}-${data.turns.length}`} />
                   {/* The PR stays open while a new change waits for commit / push: its review card stays too. */}
                   {!running && (t.state === 'pr' || t.state === 'pushed' || t.state === 'ready' || t.state === 'committed') && (
                     <PrReviewPanel taskId={t.id} uiMockup={Boolean(t.uiMockup)} unpushed={t.state === 'ready' || t.state === 'committed'} handled={t.result?.replies.length ?? 0} onStarted={load} />
@@ -2047,6 +2076,14 @@ function Chat({
               ) : m.state === 'done' ? (
                 <>
                   <Markdown text={m.body} doc />
+                  {m.withheld && (
+                    <div className="mt-2 flex flex-col items-start gap-1 rounded-md border border-warn/40 bg-warn-soft px-2.5 py-2">
+                      <span>Chưa có trong tài liệu: {m.withheld.map((x) => `«${x}»`).join(', ')}</span>
+                      <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy || running} onClick={() => start(async () => { const r = await applyWithheldAction(t.id, m.id); setMsg(r.message); await onSent() })}>
+                        {busy ? 'Đang ghi…' : 'Áp dụng các chỗ sửa này'}
+                      </button>
+                    </div>
+                  )}
                   {m.result?.status === 'question' && m.result.question && <div className="mt-1.5 font-medium text-warn">Hỏi: {m.result.question}</div>}
                   {m.result?.docChange && (
                     <div className="mt-1.5">
@@ -2345,6 +2382,8 @@ function CopilotRoundLine({ round }: { round: NonNullable<PrReviewView['copilotR
   )
 }
 
+const AUTO_VI = { soon: 'Agent sắp tự xem', queued: 'Đang xếp hàng chờ agent rảnh', running: 'Agent đang chạy, còn chờ xem', paused: 'App đang tạm dừng, agent chưa xem' } as const
+
 /** `unpushed`: the branch has a change not on the PR yet (waits for commit / push) — what is shown is the PR as it is. */
 function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStarted }: { taskId: number; uiMockup?: boolean; unpushed?: boolean; handled?: number; onStarted: () => Promise<void> }) {
   const [v, setV] = useState<PrReviewView | null>(null)
@@ -2378,11 +2417,18 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
     }
   }, [load])
   const live = !!v?.review?.live
+  const auto = v?.auto ?? ''
   useEffect(() => {
-    if (!live) return
+    if (!live && !auto) return
     const id = setInterval(() => void load(), 15_000)
     return () => clearInterval(id)
-  }, [live, load])
+  }, [live, auto, load])
+  // The agent starts by itself: the page (this machine's own data) is read until it shows the turn.
+  useEffect(() => {
+    if (!auto) return
+    const id = setInterval(() => void onStarted(), 5000)
+    return () => clearInterval(id)
+  }, [auto, onStarted])
   if (!v && !msg) return <LoadingPanel title="Review PR" lines={3} note="Đang đọc PR, Copilot và Code review…" />
   if (!v?.pr) return msg ? <div className={CARD + ' text-[12.5px] text-ink-3'}>{msg}</div> : null
   const rv = v.review
@@ -2500,9 +2546,17 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           ⚠ PR này chưa được review bên Code review. Bấm «Yêu cầu review» ở dòng Code review trước khi chuyển PR sang Ready / merge.
         </div>
       )}
-      {rv && !live && fresh > 0 && (
+      {fresh > 0 && auto && (
+        <div className="rounded-md border border-blue/40 bg-blue-soft/40 px-3 py-1.5 text-ink-2">
+          <b>
+            {AUTO_VI[auto]}: {count(left.fresh, left.freshFindings)}.
+          </b>{' '}
+          {auto === 'paused' ? 'Bấm chạy tiếp thì agent tự xem.' : 'Chưa cần làm gì: agent xem xong sẽ hỏi bạn sửa hay không, bạn chỉ cần trả lời.'}
+        </div>
+      )}
+      {!auto && (left.fresh > 0 || (!live && left.freshFindings > 0)) && (
         <div className="rounded-md border border-warn/50 bg-warn-soft/50 px-3 py-1.5 text-warn">
-          ⚠ Agent chưa xem: {count(left.fresh, left.freshFindings)}. Agent gợi ý, bạn chọn sửa hay không; xong hết (trả lời, resolve trên GitHub) rồi mới chuyển Ready / merge.
+          ⚠ Agent chưa xem được: {count(left.fresh, left.freshFindings)}, app không tự thử nữa (đã thử {AUTO_TRIES} lần, hoặc việc không còn đang làm). Xem lỗi trong trao đổi với agent.{left.fresh > 0 && ' Muốn thử lại: mở danh sách comment bên dưới, chọn rồi gửi.'}{left.freshFindings > 0 && ' Điểm Code review: bấm «Review lại».'}
         </div>
       )}
       {/* The points stay open on GitHub / Code review until the replies are sent and the fix pushed: the agent
@@ -2527,27 +2581,7 @@ function PrReviewPanel({ taskId, uiMockup, unpushed = false, handled = 0, onStar
           <b className="text-good">✓ {left.answered} comment đã xử lý và trả lời trên PR.</b> Chỉ còn bấm Resolve trên GitHub, không cần nhờ agent nữa.
         </div>
       )}
-      {!live && fresh > 0 ? (
-        <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            className={BTN_PRI}
-            disabled={busy}
-            onClick={() =>
-              start(async () => {
-                const r = await fixFindingsAction(taskId, 'fresh')
-                setMsg(r.message)
-                await onStarted()
-              })
-            }
-          >
-            Nhờ agent gợi ý sửa hay không ({count(left.fresh, left.freshFindings)})
-          </button>
-          <Help align="left" text="Một lượt agent cho những điểm chưa xem: comment trên PR (Copilot, người review) và điểm Code review. Agent kiểm từng điểm rồi gợi ý nên sửa hay không, chưa sửa gì; bạn chọn rồi agent mới làm. Câu trả lời lên PR chỉ gửi khi bạn bấm. Tốn token." />
-        </div>
-      ) : (
-        !todo && <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>
-      )}
+      {!todo && <span className="text-good">✓ Không còn gì phải xử lý trên PR.</span>}
       <PrCommentsPanel key={`c${v.open}-${left.answered}-${left.drafted}-${left.asked}`} taskId={taskId} onStarted={onStarted} embedded />
       {msg && <div className="text-ink-2">{msg}</div>}
     </section>
@@ -2764,7 +2798,8 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
     if (!r.ok) return setMsg(r.message)
     setPrNo(r.pr?.number ?? null)
     setThreads(r.threads ?? [])
-    setPick(new Set((r.threads ?? []).filter((x) => !x.answered && !x.closed && !x.action).map((x) => x.commentId)))
+    // New ones go to the agent by themselves: ticked by hand only to have one looked at again.
+    setPick(new Set())
   }, [taskId])
   useEffect(() => {
     void load()
@@ -2774,7 +2809,6 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
   // Answered (or skipped) ones fold apart, not ticked: what is left to do is the list, not the whole PR.
   const settled = threads.filter((th) => th.answered || th.closed)
   const open = threads.filter((th) => !th.answered && !th.closed)
-  const again = [...pick].every((id) => settled.some((th) => th.commentId === id))
   const settledFixed = settled.filter((th) => th.action === 'fixed').length
   const settledKept = settled.filter((th) => th.action === 'wontfix').length
   const thread = (th: PrThread) => (
@@ -2825,7 +2859,7 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
       <details className="rounded-md border border-line px-3 py-2">
         <summary className="cursor-pointer text-[12.5px] text-ink-2 select-none">
           {open.length ? (
-            `Xem ${open.length} comment chưa trả lời trên PR — đọc, hỏi agent, chọn xử lý riêng từng cái${settled.length ? ` · ${settled.length} đã xong, chờ resolve` : ''}`
+            `Xem ${open.length} comment chưa trả lời trên PR — đọc, hỏi agent từng cái${settled.length ? ` · ${settled.length} đã xong, chờ resolve` : ''}`
           ) : (
             <>
               <span className="font-medium text-good">✓ {settled.length} comment đã xong, chờ resolve</span>
@@ -2880,11 +2914,11 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
         ) : (
           <div className="flex flex-col gap-2">{settled.map(thread)}</div>
         ))}
-      {(open.length > 0 || pick.size > 0) && <div className="flex items-center gap-2">
+      {pick.size > 0 && <div className="flex items-center gap-2">
         <button
           type="button"
           className={embedded ? BTN : BTN_PRI}
-          disabled={busy || pick.size === 0}
+          disabled={busy}
           onClick={() =>
             start(async () => {
               const r = await fixCommentsAction(taskId, [...pick])
@@ -2893,7 +2927,7 @@ function PrCommentsPanel({ taskId, onStarted, embedded = false }: { taskId: numb
             })
           }
         >
-          {pick.size > 0 && again ? 'Nhờ agent xem lại' : 'Nhờ agent gợi ý cho'} {pick.size} comment đã chọn
+          Nhờ agent xem lại {pick.size} comment đã chọn
         </button>
         <Help align="left" text="Gửi các comment đã chọn cho agent kiểm và gợi ý; bạn chọn sửa hay không ở «Xử lý review PR». Chưa sửa code, chưa gửi gì lên GitHub. Một lượt agent, tốn token." />
       </div>}
@@ -3056,7 +3090,7 @@ function askSaid(question: string, p?: AskPick): string {
 }
 
 /** `unpushed`: the fixes are not on the PR yet — replies saying «đã sửa» wait for the push. */
-function RepliesPanel({ taskId, replies, running = false, unpushed = false, onStarted, onAsks }: { taskId: number; replies: AgentResult['replies']; running?: boolean; unpushed?: boolean; onStarted?: () => Promise<void>; /** How many questions wait on the user. */ onAsks?: (n: number) => void }) {
+function RepliesPanel({ taskId, replies, running = false, unpushed = false, onStarted, onAsks, onUnsent }: { taskId: number; replies: AgentResult['replies']; running?: boolean; unpushed?: boolean; onStarted?: () => Promise<void>; /** How many questions wait on the user. */ onAsks?: (n: number) => void; /** How many written answers can go to the PR now (code pushed, no turn running). */ onUnsent?: (n: number) => void }) {
   const talk = usePointTalks(taskId)
   const [pickQ, setPicks] = useState<Record<number, AskPick>>({})
   // Answers picked and not sent yet survive a reload of the page (this browser only).
@@ -3087,11 +3121,25 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   const loadMine = useCallback(async () => setMine(new Set(await selfSettledAction(taskId))), [taskId])
   // Keyed by which points there are: the agent poll hands a new `replies` array every few seconds (GitHub quota).
   const replyIds = replies.map((r) => r.commentId).join(',')
-  // Until what is skipped / settled / already answered is read, the questions are not counted (the count would jump).
+  // Until what is skipped / settled / already answered is read, nothing is asked or counted: questions answered before
+  // would show as waiting. Read in one call: a page's actions wait in line for each other.
   const [counted, setCounted] = useState(false)
+  const [marksErr, setMarksErr] = useState(false)
+  const loadMarks = useCallback(async () => {
+    try {
+      const m = await reviewMarksAction(taskId)
+      setSkipped(new Set(m.skipped))
+      setMine(new Set(m.mine))
+      setInFlight(new Set(m.inFlight))
+      setMarksErr(false)
+      setCounted(true)
+    } catch {
+      setMarksErr(true)
+    }
+  }, [taskId])
   useEffect(() => {
-    void Promise.allSettled([skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids))), loadMine(), loadInFlight()]).then(() => setCounted(true))
-  }, [taskId, replyIds, loadMine, loadInFlight])
+    void loadMarks()
+  }, [replyIds, loadMarks])
   useOnReviewChanged(
     useCallback(() => {
       void skippedPointsAction(taskId).then((ids) => setSkipped(new Set(ids)))
@@ -3100,8 +3148,9 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   )
   const actions = replies.map((r) => `${r.commentId}:${r.action}`).join(',')
   useEffect(() => {
-    void loadInFlight().catch(() => {})
-  }, [loadInFlight, running, actions])
+    // The first read is loadMarks'.
+    if (counted) void loadInFlight().catch(() => {})
+  }, [loadInFlight, running, actions, counted])
   const [qMsg, setQMsg] = useState('')
   // What the user typed over a reply, with the reply it was typed over: a point asked about (A / B, for the user only)
   // gets its real answer in a later turn, and the box must show that one — it kept the question, which went to the PR.
@@ -3111,15 +3160,21 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   // Replies already in their thread on GitHub (answered by you): read from the PR, so a reload does not offer them again.
   // Threads no longer open on the PR (resolved there): nothing to send either.
   const [closed, setClosed] = useState<Set<number>>(new Set())
+  // Until the PR's threads are read, what is unsent is not known: no reminder on a guess.
+  const [prRead, setPrRead] = useState(false)
+  // Read, or could not be: what is written is offered then, checked or not.
+  const [prTried, setPrTried] = useState(false)
   useEffect(() => {
-    void prCommentsAction(taskId).then((r) => {
+    void prCommentsAction(taskId).finally(() => setPrTried(true)).then((r) => {
       if (!r.ok || !r.threads) return
+      setPrRead(true)
       const done = r.threads.filter((th) => th.answered)
       if (done.length) setSent((x) => ({ ...Object.fromEntries(done.map((th) => [th.commentId, th.url])), ...x }))
       const open = new Set(r.threads.map((th) => th.commentId))
       setClosed(new Set(replyIds.split(',').map(Number).filter((x) => x > 0 && !open.has(x))))
-    })
-  }, [taskId, replyIds])
+    }, () => {})
+    // Read again once pushed: an answer given on GitHub meanwhile is not reminded of.
+  }, [taskId, replyIds, unpushed])
   const [bulk, setBulk] = useState(false)
   const [ask, setAsk] = useState<number | null>(null)
   const [err, setErr] = useState('')
@@ -3144,6 +3199,8 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
   // Replies for comments on the PR (Copilot / people) written and not sent yet.
   const toSend = rest.filter((r) => r.commentId > 0 && r.action !== 'question' && !mine.has(r.commentId) && !closed.has(r.commentId) && !sent[r.commentId] && textOf(r).trim())
   const unsent = toSend.length
+  const sendable = counted && prRead && !running && !unpushed ? unsent : 0
+  useEffect(() => onUnsent?.(sendable), [onUnsent, sendable])
   const phase: 'ask' | 'push' | 'send' | 'done' = askList.length ? 'ask' : running || sentAsks || unpushed ? 'push' : unsent ? 'send' : 'done'
   const sendAll = () =>
     start(async () => {
@@ -3213,6 +3270,19 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
         </div>
         )
   )
+  if (!counted)
+    return marksErr ? (
+      <section className={CARD + ' flex items-center gap-2 text-[12.5px]'}>
+        <span className="text-crit">Chưa đọc được câu nào đã trả lời, câu nào còn chờ bạn.</span>
+        <button type="button" className={BTN} onClick={() => (setMarksErr(false), void loadMarks())}>
+          Đọc lại
+        </button>
+      </section>
+    ) : (
+      <LoadingPanel title="Xử lý review PR" lines={3} note="Đang đọc câu nào đã trả lời, câu nào còn chờ bạn…" />
+    )
+  // What is left to send is a guess until the PR's threads are read.
+  if (phase === 'send' && !prTried) return <LoadingPanel title="Xử lý review PR" lines={3} note="Đang đọc trên PR câu nào đã gửi…" />
   return (
     <section aria-labelledby="rep2-h" className={CARD + ' flex flex-col gap-2.5'}>
       <h2 id="rep2-h" className="text-[14px] font-semibold">
@@ -3301,7 +3371,7 @@ function RepliesPanel({ taskId, replies, running = false, unpushed = false, onSt
               {' '}
               — {fixed} đã sửa · {wontfix} không sửa (có lý do){laterN ? ` · ${laterN} chưa làm` : ''}{mineN ? ` · ${mineN} bạn tự sửa` : ''}{skippedN ? ` · ${skippedN} bạn đã đóng` : ''}
             </span>
-            {unsent > 0 && <span className="ml-1 text-ink-3">· {unsent} câu trả lời chưa gửi lên PR</span>}
+            {!prTried ? <span className="ml-1 text-ink-3">· đang đọc trên PR câu nào đã gửi…</span> : unsent > 0 && <span className="ml-1 text-ink-3">· {unsent} câu trả lời chưa gửi lên PR</span>}
           </summary>
           <p className="mt-2 text-[12px] text-ink-3">Nên push code đã sửa trước rồi mới gửi câu trả lời “đã sửa”. Sửa câu chữ tuỳ ý; mỗi câu chỉ gửi khi bạn bấm. Điểm Code review chưa đăng lên PR thì không gửi — vòng «Review lại» sẽ tự kiểm đã sửa chưa.</p>
           <div className="mt-1 flex flex-col">

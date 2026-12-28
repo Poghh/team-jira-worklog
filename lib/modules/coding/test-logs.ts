@@ -11,6 +11,8 @@ import { getRepo } from '@/lib/modules/code-review/config'
 
 import { featureRepos } from './model'
 import { getFeature, getTaskRow, patchTask } from './store'
+import { excerptOf } from './log-excerpt'
+import { hideTokens } from './test-tool-model'
 
 /*
  * Logs of a hand test (step Testing): the user starts recording on a case,
@@ -22,6 +24,9 @@ import { getFeature, getTaskRow, patchTask } from './store'
 
 const run = promisify(execFile)
 const LOG_DIR = path.join(process.cwd(), 'data', 'coding-test-logs')
+
+/** The folders of the test logs a message points at: the agent may read them for that turn. */
+export const logDirsIn = (text: string): string[] => [...new Set(text.split(`${LOG_DIR}${path.sep}`).slice(1).flatMap((x) => /^\d+(?=\/)/.exec(x)?.[0] ?? []))].map((id) => path.join(LOG_DIR, id))
 
 export interface LogApp {
   bundleId: string
@@ -163,26 +168,23 @@ export function dropCaseLog(taskId: number, caseId: string) {
   saveLog(taskId, caseId, null)
 }
 
-/** The hourly log files (UTC) the window touches: console.YYYY-MM-DD-HH.log, nse.… */
+/** The hourly log files the window touches: console.YYYY-MM-DD-HH.log, nse.… — named by the local hour, though the lines inside are UTC. */
 function hourFiles(start: number, end: number): string[] {
   const out: string[] = []
   for (let h = Math.floor(start / 3600) * 3600; h <= end; h += 3600) {
-    const d = new Date(h * 1000).toISOString()
-    const stamp = `${d.slice(0, 10)}-${d.slice(11, 13)}`
+    const d = new Date(h * 1000)
+    const two = (n: number) => String(n).padStart(2, '0')
+    const stamp = `${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}-${two(d.getHours())}`
     out.push(`console.${stamp}.log`, `nse.${stamp}.log`)
   }
   return out
 }
 
-/** Copies the app's log files for the window, keeps the lines inside it. */
-export async function finishCaseLog(taskId: number, caseId: string): Promise<{ ok: boolean; message: string; log?: CaseLog }> {
-  const log = logsOf(getTaskRow(taskId)?.basis)[caseId]
-  if (!log) return { ok: false, message: 'Case này chưa bắt đầu ghi log.' }
-  const end = Math.floor(Date.now() / 1000)
-  const { target } = log
+/** The app's log lines written between `start` and `end` (epoch s): its files copied off the device, cut to the window. */
+async function readAppLog(target: CaseLog['target'], start: number, end: number): Promise<string[]> {
   const work = await fs.mkdtemp(path.join(os.tmpdir(), 'case-log-'))
   try {
-    const names = hourFiles(log.start - 60, end)
+    const names = hourFiles(start - 60, end)
     const sub = `Library/Logs/${target.bundleId}`
     if (target.kind === 'sim') {
       const groups = await run('xcrun', ['simctl', 'get_app_container', target.id, target.bundleId, 'groups'])
@@ -202,7 +204,7 @@ export async function finishCaseLog(taskId: number, caseId: string): Promise<{ o
         await run('xcrun', ['devicectl', 'device', 'copy', 'from', '--device', target.id, '--domain-type', 'appGroupDataContainer', '--domain-identifier', `group.${target.bundleId}`, '--source', `${sub}/${n}`, '--destination', path.join(work, n)], { timeout: 60_000 }).catch(() => null)
       }
     }
-    const from = new Date((log.start - 5) * 1000).toISOString()
+    const from = new Date((start - 5) * 1000).toISOString()
     const to = new Date((end + 5) * 1000).toISOString()
     const kept: string[] = []
     for (const n of (await fs.readdir(work)).sort()) {
@@ -213,6 +215,28 @@ export async function finishCaseLog(taskId: number, caseId: string): Promise<{ o
         if (keep && line) kept.push(n.startsWith('nse.') ? `[nse] ${line}` : line)
       }
     }
+    return kept
+  } finally {
+    await fs.rm(work, { recursive: true, force: true })
+  }
+}
+
+/** The newest lines of an app's log since `start`, for following it on the page (nothing is kept). Tokens hidden. */
+export async function followAppLog(target: CaseLog['target'], start: number, max = 600): Promise<{ lines: string[]; total: number }> {
+  if (!/^[A-Za-z0-9.-]+$/.test(target.bundleId) || !/^[A-Za-z0-9-]+$/.test(target.id)) throw new Error('Máy / app không hợp lệ.')
+  const end = Math.floor(Date.now() / 1000)
+  const all = await readAppLog(target, Math.max(start, end - 2 * 3600), end)
+  return { lines: all.slice(-max).map((l) => hideTokens(l.length > 1000 ? `${l.slice(0, 1000)}…` : l)), total: all.length }
+}
+
+/** Copies the app's log files for the window, keeps the lines inside it. */
+export async function finishCaseLog(taskId: number, caseId: string): Promise<{ ok: boolean; message: string; log?: CaseLog }> {
+  const log = logsOf(getTaskRow(taskId)?.basis)[caseId]
+  if (!log) return { ok: false, message: 'Case này chưa bắt đầu ghi log.' }
+  const end = Math.floor(Date.now() / 1000)
+  const { target } = log
+  try {
+    const kept = await readAppLog(target, log.start, end)
     if (!kept.length) throw new Error('Không có dòng log nào trong khoảng thời gian test — app có chạy trên máy đã chọn không? (iPhone: app phải là bản dev cài từ Xcode.)')
     await fs.mkdir(path.join(LOG_DIR, String(taskId)), { recursive: true })
     const file = path.join(LOG_DIR, String(taskId), `${caseId.replace(/[^\w.-]/g, '_')}-${log.start}.log`)
@@ -234,34 +258,10 @@ export async function finishCaseLog(taskId: number, caseId: string): Promise<{ o
     const message = err instanceof Error ? err.message : String(err)
     saveLog(taskId, caseId, { ...log, end, error: message })
     return { ok: false, message }
-  } finally {
-    await fs.rm(work, { recursive: true, force: true })
   }
 }
 
-/**
- * What the agent gets to read: every ERROR / WARN / panic line and the
- * DEBUG-TEMP lines (with a little context), then the last lines — capped.
- */
+/** What the agent gets to read of a recorded log (see excerptOf). */
 export async function logExcerpt(file: string, cap = 48_000): Promise<string> {
-  const lines = (await fs.readFile(file, 'utf8').catch(() => '')).split('\n').filter(Boolean)
-  const pick = new Set<number>()
-  lines.forEach((l, i) => {
-    if (/\bERROR\b|\bWARN\b|panicked|DEBUG-TEMP/.test(l)) for (let k = Math.max(0, i - 2); k <= Math.min(lines.length - 1, i + 2); k++) pick.add(k)
-  })
-  for (let k = Math.max(0, lines.length - 120); k < lines.length; k++) pick.add(k)
-  const out: string[] = []
-  let last = -1
-  let size = 0
-  for (const i of [...pick].sort((a, b) => a - b)) {
-    const l = (i !== last + 1 && last >= 0 ? '…\n' : '') + (lines[i].length > 600 ? lines[i].slice(0, 600) + '…' : lines[i])
-    size += l.length + 1
-    if (size > cap) {
-      out.push('… (cắt bớt)')
-      break
-    }
-    out.push(l)
-    last = i
-  }
-  return out.join('\n')
+  return excerptOf(await fs.readFile(file, 'utf8').catch(() => ''), cap)
 }

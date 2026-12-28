@@ -60,3 +60,9 @@ export function threadTurn(comments: Array<{ id: number; author: string; created
   const more = comments.length > 1
   return { answered: more && mine, reopened: more && !mine && doneAt > 0 && Date.parse(last.createdAt) / 1000 > doneAt, lastId: last.id }
 }
+
+/** How many times the same thing goes to the agent by itself: a turn can fail, or leave a point out. */
+export const AUTO_TRIES = 3
+
+/** `tried`: every id handed over so far, once per time. */
+export const autoTryLeft = (tried: number[], id: number) => tried.filter((x) => x === id).length < AUTO_TRIES

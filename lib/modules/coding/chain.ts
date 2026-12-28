@@ -1,3 +1,4 @@
+import { mockupOnce } from './mockup-once'
 import 'server-only'
 
 import fs from 'node:fs/promises'
@@ -88,6 +89,8 @@ export interface ChainItem {
   verdict?: CheckVerdict
   /** A merged UI mockup whose description changed: what changed, so the user knows which screens to look at. */
   /** A merged UI mockup behind its description: the screens named in the change; `coder` = the app's code task not merged yet (it codes the new description). */
+  /** Other merged mockup tasks this item speaks for (mockup-once.ts): settled together. */
+  also?: number[]
   mockupChange?: { screens: string[]; byScreen: Record<string, string>; sections: string[]; diff: string; app: string; repoId: string; featureId: number; coder: string }
 }
 
@@ -566,7 +569,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
     const m = await mockupCodeFor(t).catch(() => null)
     if (m?.picked && m.commits.length) out.push({ taskId: t.id, title: t.title, step: stepOf(t), kind: 'act', what: `UI mockup có ${m.commits.length} commit mới sau lần lấy trước — bấm «Lấy phần mockup mới» trên trang task` })
   }
-  return out
+  return mockupOnce(out)
 }
 
 /**

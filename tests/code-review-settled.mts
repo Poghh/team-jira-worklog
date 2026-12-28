@@ -39,6 +39,24 @@ const pr = (o: Partial<CarryPr> = {}): CarryPr => ({ number: 532, url: 'https://
   eq(md.includes('→ Đã chốt (`@me`): Giống thiết kế sẵn của SyncService. ([thread](https://gh/pr/1#c1))'), true, 'decision line, decider not mentioned')
 }
 
+// The opening sentence is the call; words further down describe it.
+for (const [body, fixed] of [
+  ['Đã sửa. Hash giữ nguyên khi ghi lỗi, không đổi hành vi khác.', true],
+  ['Đúng, đã sửa. `a.b` không cần gọi lại.', true],
+  ['Đúng, đã tái hiện bằng test và sửa. Phần còn lại giữ nguyên.', true],
+  ['Không sửa, đã thêm comment.', false],
+  ['Đã bổ sung comment, code giữ nguyên.', false],
+  ['Nhận xét đúng về code. Team quyết định giữ nguyên.', false],
+] as const) eq(isFixReply(body), fixed, `opening: ${body}`)
+
+// Too long: said shorter, no point dropped.
+{
+  const many = pr({ points: Array.from({ length: 40 }, (_, i) => point({ line: i, decision: `Lý do ${i} ${'dài '.repeat(120)}`, url: `u${i}` })) })
+  const full = carryoverMarkdown({ base: 'x', prs: [many] })
+  const short = carryoverMarkdown({ base: 'x', prs: [many], max: 12_000 })
+  eq([short.length < full.length, short.split('→ Đã chốt').length - 1], [true, 40], 'over the limit: every point kept, shorter')
+}
+
 // Several earlier PRs: one sub-heading each; a PR with nothing settled is left out.
 {
   const md = carryoverMarkdown({
