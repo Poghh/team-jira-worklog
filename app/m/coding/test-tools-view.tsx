@@ -346,6 +346,7 @@ function Tool({ x, featureId, taskId, canAsk, reload, onChanged }: { x: TestTool
           <ol className="mt-1 flex list-decimal flex-col gap-1 pl-5 leading-relaxed">
             {lan ? (
               <>
+                <li>Khi tool bật, mọi máy cùng mạng đều dùng được proxy này: chỉ bật ở mạng tin cậy, test xong thì tắt.</li>
                 <li>
                   iPhone cùng Wi-Fi với máy Mac: Cài đặt → Wi-Fi → (i) của mạng → Định cấu hình proxy → Thủ công, máy chủ <b>{host}</b>, cổng <b>{port}</b>.
                 </li>

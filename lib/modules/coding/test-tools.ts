@@ -230,6 +230,7 @@ export async function startTestTool(featureId: number, slug: string, hash: strin
   const t = await readTool(featureId, slug)
   if (!t) return { ok: false, message: 'Không đọc được tool, tải lại trang.' }
   if (hashOf(t) !== hash) return { ok: false, message: 'Script vừa đổi: tải lại trang và đọc bản mới trước khi bật.' }
+  if ((await readLocal(featureId, slug)).accepted !== hash) return { ok: false, message: 'Đọc và duyệt script ở khung «Tool test» trước.' }
   const port = Math.floor(Number(input.port))
   if (!(port >= 1024 && port <= 65535)) return { ok: false, message: 'Cổng phải từ 1024 tới 65535.' }
   const values = Object.fromEntries(t.options.map((o) => [o.key, String(input.values[o.key] ?? '').trim().slice(0, 500)]))
@@ -257,7 +258,7 @@ export async function startTestTool(featureId: number, slug: string, hash: strin
     detached: true,
     stdio: 'ignore',
     // Not the app's own environment: it holds the user's tokens.
-    env: { PATH: PATHS.join(':'), HOME: os.homedir(), LANG: 'en_US.UTF-8', PYTHONUNBUFFERED: '1', NODE_ENV: 'production', TOOL_PORT: String(port), TOOL_CONTROL: controlFile(featureId, slug), TOOL_STATE: stateFile(featureId, slug), ...Object.fromEntries(Object.entries(values).map(([k, v]) => [`TOOL_${k}`, v])) },
+    env: { PATH: PATHS.join(':'), HOME: os.homedir(), LANG: 'en_US.UTF-8', PYTHONUNBUFFERED: '1', NODE_ENV: 'production', ...Object.fromEntries(Object.entries(values).map(([k, v]) => [`TOOL_${k}`, v])), TOOL_PORT: String(port), TOOL_CONTROL: controlFile(featureId, slug), TOOL_STATE: stateFile(featureId, slug) },
   })
   child.unref()
   // Values typed by hand are offered again; a case's own are not mixed into them.

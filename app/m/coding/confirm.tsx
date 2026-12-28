@@ -33,7 +33,7 @@ export function ConfirmDialog({
   rows: ConfirmRow[]
   notes?: string[]
   warnings?: string[]
-  actions: Array<{ label: string; primary?: boolean; onClick: () => void; disabled?: boolean }>
+  actions: Array<{ label: string; /** Shown on it while it runs. */ busyLabel?: string; primary?: boolean; onClick: () => void; disabled?: boolean }>
   busy?: boolean
   error?: string
   onClose: () => void
@@ -83,7 +83,7 @@ export function ConfirmDialog({
           </button>
           {actions.map((a) => (
             <button key={a.label} type="button" className={a.primary ? BTN_PRI : BTN} disabled={busy || a.disabled} onClick={a.onClick}>
-              {busy && a.primary ? 'Đang làm…' : a.label}
+              {busy && a.primary ? (a.busyLabel ?? 'Đang làm…') : a.label}
             </button>
           ))}
         </div>

@@ -9,7 +9,7 @@ const ok = { slug: 'het-phien', title: 'Hết phiên', about: '', runner: 'mitmp
 const got = parseTestTools([ok])
 assert.deepEqual([got.tools.length, got.bad.length, got.tools[0].hosts[0], got.tools[0].options[0].key], [1, 0, 'matrix.example.com', 'USER'])
 // Refused: a path as a name, no host named (it would open every site), a host that is a pattern, a bad variable name.
-for (const bad of [{ slug: '../x' }, { hosts: [] }, { hosts: ['.*'] }, { hosts: ['*.com'] }, { runner: 'bash' }, { script: '' }, { options: [{ key: 'A B', label: 'x' }] }])
+for (const bad of [{ slug: '../x' }, { hosts: [] }, { hosts: ['.*'] }, { hosts: ['*.com'] }, { runner: 'bash' }, { script: '' }, { options: [{ key: 'A B', label: 'x' }] }, { options: [{ key: 'state', label: 'x' }] }, { options: [{ key: 'PORT', label: 'x' }] }])
   assert.equal(parseTestTools([{ ...ok, ...bad }]).bad.length, 1, JSON.stringify(bad))
 assert.deepEqual(parseTestTools(undefined), { tools: [], bad: [] })
 

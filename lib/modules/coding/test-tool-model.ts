@@ -57,6 +57,9 @@ export const shortSetup = (setup: string, panel = false) => setup.replace(/Bật
 export const PANEL_FILE = 'panel.html'
 export const SCRIPT_FILE: Record<ToolRunner, string> = { mitmproxy: 'tool.py', python: 'tool.py', node: 'tool.mjs' }
 
+/** TOOL_<key> the app itself sets for the script: an option of that name would replace it. */
+const OWN_KEYS = ['STATE', 'CONTROL', 'PORT']
+
 const HOST = /^(\*\.)?[a-z0-9-]+(\.[a-z0-9-]+)+$/i
 
 /** One tool as the agent sent it; a string = what is wrong with it. */
@@ -82,7 +85,7 @@ export function parseTestTool(raw: unknown): TestTool | string {
     const o = (x ?? {}) as Record<string, unknown>
     return { key: s(o.key).toUpperCase(), label: s(o.label), hint: s(o.hint), value: s(o.value), required: o.required === true }
   })
-  const badKey = options.find((o) => !/^[A-Z][A-Z0-9_]{0,30}$/.test(o.key) || !o.label)
+  const badKey = options.find((o) => !/^[A-Z][A-Z0-9_]{0,30}$/.test(o.key) || OWN_KEYS.includes(o.key) || !o.label)
   if (badKey) return `«${slug}»: ô nhập «${badKey.key || badKey.label}» không hợp lệ`
   return { slug, title: s(r.title) || slug, about: s(r.about), runner, hosts, script, options: options.slice(0, 10), use: s(r.use), cases: list(r.cases).map(toolCase).filter((c) => c.title), panel }
 }
@@ -142,7 +145,7 @@ export const TEST_TOOLS_SCHEMA = {
       options: {
         type: 'array',
         description: 'Ô của tool (vd tài khoản nào hết phiên), càng ít càng tốt. Script đọc từ biến môi trường TOOL_<key>. Mỗi case đặt sẵn giá trị ở `cases[].values`, người dùng không phải điền tay.',
-        items: { type: 'object', properties: { key: { type: 'string', description: 'CHỮ_HOA' }, label: { type: 'string' }, hint: { type: 'string', description: 'Vd giá trị mẫu, lấy ở đâu trên app.' }, value: { type: 'string', description: 'Giá trị mặc định.' }, required: { type: 'boolean' } }, required: ['key', 'label'] },
+        items: { type: 'object', properties: { key: { type: 'string', description: 'CHỮ_HOA; không dùng STATE, CONTROL, PORT (app đã dùng).' }, label: { type: 'string' }, hint: { type: 'string', description: 'Vd giá trị mẫu, lấy ở đâu trên app.' }, value: { type: 'string', description: 'Giá trị mặc định.' }, required: { type: 'boolean' } }, required: ['key', 'label'] },
       },
       use: { type: 'string', description: 'Tiếng Việt, đánh số: làm gì trên app sau khi bật tool, và khi nào phải tắt tool.' },
       cases: {
