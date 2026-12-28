@@ -249,35 +249,52 @@ function messagesOf(taskId: number): ReturnType<typeof listMessages> {
   return msgs.with(last, { ...m, state: 'running' })
 }
 
+/** The first agent turn started after an ask: the one that answers it. */
+const turnAfter = <M extends { role: string; createdAt: number }>(msgs: M[], at: number) => msgs.find((m) => m.role === 'agent' && m.createdAt >= at - 5)
+
+/** How many cases' logs one turn was sent (asks made while the agent was busy go together): its one conclusion then belongs to none of them. */
+function casesReadIn(readerTaskId: number, turnId: number, msgs: ReturnType<typeof listMessages>): number {
+  const featureId = getTaskRow(readerTaskId)?.featureId
+  if (!featureId) return 0
+  return listTasks(featureId)
+    .flatMap((t) => Object.values(logReadsOf(getTaskRow(t.id)?.basis)))
+    .filter((a) => a.taskId === readerTaskId && turnAfter(msgs, a.at)?.id === turnId).length
+}
+
 /** The agent turn that answered the read (first agent turn started after the ask), with its «KẾT LUẬN: PASS|FAIL». Only for the log recorded last. */
 function readOf(ask: LogReadAsk | undefined, log: CaseLog | undefined): CaseView['logRead'] {
   // Asked without a log (a fail the user described): logEnd 0, until one is recorded.
   if (!ask || ask.logEnd !== (log?.end ?? 0) || (ask.logEnd && !log?.file)) return null
-  const turn = messagesOf(ask.taskId).find((m) => m.role === 'agent' && m.createdAt >= ask.at - 5)
+  const msgs = messagesOf(ask.taskId)
+  const turn = turnAfter(msgs, ask.at)
   if (!turn) return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
   if (turn.state === 'running' || turn.state === 'queued') return { at: ask.at, taskId: ask.taskId, state: 'running', verdict: null, text: '' }
   let summary = turn.body
   try {
     summary = String((JSON.parse(turn.result || '{}') as { summary?: string }).summary ?? '') || turn.body
   } catch {}
+  const together = turn.state === 'done' ? casesReadIn(ask.taskId, turn.id, msgs) : 1
+  if (together > 1) return { at: ask.at, taskId: ask.taskId, state: 'done', verdict: null, text: `Agent đọc log của ${together} case trong cùng một lượt nên app không tự ghi kết quả: xem chi tiết rồi chọn Pass / Fail, hoặc gửi lại riêng case này.\n${summary.slice(0, 4000)}` }
   return { at: ask.at, taskId: ask.taskId, state: turn.state === 'done' ? 'done' : 'failed', verdict: logVerdict(summary)?.verdict ?? null, text: summary.slice(0, 4000) }
 }
 
 /**
  * A turn that read a case's log has ended: its PASS / FAIL becomes the case's result, without a click. Not clear: left
- * for the user. What a person recorded after that test stays.
+ * for the user, and so is a turn that read several cases' logs. What a person recorded after that test stays.
  */
 export async function applyLogVerdict(readerTaskId: number, messageId: number, summary: string): Promise<void> {
   const said = logVerdict(summary)
   const reader = getTaskRow(readerTaskId)
   if (!said || !reader) return
+  const msgs = listMessages(readerTaskId)
+  if (casesReadIn(readerTaskId, messageId, msgs) !== 1) return
   for (const t of listTasks(reader.featureId)) {
     const row = getTaskRow(t.id)
     for (const [caseId, ask] of Object.entries(logReadsOf(row?.basis))) {
       if (ask.taskId !== readerTaskId) continue
       const log = caseLogs(row?.basis)[caseId]
       if (!log?.file || ask.logEnd !== (log.end ?? 0)) continue
-      if (listMessages(readerTaskId).find((m) => m.role === 'agent' && m.createdAt >= ask.at - 5)?.id !== messageId) continue
+      if (turnAfter(msgs, ask.at)?.id !== messageId) continue
       const had = results(row?.basis)[caseId]
       if (had && !had.auto && had.at >= ask.logEnd) continue
       await setCaseResult(t.id, caseId, said.verdict, said.verdict === 'fail' ? (said.why || 'Agent đọc log kết luận fail.').slice(0, 300) : '', true)

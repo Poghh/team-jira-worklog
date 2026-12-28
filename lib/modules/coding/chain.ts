@@ -1,4 +1,3 @@
-import { mockupOnce } from './mockup-once'
 import 'server-only'
 
 import fs from 'node:fs/promises'
@@ -6,6 +5,7 @@ import path from 'node:path'
 
 import { getRepo } from '../code-review/config'
 import { getCodingConfig, memberSlug, syncOf } from './config'
+import { mockupOnce } from './mockup-once'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
 import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'

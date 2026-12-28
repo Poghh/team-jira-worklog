@@ -34,6 +34,7 @@ import { applyEdits, impactAsked, parseSectionMessage, replaceParts, sectionMess
 import { type PartStates, apply as applyPart, applyTurn, freshBatch, lastAskKind, migrate, next as nextPart, askKind, pointStatus } from './part-state'
 import { POINT_RULES, continueMark, isContinuation, isPointAsk, partTalkText, partThreads, pointIdsOf, pointTalkText, talksByPoint } from './point-talks'
 import { hunks } from './line-diff'
+import { PEER_ASK, PEER_REPLY, peerRefusal, peerRounds } from './peer-asks'
 import { CASES_ONLY_TAG, TOOL_ASK_HEAD, isNoCodeAsk, scopeLines, isLibraryRepo, AGENT_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult, DOC_REVIEW_SCHEMA, DOC_COMMENT_RULE, RESOLVE_SCHEMA } from './model'
 import { mergeCases } from './merge-cases'
 import { shareTestingSoon, takeMateRequests } from './mate-testing'
@@ -1026,9 +1027,6 @@ function asksOf(m: MessageRow): MessageRow[] {
 
 /* ── TDDs of one work talk to each other (SDK ⇄ app) ─────────────────────────────── */
 
-const PEER_ASK = '[Hỏi từ TDD '
-const PEER_REPLY = '[Trả lời từ TDD '
-
 /** The TDD tasks of the work's other repos, here: where a question of this TDD goes. */
 function peerDocTasks(task: { id: number; featureId: number; repoId: string }) {
   return listTasks(task.featureId).filter((t) => t.mode === 'doc' && !isSpec(t) && t.id !== task.id && t.repoId && t.repoId !== task.repoId)
@@ -1037,7 +1035,8 @@ function peerDocTasks(task: { id: number; featureId: number; repoId: string }) {
 /**
  * After a TDD turn: what it asked the other repo's TDD (`peer_asks`) goes to that TDD's agent, once each; and a turn
  * that answered such a question sends its answer back to the asking TDD. The two documents settle between themselves
- * what one could answer for the other — no open question left for the user to carry across.
+ * what one could answer for the other — no open question left for the user to carry across. Not without end: see
+ * peerRefusal for when the question goes to the user instead.
  */
 async function forwardPeerAsks(m: MessageRow, task: NonNullable<ReturnType<typeof getTaskRow>>, out: AgentResult) {
   if (task.mode !== 'doc' || isSpec(task)) return
@@ -1054,20 +1053,33 @@ async function forwardPeerAsks(m: MessageRow, task: NonNullable<ReturnType<typeo
   const b = basisOf(task.id)
   const sent = (b.peerSent as Record<string, number> | undefined) ?? {}
   const left: string[] = []
+  // One message per TDD however many questions: one turn there, one answer back.
+  const byPeer = new Map<number, { to: (typeof peers)[number]; repo: string; texts: string[] }>()
   for (const a of out.peerAsks) {
     const to = peers.find((t) => (getRepo(t.repoId)?.name ?? '').toLowerCase() === a.repo.toLowerCase())
     if (!to) {
       left.push(`«${a.text}» (${a.repo}: chưa có task TDD ở máy này)`)
       continue
     }
-    const key = `${to.id}|${a.text}`
-    if (sent[key]) continue
-    const r = await talkToAgent(to.id, `${PEER_ASK}${me} · #${task.id}]\n${a.text}\n\nTDD ${me} (\`${docFileFor(me)}\`) cần điều này để hai tài liệu khớp. Trả lời trong \`reply\` (ngắn, cụ thể: API, kiểu, ai xử lý gì); nếu TDD của bạn thiếu / sai điểm này thì sửa luôn trong tài liệu. Câu hỏi chỉ PO / BE / khách quyết được thì nói rõ là vậy.`).catch(() => null)
-    if (r?.ok) sent[key] = Math.floor(Date.now() / 1000)
-    else left.push(`«${a.text}» (${a.repo}: ${r?.message ?? 'không gửi được'})`)
+    if (sent[`${to.id}|${a.text}`]) continue
+    const g = byPeer.get(to.id) ?? { to, repo: a.repo, texts: [] }
+    if (!g.texts.includes(a.text)) g.texts.push(a.text)
+    byPeer.set(to.id, g)
+  }
+  for (const { to, repo, texts } of byPeer.values()) {
+    const rounds = peerRounds({ id: task.id, msgs: listMessages(task.id) }, { id: to.id, msgs: listMessages(to.id) }, (x) => APP_ASK.test(x))
+    const no = peerRefusal({ state: to.state, published: Boolean(to.publish?.hash) }, rounds)
+    const ask = texts.length > 1 ? texts.map((t, i) => `${i + 1}. ${t}`).join('\n') : texts[0]!
+    const r = no
+      ? { ok: false, message: no }
+      : await talkToAgent(to.id, `${PEER_ASK}${me} · #${task.id}]\n${ask}\n\nTDD ${me} (\`${docFileFor(me)}\`) cần điều này để hai tài liệu khớp. Trả lời trong \`reply\` (ngắn, cụ thể: API, kiểu, ai xử lý gì${texts.length > 1 ? '; đủ từng câu theo số' : ''}); nếu TDD của bạn thiếu / sai điểm này thì sửa luôn trong tài liệu. Câu hỏi chỉ PO / BE / khách quyết được thì nói rõ là vậy.`).catch(() => null)
+    for (const t of texts) {
+      if (r?.ok) sent[`${to.id}|${t}`] = Math.floor(Date.now() / 1000)
+      else left.push(`«${t}» (${repo}: ${r?.message ?? 'không gửi được'})`)
+    }
   }
   patchBasis(task.id, { peerSent: sent })
-  if (left.length) insertMessage({ taskId: task.id, role: 'app', body: `Chưa chuyển được câu hỏi sang TDD repo kia:\n${left.map((x) => `- ${x}`).join('\n')}`, state: 'done' })
+  if (left.length) insertMessage({ taskId: task.id, role: 'app', body: `Chưa chuyển được câu hỏi sang TDD repo kia:\n${left.map((x) => `- ${x}`).join('\n')}\n\nBạn trả lời thẳng ở đây, hoặc xử lý xong thì nhắn agent hỏi lại.`, state: 'done' })
 }
 
 async function finalize(m: MessageRow) {

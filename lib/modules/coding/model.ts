@@ -1424,7 +1424,7 @@ export function folderIssue(rel: string): string {
   if (/^status\/[a-z0-9-]+\.json$/.test(rel)) return ''
   if (/^changes\/CR-\d+-\d{8}-\d{4}-[a-z0-9-]+\.json$/.test(rel)) return ''
   if (/^status\/[a-z0-9-]+\.json\.tmp$/.test(rel)) return ''
-  if (/^test-tools\/[a-z0-9-]+\/tool\.(json|py|mjs)$/.test(rel)) return ''
+  if (/^test-tools\/[a-z0-9-]+\/(tool\.(json|py|mjs)|panel\.html)$/.test(rel)) return ''
   if (!/\.md$/i.test(base) && !rel.startsWith('docs/refs/') && !rel.startsWith('docs/mockups/')) return 'không phải file .md'
   if (NAME_RULES.some(([re]) => re.test(rel))) return ''
   return 'sai quy ước đặt tên'

@@ -53,7 +53,7 @@ function LiveLog({ targets, start, onPick, onStop }: { targets: LogOf[]; start: 
         }
       }
       // A real device: the whole hour's file is copied each time.
-      timer = setTimeout(() => void read(), t.kind === 'sim' ? 3000 : 8000)
+      timer = setTimeout(() => void read(), t.kind === 'sim' ? 3000 : 15_000)
     }
     void read()
     return () => {

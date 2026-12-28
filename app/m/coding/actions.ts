@@ -6479,6 +6479,8 @@ export async function caseAgentAction(ownerTaskId: number, caseId: string, kind:
   const tt = all.find((x) => x.taskId === ownerTaskId)
   const c = tt?.cases.find((x) => x.id === caseId)
   const target = toTaskId ?? ownerTaskId
+  // A teammate's request names the task too: only one of this work.
+  if (getTaskRow(target)?.featureId !== owner.featureId) return { ok: false, message: 'Task nhận yêu cầu không thuộc việc này.' }
   if (kind === 'guide') {
     const list = (tt?.cases ?? []).filter((x) => x.source === 'agent' && x.kind === 'manual').map((x, i) => `${i + 1}. ${x.title}\n   Chuẩn bị: ${x.setup}\n   Bước: ${x.steps}`)
     return talkToAgent(target, [

@@ -112,6 +112,7 @@ eq(cleanCommitMessage('fix(chat): fix avatar not updating\n\nRef: VT-245\nCo-Aut
 eq(folderIssue('status/tankadev.md'), '', 'status ok')
 eq(folderIssue('status/tankadev (1).md') !== '', true, 'drive duplicate')
 eq(folderIssue('decisions/20261205-1407-tankadev-banner-only.md'), '', 'decision ok')
+eq(folderIssue('test-tools/het-phien/panel.html'), '', 'a test tool panel is ok')
 eq(folderIssue('decisions/banner.md'), 'sai quy ước đặt tên', 'decision bad name')
 eq(parseAgentResult({ status: 'done', summary: 'x', commits: [{ message: 'feat: a', files: ['a'] }, { message: '', files: ['b'] }] })?.commits.length, 1, 'drop empty commit')
 eq(parseAgentResult({ status: 'nope' }), null, 'bad status')
