@@ -362,6 +362,17 @@ export const MANUAL_CASE_RULE = [
 export const DOC_CHANGE_HINT =
   'Chỉ khi trao đổi / việc ở lượt này cho thấy TÀI LIỆU (phân tích, mô tả chức năng, TDD) phải sửa — vd người dùng chốt một cách làm khác tài liệu đang ghi: nêu ngắn tài liệu nào, mục nào (US / AC…), đang ghi gì, phải sửa thành gì. Không thì để trống. Bạn không tự sửa tài liệu; người dùng bấm tạo yêu cầu thay đổi.'
 
+/** A user's answer settled in a read-only turn: the agent has no file tools, the app writes it to decisions/. */
+const DECISIONS_PROP = {
+  type: 'array',
+  description: 'Câu trả lời / quyết định người dùng vừa chốt ở lượt này (mỗi điều một mục) — app ghi thành file trong decisions/ (bạn không có công cụ ghi file). Chỉ ghi điều người dùng nói rõ; không có thì để trống.',
+  items: {
+    type: 'object',
+    properties: { title: { type: 'string', description: 'Ngắn, làm tên file.' }, text: { type: 'string', description: 'Quyết định + lý do + phạm vi (app / tài liệu / code nào).' } },
+    required: ['title', 'text'],
+  },
+}
+
 export const AGENT_SCHEMA = {
   type: 'object',
   properties: {
@@ -810,6 +821,7 @@ export const PEER_ASKS = {
 export const DOC_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = tài liệu viết xong · question = cần người cung cấp / quyết định thêm · blocked = không viết được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: lượt này viết / sửa gì.' },
@@ -906,6 +918,7 @@ export interface JiraPlanTask {
 export const PLAN_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: chia thế nào, vì sao.' },
     question: { type: 'string' },
@@ -951,6 +964,7 @@ export const PLAN_SCHEMA = {
 export const SECTION_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Một câu: đã sửa phần nào.' },
@@ -1016,6 +1030,7 @@ export const SECTION_SCHEMA = {
 export const CHANGE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: thay đổi này ảnh hưởng tới đâu.' },
     reply: { type: 'string', description: 'Khi người dùng nhắn / hỏi thêm: trả lời ngắn (tiếng Việt), nói rõ đã đổi mục nào. Lượt đầu để trống.' },
@@ -1158,6 +1173,7 @@ export const LESSONS_SCHEMA = {
 export const ANALYZE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = bản phân tích xong · question = cần người cung cấp thêm trước khi phân tích tiếp · blocked = không làm được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 2-4 câu: yêu cầu là gì, mỗi nền tảng cần làm gì.' },
     question: { type: 'string' },
@@ -1207,6 +1223,7 @@ export const ANALYZE_SCHEMA = {
 export const INVESTIGATE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = báo cáo xong · question = cần người trả lời / cung cấp thêm (log, bước tái hiện) · blocked = không điều tra tiếp được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: kết luận chính.' },
     question: { type: 'string', description: 'Chỉ khi status = question.' },
@@ -1227,6 +1244,7 @@ export const INVESTIGATE_SCHEMA = {
 export const REQUEST_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = đã trả lời được · question = cần người dùng cung cấp thêm trước khi trả lời · blocked = không làm tiếp được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: trả lời chính / kết luận.' },
     question: { type: 'string', description: 'Chỉ khi status = question.' },

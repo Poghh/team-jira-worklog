@@ -516,7 +516,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume && !(mode === 'sync' && resolveText)
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+          ? `${followUpPrompt(queued, extra, readOnly)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
           : resolveText
           ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
@@ -923,13 +923,17 @@ function carryOver(last: AgentResult | null, earlier: Array<AgentResult | null>)
   return out as unknown as AgentResult
 }
 
-function followUpPrompt(queued: MessageRow[], extra = ''): string {
+function followUpPrompt(queued: MessageRow[], extra = '', readOnly = false): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
   return [
     said.length ? `Người dùng nhắn:\n"""\n${said.join('\n\n')}\n"""` : extra ? '' : 'Người dùng bảo làm tiếp.',
     extra,
     '',
-    'Tiếp tục theo hướng dẫn công đoạn đã đọc (đọc lại thư mục dùng chung nếu cần — member khác có thể vừa ghi quyết định mới). Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời thành một file quyết định trong `decisions/` rồi làm tiếp. Kết thúc lượt bằng kết quả theo schema (khi code: `commits` phải phủ TOÀN BỘ thay đổi chưa commit hiện có trong worktree; khi điều tra: `report` và `jira` viết lại đầy đủ; khi phân tích: `analysis` và `tasks` viết lại đầy đủ). Thư mục `docs/refs/` có thể vừa có tài liệu / thông tin mới.',
+    'Tiếp tục theo hướng dẫn công đoạn đã đọc (đọc lại thư mục dùng chung nếu cần — member khác có thể vừa ghi quyết định mới). ' +
+      (readOnly
+        ? 'Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời vào `decisions` của kết quả (app lưu thành file trong `decisions/` — lượt này không có công cụ ghi file, đừng nhờ người dùng tự lưu) rồi làm tiếp.'
+        : 'Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời thành một file quyết định trong `decisions/` rồi làm tiếp.') +
+      ' Kết thúc lượt bằng kết quả theo schema (khi code: `commits` phải phủ TOÀN BỘ thay đổi chưa commit hiện có trong worktree; khi điều tra: `report` và `jira` viết lại đầy đủ; khi phân tích: `analysis` và `tasks` viết lại đầy đủ). Thư mục `docs/refs/` có thể vừa có tài liệu / thông tin mới.',
   ].join('\n')
 }
 
@@ -1119,7 +1123,7 @@ async function finalize(m: MessageRow) {
   if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out, m.id).catch((err) => console.error('[coding] change', err))
   if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
   // The scan is read-only: what the user settled in the discussion is written here, once each.
-  if (mode === 'impact' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] impact decisions', err))
+  if (mode !== 'code' && mode !== 'resolve' && mode !== 'sync' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] decisions', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) {
