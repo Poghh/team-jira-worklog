@@ -22,7 +22,7 @@ import { previewTickets } from '@/lib/modules/code-review/jira'
 import { planPr, resolveAdvice } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
-import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, refLine, resetToOrigin, ensureDetachedWorktree, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, mergeConflicts, pushBranch, unpushed } from '@/lib/modules/coding/git'
+import { type Change, aheadCount, mergeBase, branchSubjects, cherryPick, newOnMaster, reachedIntegration, refLine, resetToOrigin, ensureDetachedWorktree, taskBranchRef, taskBranchesOf, authorOf, branchWhere, changes, commitFiles, contains, refExists, removeWorktreeDir, currentBranch, diffAll, fetchOrigin, gitSays, mergeConflicts, pushBranch, unpushed } from '@/lib/modules/coding/git'
 import { RESOLVE_ENVS, cleanCommitMessage, isTaskBranch, resolveEnvOf, secretsIn } from '@/lib/modules/coding/guard'
 import { CASES_NOTE_HEAD, CASES_ONLY_TAG, GUIDE_ASK_HEAD, TOOL_ASK_HEAD, TEST_GUIDE_RULE, MANUAL_CASE_RULE, caseAskHead, mustFix, parseAgentResult, type DocPublish, docImages, slugify, type FeatureRepo, type SyncAdvice, UNMERGED, parentSyncAdvice, taskSyncAdvice, type ItemKind, KIND_DIR, SKIPPABLE, STEP_LABEL, type StepId, parsePublish, parseSteps, featureFolderName, featureRepos, featureSources, isItemKind, parentRule, prTarget, isRequestKey, type RequestState, type ParentBranch, type SplitBranches, parentOfBranch, taskMoveFrom, workBranches } from '@/lib/modules/coding/model'
 import { taskScope } from '@/lib/modules/coding/scope'
@@ -3349,6 +3349,8 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
     const integration = ['ctalk/develop', 'develop'].find((b) => remotes.includes(b)) ?? 'ctalk/develop'
     // "Ever merged into the integration branch" = a PR from it was merged there (a fresh branch is contained without being merged).
     const everMerged = async (branch: string) => {
+      // Its commits on the integration branch: merged there, also when it went through a resolve branch (PR head ≠ branch).
+      if (remotes.includes(integration) && (await reachedIntegration(repo.localPath, `refs/remotes/origin/${branch}`, fromRef, `refs/remotes/origin/${integration}`))) return true
       if (!repo.githubRepo) return false
       const prs = await pullsForHead(repo.githubRepo, branch, integration).catch(() => [])
       return prs.some((p) => p.merged)
@@ -3623,6 +3625,12 @@ export async function pushSyncAction(taskId: number): Promise<Result> {
   if (s.op === 'rebase' ? await g.rebasing(t.worktree) : await g.merging(t.worktree)) return { ok: false, message: s.op === 'rebase' ? 'Rebase chưa xong.' : 'Merge chưa commit — commit merge trước.' }
   if (!s.started) return { ok: false, message: 'Chưa đồng bộ.' }
   const repo = getRepo(t.repoId)
+  // Rules §2: a branch whose code reached the integration branch is merged, never rebased (a force-push would rewrite what is there).
+  if (s.op === 'rebase' && repo?.localPath) {
+    const integration = (await g.refExists(repo.localPath, 'refs/remotes/origin/ctalk/develop')) ? 'ctalk/develop' : 'develop'
+    if (await g.reachedIntegration(repo.localPath, `refs/remotes/origin/${s.target}`, `refs/remotes/origin/${s.onto}`, `refs/remotes/origin/${integration}`))
+      return { ok: false, message: `${s.target} đã có code trên ${integration} — theo quy tắc §2 phải merge ${s.onto}, không rebase. Bỏ task đồng bộ này và tạo lại (app sẽ chọn merge).` }
+  }
   try {
     await g.pushSync(t.worktree, { target: s.target, onto: s.onto }, s.op === 'rebase' ? s.startSha : undefined)
   } catch (err) {

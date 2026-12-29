@@ -359,6 +359,21 @@ export async function aheadCount(repoPath: string, a: string, b: string): Promis
  * counts mislead when history was merged along another path (the same
  * changes, other commits).
  */
+/**
+ * Some commit of the branch's own (not on `fromRef`) is on the integration branch: its code reached it — by a PR of
+ * its own, or through a resolve branch cut from it (a PR whose head is not the branch). Local refs only.
+ */
+export async function reachedIntegration(repoPath: string, branchRef: string, fromRef: string, integrationRef: string): Promise<boolean> {
+  try {
+    const own = Number((await git(repoPath, ['rev-list', '--count', branchRef, `^${fromRef}`])).trim()) || 0
+    if (!own) return false
+    const outside = Number((await git(repoPath, ['rev-list', '--count', branchRef, `^${fromRef}`, `^${integrationRef}`])).trim()) || 0
+    return outside < own
+  } catch {
+    return false
+  }
+}
+
 export async function newOnMaster(repoPath: string, branchRef: string, masterRef: string): Promise<{ files: string[]; commits: number } | null> {
   try {
     const mb = (await git(repoPath, ['merge-base', branchRef, masterRef])).trim()
