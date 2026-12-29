@@ -451,6 +451,11 @@ export async function commitsIn(repoPath: string, from: string, to: string, max 
 }
 
 /** Commits in from..to, oldest first, each with the files it touched (the newest `max`). */
+/** The whole change between two commits, as a patch (read only) — for an agent that cannot run git in that folder. */
+export async function rangePatch(repoPath: string, from: string, to: string): Promise<string> {
+  return git(repoPath, ['diff', '--stat', '--patch', from, to], { timeout: 120_000 })
+}
+
 export async function commitsWithFiles(repoPath: string, from: string, to: string, max = 60): Promise<Array<{ sha: string; date: string; subject: string; files: string[] }>> {
   const out = await git(repoPath, ['log', '--no-merges', `--max-count=${max}`, '--name-only', '--format=%x1e%h%x09%ad%x09%s', '--date=short', `${from}..${to}`]).catch(() => '')
   return out
