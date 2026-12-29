@@ -680,3 +680,44 @@ export async function rangeDiff(dir: string, start: string, onto: string): Promi
   }
   return merged
 }
+
+/* ── moving servers (GitHub → GitLab and back) ───────────────────────────── */
+
+/** Where origin points ('' when there is none). */
+export async function originUrl(repoPath: string): Promise<string> {
+  return (await git(repoPath, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
+}
+
+/** The branches a URL has, name → sha (network read; the user's git credentials). */
+export async function lsRemoteHeads(repoPath: string, url: string): Promise<Map<string, string>> {
+  const out = await git(repoPath, ['ls-remote', '--heads', url], { timeout: 120_000 })
+  const m = new Map<string, string>()
+  for (const l of out.split('\n')) {
+    const [sha, ref] = l.trim().split(/\s+/)
+    if (sha && ref?.startsWith('refs/heads/')) m.set(ref.slice('refs/heads/'.length), sha)
+  }
+  return m
+}
+
+/** origin pointed at `url` — the user's click, after every branch was checked there. */
+export async function setOriginUrl(repoPath: string, url: string): Promise<void> {
+  await git(repoPath, ['remote', 'set-url', 'origin', url], { approved: { remote: url } })
+}
+
+/** Local branches with commits origin does not have (no upstream copy, or ahead of it): what a move would lose. */
+export async function unpushedBranches(repoPath: string): Promise<Array<{ branch: string; ahead: number; noRemote: boolean }>> {
+  const out = await git(repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+  const rows: Array<{ branch: string; ahead: number; noRemote: boolean }> = []
+  for (const b of out.split('\n').map((x) => x.trim()).filter(Boolean)) {
+    const remote = `refs/remotes/origin/${b}`
+    if (await refExists(repoPath, remote)) {
+      const ahead = Number((await git(repoPath, ['rev-list', '--count', `${remote}..refs/heads/${b}`]).catch(() => '0')).trim()) || 0
+      if (ahead) rows.push({ branch: b, ahead, noRemote: false })
+    } else {
+      // Not on origin at all: only worth saying when it has commits of its own (not just a copy of a shared branch).
+      const own = Number((await git(repoPath, ['rev-list', '--count', `refs/heads/${b}`, '--not', '--remotes=origin']).catch(() => '0')).trim()) || 0
+      if (own) rows.push({ branch: b, ahead: own, noRemote: true })
+    }
+  }
+  return rows
+}

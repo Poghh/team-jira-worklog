@@ -2125,22 +2125,26 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, readyHeld = null,
     void prAction(taskId).then(setInfo)
   }, [taskId])
   const pr = info?.pr
+  // GitLab: merge requests, «Draft:» in the title, no Copilot — the review goes through the Code review module.
+  const gl = info?.forge === 'gitlab'
+  const RQ = gl ? 'MR' : 'PR'
+  const HOST = gl ? 'GitLab' : 'GitHub'
   return (
     <section aria-labelledby="pr-h" className={CARD + ' flex flex-col gap-2.5 ' + (state === 'merged' ? '' : 'border-warn/40')}>
       <div className="flex flex-wrap items-center gap-2">
         <h2 id="pr-h" className="text-[14px] font-semibold">
-          PR vào <span className="font-mono">{base}</span>
+          {RQ} vào <span className="font-mono">{base}</span>
         </h2>
         <button type="button" className="ml-auto text-[12px] text-ink-3 hover:text-ink" disabled={busy} onClick={check}>
-          {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại trên GitHub'}
+          {busy ? 'Đang kiểm tra…' : `Kiểm tra lại trên ${HOST}`}
         </button>
-        <Help text="Đọc lại PR của nhánh task trên GitHub (không ghi gì lên GitHub). PR đã merge / đang mở thì app cập nhật trạng thái task theo." />
+        <Help text={`Đọc lại ${RQ} của nhánh task trên ${HOST} (không ghi gì lên ${HOST}). ${RQ} đã merge / đang mở thì app cập nhật trạng thái task theo.`} />
       </div>
       {!info ? (
-        <span className="text-[12.5px] text-ink-3">Đang đọc GitHub…</span>
+        <span className="text-[12.5px] text-ink-3">Đang đọc PR / MR…</span>
       ) : pr?.merged ? (
         <span className="text-[12.5px] text-good">
-          ✓ PR <a href={pr.url} target="_blank" rel="noreferrer" className="underline">#{pr.number}</a> đã merge — có thể tách nhánh task tiếp theo.
+          ✓ {RQ} <a href={pr.url} target="_blank" rel="noreferrer" className="underline">#{pr.number}</a> đã merge — có thể tách nhánh task tiếp theo.
           {uiMockup && (
             <span className="mt-1 block text-ink-2">
               Nhánh mockup này đã xong — đừng commit tiếp vào nó (đã squash nên lịch sử lệch nhánh feature). Cần sửa UI thì sửa trong task code, hoặc phác thảo / mockup lại ở trang Mockup: app tạo task mockup mới, nhánh mới tách từ nhánh feature.
@@ -2150,46 +2154,46 @@ function PrPanel({ taskId, state, base, uiMockup, held = null, readyHeld = null,
       ) : pr && pr.state === 'open' ? (
         <div className="flex flex-col gap-1 text-[12.5px]">
           <span>
-            PR <a href={pr.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink underline">#{pr.number}</a> {pr.draft ? <b>(Draft)</b> : ''} đang mở
-            {pr.draft ? ' — Copilot / Code review xem code; sửa theo review (nhắn agent), push tiếp, rồi test manual.' : ' — chờ review đủ và merge.'} Task sau chỉ tách nhánh được khi PR này merge xong.
+            {RQ} <a href={pr.url} target="_blank" rel="noreferrer" className="font-medium text-accent-ink underline">{gl ? '!' : '#'}{pr.number}</a> {pr.draft ? <b>(Draft)</b> : ''} đang mở
+            {pr.draft ? ` — ${gl ? 'Code review' : 'Copilot / Code review'} xem code; sửa theo review (nhắn agent), push tiếp, rồi test manual.` : ' — chờ review đủ và merge.'} Task sau chỉ tách nhánh được khi {RQ} này merge xong.
           </span>
-          {pr.draft && !readyHeld && <span className="text-good">✓ Đủ test — chuyển PR sang «Ready for review» trên GitHub được rồi.</span>}
+          {pr.draft && !readyHeld && <span className="text-good">✓ Đủ test — {gl ? 'bỏ Draft của MR («Mark as ready») trên GitLab' : 'chuyển PR sang «Ready for review» trên GitHub'} được rồi.</span>}
           {pr.draft && readyHeld && <span className="text-warn">Giữ Draft tới khi test xong: {readyHeld}</span>}
           {!pr.draft && readyHeld && (
-            <span className="text-warn">⚠ PR đang Ready for review nhưng còn case chưa pass: {readyHeld} — chuyển về Draft trên GitHub hoặc test xong trước khi xin review / merge.</span>
+            <span className="text-warn">⚠ {RQ} đang Ready for review nhưng còn case chưa pass: {readyHeld} — chuyển về Draft trên {HOST} hoặc test xong trước khi xin review / merge.</span>
           )}
         </div>
       ) : (
         <>
           <span className="text-[12.5px]">
-            Chưa có PR{pr ? ` (PR #${pr.number} đã đóng mà không merge)` : ''}. Soạn tiêu đề và mô tả theo quy tắc rồi bấm tạo trên GitHub — app không tự tạo PR.
+            Chưa có {RQ}{pr ? ` (${RQ} ${gl ? '!' : '#'}${pr.number} đã đóng mà không merge)` : ''}. Soạn tiêu đề và mô tả theo quy tắc rồi bấm tạo trên {HOST} — app không tự tạo {RQ}.
           </span>
           {held ? (
             <div className="flex flex-wrap items-center gap-2 text-[12.5px] text-warn">
-              <span>🔒 Chưa tạo PR được: {held}</span>
+              <span>🔒 Chưa tạo {RQ} được: {held}</span>
             </div>
           ) : (
           <>
           {readyHeld && (
             <div className="rounded-md border border-accent/40 bg-accent-soft px-3 py-1.5 text-[12.5px]">
-              Tạo PR dạng <b>Draft</b> (trên GitHub chọn «Create draft pull request») để Copilot / Code review xem code trước khi test manual. Còn: {readyHeld}
+              Tạo {RQ} dạng <b>Draft</b> ({gl ? 'trên GitLab tích «Mark as draft»' : 'trên GitHub chọn «Create draft pull request»'}) để {gl ? 'Code review' : 'Copilot / Code review'} xem code trước khi test manual. Còn: {readyHeld}
             </div>
           )}
           <div className="flex flex-wrap gap-2">
             {info.compose && (
               <span className="inline-flex items-center gap-1.5">
               <a href={readyHeld ? `${info.compose}&draft=1` : info.compose} className={BTN_PRI}>
-                {readyHeld ? 'Soạn PR Draft' : 'Soạn PR'}
+                {readyHeld ? `Soạn ${RQ} Draft` : `Soạn ${RQ}`}
               </a>
-              <Help align="left" text="Mở trang Soạn PR bên Code review: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo PR. App không tự tạo PR — bạn bấm tạo trên GitHub." />
+              <Help align="left" text={`Mở trang Soạn PR bên Code review: tiêu đề, mô tả, label theo quy tắc PR của team, soạn trước khi tạo ${RQ}. App không tự tạo ${RQ} — bạn bấm tạo trên ${HOST}.`} />
               </span>
             )}
             {info.compare && (
               <span className="inline-flex items-center gap-1.5">
               <a href={info.compare} target="_blank" rel="noreferrer" className={BTN}>
-                Mở trang so sánh trên GitHub ↗
+                {gl ? 'Mở trang tạo MR trên GitLab ↗' : 'Mở trang so sánh trên GitHub ↗'}
               </a>
-              <Help text="Mở trang compare của GitHub (nhánh task → nhánh đích) ở tab mới — nơi bạn tự bấm tạo PR. App không ghi gì." />
+              <Help text={gl ? 'Mở trang «New merge request» của GitLab (nhánh task → nhánh đích đã điền sẵn) ở tab mới — nơi bạn tự bấm tạo MR. App không ghi gì.' : 'Mở trang compare của GitHub (nhánh task → nhánh đích) ở tab mới — nơi bạn tự bấm tạo PR. App không ghi gì.'} />
               </span>
             )}
           </div>

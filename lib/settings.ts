@@ -19,6 +19,9 @@ export const SETTING_KEYS = {
   jiraBoardId: 'jira_board_id',
   googleApiKey: 'google_api_key',
   githubToken: 'github_token',
+  /** GitLab: the server (https://gitlab.com or the company's own) and a personal access token (scope api / read_api). */
+  gitlabUrl: 'gitlab_url',
+  gitlabToken: 'gitlab_token',
   geminiModel: 'gemini_model',
   geminiFallbackModels: 'gemini_fallback_models',
   dailyQuotaHours: 'daily_quota_hours',
@@ -219,6 +222,7 @@ export function getSettingsForClient() {
     SETTING_KEYS.jiraApiToken,
     SETTING_KEYS.googleApiKey,
     SETTING_KEYS.githubToken,
+    SETTING_KEYS.gitlabToken,
   ]
   const out: Record<string, string> = {}
   for (const [k, v] of Object.entries(all)) {

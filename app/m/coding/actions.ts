@@ -12,7 +12,9 @@ import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
 
 import { getRepo, getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { listRemoteBranches } from '@/lib/modules/code-review/git'
-import { getDiscussion, pullsForHead, replyToComment } from '@/lib/modules/code-review/github'
+import { getDiscussion, replyToComment } from '@/lib/modules/code-review/github'
+import type { RepoPreset } from '@/lib/modules/code-review/model'
+import { type Forge, forgeOf, reviewWord, newReviewUrl, noForgeMessage, reviewsForHead } from '@/lib/modules/forge'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { assignToMe, findByJql } from '@/lib/jira/find'
@@ -2863,12 +2865,14 @@ export async function prCommentsAction(taskId: number): Promise<Result & { pr?: 
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
   const { pr, error } = await syncTaskPrSoft(taskId)
   if (error) return { ok: false, message: error }
   if (!pr) return { ok: true, message: '', pr: null, threads: [] }
+  // GitLab: the MR's discussions are not read here yet — its review goes through the Code review module.
+  if (forgeOf(scope.repo) !== 'github') return { ok: true, message: '', pr, threads: [] }
   try {
-    const d = await getDiscussion(scope.repo.githubRepo, pr.number)
+    const d = await getDiscussion(scope.repo!.githubRepo, pr.number)
     const threads = d.threads
       .filter((th) => !th.isResolved && th.comments.length)
       .map((th) => ({
@@ -2989,8 +2993,8 @@ export async function fixFindingsAction(taskId: number, only?: { findings: numbe
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
-  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
+  if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
+  const pts = await reviewPoints(scope.repo, t.branch, scope.target)
   // Unresolved threads on the PR not answered yet: Copilot, people, and Code review points already posted there.
   const c = await prCommentsAction(taskId)
   // `only`: the Code review points picked on the page — those alone, no PR comment with them.
@@ -3006,7 +3010,7 @@ export async function fixFindingsAction(taskId: number, only?: { findings: numbe
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Review của PR #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (comment trên GitHub — Copilot / người — và điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
+    `Review của ${reviewWord(scope.repo)} #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (${forgeOf(scope.repo) === 'github' ? 'comment trên GitHub — Copilot / người — và ' : ''}điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
@@ -3019,8 +3023,8 @@ async function skippedPoints(taskId: number): Promise<Set<number>> {
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
   const out = new Set<number>()
-  if (!t || !scope?.repo?.githubRepo) return out
-  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  if (!t || !scope?.repo || !forgeOf(scope.repo)) return out
+  const pr = (await reviewsForHead(scope.repo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
   if (!pr) return out
   const { findPrItem, listItemFindings } = await import('@/lib/modules/code-review/store')
   const item = findPrItem(scope.repo.id, pr.number)
@@ -3043,11 +3047,11 @@ export async function skippedPointsAction(taskId: number): Promise<number[]> {
 }
 
 /** The PR's latest finished Code review round and its points still open. */
-async function reviewPoints(repoId: string, githubRepo: string, branch: string, target: string) {
-  const pr = (await pullsForHead(githubRepo, branch, target).catch(() => [])).find((x) => x.state === 'open')
+async function reviewPoints(repo: RepoPreset, branch: string, target: string) {
+  const pr = (await reviewsForHead(repo, branch, target).catch(() => [])).find((x) => x.state === 'open')
   if (!pr) return null
   const { findPrItem, lastDoneRound, openFindings, getRound } = await import('@/lib/modules/code-review/store')
-  const item = findPrItem(repoId, pr.number)
+  const item = findPrItem(repo.id, pr.number)
   const last = item ? lastDoneRound(item.id) : null
   if (!item || !last) return null
   return { pr: pr.number, itemId: item.id, round: getRound(last.id)?.round ?? 0, open: openFindings(last.id).filter((x) => x.status !== 'dismissed' && x.status !== 'fixed') }
@@ -3059,13 +3063,14 @@ export async function sendReplyAction(taskId: number, commentId: number, body: s
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo.' }
+  if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
   const text = body.trim()
   if (!text) return { ok: false, message: 'Câu trả lời trống.' }
+  if (forgeOf(scope?.repo) !== 'github') return { ok: false, message: 'Trả lời comment trên MR GitLab chưa làm ở đây — trả lời trực tiếp trên GitLab.' }
   const { pr } = await syncTaskPr(taskId)
   if (!pr) return { ok: false, message: 'Task chưa có PR.' }
   try {
-    const posted = await replyToComment(scope.repo.githubRepo, pr.number, commentId, text)
+    const posted = await replyToComment(scope!.repo!.githubRepo, pr.number, commentId, text)
     insertMessage({ taskId, role: 'app', body: `Đã trả lời comment ${commentId} trên PR #${pr.number}.\n${posted.url}`, state: 'done' })
     return { ok: true, message: 'Đã gửi.', url: posted.url }
   } catch (err) {
@@ -3125,8 +3130,8 @@ export async function envAction(featureId: number): Promise<Result & { rows?: En
     fetched.add(repo.id)
     const target = kind === 'hotfix' ? 'staging' : 'ctalk/develop'
     let pr: TaskPr | null = null
-    if (kind !== 'improve' && repo.githubRepo) {
-      const prs = await pullsForHead(repo.githubRepo, fr.baseRef, target).catch(() => [])
+    if (kind !== 'improve' && forgeOf(repo)) {
+      const prs = await reviewsForHead(repo, fr.baseRef, target).catch(() => [])
       pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
     }
     // improve: every task branch went to ctalk/develop on its own — track those instead.
@@ -3351,8 +3356,8 @@ export async function syncAction(featureId: number): Promise<Result & { rows?: S
     const everMerged = async (branch: string) => {
       // Its commits on the integration branch: merged there, also when it went through a resolve branch (PR head ≠ branch).
       if (remotes.includes(integration) && (await reachedIntegration(repo.localPath, `refs/remotes/origin/${branch}`, fromRef, `refs/remotes/origin/${integration}`))) return true
-      if (!repo.githubRepo) return false
-      const prs = await pullsForHead(repo.githubRepo, branch, integration).catch(() => [])
+      if (!forgeOf(repo)) return false
+      const prs = await reviewsForHead(repo, branch, integration).catch(() => [])
       return prs.some((p) => p.merged)
     }
     const mine = tasks.filter((t) => t.repoId === fr.repoId)
@@ -4574,8 +4579,8 @@ export async function existingBranchesAction(featureId: number): Promise<Result 
     for (const b of list) {
       if (have.has(`${fr.repoId} ${b.branch}`)) continue
       // Squash-merged PRs leave the branch looking open: GitHub knows.
-      if (!b.merged && repo.githubRepo) {
-        const prs = await pullsForHead(repo.githubRepo, b.branch, fr.baseRef).catch(() => [])
+      if (!b.merged && forgeOf(repo)) {
+        const prs = await reviewsForHead(repo, b.branch, fr.baseRef).catch(() => [])
         if (prs.some((p) => p.merged)) b.merged = true
       }
       if (rows.some((r) => r.repoId === fr.repoId && r.branch === b.branch)) continue
@@ -4733,7 +4738,7 @@ export async function fixReviewAction(taskId: number): Promise<Result> {
 }
 
 /** The task's PR into the feature branch, read from GitHub now. */
-export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr | null; target?: string; compose?: string; compare?: string; squash?: { title: string; body: string; commits: number } | null }> {
+export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr | null; target?: string; compose?: string; compare?: string; forge?: Forge | ''; squash?: { title: string; body: string; commits: number } | null }> {
   if (!on()) return OFF
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
@@ -4754,7 +4759,8 @@ export async function prAction(taskId: number): Promise<Result & { pr?: TaskPr |
     target,
     squash: msg ? { ...msg, commits: subjects.length } : null,
     compose: `/m/code-review?${q}`,
-    compare: repo.githubRepo ? `https://github.com/${repo.githubRepo}/compare/${target}...${t.branch}?expand=1` : '',
+    compare: await newReviewUrl(repo, t.branch, target),
+    forge: forgeOf(repo) ?? '',
   }
 }
 
@@ -6015,7 +6021,7 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
   const { pr, error } = await syncTaskPrSoft(taskId)
   if (error) return { ok: false, message: error }
   if (!pr || pr.state !== 'open') return { ok: true, message: '', view: { pr: null, review: null, copilot: { reviewed: false, open: 0 }, open: 0, findings: 0 } }
@@ -6027,7 +6033,9 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
   let copilot = { reviewed: false, open: 0 }
   let open = 0
   try {
-    const d = await getDiscussion(scope.repo.githubRepo, pr.number)
+    // GitLab: no Copilot, and the MR's discussions are not read here yet.
+    if (forgeOf(scope.repo) !== 'github') throw new Error('not github')
+    const d = await getDiscussion(scope.repo!.githubRepo, pr.number)
     // Code review points posted here that were skipped («Bỏ qua») there: nothing left to do on them.
     const skipped = await skippedPoints(taskId)
     const live = d.threads.filter((th) => !th.isResolved && th.comments.length && !skipped.has(th.comments[0].id))
@@ -6047,7 +6055,7 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
       review: item ? { itemId: item.id, round: last?.round ?? 0, state: last?.state ?? '', live: !!last && (LIVE_STATES as string[]).includes(last.state), verdict: last?.verdict ?? '' } : null,
       copilot,
       open,
-      findings: (await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target))?.open.length ?? 0,
+      findings: (await reviewPoints(scope.repo, t.branch, scope.target))?.open.length ?? 0,
     },
   }
 }
@@ -6061,18 +6069,19 @@ export async function queuePrReviewAction(taskId: number): Promise<Result> {
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !f || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
+  if (forgeOf(scope?.repo) !== 'github') return { ok: false, message: 'Code review cho MR GitLab chưa có — đang làm (phần 2). Tạm review MR trên GitLab.' }
   const { error } = await syncTaskPr(taskId)
   if (error) return { ok: false, message: error }
-  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  const pr = (await reviewsForHead(scope!.repo!, t.branch, scope!.target).catch(() => [])).find((x) => x.state === 'open')
   if (!pr) return { ok: false, message: 'Task chưa có PR đang mở.' }
   const { pairedTasks } = await import('@/lib/modules/coding/deps')
   const links: Array<{ repoId: string; prNumber: number | null; baseRef: string; headRef: string; title: string; url: string }> = []
   for (const p of pairedTasks(t.featureId, t.id)) {
     const pf = getFeature(p.featureId)
     const ps = pf ? taskScope(getTaskRow(p.id)!, pf) : undefined
-    if (!ps?.repo?.githubRepo || !p.branch) continue
-    const other = (await pullsForHead(ps.repo.githubRepo, p.branch, ps.target).catch(() => [])).find((x) => x.state === 'open')
+    if (!ps?.repo || !forgeOf(ps.repo) || !p.branch) continue
+    const other = (await reviewsForHead(ps.repo, p.branch, ps.target).catch(() => [])).find((x) => x.state === 'open')
     if (other) links.push({ repoId: ps.repo.id, prNumber: other.number, baseRef: ps.target, headRef: p.branch, title: other.title, url: other.url })
   }
   const keys = (toTask(t).keys ?? []).filter(Boolean)
@@ -6225,8 +6234,8 @@ async function dismissReviewPoint(taskId: number, commentId: number): Promise<bo
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !scope?.repo?.githubRepo) return false
-  const pr = (await pullsForHead(scope.repo.githubRepo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
+  if (!t || !scope?.repo || !forgeOf(scope.repo)) return false
+  const pr = (await reviewsForHead(scope.repo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
   if (!pr) return false
   const { findPrItem, listItemFindings, patchFindingFull } = await import('@/lib/modules/code-review/store')
   const item = findPrItem(scope.repo.id, pr.number)
@@ -6263,8 +6272,8 @@ export async function reviewPointsListAction(taskId: number): Promise<Result & {
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !scope?.repo?.githubRepo) return { ok: false, message: 'Repo chưa có GitHub repo.' }
-  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target)
+  if (!t || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
+  const pts = await reviewPoints(scope.repo, t.branch, scope.target)
   if (!pts) return { ok: true, message: '', points: [] }
   return {
     ok: true,
@@ -6322,8 +6331,8 @@ async function reReviewAfterPush(taskId: number): Promise<string> {
   const t = getTaskRow(taskId)
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
-  if (!t || !scope?.repo?.githubRepo) return ''
-  const pts = await reviewPoints(scope.repo.id, scope.repo.githubRepo, t.branch, scope.target).catch(() => null)
+  if (!t || !scope?.repo || !forgeOf(scope.repo)) return ''
+  const pts = await reviewPoints(scope.repo, t.branch, scope.target).catch(() => null)
   if (!pts?.open.length) return ''
   const { lastRound } = await import('@/lib/modules/code-review/store')
   const cur = lastRound(pts.itemId)

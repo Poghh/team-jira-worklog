@@ -1790,7 +1790,7 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
           <div key={i} className="overflow-hidden rounded-[10px] border border-line">
             <div className="flex flex-wrap items-center gap-2 border-b border-line bg-surface-2/50 px-3.5 py-2">
               <span className="text-[13.5px] font-semibold">{repo.name || 'Repo mới'}</span>
-              {repo.githubRepo && <span className="font-mono text-[11.5px] text-ink-3">{repo.githubRepo}</span>}
+              {repo.forge === 'gitlab' ? repo.gitlabProject && <span className="font-mono text-[11.5px] text-ink-3">GitLab · {repo.gitlabProject}</span> : repo.githubRepo && <span className="font-mono text-[11.5px] text-ink-3">{repo.githubRepo}</span>}
               <button type="button" className={BTN_GHOST + ' ml-auto hover:!text-crit'} onClick={() => setList((l) => l.filter((_, j) => j !== i))}>
                 Xoá repo
               </button>
@@ -1807,6 +1807,17 @@ function Config({ repos, runner, onClaude }: { repos: RepoPreset[]; runner: Runn
               <label className="flex flex-col gap-1 text-[12px] text-ink-2">
                 GitHub (owner/repo)
                 <input value={repo.githubRepo} onChange={(e) => patch(i, { githubRepo: e.target.value })} className={INPUT + ' font-mono'} placeholder="owner/repo" />
+              </label>
+              <label className="flex flex-col gap-1 text-[12px] text-ink-2">
+                PR / MR ở đâu
+                <select value={repo.forge ?? 'github'} onChange={(e) => patch(i, { forge: e.target.value === 'gitlab' ? 'gitlab' : undefined })} className={INPUT}>
+                  <option value="github">GitHub (pull request)</option>
+                  <option value="gitlab">GitLab (merge request)</option>
+                </select>
+              </label>
+              <label className="flex flex-col gap-1 text-[12px] text-ink-2 sm:col-span-2">
+                GitLab project (group/name)
+                <input value={repo.gitlabProject ?? ''} onChange={(e) => patch(i, { gitlabProject: e.target.value })} className={INPUT + ' font-mono'} placeholder="group/subgroup/repo — máy chủ đặt ở Settings → GitLab" />
               </label>
               <label className="flex flex-col gap-1 text-[12px] text-ink-2 sm:col-span-3">
                 Checklist riêng của repo

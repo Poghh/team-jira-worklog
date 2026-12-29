@@ -1059,7 +1059,15 @@ export async function saveReposAction(repos: RepoPreset[]): Promise<Result> {
       .replace(/\/+$/, '')
     if (githubRepo && !/^[\w.-]+\/[\w.-]+$/.test(githubRepo))
       return { ok: false, message: `${name}: GitHub repo phải có dạng owner/name.` }
-    clean.push({ id: r.id || crypto.randomUUID(), name, localPath, githubRepo, rules: r.rules })
+    const gitlabProject = (r.gitlabProject ?? '')
+      .trim()
+      .replace(/^https?:\/\/[^/]+\//, '')
+      .replace(/\.git$/, '')
+      .replace(/\/-\/.*$/, '')
+      .replace(/\/+$/, '')
+    if (gitlabProject && !/^[\w.-]+(\/[\w.-]+)+$/.test(gitlabProject)) return { ok: false, message: `${name}: GitLab project phải có dạng group/name (có thể nhiều cấp group).` }
+    if (r.forge === 'gitlab' && !gitlabProject) return { ok: false, message: `${name}: chọn GitLab thì điền GitLab project (group/name).` }
+    clean.push({ id: r.id || crypto.randomUUID(), name, localPath, githubRepo, ...(r.forge === 'gitlab' ? { forge: 'gitlab' as const } : {}), ...(gitlabProject ? { gitlabProject } : {}), rules: r.rules })
   }
   setRepos(clean)
   revalidatePath('/m/code-review')

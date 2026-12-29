@@ -234,6 +234,10 @@ export interface RepoPreset {
   localPath: string
   /** `owner/name` on github.com — empty to review branches by hand only. */
   githubRepo: string
+  /** Where the repo's PRs / MRs live: GitHub (default) or GitLab — the way back stays open by switching this. */
+  forge?: 'github' | 'gitlab'
+  /** The project's path on GitLab (`group/subgroup/name`), with `forge: 'gitlab'`. */
+  gitlabProject?: string
   /** Project-specific review checklist, appended to every prompt for this repo. */
   rules: string
 }
