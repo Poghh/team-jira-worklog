@@ -18,9 +18,9 @@ import { type Forge, forgeOf, reviewWord, newReviewUrl, noForgeMessage, reviewsF
 import { saveLesson } from '@/lib/modules/code-review/lessons'
 import { getBatch, saveBatch } from '@/lib/batch/store'
 import { assignToMe, findByJql } from '@/lib/jira/find'
-import { getMyself } from '@/lib/jira/client'
+import { getMyself, readCreds } from '@/lib/jira/client'
 import { type NotesState, discardDraft, notesState, saveNotes, startNotes } from '@/lib/modules/coding/repo-notes'
-import { previewTickets } from '@/lib/modules/code-review/jira'
+import { previewTickets, ticketMarkdown } from '@/lib/modules/code-review/jira'
 import { planPr, resolveAdvice } from '@/lib/modules/code-review/pr-rules'
 import { type CodingConfig, branchPrefixOf, taskPrefixesOf, getCodingConfig, isShared, memberSlug, setCodingConfig, syncOf } from '@/lib/modules/coding/config'
 import { type FolderFile, countRefs, createFeatureFolder, docFingerprint, folderExists, lastChange, listFolder, readText } from '@/lib/modules/coding/drive'
@@ -1954,6 +1954,17 @@ export async function changeRequestsAction(featureId: number): Promise<Result & 
  * saved into docs/refs/ (agents read it, like step 1's sources); any other
  * link (Figma, web…) is kept as it is.
  */
+/** The issue key of a Jira link: /browse/KEY, ?selectedIssue=KEY, /issues/KEY. '' when none. */
+function jiraKeyOfUrl(u: string): string {
+  try {
+    const x = new URL(u)
+    const m = x.pathname.match(/\/(?:browse|issues)\/([A-Z][A-Z0-9_]+-\d+)(?:\/|$)/) ?? (x.searchParams.get('selectedIssue') ?? '').match(/^([A-Z][A-Z0-9_]+-\d+)$/)
+    return m?.[1] ?? ''
+  } catch {
+    return ''
+  }
+}
+
 export async function changeLinkAction(featureId: number, url: string): Promise<Result & { attachment?: ChangeAttachment }> {
   if (!on()) return OFF
   const u = url.trim()
@@ -1963,6 +1974,28 @@ export async function changeLinkAction(featureId: number, url: string): Promise<
     host = new URL(u).host
   } catch {
     return { ok: false, message: 'Link không hợp lệ.' }
+  }
+  // A Jira ticket (QC bug, related task): read now (GET only) and saved to docs/refs/ so the agent reads it.
+  const jiraHost = (() => {
+    try {
+      return new URL(readCreds()?.baseUrl ?? '').host
+    } catch {
+      return ''
+    }
+  })()
+  const issueKey = host && host === jiraHost ? jiraKeyOfUrl(u) : ''
+  if (issueKey) {
+    const f = getFeature(featureId)
+    if (!f?.folder || !(await folderExists(f.folder))) return { ok: false, message: 'Chưa có thư mục chung của việc này trên máy.' }
+    try {
+      const t = await ticketMarkdown(issueKey)
+      const rel = `docs/refs/jira-${issueKey}.md`
+      await fs.mkdir(path.join(f.folder, 'docs', 'refs'), { recursive: true })
+      await fs.writeFile(path.join(f.folder, rel), t.markdown.endsWith('\n') ? t.markdown : `${t.markdown}\n`)
+      return { ok: true, message: '', attachment: { label: `${issueKey} · ${t.summary}`.slice(0, 200), rel, url: u } }
+    } catch (err) {
+      return { ok: false, message: `Không đọc được ticket ${issueKey}: ${(err as Error).message}` }
+    }
   }
   if (host && host === confluenceHost()) {
     const r = (await addSourceAction(featureId, u)) as Result & { file?: string; title?: string }
