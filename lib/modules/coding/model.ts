@@ -23,6 +23,16 @@ export const TASK_STATE_LABEL: Record<TaskState, string> = {
   reported: 'Đã có báo cáo',
 }
 
+/** The state as said of this kind of task: a sync (rebase / merge master) or a UI mockup pushed is done — nothing to PR. */
+export function taskStateLabel(state: TaskState, mode?: string, uiMockup?: boolean): string {
+  if (state === 'pushed' && mode === 'sync') return 'Đã push · xong'
+  if (state === 'pushed' && uiMockup) return 'Đã push · không PR'
+  return TASK_STATE_LABEL[state] ?? state
+}
+
+/** Pushed and nothing left: a sync pushes onto the branch itself, a mockup is never PR'd. */
+export const pushedDone = (t: { state: string; mode?: string; uiMockup?: boolean }) => t.state === 'pushed' && (t.mode === 'sync' || !!t.uiMockup)
+
 /* ── kinds of work ───────────────────────────────────────────────────────── */
 
 export type ItemKind = 'feature' | 'bugfix' | 'hotfix' | 'improve' | 'investigate' | 'request'
@@ -386,6 +396,17 @@ export const DOC_CHANGE_HINT =
 /** Which way a document change found while coding goes (code-stop.ts). */
 const DOC_SCOPE_HINT =
   'Bắt buộc khi có doc_change. `doc` = chỉ cần GHI LẠI vào tài liệu: hướng làm giữ nguyên, code vẫn làm tiếp được (chi tiết kỹ thuật, tên hàm, thứ tự xử lý, ca lỗi bổ sung, câu chữ, chỗ tài liệu ghi thiếu / cũ so với điều đã chốt) — app gom lại, sửa tài liệu một lần khi code xong. `global` = ảnh hưởng TOÀN CỤC, phải phân tích lại: đổi hành vi người dùng thấy hoặc quy tắc nghiệp vụ, đổi giao kèo SDK ↔ app ↔ BE, đụng task / repo khác, hoặc hướng trong TDD không làm được — khi đó KHÔNG code phần đó, trả status = question và nêu rõ vì sao phải phân tích lại. Không chắc thì chọn `global`.'
+
+/** A user's answer settled in a read-only turn: the agent has no file tools, the app writes it to decisions/. */
+const DECISIONS_PROP = {
+  type: 'array',
+  description: 'Câu trả lời / quyết định người dùng vừa chốt ở lượt này (mỗi điều một mục) — app ghi thành file trong decisions/ (bạn không có công cụ ghi file). Chỉ ghi điều người dùng nói rõ; không có thì để trống.',
+  items: {
+    type: 'object',
+    properties: { title: { type: 'string', description: 'Ngắn, làm tên file.' }, text: { type: 'string', description: 'Quyết định + lý do + phạm vi (app / tài liệu / code nào).' } },
+    required: ['title', 'text'],
+  },
+}
 
 export const AGENT_SCHEMA = {
   type: 'object',
@@ -883,6 +904,7 @@ export const PEER_ASKS = {
 export const DOC_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = tài liệu viết xong · question = cần người cung cấp / quyết định thêm · blocked = không viết được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: lượt này viết / sửa gì.' },
@@ -980,6 +1002,7 @@ export interface JiraPlanTask {
 export const PLAN_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: chia thế nào, vì sao.' },
     question: { type: 'string' },
@@ -1025,6 +1048,7 @@ export const PLAN_SCHEMA = {
 export const SECTION_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     peer_asks: PEER_ASKS,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Một câu: đã sửa phần nào.' },
@@ -1109,6 +1133,7 @@ export const SECTION_SCHEMA = {
 export const CHANGE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'] },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: thay đổi này ảnh hưởng tới đâu.' },
     reply: { type: 'string', description: 'Khi người dùng nhắn / hỏi thêm: trả lời ngắn (tiếng Việt), nói rõ đã đổi mục nào. Lượt đầu để trống.' },
@@ -1251,6 +1276,7 @@ export const LESSONS_SCHEMA = {
 export const ANALYZE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = bản phân tích xong · question = cần người cung cấp thêm trước khi phân tích tiếp · blocked = không làm được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 2-4 câu: yêu cầu là gì, mỗi nền tảng cần làm gì.' },
     question: { type: 'string' },
@@ -1300,6 +1326,7 @@ export const ANALYZE_SCHEMA = {
 export const INVESTIGATE_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = báo cáo xong · question = cần người trả lời / cung cấp thêm (log, bước tái hiện) · blocked = không điều tra tiếp được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: kết luận chính.' },
     question: { type: 'string', description: 'Chỉ khi status = question.' },
@@ -1320,6 +1347,7 @@ export const INVESTIGATE_SCHEMA = {
 export const REQUEST_SCHEMA = {
   type: 'object',
   properties: {
+    decisions: DECISIONS_PROP,
     status: { type: 'string', enum: ['done', 'question', 'blocked'], description: 'done = đã trả lời được · question = cần người dùng cung cấp thêm trước khi trả lời · blocked = không làm tiếp được.' },
     summary: { type: 'string', description: 'Tiếng Việt, 1-3 câu: trả lời chính / kết luận.' },
     question: { type: 'string', description: 'Chỉ khi status = question.' },

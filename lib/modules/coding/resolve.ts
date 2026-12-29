@@ -158,7 +158,7 @@ export async function prepareResolve(task: TaskRow, workdir: string, base: strin
 /** Where an Xcode build of this worktree goes: the folder Dung lượng knows and cleans with the worktree. */
 export function buildDirRule(workdir: string): string {
   const dir = path.join(path.dirname(workdir), `.derived-${path.basename(workdir)}`)
-  return `Build Xcode: luôn \`-derivedDataPath '${dir}'\` — không tự đặt thư mục build khác (app không biết để dọn).`
+  return `Build Xcode: luôn \`-derivedDataPath '${dir}'\` — không tự đặt thư mục build khác (app không biết để dọn). Chạy build ở foreground (Bash timeout tới 600000 ms), KHÔNG chạy nền rồi \`sleep\` chờ.`
 }
 
 export interface ResolveFile {

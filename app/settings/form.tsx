@@ -23,6 +23,8 @@ const K = {
   githubLogins: 'github_logins',
   claudeModel: 'claude_model',
   claudeFallbackModels: 'claude_fallback_models',
+  gitlabUrl: 'gitlab_url',
+  gitlabToken: 'gitlab_token',
   dailyQuotaHours: 'daily_quota_hours',
   logStepHours: 'log_step_hours',
   logPresets: 'log_presets',
@@ -121,6 +123,17 @@ export function SettingsForm({ initial }: { initial: Record<string, string> }) {
           />
         </Card>
 
+        {/* The repos marked GitLab in Code review → Cấu hình → Repo read their merge requests with these. */}
+        <Card title="GitLab">
+          <Field label="Địa chỉ máy chủ" name={K.gitlabUrl} defaultValue={initial[K.gitlabUrl]} mono hint="vd https://gitlab.com hoặc địa chỉ GitLab của công ty. Trống = https://gitlab.com." />
+          <Field
+            label="Personal access token"
+            name={K.gitlabToken}
+            defaultValue={initial[K.gitlabToken]}
+            type="password"
+            hint="Scope read_api (đọc merge request); api khi cần gửi comment review. Dùng cho repo đặt «GitLab» trong Code review → Cấu hình → Repo."
+          />
+        </Card>
       </div>
 
       <div className="flex flex-col gap-4">

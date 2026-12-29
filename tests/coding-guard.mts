@@ -222,5 +222,19 @@ eq(blocked(['push', 'origin', '--delete', 'refs/heads/ctalk/task/VT-1'], { drop:
 eq(blocked(['branch', '-D', rb]), true, 'branch -D without approval blocked')
 eq(blocked(['push', 'origin', '--delete', `refs/heads/${rb}`]), true, 'push --delete without approval blocked')
 
+// Moving servers (GitHub → GitLab): list heads of a URL, read origin, re-point origin only with the user's approval.
+const gl = 'https://gitlab.example.com/mobile/ios-lite.git'
+eq(blocked(['ls-remote', '--heads', gl]), false, 'ls-remote heads of a url')
+eq(blocked(['ls-remote', '--heads', '--upload-pack=x']), true, 'ls-remote with an option blocked')
+eq(blocked(['ls-remote', '--heads', 'https://u:p@gitlab.com/a/b.git']), true, 'ls-remote with credentials in url blocked')
+eq(blocked(['remote', 'get-url', 'origin']), false, 'read origin url')
+eq(blocked(['remote', 'set-url', 'origin', gl]), true, 'set-url without approval blocked')
+eq(blocked(['remote', 'set-url', 'origin', gl], { remote: gl }), false, 'set-url to the approved url')
+eq(blocked(['remote', 'set-url', 'origin', 'git@github.com:a/b.git'], { remote: gl }), true, 'set-url to another url blocked')
+eq(blocked(['remote', 'add', 'x', gl], { remote: gl }), true, 'remote add blocked')
+eq(blocked(['remote', 'set-url', 'upstream', gl], { remote: gl }), true, 'set-url of another remote blocked')
+eq(blocked(['ls-remote', '--heads', 'git@gitlab.com:mobile/ios-lite.git']), false, 'ls-remote ssh url')
+eq(blocked(['ls-remote', '--heads', 'https://callme@gitlab.com/mobile/ios-lite.git']), false, 'https url with a user name')
+
 console.log(bad ? `${bad}/${n} FAILED` : `coding guard: ${n} ok`)
 if (bad) process.exit(1)

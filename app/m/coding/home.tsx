@@ -8,7 +8,7 @@ import type { ClaudeCheck } from '@/lib/modules/code-review/claude'
 import type { CodingConfig } from '@/lib/modules/coding/config'
 import type { TeamWork } from '@/lib/modules/coding/team-works'
 import { EFFORTS, MODELS, STAGES, modelLabel, modelName } from '@/lib/modules/coding/stages'
-import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, TASK_STATE_LABEL, type TaskState, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
+import { mockupTitle, type ItemKind, STEP_LABEL, type StepId, type StepStatus, KIND_DIR, KIND_LABEL, type TaskState, taskStateLabel, pushedDone, createParentCommands, featureFolderName, isItemKind, parentRule, prTarget, REQUEST_STATE_LABEL } from '@/lib/modules/coding/model'
 import type { TaskView } from '@/lib/modules/coding/store'
 import type { NotesState } from '@/lib/modules/coding/repo-notes'
 
@@ -88,9 +88,9 @@ export function StatePill({ s, mode, blocked, docStage, docReview = '', mockup =
   const stage = mode === 'doc' && s === 'ready' && docStage ? (docStage === 'published' ? publishedStage(docReview) : DOC_STAGE[docStage]) : undefined
   if (stage) return <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + stage.cls}>{stage.text}</span>
   return (
-    <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + STATE_TONE[s]}>
+    <span className={'inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2 py-[1px] text-[12px] ' + (pushedDone({ state: s, mode, uiMockup: mockup }) ? STATE_TONE.merged : STATE_TONE[s])}>
       {(s === 'running' || s === 'reviewing') && <span className="size-1.5 animate-pulse rounded-full bg-accent" />}
-      {forWho(cases && s === 'running' ? 'Agent đang xem, không sửa code' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mockup && s === 'pushed' ? 'Đã push · không PR' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : TASK_STATE_LABEL[s], who)}
+      {forWho(cases && s === 'running' ? 'Agent đang xem, không sửa code' : s === 'failed' && blocked ? 'Agent bị vướng — cần bạn' : mode === 'doc' && s === 'ready' ? 'Chờ duyệt tài liệu' : (mode === 'analyze' || mode === 'change' || mode === 'impact') && s === 'reported' ? 'Có kết quả' : mode === 'plan' && s === 'reported' ? 'Đã đề xuất chia task' : mode === 'lessons' && s === 'reported' ? 'Đã rút bài học' : taskStateLabel(s, mode, mockup), who)}
     </span>
   )
 }
@@ -111,8 +111,8 @@ export const WAITING: TaskState[] = ['question', 'ready', 'committed', 'pushed']
  */
 export function waitsOnUser(t: { state: TaskState; mode?: string; docStage?: string | null; docReview?: string; uiMockup?: boolean }): boolean {
   if (!WAITING.includes(t.state)) return false
-  // A UI mockup pushed is done: shared for the code tasks, never PR'd.
-  if (t.uiMockup && t.state === 'pushed') return false
+  // A UI mockup pushed is done (shared for the code tasks, never PR'd); so is a sync (pushed onto the branch itself).
+  if (pushedDone(t)) return false
   if (t.mode === 'doc' && t.state === 'ready' && t.docStage === 'published') return /^(open|kept):/.test(t.docReview ?? '')
   return true
 }
@@ -353,10 +353,10 @@ export function CodingHome({
                             ts.map((t) => (
                               <span
                                 key={t.id}
-                                title={`${t.jiraKey} · ${t.state === 'failed' && t.result?.status === 'blocked' ? 'Agent bị vướng — cần bạn' : TASK_STATE_LABEL[t.state]}`}
+                                title={`${t.jiraKey} · ${t.state === 'failed' && t.result?.status === 'blocked' ? 'Agent bị vướng — cần bạn' : taskStateLabel(t.state, t.mode, t.uiMockup)}`}
                                 className={
                                   'h-1.5 flex-1 rounded-full ' +
-                                  (t.state === 'merged' || (t.mode === 'doc' && t.docStage === 'published' && !waitsOnUser(t)) ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : waitsOnUser(t) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
+                                  (t.state === 'merged' || pushedDone(t) || (t.mode === 'doc' && t.docStage === 'published' && !waitsOnUser(t)) ? 'bg-good' : t.state === 'pr' ? 'bg-blue' : waitsOnUser(t) ? 'bg-warn' : t.state === 'running' ? 'bg-accent' : t.state === 'failed' ? 'bg-crit' : 'bg-line-strong')
                                 }
                               />
                             ))
@@ -1272,6 +1272,12 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           <input value={c.localRoot ?? ''} onChange={(e) => set('localRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} placeholder="~/Work/coding-private" />,
         )}
         {field('Tên member của bạn', 'Dùng trong tên file: status/<member>.md, journal/…-<member>.md. Chữ thường, không dấu — nên dùng tên GitHub.', <input value={c.member} onChange={(e) => set('member', e.target.value)} className={INPUT + ' w-60'} />)}
+        <div className="flex items-center gap-2 text-[12.5px]">
+          <Link href="/m/coding/move" className={BTN}>
+            Chuyển máy chủ git (GitHub → GitLab)…
+          </Link>
+          <Help text="Trước khi admin chuyển repo: xem máy này còn nhánh / worktree nào chưa push. Sau khi chuyển: kiểm nhánh trên máy chủ mới rồi đổi origin của từng repo." />
+        </div>
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>

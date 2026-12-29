@@ -94,6 +94,8 @@ function readRepos(raw: string | undefined): RepoPreset[] {
             ? [String(r.workPath).trim()]
             : [],
         githubRepo: String(r.githubRepo ?? ''),
+        ...(r.forge === 'gitlab' ? { forge: 'gitlab' as const } : {}),
+        ...(typeof r.gitlabProject === 'string' && r.gitlabProject.trim() ? { gitlabProject: r.gitlabProject.trim() } : {}),
         rules: String(r.rules ?? ''),
         refs: Array.isArray(r.refs)
           ? r.refs

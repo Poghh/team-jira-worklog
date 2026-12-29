@@ -154,12 +154,12 @@ export type Lang = 'vi' | 'en'
 /** How comments are written — in the language set in Cấu hình for text posted on the PR. */
 function voice(lang: Lang = 'vi'): string {
   return lang === 'en'
-    ? `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào GitHub):
+    ? `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào PR / MR):
 - Viết comment (\`comment\`) bằng TIẾNG ANH tự nhiên, giọng một senior góp ý cho đồng nghiệp: thẳng vào vấn đề, lịch sự, không rào đón, không khen xã giao. \`title\` và \`reviewer_note\` vẫn viết tiếng Việt (chỉ người review đọc).
 - Mỗi comment nói rõ: vấn đề là gì, vì sao là vấn đề (hậu quả cụ thể: crash, leak, sai logic, race, khó bảo trì…), và nên sửa thế nào. Có thể kèm một đoạn code ngắn trong \`\`\`swift … \`\`\` (hoặc ngôn ngữ phù hợp).
 - Không đánh số, không ghi tên file/dòng trong comment (app đã gắn sẵn vị trí).
 - Không dùng tiêu đề markdown (#).`
-    : `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào GitHub):
+    : `Cách viết comment (rất quan trọng — người review sẽ copy nguyên văn dán vào PR / MR):
 - Viết bằng tiếng Việt tự nhiên, giọng một senior góp ý cho đồng nghiệp: thẳng vào vấn đề, lịch sự, không rào đón, không khen xã giao.
 - Mỗi comment nói rõ: vấn đề là gì, vì sao là vấn đề (hậu quả cụ thể: crash, leak, sai logic, race, khó bảo trì…), và nên sửa thế nào. Có thể kèm một đoạn code ngắn trong \`\`\`swift … \`\`\` (hoặc ngôn ngữ phù hợp).
 - Thuật ngữ kỹ thuật, tên hàm, tên biến giữ nguyên tiếng Anh.

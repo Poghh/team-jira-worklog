@@ -26,7 +26,7 @@ import { type ChangeRequest, UPDATE_ITEMS_TAG, outcomesKey, addDrafts, changeApp
 import { pollDocReviews } from './doc-review'
 import { listRemoteBranches } from '../code-review/git'
 import { unmergedTasks } from './pr'
-import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, gitSays, mergeBase, taskBranchesOf } from './git'
+import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, gitSays, mergeBase, rangePatch, taskBranchesOf } from './git'
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
@@ -449,11 +449,12 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         const sb = syncBasisOf(task.basis)
         if (!sb) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
         const { ensureSyncWorktree } = await import('./git')
-        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}`, sb.startSha)
+        workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, sb.startSha)
         resolveText = await prepareSync({ ...task, worktree: workdir }, workdir)
       } else if (mode === 'resolve') {
         // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
-        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
+        // The repos share resolve branch names (same work, same environment): the folder names the repo too.
+        workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, `${task.branch.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const { prepareResolve } = await import('./resolve')
         resolveText = await prepareResolve(task, workdir, scope.base, scope.target, taskPrefixesOf(cfg, repo.id))
       } else if (mode === 'code') {
@@ -497,6 +498,18 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
             others.push({ name: r.name, dir, base: fr.baseRef })
             addDirs.push(dir)
           }
+        // The agent's git runs only in its own folder: each repo's new code read by the app, written where it may Read.
+        if (mode === 'impact' && ranges) {
+          const pd = impactPatchDir(cfg.worktreeRoot, task.id)
+          await fs.mkdir(pd, { recursive: true })
+          for (const fr of featureRepos(feature)) {
+            const rg = ranges[fr.repoId]
+            const r = getRepo(fr.repoId)
+            if (!rg || !r) continue
+            await fs.writeFile(path.join(pd, `${fr.repoId}.diff`), await rangePatch(r.localPath, rg.from, rg.to).catch((err) => `(app không đọc được diff: ${gitSays(err)})`))
+          }
+          addDirs.push(pd)
+        }
         if (mode === 'doc') for (const t of isSpec(task) ? specTemplates() : templatesFor(feature, repo.id)) for (const f of t.files) if (!addDirs.includes(path.dirname(f.path))) addDirs.push(path.dirname(f.path))
         // A TDD reads the other repos of the work too (SDK ⇄ app): what it would ask them is often answered in their code.
         if (mode === 'doc' && !isSpec(task))
@@ -572,7 +585,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume && !(mode === 'sync' && resolveText)
-          ? `${followUpPrompt(queued, extra)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+          ? `${followUpPrompt(queued, extra, readOnly)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
           : resolveText
           ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
@@ -808,7 +821,7 @@ async function firstPrompt(
     workScope(feature),
     mode === 'analyze' ? await inProgressLines(feature) : '',
     mode === 'impact' && impactRanges(task.basis)
-      ? impactRangeLines(feature, task, workdir, others)
+      ? await impactRangeLines(feature, task, workdir, others)
       : mode === 'impact'
       ? [
           `- Bạn đang ở bản sao CHỈ ĐỌC của \`origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (mới nhất — repo này lấy code mới từ nhánh đó). Code mới cần quét: \`git log origin/${base}..origin/${syncOf(cfg, task.repoId || featureRepos(feature)[0]?.repoId || "").from}\` (commit nhánh đó có mà nhánh của việc \`${base}\` chưa có).`,
@@ -985,13 +998,17 @@ function carryOver(last: AgentResult | null, earlier: Array<AgentResult | null>)
   return out as unknown as AgentResult
 }
 
-function followUpPrompt(queued: MessageRow[], extra = ''): string {
+function followUpPrompt(queued: MessageRow[], extra = '', readOnly = false): string {
   const said = queued.map((q) => q.body.trim()).filter(Boolean)
   return [
     said.length ? `Người dùng nhắn:\n"""\n${said.join('\n\n')}\n"""` : extra ? '' : 'Người dùng bảo làm tiếp.',
     extra,
     '',
-    'Tiếp tục theo hướng dẫn công đoạn đã đọc (đọc lại thư mục dùng chung nếu cần — member khác có thể vừa ghi quyết định mới). Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời thành một file quyết định trong `decisions/` rồi làm tiếp. Kết thúc lượt bằng kết quả theo schema (khi code: `commits` phải phủ TOÀN BỘ thay đổi chưa commit hiện có trong worktree; khi điều tra: `report` và `jira` viết lại đầy đủ; khi phân tích: `analysis` và `tasks` viết lại đầy đủ). Thư mục `docs/refs/` có thể vừa có tài liệu / thông tin mới.',
+    'Tiếp tục theo hướng dẫn công đoạn đã đọc (đọc lại thư mục dùng chung nếu cần — member khác có thể vừa ghi quyết định mới). ' +
+      (readOnly
+        ? 'Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời vào `decisions` của kết quả (app lưu thành file trong `decisions/` — lượt này không có công cụ ghi file, đừng nhờ người dùng tự lưu) rồi làm tiếp.'
+        : 'Nếu người dùng vừa trả lời câu hỏi của bạn, ghi câu trả lời thành một file quyết định trong `decisions/` rồi làm tiếp.') +
+      ' Kết thúc lượt bằng kết quả theo schema (khi code: `commits` phải phủ TOÀN BỘ thay đổi chưa commit hiện có trong worktree; khi điều tra: `report` và `jira` viết lại đầy đủ; khi phân tích: `analysis` và `tasks` viết lại đầy đủ). Thư mục `docs/refs/` có thể vừa có tài liệu / thông tin mới.',
   ].join('\n')
 }
 
@@ -1191,7 +1208,7 @@ async function finalize(m: MessageRow) {
   if (mode === 'change' && feature) await saveChangeScan(feature, task.id, out, m.id).catch((err) => console.error('[coding] change', err))
   if (mode === 'impact' && out.report) await saveImpact(feature!, task, out.report).catch((err) => console.error('[coding] impact', err))
   // The scan is read-only: what the user settled in the discussion is written here, once each.
-  if (mode === 'impact' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] impact decisions', err))
+  if (mode !== 'code' && mode !== 'resolve' && mode !== 'sync' && out.decisions.length) await saveImpactDecisions(feature!, task, out.decisions).catch((err) => console.error('[coding] decisions', err))
   if (mode === 'plan' && out.jiraPlan) await savePlan(feature!, out.jiraPlan, out.summary).catch((err) => console.error('[coding] plan', err))
   if (mode === 'doc' && out.mockups.length) await saveMockups(feature!, out.mockups).catch((err) => console.error('[coding] mockups', err))
   if (mode === 'doc' && out.doc) {
@@ -1610,9 +1627,17 @@ export function impactRanges(basis: string): Record<string, { from: string; to: 
   }
 }
 
-function impactRangeLines(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, workdir: string, others: Array<{ name: string; dir: string; base: string }>): string {
+/** Where the app writes each repo's new code (patch) for an impact scan: outside every worktree, under the worktree root. */
+const impactPatchDir = (root: string, taskId: number) => path.join(root, `.impact_${taskId}`)
+
+async function impactRangeLines(feature: NonNullable<ReturnType<typeof getFeature>>, task: NonNullable<ReturnType<typeof getTaskRow>>, workdir: string, others: Array<{ name: string; dir: string; base: string }>): Promise<string> {
   const ranges = impactRanges(task.basis) ?? {}
-  const lines = ['- Code mới vừa đồng bộ vào nhánh của việc — quét MỘT lượt cho mọi repo dưới đây (bản sao CHỈ ĐỌC của nhánh việc lúc này):']
+  const pd = impactPatchDir(getCodingConfig().worktreeRoot, task.id)
+  const lines = [
+    '- Code mới vừa đồng bộ vào nhánh của việc — quét MỘT lượt cho mọi repo dưới đây (bản sao CHỈ ĐỌC của nhánh việc lúc này).',
+    '- App đã đọc git sẵn: danh sách commit (kèm file) ở dưới, toàn bộ diff của từng repo trong file `.diff` (đọc bằng Read, file dài thì đọc từng đoạn bằng offset / limit). Đọc code quanh chỗ đổi bằng Read / Grep theo đường dẫn tuyệt đối của repo.',
+    '- Bash KHÔNG cần cho lượt này: không `cd`, không `git -C`, không nối `&&` / `|` / `;` (bị chặn). Nếu cần, `git log` / `git show <sha>` chỉ chạy được ở thư mục hiện tại, từng lệnh một.',
+  ]
   for (const fr of featureRepos(feature)) {
     const rg = ranges[fr.repoId]
     if (!rg) continue
@@ -1620,8 +1645,12 @@ function impactRangeLines(feature: NonNullable<ReturnType<typeof getFeature>>, t
     const dir = fr.repoId === task.repoId ? workdir : others.find((o) => o.name === name)?.dir ?? ''
     const branches = listTasks(feature.id).filter((t) => t.mode === 'code' && t.branch && t.repoId === fr.repoId)
     lines.push(
-      `  - **${name}** (\`${dir}\`, nhánh \`${fr.baseRef}\`, lấy code mới từ \`${rg.source}\`): code mới = \`git log ${rg.from.slice(0, 12)}..${rg.to.slice(0, 12)}\` · \`git diff ${rg.from.slice(0, 12)} ${rg.to.slice(0, 12)}\`. Nhánh task: ${branches.map((t) => `\`${t.branch}\` (${t.title})`).join(', ') || 'chưa có'}`,
+      `  - **${name}** (\`${dir}\`, nhánh \`${fr.baseRef}\`, lấy code mới từ \`${rg.source}\`, ${rg.from.slice(0, 12)}..${rg.to.slice(0, 12)}): diff \`${path.join(pd, `${fr.repoId}.diff`)}\`. Nhánh task: ${branches.map((t) => `\`${t.branch}\` (${t.title})`).join(', ') || 'chưa có'}`,
     )
+    const repoPath = getRepo(fr.repoId)?.localPath
+    const commits = repoPath ? await commitsWithFiles(repoPath, rg.from, rg.to, 150) : []
+    for (const c of commits) lines.push(`    - \`${c.sha}\` ${c.date} ${c.subject}${c.files.length ? ` — ${c.files.slice(0, 10).join(', ')}${c.files.length > 10 ? ` (+${c.files.length - 10})` : ''}` : ''}`)
+    if (commits.length >= 150) lines.push('    - … (chỉ 150 commit mới nhất; đủ thay đổi trong file diff)')
   }
   if (Object.keys(ranges).length > 1) lines.push('- Nhiều repo: xem cả ảnh hưởng CHÉO (SDK đổi API mà app dùng, logic dùng chung Lite ↔ Classic bị lệch) — nêu riêng trong báo cáo.')
   return lines.join('\n')
@@ -4067,7 +4096,7 @@ export async function refreshStatus(featureId: number) {
     f.folder,
     memberSlug(cfg.member),
     f.jiraKey,
-    listTasks(featureId).map((t) => ({ jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, summary: t.result?.summary ?? '' })),
+    listTasks(featureId).map((t) => ({ jiraKey: t.jiraKey, title: t.title, branch: t.branch, state: t.state, mode: t.mode, uiMockup: t.uiMockup, summary: t.result?.summary ?? '' })),
   ).catch((err) => console.error('[coding] status', err))
   // The same, machine-readable, so teammates' apps show this member's tasks, approvals and reviews.
   await writeTeamFile(featureId, (feat, t) => docPath(feat, t)).catch((err) => console.error('[coding] team file', err))

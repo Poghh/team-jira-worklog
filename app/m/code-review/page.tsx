@@ -6,6 +6,7 @@ import { getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { ensureTicker, tick } from '@/lib/modules/code-review/runner'
 import { listItems } from '@/lib/modules/code-review/store'
 import { lastUpdates } from '@/lib/modules/code-review/updates-cache'
+import { webRepo } from '@/lib/modules/forge/review'
 import { isModuleEnabled } from '@/lib/modules/state'
 
 import { CodeReview } from './review'
@@ -27,7 +28,7 @@ export default async function CodeReviewPage({ searchParams }: { searchParams: P
     <ModuleGate id="code-review">
       <CodeReview
         claude={claude}
-        repos={cfg.repos}
+        repos={cfg.repos.map((r) => ({ ...r, web: webRepo(r) }))}
         runner={{ concurrency: cfg.concurrency, claudeBin: cfg.claudeBin, model: cfg.model, effort: cfg.effort, globalRules: cfg.globalRules, commentLang: cfg.commentLang, copilotLang: cfg.copilotLang }}
         items={items}
         templates={getTemplates()}

@@ -3,6 +3,7 @@ import 'server-only'
 import fs from 'node:fs/promises'
 import path from 'node:path'
 
+import { forgeOf } from '../forge'
 import { getRepo } from './config'
 import {
   WORKTREE_ROOT,
@@ -69,8 +70,8 @@ export async function prepareLinks(roundId: number, links: PrLink[]): Promise<Ro
             : headSha
           return { headSha, baseSha, workdir: await addWorktree(repo.localPath, `r${roundId}-l${i}`, headSha) }
         }
-        if (l.prNumber && repo.githubRepo) {
-          headSha = await fetchPull(repo.localPath, l.prNumber, l.baseRef)
+        if (l.prNumber && forgeOf(repo)) {
+          headSha = await fetchPull(repo.localPath, l.prNumber, l.baseRef, '', forgeOf(repo))
         } else {
           await fetchAll(repo.localPath)
           headSha = await revParse(repo.localPath, `origin/${l.headRef}`)
