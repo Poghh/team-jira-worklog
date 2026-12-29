@@ -1,4 +1,4 @@
-import { syncAction } from '@/app/m/coding/actions'
+import { startSyncAction, syncAction } from '@/app/m/coding/actions'
 
 export const runtime = 'nodejs'
 
@@ -20,4 +20,19 @@ export async function GET(request: Request) {
   const body = JSON.stringify(await syncAction(id))
   cache.set(id, { at: Date.now(), body })
   return new Response(body, { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' } })
+}
+
+/**
+ * Starts a sync task for one branch (the «Rebase / Merge & giao agent» button). A route for the same reason as GET:
+ * it checks every repo again first (seconds), and as a server action it waited in line behind the page's polls —
+ * the click seemed to do nothing until a reload. The feature's cached rows are dropped: the button turns into
+ * «Mở task đồng bộ».
+ */
+export async function POST(request: Request) {
+  const b = (await request.json().catch(() => ({}))) as { featureId?: unknown; repoId?: unknown; branch?: unknown; pause?: unknown }
+  const id = Number(b.featureId)
+  if (!id || typeof b.repoId !== 'string' || typeof b.branch !== 'string') return Response.json({ ok: false, message: 'Thiếu featureId / repoId / branch.' }, { status: 400 })
+  const res = await startSyncAction(id, b.repoId, b.branch, b.pause === true)
+  cache.delete(id)
+  return Response.json(res, { headers: { 'Cache-Control': 'no-store' } })
 }

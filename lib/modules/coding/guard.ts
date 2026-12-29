@@ -70,7 +70,12 @@ export interface CodingApproval {
   sync?: SyncApproval
   /** A resolve branch whose PR merged: deleted on the user's click (rule: a resolve branch goes once its conflict is in). */
   drop?: string
+  /** Moving to another server (GitHub → GitLab and back): `origin` pointed at this URL, on the user's click. */
+  remote?: string
 }
+
+/** A remote URL the app may point origin at or list: https (a user name allowed, never a password) / ssh, no spaces, no options. */
+export const isRemoteUrl = (u: string) => /^(https:\/\/([\w.-]+@)?[\w.-]+(:\d+)?\/|git@[\w.-]+:|ssh:\/\/[\w.@-]+(:\d+)?\/)[\w./~-]+$/.test(u) && !u.includes('..')
 
 export interface SyncApproval {
   target: string
@@ -139,6 +144,19 @@ export function assertCodingGit(args: string[], approved: CodingApproval = {}) {
     if (cmd === 'branch' && args.length === 3 && args[1] === '-D' && args[2] === approved.drop) return
     if (cmd === 'push' && args.length === 4 && args[1] === 'origin' && args[2] === '--delete' && args[3] === `refs/heads/${approved.drop}`) return
     throw new ForbiddenAction(`Chặn lệnh git "${cmd}" khi xoá nhánh resolve.`)
+  }
+  // Moving servers: what a URL has (heads only, read), what origin is, and origin re-pointed on the user's click.
+  if (cmd === 'ls-remote') {
+    if (args.length === 3 && args[1] === '--heads' && isRemoteUrl(args[2])) return
+    throw new ForbiddenAction('Chặn "git ls-remote" ngoài dạng "--heads <url>".')
+  }
+  if (cmd === 'remote') {
+    if (args.length === 3 && sub === 'get-url' && args[2] === 'origin') return
+    if (sub === 'set-url') {
+      if (approved.remote && isRemoteUrl(approved.remote) && args.length === 4 && args[2] === 'origin' && args[3] === approved.remote) return
+      throw new ForbiddenAction('Chặn "git remote set-url" — chỉ đổi origin sang URL bạn duyệt.')
+    }
+    throw new ForbiddenAction(`Chặn "git remote ${sub}".`)
   }
   if (cmd === 'config') {
     if (args.length === 3 && args[1] === '--get' && ['user.name', 'user.email'].includes(args[2])) return

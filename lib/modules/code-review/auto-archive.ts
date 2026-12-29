@@ -1,7 +1,8 @@
 import 'server-only'
 
 import { getRepo } from './config'
-import { pullState } from './github'
+import { forgeOf } from '../forge'
+import { pullState } from '../forge/review'
 import { findBranchItem, findPrItem, getItem, hasLiveRound, patchItem } from './store'
 
 /**
@@ -21,9 +22,9 @@ async function mergedAt(repoId: string, number: number, known: Map<string, strin
   const hit = asked.get(key)
   if (hit?.mergedAt || (hit && Date.now() - hit.at < 10 * 60_000)) return hit.mergedAt
   const repo = getRepo(repoId)
-  if (!repo?.githubRepo) return null
+  if (!repo || !forgeOf(repo)) return null
   try {
-    const s = await pullState(repo.githubRepo, number)
+    const s = await pullState(repo, number)
     asked.set(key, { at: Date.now(), mergedAt: s.mergedAt })
     return s.mergedAt
   } catch {

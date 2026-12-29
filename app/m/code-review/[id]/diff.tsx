@@ -4,7 +4,7 @@ import { Fragment, type ReactNode, memo, useCallback, useEffect, useMemo, useRef
 
 import { type DiffFile, type DiffLine, LARGE_FILE_ROWS, generatedReason, rowCount } from '@/lib/modules/code-review/diff'
 import { highlightDiff } from '@/lib/modules/code-review/highlight'
-import { type Addressee, type FindingView, type ItemView, type RoundView, SEVERITIES, SEVERITY_LABEL, type Severity, shortSha } from '@/lib/modules/code-review/model'
+import { type Addressee, type FindingView, type ItemView, type RoundView, SEVERITIES, SEVERITY_LABEL, type Severity, shortSha, webBase } from '@/lib/modules/code-review/model'
 
 import { type RoundDiff, addOwnFindingAction, postFindingAction, roundDiffAction } from '../actions'
 import { BTN, BTN_PRI, CARD, INPUT } from '../ui'
@@ -327,7 +327,7 @@ export function CodeTab({
                   // `onGithub` chứ không chỉ `githubRepo`: head của tự review
                   // là ảnh chụp dưới máy, chưa từng push — link blob theo sha
                   // đó chắc chắn ra 404.
-                  onGithub && githubRepo && f.status !== 'deleted' ? `https://github.com/${githubRepo}/blob/${round.headSha}/${f.path}` : ''
+                  onGithub && githubRepo && f.status !== 'deleted' ? `${webBase(githubRepo)}/blob/${round.headSha}/${f.path}` : ''
                 }
                 sel={sel?.file === f.path ? sel : null}
                 roundId={round.id}

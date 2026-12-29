@@ -4,7 +4,7 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { docHash } from './doc-storage'
-import { FOLDER_DIRS, REF_FILE, REF_IMAGE_EXT, TASK_STATE_LABEL, type TaskState, docImages, featureTemplate, folderIssue, isRefTextCopy } from './model'
+import { FOLDER_DIRS, REF_FILE, REF_IMAGE_EXT, type TaskState, taskStateLabel, docImages, featureTemplate, folderIssue, isRefTextCopy } from './model'
 
 /**
  * The feature's shared folder (Google Drive for desktop). The app writes only
@@ -82,7 +82,7 @@ export async function writeStatus(
   dir: string,
   member: string,
   feature: string,
-  tasks: Array<{ jiraKey: string; title: string; branch: string; state: TaskState; summary: string }>,
+  tasks: Array<{ jiraKey: string; title: string; branch: string; state: TaskState; mode?: string; uiMockup?: boolean; summary: string }>,
 ) {
   if (!member || !(await folderExists(dir))) return
   const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ')
@@ -96,7 +96,7 @@ export async function writeStatus(
     '',
     `# ${member} đang làm`,
     '',
-    ...tasks.map((t) => `- **${t.jiraKey}** ${t.title} — ${TASK_STATE_LABEL[t.state]} · nhánh \`${t.branch}\`${t.summary ? `\n  ${t.summary.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`),
+    ...tasks.map((t) => `- **${t.jiraKey}** ${t.title} — ${taskStateLabel(t.state, t.mode, t.uiMockup)} · nhánh \`${t.branch}\`${t.summary ? `\n  ${t.summary.replace(/\s+/g, ' ').slice(0, 300)}` : ''}`),
     '',
   ].join('\n')
   await fs.mkdir(path.join(dir, 'status'), { recursive: true })

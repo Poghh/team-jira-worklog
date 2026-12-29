@@ -23,6 +23,9 @@ export const SETTING_KEYS = {
   githubLogins: 'github_logins',
   claudeModel: 'claude_model',
   claudeFallbackModels: 'claude_fallback_models',
+  /** GitLab: the server (https://gitlab.com or the company's own) and a personal access token (scope api / read_api). */
+  gitlabUrl: 'gitlab_url',
+  gitlabToken: 'gitlab_token',
   dailyQuotaHours: 'daily_quota_hours',
   logStepHours: 'log_step_hours',
   logPresets: 'log_presets',
@@ -248,6 +251,7 @@ export function getSettingsForClient() {
   const secretKeys: string[] = [
     SETTING_KEYS.jiraApiToken,
     SETTING_KEYS.githubToken,
+    SETTING_KEYS.gitlabToken,
   ]
   const out: Record<string, string> = {}
   for (const [k, raw] of Object.entries(all)) {

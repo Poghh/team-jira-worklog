@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition } from 'react'
 
-import type { RepoPreset } from '@/lib/modules/code-review/model'
+import { type RepoPreset, isGitlabWeb, repoWeb, webBase } from '@/lib/modules/code-review/model'
 
 import { type CarryCandidate, type ComposedPr, carryoverAction, carryoverCandidatesAction, carryoverForAction, composePrAction, listBranchesAction, writePrAction } from '../actions'
 import { BTN, BTN_PRI, BranchPicker, CARD, CopyButton, INPUT, SLABEL } from '../ui'
@@ -113,9 +113,12 @@ export function CarryoverCard({ itemId }: { itemId: number }) {
 }
 
 const seg = (ref: string) => ref.split('/').map(encodeURIComponent).join('/')
-/** GitHub fills title and description of a new PR from these query params; the user still clicks Create. */
+/** GitHub / GitLab fill title and description of a new PR / MR from these query params; the user still clicks Create. */
 const compareUrl = (repo: string, base: string, head: string, title: string, body: string, label = '') =>
-  `https://github.com/${repo}/compare/${seg(base)}...${seg(head)}?expand=1&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}${label ? `&labels=${encodeURIComponent(label)}` : ''}`
+  isGitlabWeb(repo)
+    ? // GitLab takes labels by id only: the label is set on the MR page.
+      `${webBase(repo)}/merge_requests/new?${new URLSearchParams({ 'merge_request[source_branch]': head, 'merge_request[target_branch]': base, 'merge_request[title]': title, ...(body ? { 'merge_request[description]': body } : {}) })}`
+    : `https://github.com/${repo}/compare/${seg(base)}...${seg(head)}?expand=1&title=${encodeURIComponent(title)}&body=${encodeURIComponent(body)}${label ? `&labels=${encodeURIComponent(label)}` : ''}`
 /** Browsers and GitHub cut very long URLs; past this, copy the text instead. */
 const URL_MAX = 7000
 
@@ -126,7 +129,7 @@ const URL_MAX = 7000
  * with it all filled in; the reviewer clicks Create there. Nothing is created here.
  */
 export function PrComposer({ repos }: { repos: RepoPreset[] }) {
-  const withGh = repos.filter((r) => r.githubRepo)
+  const withGh = repos.filter((r) => repoWeb(r))
   const [repoId, setRepoId] = useState(withGh[0]?.id ?? '')
   const repo = withGh.find((r) => r.id === repoId)
   const [branches, setBranches] = useState<string[]>([])
@@ -235,10 +238,10 @@ export function PrComposer({ repos }: { repos: RepoPreset[] }) {
   if (!withGh.length) return <div className={CARD + ' text-[12.5px] text-ink-2'}>Chưa có repo nào gắn GitHub trong Cấu hình.</div>
 
   const full = [body, carry, withTemplate && pr?.template ? `---\n\n${pr.template}` : ''].filter(Boolean).join('\n\n')
-  const url = repo && pr ? compareUrl(repo.githubRepo, base, head, title, full, pr.plan.label) : ''
+  const url = repo && pr ? compareUrl(repoWeb(repo), base, head, title, full, pr.plan.label) : ''
   // Vietnamese text grows ~6–9× once URL-encoded, so a long description cannot ride in the link: open the page
   // with the title and label only, and put the description on the clipboard to paste.
-  const short = repo && pr ? compareUrl(repo.githubRepo, base, head, title, '', pr.plan.label).replace('&body=', '') : ''
+  const short = repo && pr ? compareUrl(repoWeb(repo), base, head, title, '', pr.plan.label).replace('&body=', '') : ''
   const fits = !!url && url.length <= URL_MAX
   const sizeCls = pr?.size?.level === 'Quá lớn' ? 'text-crit' : pr?.size?.level === 'Lớn' ? 'text-warn' : pr?.size?.level === 'Không áp dụng' ? 'text-ink-2' : 'text-good'
 

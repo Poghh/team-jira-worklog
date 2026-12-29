@@ -10,7 +10,7 @@ import { getRepo, runAccount } from '../code-review/config'
 import { getCodingConfig, memberSlug } from './config'
 import { changedFiles, commitsIn, mergeBase, refExists } from './git'
 import { AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
-import { TASK_STATE_LABEL, parseSteps } from './model'
+import { parseSteps, taskStateLabel } from './model'
 import { stagePick } from './stages'
 import { getFeature, listMessages, listTasks } from './store'
 
@@ -56,7 +56,7 @@ async function facts(featureId: number): Promise<string> {
   const me = memberSlug(getCodingConfig().member)
   const out: string[] = [`# Việc ${f.jiraKey} · ${f.title}`, `Người rời: ${me}`]
   for (const t of listTasks(f.id).filter((x) => x.mode !== 'impact')) {
-    const lines = [`## Task #${t.id} · ${t.jiraKey ? `${t.jiraKey} · ` : ''}${t.title}`, `- Loại: ${t.mode}${t.uiMockup ? ' (UI mockup)' : ''} · trạng thái: ${TASK_STATE_LABEL[t.state] ?? t.state}`]
+    const lines = [`## Task #${t.id} · ${t.jiraKey ? `${t.jiraKey} · ` : ''}${t.title}`, `- Loại: ${t.mode}${t.uiMockup ? ' (UI mockup)' : ''} · trạng thái: ${taskStateLabel(t.state, t.mode, t.uiMockup)}`]
     if (t.fromTeam) lines.push(`- Nhận làm tiếp từ ${t.fromTeam.split(':')[0]}${t.handedBack ? ' (đã trả lại)' : ''}`)
     if (t.keys.length > 1) lines.push(`- Subtask Jira: ${t.keys.join(', ')}`)
     if (t.branch) {
