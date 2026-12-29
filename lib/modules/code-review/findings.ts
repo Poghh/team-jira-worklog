@@ -2,6 +2,7 @@ import 'server-only'
 
 import type { reviewFindings } from '@/lib/db/schema'
 
+import { webRepo } from '../forge/review'
 import { snippetAt } from './git'
 import { DOC_CATEGORIES, type DocFile, type ItemKind, type RepoPreset, SEVERITIES, type Severity, anchorInDiff, cleanRaisedBy } from './model'
 import type { RoundRow } from './store'
@@ -104,7 +105,7 @@ export async function buildFreshRows(
       status: 'open',
       docRef: kind === 'doc' ? pageOf(f, docs) : '',
       quote: kind === 'doc' ? (f.quote ?? '').trim().slice(0, 300) : '',
-      raisedBy: raisedJson(kind === 'pr' && repo ? cleanRaisedBy(f.raised_by, repo.githubRepo) : null),
+      raisedBy: raisedJson(kind === 'pr' && repo ? cleanRaisedBy(f.raised_by, webRepo(repo)) : null),
       position: position++,
     })
   }

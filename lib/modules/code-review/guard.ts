@@ -58,6 +58,37 @@ export function assertGithubRequest(method: string, pathname: string, body?: unk
   }
 }
 
+/* ── 1a. GitLab: the same promise — notes, threads, replies and (un)resolving a thread on a merge request ── */
+
+const MR = String.raw`/projects/[^/?]+/merge_requests/\d+`
+const GITLAB_POSTS: RegExp[] = [
+  // A comment on the merge request (Overview).
+  new RegExp(String.raw`^${MR}/notes$`),
+  // A new thread: on a diff line (position) or general.
+  new RegExp(String.raw`^${MR}/discussions$`),
+  // A reply in an existing thread.
+  new RegExp(String.raw`^${MR}/discussions/[0-9a-f]+/notes$`),
+]
+
+/**
+ * Checked before every GitLab request: GET passes; POST only to the three comment endpoints; PUT only to resolve or
+ * unresolve a thread, with nothing else in it. No approve, merge, close, label, delete — whatever the token could do.
+ */
+export function assertGitlabRequest(method: string, pathname: string, body?: unknown) {
+  if (method === 'GET') return
+  const bare = pathname.split('?')[0]
+  if (method === 'POST') {
+    if (GITLAB_POSTS.some((re) => re.test(bare))) return
+    throw new ForbiddenAction(`Chặn: ${bare} không nằm trong danh sách được phép trên GitLab (chỉ comment / thread).`)
+  }
+  if (method === 'PUT') {
+    const keys = body && typeof body === 'object' ? Object.keys(body) : []
+    if (new RegExp(String.raw`^${MR}/discussions/[0-9a-f]+$`).test(bare) && keys.length === 1 && keys[0] === 'resolved' && typeof (body as { resolved: unknown }).resolved === 'boolean') return
+    throw new ForbiddenAction('Chặn: PUT lên GitLab chỉ được resolve / unresolve thread.')
+  }
+  throw new ForbiddenAction(`Chặn: module chỉ được đọc và comment, không được ${method} lên GitLab.`)
+}
+
 const GRAPHQL_MUTATIONS = ['resolveReviewThread', 'unresolveReviewThread']
 
 /** Queries pass; a mutation must be exactly one of the thread-resolve pair. */

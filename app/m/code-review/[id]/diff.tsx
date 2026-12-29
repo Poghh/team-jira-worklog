@@ -4,7 +4,7 @@ import { Fragment, type ReactNode, memo, useCallback, useEffect, useMemo, useRef
 
 import { type DiffFile, type DiffLine, LARGE_FILE_ROWS, generatedReason, rowCount } from '@/lib/modules/code-review/diff'
 import { highlightDiff } from '@/lib/modules/code-review/highlight'
-import { type Addressee, type FindingView, type ItemView, type RoundView, SEVERITIES, SEVERITY_LABEL, type Severity, shortSha } from '@/lib/modules/code-review/model'
+import { type Addressee, type FindingView, type ItemView, type RoundView, SEVERITIES, SEVERITY_LABEL, type Severity, shortSha, webBase } from '@/lib/modules/code-review/model'
 
 import { type RoundDiff, addOwnFindingAction, postFindingAction, roundDiffAction } from '../actions'
 import { BTN, BTN_PRI, CARD, INPUT } from '../ui'
@@ -314,7 +314,7 @@ export function CodeTab({
                 viewed={viewed.has(f.path)}
                 fresh={fresh.has(f.path)}
                 generated={generated.get(f.path) ?? ''}
-                blob={githubRepo && f.status !== 'deleted' ? `https://github.com/${githubRepo}/blob/${round.headSha}/${f.path}` : ''}
+                blob={githubRepo && f.status !== 'deleted' ? `${webBase(githubRepo)}/blob/${round.headSha}/${f.path}` : ''}
                 sel={sel?.file === f.path ? sel : null}
                 roundId={round.id}
                 canComment={done}

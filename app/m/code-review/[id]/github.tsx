@@ -71,6 +71,8 @@ interface GhState {
   error: string
   loading: boolean
   reload: () => Promise<void>
+  /** Where the PR / MR lives, for the words on screen. */
+  host: 'GitHub' | 'GitLab'
 }
 
 const NO_ACCESS: GithubAccess = { read: false, write: false, reason: '' }
@@ -88,6 +90,7 @@ const GhContext = createContext<GhState>({
   error: '',
   loading: false,
   reload: async () => {},
+  host: 'GitHub',
 })
 
 export const useGh = () => useContext(GhContext)
@@ -100,6 +103,7 @@ export function GhProvider({
   prNumber,
   self = false,
   onGithub,
+  host = 'GitHub',
   initialAccess,
   children,
 }: {
@@ -108,6 +112,7 @@ export function GhProvider({
   self?: boolean
   /** The item is tied to a PR on github.com at all. */
   onGithub: boolean
+  host?: 'GitHub' | 'GitLab'
   initialAccess: GithubAccess
   children: React.ReactNode
 }) {
@@ -138,7 +143,7 @@ export function GhProvider({
   }, [itemId, onGithub])
 
   return (
-    <GhContext.Provider value={{ enabled, canWrite: enabled && access.write, self, canPost: enabled && access.write && !self, access, recheck, itemId, prNumber, discussion, error, loading, reload }}>
+    <GhContext.Provider value={{ enabled, canWrite: enabled && access.write, self, canPost: enabled && access.write && !self, access, recheck, itemId, prNumber, discussion, error, loading, reload, host }}>
       {children}
     </GhContext.Provider>
   )
@@ -155,7 +160,7 @@ export function AccessNote({ onGithub }: { onGithub: boolean }) {
   if (!onGithub || gh.canWrite || gh.self) return null
   return (
     <div className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong bg-surface px-3 py-2 text-[12px] text-ink-2">
-      <span>{gh.access.reason || 'Token GitHub chưa có quyền ghi.'} Dùng nút Copy rồi tự dán comment trên GitHub.</span>
+      <span>{gh.access.reason || `Token ${gh.host} chưa có quyền ghi.`} Dùng nút Copy rồi tự dán comment trên {gh.host}.</span>
       <button type="button" className={BTN + ' ml-auto'} disabled={busy} onClick={() => start(() => gh.recheck())}>
         {busy ? 'Đang kiểm tra…' : 'Kiểm tra lại quyền'}
       </button>
@@ -308,7 +313,7 @@ function ConversationReplies({ f }: { f: FindingView }) {
   return (
     <div className="mt-2 border-l-2 border-line pl-2.5">
       <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
-        <span className="text-ink-3" title="Comment chung không có thread trên GitHub — đây là các comment trên PR sau comment này">
+        <span className="text-ink-3" title={`Comment chung không có thread trên ${gh.host} — đây là các comment sau comment này`}>
           {after.length ? `${after.length} comment trên PR sau comment này` : 'Chưa có ai trả lời'}
         </span>
         {pending && <span className="rounded bg-blue-soft px-1.5 text-blue-ink">Chờ bạn trả lời</span>}
@@ -1186,7 +1191,7 @@ export function DiscussionPanel() {
   if (!d) {
     return (
       <div className={CARD + ' text-[12.5px] ' + (gh.error ? 'text-crit' : 'text-ink-3')}>
-        {gh.error || 'Đang tải thảo luận từ GitHub…'}
+        {gh.error || `Đang tải thảo luận từ ${gh.host}…`}
       </div>
     )
   }
@@ -1324,7 +1329,7 @@ export function SubmitReview({
   return (
     <div className={CARD}>
       <div className="flex flex-wrap items-center gap-2">
-        <div className={CTITLE}>Gửi review lên GitHub</div>
+        <div className={CTITLE}>Gửi review lên {gh.host}</div>
         <span className="text-[12px] text-ink-2">
           {candidates.length ? `${candidates.length} điểm chưa gửi` : 'Đã gửi hết các điểm còn mở'}
         </span>
@@ -1409,7 +1414,7 @@ export function SubmitReview({
             {busy && <span className="text-[12px] text-ink-3">Đang gửi…</span>}
           </div>
           <p className="mt-2 text-[11.5px] text-ink-3">
-            Không có "Duyệt" (Approve) ở đây: duyệt có thể kích hoạt auto-merge, nên module chỉ gửi Góp ý hoặc Yêu cầu sửa — duyệt thì bấm trên GitHub.
+            Không có "Duyệt" (Approve) ở đây: duyệt có thể kích hoạt auto-merge, nên module chỉ gửi Góp ý hoặc Yêu cầu sửa — duyệt thì bấm trên {gh.host}.
           </p>
         </div>
       )}

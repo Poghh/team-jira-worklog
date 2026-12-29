@@ -240,7 +240,12 @@ export interface RepoPreset {
   gitlabProject?: string
   /** Project-specific review checklist, appended to every prompt for this repo. */
   rules: string
+  /** Computed for the screens, never saved: the web address of its PRs / MRs (`webRepo` — see `webBase`). */
+  web?: string
 }
+
+/** The repo's web address as the screens get it ('' = no PR / MR forge: branches only). */
+export const repoWeb = (r: Pick<RepoPreset, 'githubRepo' | 'web'>) => (r.web !== undefined ? r.web : r.githubRepo)
 
 /**
  * A PR in another repo reviewed alongside this one — typically the SDK change
@@ -378,13 +383,22 @@ export interface RaisedBy {
   note: string
 }
 
+/**
+ * A repo's web address from what the screens are handed (`webRepo` on the server): `owner/name` is GitHub, a full
+ * `https://…/group/name/-` is GitLab. `<base>/blob/…`, `/tree/…`, `/commit/…` read the same on both.
+ */
+export const webBase = (repo: string) => (/^https?:\/\//.test(repo) ? repo.replace(/\/+$/, '') : `https://github.com/${repo}`)
+export const isGitlabWeb = (repo: string) => /^https?:\/\//.test(repo)
+/** Where one PR / MR of the repo lives. */
+export const reviewUrl = (repo: string, n: number) => (isGitlabWeb(repo) ? `${webBase(repo)}/merge_requests/${n}` : `${webBase(repo)}/pull/${n}`)
+
 /** A `raised_by` from Claude, kept only if it points at a comment on this repo's PRs. */
 export function cleanRaisedBy(v: unknown, githubRepo: string): RaisedBy | null {
   if (!v || typeof v !== 'object' || !githubRepo) return null
   const r = v as Record<string, unknown>
   const url = String(r.url ?? '').trim()
   const author = String(r.author ?? '').trim().replace(/^@/, '')
-  if (!author || !url.startsWith(`https://github.com/${githubRepo}/pull/`)) return null
+  if (!author || !url.startsWith(isGitlabWeb(githubRepo) ? `${webBase(githubRepo)}/merge_requests/` : `https://github.com/${githubRepo}/pull/`)) return null
   return { author: author.slice(0, 80), url: url.slice(0, 300), note: String(r.note ?? '').trim().slice(0, 500) }
 }
 
@@ -452,7 +466,8 @@ export interface MovedPr {
 
 /** The PR a GitHub comment / review link sits on, from its URL. */
 export function ghPrNumber(url: string): number | null {
-  const m = /\/pull\/(\d+)/.exec(url)
+  // GitHub `/pull/12`, GitLab `/-/merge_requests/12`.
+  const m = /\/(?:pull|merge_requests)\/(\d+)/.exec(url)
   return m ? Number(m[1]) : null
 }
 
@@ -528,8 +543,9 @@ const indent = (s: string) =>
 /** GitHub link to a line at the reviewed sha, when the item is a GitHub PR. */
 export function blobUrl(githubRepo: string, sha: string, f: FindingView): string {
   if (!githubRepo || !sha || !f.file) return ''
-  const anchor = f.line ? `#L${f.line}${f.endLine && f.endLine > f.line ? `-L${f.endLine}` : ''}` : ''
-  return `https://github.com/${githubRepo}/blob/${sha}/${f.file}${anchor}`
+  const to = f.endLine && f.endLine > f.line! ? (isGitlabWeb(githubRepo) ? `-${f.endLine}` : `-L${f.endLine}`) : ''
+  const anchor = f.line ? `#L${f.line}${to}` : ''
+  return `${webBase(githubRepo)}/blob/${sha}/${f.file}${anchor}`
 }
 
 /**

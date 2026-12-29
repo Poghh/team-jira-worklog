@@ -14,7 +14,8 @@ import type { CopilotIssue } from './model'
 import { addWorktree, diffRanges, gitSays, removeWorktree, withRepoLock } from './git'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
 import { type CopilotVerdict, type DocFile, type FindingView, type Stance, cleanRaisedBy, copilotSync, findingChain, isCopilot, isStance, latestCopilotOverview, latestCopilotVerdicts, needsTriage, parseCopilotVerdicts, verdictKey } from './model'
-import { getDiscussion, listPullComments, viewerLogin } from './github'
+import { forgeOf } from '../forge'
+import { getDiscussion, listPullComments, viewerLogin, webRepo } from '../forge/review'
 import { type LogLine, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from './proc'
 import { cleanupLinks, linkDirs, restoreLinks } from './links'
 import { type FixerEntry, FIXER_STATUS_LABEL, checkFixerEntry, fixerTurnText, parseFixerMd } from './fixer-md'
@@ -184,10 +185,10 @@ export async function checkCopilot(roundId: number): Promise<{ ok: boolean; mess
   const round = getRound(roundId)
   const item = round ? getItem(round.itemId) : undefined
   const repo = item?.repoId ? getRepo(item.repoId) : undefined
-  if (!round || !item || item.kind !== 'pr' || !item.prNumber || !repo?.githubRepo) return { ok: false, message: 'Không thấy PR của vòng review này.' }
+  if (!round || !item || item.kind !== 'pr' || !item.prNumber || !repo || !forgeOf(repo)) return { ok: false, message: 'Không thấy PR của vòng review này.' }
   let d
   try {
-    d = await getDiscussion(repo.githubRepo, item.prNumber)
+    d = await getDiscussion(repo, item.prNumber)
   } catch (err) {
     return { ok: false, message: (err as Error).message }
   }
@@ -302,8 +303,8 @@ export async function sendChat(roundId: number, text: string, findingId = 0, pro
   // What others said on the PR, fresh — "has anyone raised this?" needs it. Best-effort.
   let comments = ''
   const repo = item.repoId ? getRepo(item.repoId) : undefined
-  if (item.kind === 'pr' && item.prNumber && repo?.githubRepo) {
-    const [list, viewer] = await Promise.all([listPullComments(repo.githubRepo, item.prNumber), viewerLogin().catch(() => '')])
+  if (item.kind === 'pr' && item.prNumber && repo && forgeOf(repo)) {
+    const [list, viewer] = await Promise.all([listPullComments(repo, item.prNumber), viewerLogin(repo).catch(() => '')])
     const posted = new Set(listItemFindings(item.id).flatMap((f) => [f.ghUrl, f.followSentUrl]).filter(Boolean))
     comments = commentsBlock(list, { viewer, posted })
   }
@@ -489,7 +490,8 @@ export async function applyChanges(messageId: number): Promise<{ ok: boolean; me
   let dismissed = 0
   let replied = 0
   let marked = 0
-  const githubRepo = (item.repoId ? getRepo(item.repoId)?.githubRepo : '') ?? ''
+  const cfgRepo = item.repoId ? getRepo(item.repoId) : undefined
+  const githubRepo = cfgRepo ? webRepo(cfgRepo) : ''
   for (const u of changes.update ?? []) {
     if (!mine.has(u.id)) continue
     const raised = cleanRaisedBy(u.raised_by, githubRepo)

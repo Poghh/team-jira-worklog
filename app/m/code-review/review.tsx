@@ -28,6 +28,7 @@ import {
   linkLabel,
   type RepoPreset,
   shortSha,
+  repoWeb,
 } from '@/lib/modules/code-review/model'
 
 import {
@@ -589,7 +590,7 @@ function NewPr({
   const lastRequest = useRef(0)
   const load = useCallback(async () => {
     const id = ++lastRequest.current
-    if (!repo?.githubRepo) {
+    if (!repo || !repoWeb(repo)) {
       setPulls([])
       setLoadedFor(repo?.id ?? '')
       return
@@ -603,7 +604,7 @@ function NewPr({
     setLoadedFor(repo.id)
     setMsg(r.ok ? '' : r.message)
     setPicked(new Set())
-  }, [repo?.id, repo?.githubRepo])
+  }, [repo?.id, repo?.web, repo?.githubRepo])
   const fresh = loadedFor === repoId
 
   useEffect(() => {
@@ -627,7 +628,7 @@ function NewPr({
   useEffect(() => {
     setPairs({})
     let live = true
-    const rest = repos.filter((r) => r.id !== repoId && r.githubRepo)
+    const rest = repos.filter((r) => r.id !== repoId && repoWeb(r))
     void Promise.all(rest.map((r) => listPullsAction(r.id).then((x) => x.pulls.map((p) => ({ ...p, repoId: r.id }))))).then((all) => {
       if (live) setOthers(all.flat())
     })
@@ -695,19 +696,19 @@ function NewPr({
             ))}
           </select>
         </label>
-        {repo?.githubRepo && <span className="font-mono text-[11.5px] text-ink-3">{repo.githubRepo}</span>}
+        {repo && repoWeb(repo) && <span className="font-mono text-[11.5px] text-ink-3">{repo.forge === 'gitlab' ? `GitLab · ${repo.gitlabProject}` : repo.githubRepo}</span>}
       </div>
 
-      {mode === 'pr' && !repo?.githubRepo && (
+      {mode === 'pr' && !(repo ? repoWeb(repo) : '') && (
         <div className={CARD + ' text-[12.5px] text-ink-2'}>
-          Repo này chưa gắn GitHub —{' '}
+          Repo này chưa gắn GitHub / GitLab —{' '}
           <button type="button" className="text-accent-ink underline underline-offset-2" onClick={() => onMode('branch')}>
             review theo nhánh
           </button>
           .
         </div>
       )}
-      {mode === 'pr' && repo?.githubRepo && (
+      {mode === 'pr' && repo && repoWeb(repo) && (
         <>
           <Step
             n={1}
@@ -2037,12 +2038,12 @@ export function LinkPicker({
   useEffect(() => {
     setPulls([])
     setPick('')
-    if (!repo?.githubRepo) return
+    if (!repo || !repoWeb(repo)) return
     void listPullsAction(repo.id).then((r) => {
       setPulls(r.pulls)
       setMsg(r.ok ? '' : r.message)
     })
-  }, [repo?.id, repo?.githubRepo])
+  }, [repo?.id, repo?.web, repo?.githubRepo])
 
   const name = (id: string) => repos.find((r) => r.id === id)?.name ?? '?'
   const add = (l: PrLink) => {
@@ -2077,7 +2078,7 @@ export function LinkPicker({
             </option>
           ))}
         </select>
-        {repo?.githubRepo ? (
+        {(repo ? repoWeb(repo) : '') ? (
           <>
             <select value={pick} onChange={(e) => setPick(e.target.value)} className={INPUT + ' w-auto max-w-[420px]'}>
               <option value="">— Chọn PR đang mở —</option>

@@ -15,6 +15,7 @@ import {
   assertJiraRequest,
   assertGitArgs,
   assertGithubRequest,
+  assertGitlabRequest,
   assertGraphql,
   reviewEnv,
 } from '@/lib/modules/code-review/guard'
@@ -133,6 +134,21 @@ no(() => assertJiraRequest('POST', '/rest/api/3/issue/VTL-286/comment'), 'commen
 no(() => assertJiraRequest('DELETE', '/rest/api/3/issue/VTL-286'), 'delete')
 no(() => assertJiraRequest('GET', '/rest/api/3/search/jql'), 'search everything')
 no(() => assertJiraRequest('GET', '/rest/api/3/issue/VTL-286/../../myself'), 'path trick')
+
+// GitLab: comments, threads, replies, resolve — nothing else.
+const M = '/projects/mobile%2Fios-lite/merge_requests/12'
+ok(() => assertGitlabRequest('GET', `${M}/discussions?per_page=100`), 'gitlab read')
+ok(() => assertGitlabRequest('POST', `${M}/notes`, { body: 'x' }), 'gitlab MR note')
+ok(() => assertGitlabRequest('POST', `${M}/discussions`, { body: 'x', position: {} }), 'gitlab new thread')
+ok(() => assertGitlabRequest('POST', `${M}/discussions/6a9c1750b37d513a43987b574953fceb50b03ce7/notes`, { body: 'x' }), 'gitlab reply')
+ok(() => assertGitlabRequest('PUT', `${M}/discussions/6a9c1750b37d513a43987b574953fceb50b03ce7`, { resolved: true }), 'gitlab resolve')
+no(() => assertGitlabRequest('PUT', `${M}/discussions/6a9c17`, { resolved: true, body: 'x' }), 'gitlab resolve with more fields')
+no(() => assertGitlabRequest('PUT', `${M}/merge`, {}), 'gitlab merge')
+no(() => assertGitlabRequest('POST', `${M}/approve`, {}), 'gitlab approve')
+no(() => assertGitlabRequest('PUT', M, { state_event: 'close' }), 'gitlab close MR')
+no(() => assertGitlabRequest('DELETE', `${M}/notes/5`), 'gitlab delete note')
+no(() => assertGitlabRequest('POST', '/projects/1/repository/branches', { branch: 'x' }), 'gitlab create branch')
+no(() => assertGitlabRequest('POST', `${M}/notes/../../merge`, {}), 'gitlab path trick')
 
 console.log(bad ? `${bad}/${n} failed` : `code-review guard: ${n} ok`)
 process.exit(bad ? 1 : 0)

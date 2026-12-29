@@ -12,7 +12,7 @@ import { hunks, revertHunks } from '@/lib/modules/coding/line-diff'
 
 import { getRepo, getReviewConfig, getTemplates } from '@/lib/modules/code-review/config'
 import { listRemoteBranches } from '@/lib/modules/code-review/git'
-import { getDiscussion, replyToComment } from '@/lib/modules/code-review/github'
+import { getDiscussion, replyToComment } from '@/lib/modules/forge/review'
 import type { RepoPreset } from '@/lib/modules/code-review/model'
 import { type Forge, forgeOf, reviewWord, newReviewUrl, noForgeMessage, reviewsForHead } from '@/lib/modules/forge'
 import { saveLesson } from '@/lib/modules/code-review/lessons'
@@ -2869,10 +2869,8 @@ export async function prCommentsAction(taskId: number): Promise<Result & { pr?: 
   const { pr, error } = await syncTaskPrSoft(taskId)
   if (error) return { ok: false, message: error }
   if (!pr) return { ok: true, message: '', pr: null, threads: [] }
-  // GitLab: the MR's discussions are not read here yet — its review goes through the Code review module.
-  if (forgeOf(scope.repo) !== 'github') return { ok: true, message: '', pr, threads: [] }
   try {
-    const d = await getDiscussion(scope.repo!.githubRepo, pr.number)
+    const d = await getDiscussion(scope.repo, pr.number)
     const threads = d.threads
       .filter((th) => !th.isResolved && th.comments.length)
       .map((th) => ({
@@ -3010,7 +3008,7 @@ export async function fixFindingsAction(taskId: number, only?: { findings: numbe
   ensureCodingTicker()
   return talkToAgent(
     taskId,
-    `Review của ${reviewWord(scope.repo)} #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (${forgeOf(scope.repo) === 'github' ? 'comment trên GitHub — Copilot / người — và ' : ''}điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
+    `Review của ${reviewWord(scope.repo)} #${c.pr?.number ?? pts?.pr ?? ''} cần xử lý (${forgeOf(scope.repo) === 'github' ? 'comment trên GitHub — Copilot / người — và ' : 'comment trên GitLab và '}điểm của module Code review):\n\n${list}\n\n${JUDGE_RULE(lang)}\nComment của Copilot: \`wontfix\` hay \`fixed\` thì câu trả lời viết để gửi lại cho Copilot trong thread (ngắn, dẫn chứng).${t.uiMockup ? MOCKUP_PR_RULE(lang) : ''}`,
   )
 }
 
@@ -3066,11 +3064,10 @@ export async function sendReplyAction(taskId: number, commentId: number, body: s
   if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
   const text = body.trim()
   if (!text) return { ok: false, message: 'Câu trả lời trống.' }
-  if (forgeOf(scope?.repo) !== 'github') return { ok: false, message: 'Trả lời comment trên MR GitLab chưa làm ở đây — trả lời trực tiếp trên GitLab.' }
   const { pr } = await syncTaskPr(taskId)
   if (!pr) return { ok: false, message: 'Task chưa có PR.' }
   try {
-    const posted = await replyToComment(scope!.repo!.githubRepo, pr.number, commentId, text)
+    const posted = await replyToComment(scope.repo, pr.number, commentId, text)
     insertMessage({ taskId, role: 'app', body: `Đã trả lời comment ${commentId} trên PR #${pr.number}.\n${posted.url}`, state: 'done' })
     return { ok: true, message: 'Đã gửi.', url: posted.url }
   } catch (err) {
@@ -6033,9 +6030,7 @@ export async function prReviewAction(taskId: number): Promise<Result & { view?: 
   let copilot = { reviewed: false, open: 0 }
   let open = 0
   try {
-    // GitLab: no Copilot, and the MR's discussions are not read here yet.
-    if (forgeOf(scope.repo) !== 'github') throw new Error('not github')
-    const d = await getDiscussion(scope.repo!.githubRepo, pr.number)
+    const d = await getDiscussion(scope.repo, pr.number)
     // Code review points posted here that were skipped («Bỏ qua») there: nothing left to do on them.
     const skipped = await skippedPoints(taskId)
     const live = d.threads.filter((th) => !th.isResolved && th.comments.length && !skipped.has(th.comments[0].id))
@@ -6070,10 +6065,9 @@ export async function queuePrReviewAction(taskId: number): Promise<Result> {
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
   if (!t || !f || !scope?.repo || !forgeOf(scope.repo)) return { ok: false, message: noForgeMessage(scope?.repo) }
-  if (forgeOf(scope?.repo) !== 'github') return { ok: false, message: 'Code review cho MR GitLab chưa có — đang làm (phần 2). Tạm review MR trên GitLab.' }
   const { error } = await syncTaskPr(taskId)
   if (error) return { ok: false, message: error }
-  const pr = (await reviewsForHead(scope!.repo!, t.branch, scope!.target).catch(() => [])).find((x) => x.state === 'open')
+  const pr = (await reviewsForHead(scope.repo, t.branch, scope.target).catch(() => [])).find((x) => x.state === 'open')
   if (!pr) return { ok: false, message: 'Task chưa có PR đang mở.' }
   const { pairedTasks } = await import('@/lib/modules/coding/deps')
   const links: Array<{ repoId: string; prNumber: number | null; baseRef: string; headRef: string; title: string; url: string }> = []
