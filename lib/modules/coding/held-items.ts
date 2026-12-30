@@ -56,6 +56,13 @@ export async function releaseHeldItems() {
         // The rest of the chain before the task clean too (other documents, other requests): one turn, not one per document.
         const { upstreamHoldOf } = await import('./chain')
         if ((await upstreamHoldOf(f, t.id).catch(() => [])).length) continue
+        // Merged already: not worked on again — the item goes to the step Chia task Jira (a bug ticket or a new task).
+        const { mergedTask } = await import('./merged-task')
+        if (await mergedTask(t).catch(() => false)) {
+          items[items.indexOf(it)] = { ...it, state: 'done', why: `Task ${t.branch} đã merge — để bước Chia task Jira (task bug hoặc chia thêm task)`, at, waitDocs: undefined }
+          changed = true
+          continue
+        }
         const r = await talkToAgent(t.id, `[${cr.id}] ${it.title}\n${it.note}`)
         if (!r.ok) continue
         items[items.indexOf(it)] = { ...it, state: 'done', why: `Đã gửi cho task ${t.branch} (sau khi tài liệu duyệt lại)`, at, waitDocs: undefined }

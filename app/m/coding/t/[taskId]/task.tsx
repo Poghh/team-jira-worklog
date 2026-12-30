@@ -3,7 +3,7 @@
 import { LoadingPanel } from '@/app/skeleton'
 import Link from 'next/link'
 import { useRouter } from 'next/navigation'
-import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from 'react'
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useTransition } from 'react'
 
 import { cleanCommitMessage } from '@/lib/modules/coding/guard'
 import { type AgentResult, type ItemKind, KIND_LABEL, REVIEW_SEVERITY_LABEL, type ReviewResult, mustFix } from '@/lib/modules/coding/model'
@@ -55,6 +55,10 @@ function firstTab(t: TaskView | null, asked = ''): WorkTab {
   const reviewable = t?.mode === 'code' && !t.uiMockup && !!t.branch
   return reviewable && (t.state === 'pr' || t.state === 'pushed' || t.state === 'committed') ? 'review' : 'result'
 }
+
+/** A code task merged into its parent: the page only shows what was done (no agent turns, no review rounds). */
+const ViewOnly = createContext(false)
+const isViewOnly = (t: Pick<TaskView, 'mode' | 'uiMockup' | 'state'> | null | undefined) => Boolean(t && t.mode === 'code' && !t.uiMockup && t.state === 'merged')
 
 export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '', remock = false, sdkRepo = false, openTab, hold = null }: { /** A teammate's copy of this task (they took it over): still theirs, or given back. */ hold?: MateHold | null; /** The tab asked in the link (?tab=). */ openTab?: string; /** The task's worktree is the Rust SDK: its test / build steps show from the start, before their data loads. */ sdkRepo?: boolean; feature: { id: number; jiraKey: string; title: string; kind: ItemKind; repos: Array<{ repoId: string; name: string }> }; initial: Data; autoStart?: boolean; back?: { href: string; label: string }; /** A UI mockup task's name with its app, round and screens (stored as «Code UI mockup»). */ shownTitle?: string; /** A UI mockup redone after the description changed, not settled yet. */ remock?: boolean }) {
   const [data, setData] = useState<Data>(initial)
@@ -181,6 +185,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
   const working = !investigating && t.mode === 'code'
 
   return (
+    <ViewOnly.Provider value={isViewOnly(t)}>
     <div className="flex flex-col gap-4">
       <header className="flex flex-col gap-2.5 border-b border-line pb-4">
         {back ? (
@@ -222,8 +227,9 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
               </button>
               <Help text="Dừng ngay lượt agent / tự review đang chạy, task chuyển sang «đã dừng». Những gì agent đã sửa giữ nguyên; chi phí đã chạy vẫn tính. Dừng rồi nhắn nếu cần đổi hướng ngay." />
               </span>
-            ) : documenting && !['new', 'failed', 'stopped'].includes(t.state) ? (
+            ) : (documenting && !['new', 'failed', 'stopped'].includes(t.state)) || isViewOnly(t) ? (
               // A document finished (or asking, or waiting for its turn) needs no "write on": feedback goes per part, answers via the chat.
+              // A merged code task is done: nothing to go on with.
               null
             ) : (
               <span className="inline-flex items-center gap-1.5">
@@ -270,6 +276,17 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
           {t.worktree && <span className="font-mono">{t.worktree}</span>}
           <span>Chi phí ${t.costUsd.toFixed(2)}</span>
         </div>
+        {isViewOnly(t) && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md border border-good/40 bg-good-soft px-3 py-2 text-[12.5px]">
+            <span className="min-w-0 flex-1">
+              <b className="text-good">✓ Đã merge vào {t.baseRef}</b> — task xong, trang này chỉ để xem lại (code, review, test, PR). Yêu cầu mới không làm trên nhánh này: qua bước <b>Chia task Jira</b> (gắn vào task bug hoặc chia thêm task, nhánh riêng).
+              {t.worktree ? ' Worktree của task vẫn còn trên máy — dọn ở màn Dung lượng khi không cần xem nữa.' : ''}
+            </span>
+            <Link href={`/m/coding/${feature.id}?step=jira`} className={BTN + ' !py-1 text-[12px]'}>
+              Tới Chia task Jira →
+            </Link>
+          </div>
+        )}
         {msg && <div className="text-[12.5px] text-ink-2">{msg}</div>}
         {!running && (data.waiting ?? 0) > 0 && (
           <div className="flex items-center gap-2 rounded-md border border-blue-ink/40 bg-blue-soft px-3 py-2 text-[12.5px] text-blue-ink">
@@ -604,6 +621,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         />
       )}
     </div>
+    </ViewOnly.Provider>
   )
 }
 
@@ -1873,6 +1891,7 @@ function Chat({
   onFold: () => void
   switcher: React.ReactNode
 }) {
+  const viewOnly = useContext(ViewOnly)
   const [text, setText] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
@@ -2008,6 +2027,10 @@ function Chat({
         </div>
       )}
 
+      {viewOnly ? (
+        <span className="text-[12px] text-ink-3">Task đã merge — chỉ xem lại trao đổi, không nhắn agent nữa.</span>
+      ) : (
+      <>
       <label className="flex flex-col gap-1">
         <span className="text-[12px] text-ink-2">{question ? 'Trả lời agent' : 'Nhắn cho agent'}</span>
         <textarea
@@ -2032,6 +2055,8 @@ function Chat({
         <span className="text-[11.5px] text-ink-3">⌘ + Enter</span>
         {msg && <span className="text-[12px] text-ink-2">{msg}</span>}
       </div>
+      </>
+      )}
       </div>
     </section>
   )
@@ -3180,6 +3205,7 @@ const SEV_CHIP = { blocker: 'bg-crit-soft text-crit', major: 'bg-warn-soft text-
  * task bar (a UI mockup is reviewed only when asked), so it is not mixed with the PR and the commit.
  */
 function SelfReview({ task: t, review, turns = [], onDone, card }: { task: TaskView; review: ReviewResult | null; turns?: TurnView[]; onDone: () => Promise<void>; card?: boolean }) {
+  const viewOnly = useContext(ViewOnly)
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const mock = Boolean(t.uiMockup)
@@ -3228,9 +3254,11 @@ function SelfReview({ task: t, review, turns = [], onDone, card }: { task: TaskV
         </h2>
         <span className={'rounded-full px-2 py-0.5 text-[12px] font-medium ' + tone}>{status}</span>
         <div className="ml-auto flex items-center gap-2">
-          <button type="button" className={review ? BTN : BTN_PRI} disabled={busy || live} onClick={run}>
-            {live ? 'Đang review…' : review ? 'Review lại' : 'Chạy tự review'}
-          </button>
+          {!viewOnly && (
+            <button type="button" className={review ? BTN : BTN_PRI} disabled={busy || live} onClick={run}>
+              {live ? 'Đang review…' : review ? 'Review lại' : 'Chạy tự review'}
+            </button>
+          )}
           <Help text={help} />
         </div>
       </header>
@@ -3654,6 +3682,7 @@ function ReviewList({ review, act }: { review: ReviewResult; act?: (f: ReviewRes
  * and changes code only when the user's words ask for it). Waits while the agent or the reviewer is at work.
  */
 function FindingAsk({ task: t, finding: f, busy: agentBusy, onSent }: { task: TaskView; finding: ReviewResult['findings'][number]; busy: boolean; onSent: () => Promise<void> }) {
+  const viewOnly = useContext(ViewOnly)
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [sent, setSent] = useState('')
@@ -3669,6 +3698,8 @@ function FindingAsk({ task: t, finding: f, busy: agentBusy, onSent }: { task: Ta
       await onSent()
     })
   const off = busy || agentBusy
+  // A merged task: the reviewer's points are only read.
+  if (viewOnly) return null
   return (
     <div className="mt-1 flex flex-col gap-1.5">
       <div className="flex flex-wrap items-center gap-2">

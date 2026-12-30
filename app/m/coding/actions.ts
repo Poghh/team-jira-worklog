@@ -2487,9 +2487,17 @@ export async function applyChangeItemAction(featureId: number, base: string, n: 
   }
   const tasks = listTasks(f.id)
   if (it.kind === 'update') {
-    const t = tasks.find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
-    if (!t) return { ok: false, message: `Máy này không có task "${it.task}" — task của member khác thì nhờ họ làm, rồi đánh dấu đã làm.` }
+    const t0 = tasks.find((x) => x.mode === 'code' && (x.branch === it.task || x.title === it.task))
+    if (!t0) return { ok: false, message: `Máy này không có task "${it.task}" — task của member khác thì nhờ họ làm, rồi đánh dấu đã làm.` }
+    // A task already merged into its parent (squash or not) is not worked on again: like new code work, the change
+    // goes to the step Chia task Jira — a bug ticket or a new task there, with its own branch.
+    const { mergedTask } = await import('@/lib/modules/coding/merged-task')
+    if (await mergedTask(t0)) {
+      await done(`Task ${t0.branch} đã merge — để bước Chia task Jira (task bug hoặc chia thêm task)`)
+      return { ok: true, message: `Task ${t0.branch} đã merge vào ${t0.baseRef}, không làm tiếp trên nhánh đó — mục này chuyển sang bước Chia task Jira: gắn vào task bug hoặc chia thêm task.`, href: `/m/coding/${f.id}?step=jira` }
+    }
     ensureCodingTicker()
+    const t = t0
     const r = await talkToAgent(t.id, text)
     if (!r.ok) return { ok: false, message: r.message, href: `/m/coding/t/${t.id}` }
     await done(`Đã gửi cho task ${t.branch}`)
@@ -3721,6 +3729,32 @@ export async function acknowledgeChainAction(taskId: number): Promise<Result> {
   return { ok: true, message: '' }
 }
 
+/** The agent's check of a merged mockup's change, run again now (after it failed). */
+export async function recheckMockupAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  const f = t ? getFeature(t.featureId) : undefined
+  if (!t?.uiMockup || !f) return { ok: false, message: 'Không phải task mockup.' }
+  const { scanChain } = await import('@/lib/modules/coding/chain')
+  const item = (await scanChain(f, false).catch(() => [])).find((c) => c.taskId === taskId && c.mockupChange)
+  if (!item) return { ok: false, message: 'Không còn chỗ đổi nào chờ kiểm.' }
+  const { checkMockupChange } = await import('@/lib/modules/coding/mockup-check')
+  void checkMockupChange(f, item, true).catch(() => {})
+  revalidatePath(`/m/coding/${f.id}`)
+  return { ok: true, message: 'Agent đang kiểm lại.' }
+}
+
+/** «Đã xem» on the agent's «mockup vẫn đúng»: the note leaves the screen pages. */
+export async function seenMockupCheckAction(taskId: number): Promise<Result> {
+  if (!on()) return OFF
+  const t = getTaskRow(taskId)
+  if (!t?.uiMockup) return { ok: false, message: 'Không phải task mockup.' }
+  const { markMockupCheckSeen } = await import('@/lib/modules/coding/mockup-check')
+  markMockupCheckSeen(taskId)
+  revalidatePath(`/m/coding/${t.featureId}`)
+  return { ok: true, message: '' }
+}
+
 /** "↻ Fetch kiểm tra lại" / "Fetch & quét ngay": every repo of the work fetched, then the chain (and a waiting impact scan) at once. */
 export async function fetchScanAction(featureId: number, now: boolean): Promise<Result> {
   if (!on()) return OFF
@@ -4299,7 +4333,30 @@ export async function planWaitsAction(featureId: number): Promise<Result> {
   return talkToAgent(plan.id, 'Xác định phụ thuộc giữa các subtask đã tạo trên Jira: trả lại đúng các subtask đó (giữ nguyên title, repo, point), chỉ thêm `ref` và `after` theo mục «Phụ thuộc» của hướng dẫn. Không đổi bản chia.')
 }
 
-export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[]; mergeInto?: number; /** Split per parent task: the parent task's branch it hangs off ('' = the repo's shared one). */ baseRef?: string }): Promise<Result & { id?: number; merged?: boolean }> {
+/** A change-request item waiting for the step Chia task Jira: code change for a task merged already. */
+export interface JiraBoundItem {
+  cr: string
+  base: string
+  n: number
+  title: string
+  note: string
+  /** The merged task it was meant for. */
+  task: string
+}
+
+/** Change-request items of this work still to be placed in a task (a bug ticket or a new task) — this member's requests. */
+export async function jiraBoundItemsAction(featureId: number): Promise<Result & { items?: JiraBoundItem[] }> {
+  if (!on()) return OFF
+  const f = getFeature(featureId)
+  if (!f?.folder) return { ok: true, message: '', items: [] }
+  const me = memberSlug(getCodingConfig().member)
+  const items = (await listChanges(f.folder).catch(() => []))
+    .filter((cr) => cr.owner === me)
+    .flatMap((cr) => cr.items.filter((i) => i.kind === 'update' && i.state === 'done' && i.why.includes('để bước Chia task Jira')).map((i) => ({ cr: cr.id, base: cr.base, n: i.n, title: i.title, note: i.note, task: i.task })))
+  return { ok: true, message: '', items }
+}
+
+export async function addTaskAction(input: { featureId: number; repoId: string; key: string; title: string; note: string; branch: string; bug?: boolean; extraKeys?: string[]; waitFor?: string[]; pairWith?: string[]; mergeInto?: number; /** Split per parent task: the parent task's branch it hangs off ('' = the repo's shared one). */ baseRef?: string; /** Change-request items waiting for Chia task Jira, taken into this task (their text goes into its note). */ crItems?: Array<{ base: string; n: number }> }): Promise<Result & { id?: number; merged?: boolean }> {
   if (!on()) return OFF
   const f = getFeature(input.featureId)
   if (!f) return { ok: false, message: 'Không thấy việc.' }
@@ -4330,7 +4387,17 @@ export async function addTaskAction(input: { featureId: number; repoId: string; 
   if (same) return { ok: false, message: `Đã có task dùng nhánh "${branch}" trong repo này (${same.jiraKey || same.title}) — gộp vào task đó, hoặc đặt tên nhánh khác.` }
   const base = !investigating && input.baseRef && parentOfBranch(parseSteps(f.steps).split, fr.repoId, input.baseRef) ? input.baseRef : fr.baseRef
   const warn = investigating ? [] : planPr(branch, prTarget(isItemKind(f.kind) ? f.kind : 'feature', base)).warnings
-  const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note: input.note.trim(), branch, repoId: fr.repoId, baseRef: base, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
+  // Change-request items for merged tasks, placed here: what to change goes into the note; the items say where they went.
+  const crs = input.crItems?.length && f.folder ? await listChanges(f.folder).catch(() => []) : []
+  const taken: string[] = []
+  for (const cr of crs) {
+    const ns = new Set((input.crItems ?? []).filter((c) => c.base === cr.base).map((c) => c.n))
+    if (!ns.size || cr.owner !== memberSlug(getCodingConfig().member)) continue
+    for (const i of cr.items.filter((x) => ns.has(x.n))) taken.push(`[${cr.id}] ${i.title}\n${i.note}`)
+    await saveChange(f.folder, { ...cr, items: cr.items.map((i) => (ns.has(i.n) ? { ...i, why: `Đã gắn vào task ${key || branch} (nhánh ${branch})`, at: new Date().toISOString() } : i)) })
+  }
+  const note = [input.note.trim(), taken.length ? `Thay đổi yêu cầu gắn vào task này (task cũ đã merge):\n\n${taken.join('\n\n')}` : ''].filter(Boolean).join('\n\n')
+  const id = insertTask({ featureId: f.id, jiraKey: key, title: input.title.trim() || key, note, branch, repoId: fr.repoId, baseRef: base, mode: investigating ? 'investigate' : 'code', bug: Boolean(input.bug) && !investigating })
   if (!investigating) {
     const links = cleanLinks(key, input.extraKeys ?? [], input.waitFor ?? [], input.pairWith ?? [])
     if (links.extraKeys.length || links.waitFor.length || links.pairWith.length) patchTask(id, { basis: JSON.stringify({ src: {}, ...links }) })
@@ -4736,6 +4803,11 @@ export async function branchPlanAction(taskId: number): Promise<Result & { plan?
 /** Self review of the task's uncommitted change, now (also after the automatic rounds ran out). */
 export async function reviewAction(taskId: number): Promise<Result> {
   if (!on()) return OFF
+  const row = getTaskRow(taskId)
+  if (row?.mode === 'code' && !row.uiMockup && row.state === 'merged') {
+    const { MERGED_VIEW_ONLY } = await import('@/lib/modules/coding/runner')
+    return { ok: false, message: MERGED_VIEW_ONLY }
+  }
   ensureCodingTicker()
   return startReview(taskId)
 }

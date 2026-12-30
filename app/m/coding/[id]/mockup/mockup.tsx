@@ -10,7 +10,7 @@ import type { Screen } from '@/lib/modules/coding/model'
 import type { SketchState } from '@/lib/modules/coding/runner'
 
 import { BACK_BTN, BTN, BTN_PRI, CARD, Markdown } from '../../../code-review/ui'
-import { acknowledgeChainAction, placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
+import { acknowledgeChainAction, recheckMockupAction, seenMockupCheckAction, placeMockupsAction, chooseSketchAction, mockupScreenAction, setNoMockupAction, sketchAction, sketchStatesAction, talkAction, tieMockupScreenAction, dropMockupRuleAction, rulesReviewAction } from '../../actions'
 import { AnswerQuestions, DocChange, HeldChanges } from '../../doc-change'
 import { MockupAsk } from '../feature'
 import { Help } from '../../help'
@@ -48,6 +48,8 @@ export function MockupScreen({
   changed = false,
   descChange = null,
   redo = null,
+  check = null,
+  verdict = null,
   imagesBehind = '',
   versions = {},
 }: {
@@ -57,6 +59,10 @@ export function MockupScreen({
   descChange?: { taskId: number; diff: string; sections: string[]; screens: string[]; coder: string } | null
   /** A newer mockup task of this screen whose turn is over (review: shots to look at and settle) or never started. */
   redo?: { taskId: number; state: 'review' | 'not-started' } | null
+  /** The agent's check of the change (it decides, not the user): not run yet, running, or failed. */
+  check?: { taskId: number; state: 'pending' | 'running' | 'failed'; error?: string } | null
+  /** What the agent concluded for this screen, until the user marks it read. */
+  verdict?: { taskId: number; verdict: 'same' | 'redo'; why: string; changes: string[]; at: string; acted?: 'ack' | 'redo' } | null
   feature: { id: number; jiraKey: string; title: string }
   app: { repoId: string; name: string }
   screen: Screen
@@ -140,6 +146,18 @@ export function MockupScreen({
       {redo && (
         <div className="flex flex-col gap-1.5 rounded-[10px] border border-warn/50 bg-warn-soft px-4 py-3 text-[13px]">
           <b className="text-warn">{redo.state === 'review' ? 'Mockup làm lại của màn này đã xong — chờ bạn chốt' : 'Đã tạo task mockup làm lại cho màn này nhưng chưa chạy agent'}</b>
+          {verdict?.verdict === 'redo' && (
+            <div className="text-ink-2">
+              Agent kiểm thấy màn này phải khác vì: {verdict.why}
+              {verdict.changes.length > 0 && (
+                <ul className="list-disc pl-5">
+                  {verdict.changes.map((c) => (
+                    <li key={c}>{c}</li>
+                  ))}
+                </ul>
+              )}
+            </div>
+          )}
           {redo.state === 'review' ? (
             <ol className="flex list-decimal flex-col gap-0.5 pl-5 text-ink">
               <li>Mở task mockup mới (nút dưới), đọc báo cáo của agent.</li>
@@ -156,6 +174,32 @@ export function MockupScreen({
             <Link href={`/m/coding/t/${redo.taskId}`} className={BTN_PRI + ' !py-1 text-[12px]'}>
               Mở task mockup mới (task {redo.taskId}) →
             </Link>
+          </div>
+        </div>
+      )}
+      {!changed && !redo && verdict?.verdict === 'same' && (
+        <div className="flex flex-col gap-1.5 rounded-[10px] border border-good/40 bg-good-soft px-4 py-3 text-[13px]">
+          <b className="text-good">✓ Mô tả chức năng đã đổi, agent kiểm: mockup màn này vẫn đúng — không cần làm lại</b>
+          <span className="text-ink-2">{verdict.why}</span>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await seenMockupCheckAction(verdict.taskId), router.refresh()))}>
+              Đã xem
+            </button>
+            <button
+              type="button"
+              className={BTN + ' !py-1 text-[12px]'}
+              disabled={busy}
+              onClick={() =>
+                start(async () => {
+                  const r = await mockupScreenAction(f.id, app.repoId, `${brief}\nMô tả chức năng của màn này đã đổi; agent kiểm kết luận mockup vẫn đúng («${verdict.why}») nhưng người dùng không đồng ý: làm lại mockup đúng mô tả HIỆN TẠI, chụp lại các ảnh bị ảnh hưởng.`)
+                  if (!r.taskId) return setMsg(r.message)
+                  await seenMockupCheckAction(verdict.taskId)
+                  router.push(taskHref(r.taskId, r.needsStart ? 'start=1' : ''))
+                })
+              }
+            >
+              Không đồng ý — mockup lại màn này
+            </button>
           </div>
         </div>
       )}
@@ -185,6 +229,43 @@ export function MockupScreen({
               <span className="text-[12px] text-ink-3">Dòng xanh (+) là nội dung mới, dòng đỏ gạch (−) là nội dung cũ đã bỏ.</span>
             </div>
           )}
+          {check && check.state !== 'failed' ? (
+            <div className="flex flex-col gap-1 rounded-md border border-line bg-surface/60 px-3 py-2">
+              <span>
+                <b>⏳ Agent {check.state === 'running' ? 'đang kiểm' : 'sắp kiểm (trong vòng 1 phút)'}</b> mockup màn này còn đúng mô tả mới không. Bạn không cần bấm gì:
+              </span>
+              <ul className="list-disc pl-5 text-ink-2">
+                <li>Vẫn đúng → cảnh báo tự tắt, ở đây ghi lại lý do để bạn xem lại.</li>
+                <li>Phải khác → app tự mở task mockup cho các màn đó và chạy agent code lại, chụp ảnh. Bạn chỉ xem ảnh mới và chốt.</li>
+              </ul>
+            </div>
+          ) : check?.state === 'failed' ? (
+            <div className="flex flex-col gap-1.5 rounded-md border border-crit/30 bg-surface/60 px-3 py-2">
+              <span>
+                <b className="text-crit">Agent chưa kiểm được</b>
+                {check.error ? `: ${check.error}` : '.'}
+              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await recheckMockupAction(check.taskId), router.refresh()))}>
+                  Cho agent kiểm lại
+                </button>
+                <button
+                  type="button"
+                  className={BTN + ' !py-1 text-[12px]'}
+                  disabled={busy}
+                  onClick={() =>
+                    start(async () => {
+                      await acknowledgeChainAction(check.taskId)
+                      router.refresh()
+                    })
+                  }
+                >
+                  Bỏ qua — mockup vẫn đúng
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
           <div className="flex flex-col gap-1">
             <span className="font-semibold">Bạn cần làm:</span>
             <ol className="flex list-decimal flex-col gap-1 pl-5 text-ink">
@@ -224,6 +305,8 @@ export function MockupScreen({
               </Link>
             )}
           </div>
+            </>
+          )}
         </div>
       )}
       <header className="flex flex-col gap-2 border-b border-line pb-4">

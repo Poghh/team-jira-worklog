@@ -99,9 +99,18 @@ export default async function MockupPage({ params, searchParams }: { params: Pro
   const descChange = mc
     ? { taskId: item.taskId, diff: mc.byScreen[mc.screens.find((s) => low(s) === low(screen.name))!] || mc.diff, sections: mc.sections, screens: mc.screens, coder: mc.coder }
     : null
+  // The agent's check of that change (it decides whether the mockup needs redoing), and its verdict on this screen.
+  const check = item?.check ? { taskId: item.taskId, state: item.check.state, error: item.check.error } : null
+  const { mockupChecksOf } = await import('@/lib/modules/coding/mockup-check')
+  const lastCheck = mockupChecksOf(f.id, repoId)
+    .map((c) => ({ c, v: c.screens.find((s) => low(s.screen) === low(screen.name)) }))
+    .find((x) => x.v)
+  const verdict = lastCheck?.v && !lastCheck.c.seen ? { taskId: lastCheck.c.taskId, verdict: lastCheck.v.verdict, why: lastCheck.v.why, changes: lastCheck.v.changes, at: lastCheck.c.at, acted: lastCheck.c.acted } : null
   return (
     <ModuleGate id="coding">
       <MockupScreen
+        check={check}
+        verdict={verdict}
         changed={q.why === 'changed' || Boolean(descChange)}
         descChange={descChange}
         redo={act && (act.state === 'review' || act.state === 'not-started') ? { taskId: act.taskId, state: act.state } : null}

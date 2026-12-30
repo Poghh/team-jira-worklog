@@ -5,6 +5,7 @@ import path from 'node:path'
 
 import { getRepo } from '../code-review/config'
 import { getCodingConfig, syncOf } from './config'
+import { mockupCheckKey, mockupCheckOf } from './mockup-check'
 import { mockupOnce } from './mockup-once'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
@@ -88,6 +89,8 @@ export interface ChainItem {
   /** A merged UI mockup behind its description: the screens named in the change; `coder` = the app's code task not merged yet (it codes the new description). */
   /** Other merged mockup tasks this item speaks for (mockup-once.ts): settled together. */
   also?: number[]
+  /** A merged mockup's change: where the agent's check of it is (done ones are acted on and leave the chain). */
+  check?: { state: 'pending' | 'running' | 'failed'; error?: string }
   mockupChange?: { screens: string[]; byScreen: Record<string, string>; sections: string[]; diff: string; app: string; repoId: string; featureId: number; coder: string }
 }
 
@@ -410,6 +413,7 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
             step: stepOf(t),
             kind: 'act',
             mockupChange,
+            ...(mockupChange ? { check: checkState(row.basis, mockupChange) } : {}),
             what: t.uiMockup ? `mockup đã merge, ${docs.join(', ')} đổi sau đó — xem màn nào cần mockup lại${mockupChange?.screens.length ? `: ${mockupChange.screens.join(' · ')}` : ''}` : `đã merge, nhưng ${docs.join(', ')} đổi sau đó — xem có cần task bổ sung không`,
           })
         if (syncKeys.length) take(syncKeys)
@@ -543,6 +547,13 @@ async function mockupChangeOf(f: FeatureRow, tasks: TaskView[], t: TaskView, inp
   return { screens, byScreen, sections: [...new Set(sections)], diff: diffs.join('\n'), app: getRepo(t.repoId)?.name ?? '', repoId: t.repoId, featureId: f.id, coder: coder ? coder.jiraKey || coder.title : '' }
 }
 
+/** Where the agent's check of a merged mockup's change is: not run yet for this change, running, or failed. */
+function checkState(basis: string, mc: NonNullable<ChainItem['mockupChange']>): NonNullable<ChainItem['check']> {
+  const c = mockupCheckOf(basis)
+  if (!c || c.key !== mockupCheckKey(mc)) return { state: 'pending' }
+  return c.state === 'failed' ? { state: 'failed', error: c.error } : { state: 'running' }
+}
+
 /** "Đã xem — không cần task bổ sung": a merged task takes the inputs as they are now. */
 export async function acknowledgeChain(taskId: number): Promise<void> {
   const row = getTaskRow(taskId)
@@ -598,7 +609,9 @@ export async function tickChains(features: FeatureRow[]): Promise<void> {
     // A scan waiting for other repos: fetch now and then (they may be synced from another machine).
     const a = listTasks(f.id).find((t) => t.mode === 'analyze')
     if (a && /"wait":/.test(getTaskRow(a.id)?.basis ?? '') && Date.now() - (lastFetch.get(f.id) ?? 0) > 10 * 60_000) await fetchWork(f).catch(() => {})
-    await scanChain(f, true).catch((err) => console.error('[coding] chain', f.id, err))
+    const items = await scanChain(f, true).catch((err) => (console.error('[coding] chain', f.id, err), [] as ChainItem[]))
+    // A merged mockup whose description changed: an agent decides whether it needs redoing (background, once per change).
+    if (items.some((x) => x.kind === 'act' && x.mockupChange)) await import('./mockup-check').then((m) => m.tickMockupChecks(f, items)).catch(() => {})
   }
 }
 

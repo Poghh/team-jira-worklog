@@ -16,7 +16,7 @@ import type { TaskView } from '@/lib/modules/coding/store'
 import { Ago, BACK_BTN, BTN, BTN_GHOST, BTN_LG, BTN_PRI, CARD, CopyButton, INPUT, Markdown } from '../../code-review/ui'
 import { useNow } from '@/lib/use-now'
 import { NO_OPENERS, type Openers, OpenButtons } from '../open-buttons'
-import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction, mateTestingAction } from '../actions'
+import { type MateBranch, answerMateAction, mateBranchesAction, openersAction, outsideFlagsAction, askConflictAction, branchConflictsAction, pickMockupAction, prReviewFlagsAction, type EnvRow, type ExistingIssue, existingIssuesAction, type ExistingBranch, existingBranchesAction, importBranchesAction, resetPreviewAction, resetWorktreeAction, type ResetPreview, type FolderView, type JiraRow, type SyncRow, impactAction, takeOverAction, setNoMockupAction, acknowledgeChainAction, recheckMockupAction, jiraBoundItemsAction, type JiraBoundItem, seenTaskAction, fetchScanAction, setRepoBaseAction, branchesAction, sharePlanAction, shareFeatureAction, importDocPageAction, setRepoScopeAction, setInProgressAction, setDocTargetAction, specTemplatesAction, setSpecTemplateAction, addTemplatePageAction, removeTemplatePageAction, jiraBatchAction, jiraPlanAction, planEditAction, featureTestingAction, planWaitsAction, addNoteAction, approveAnalysisAction, envAction, investigateTaskAction, lessonsAction, refsAction, releaseAction, reopenAction, skipStepAction, talkAction, unskipStepAction, addSourceAction, addTaskAction, analyzeAction, docTaskAction, specTaskAction, uiMockupTaskAction, folderAction, openFolderAction, ticketAction, setRequestAction, setNoSpecAction, setNoTddAction, pickSubtasksAction, releasePickAction, mateTestingAction } from '../actions'
 import { ConfirmDialog } from '../confirm'
 import { type LeftMate, LeaveButton, LeftBanner, LeftMatesBanner } from './leave'
 import { KIND_TONE, StatePill, waitsOnUser } from '../home'
@@ -3459,6 +3459,12 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [waitFor, setWaitFor] = useState('')
   const [pairWith, setPairWith] = useState('')
   useAddPrefill({ key: setKey, title: setTitle, note: setNote, keys: setExtraKeys, wait: setWaitFor, pair: setPairWith })
+  // Change-request items for merged tasks, waiting for a task (a bug ticket or a new one): ticked ones go into this task.
+  const [crItems, setCrItems] = useState<JiraBoundItem[]>([])
+  const [crPicks, setCrPicks] = useState<Set<string>>(new Set())
+  useEffect(() => {
+    void jiraBoundItemsAction(f.id).then((r) => setCrItems(r.items ?? []))
+  }, [f.id])
   const [branch, setBranch] = useState('')
   const [branchTouched, setBranchTouched] = useState(false)
   const [repoId, setRepoId] = useState(f.repos[0]?.repoId ?? '')
@@ -3535,7 +3541,8 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
   const [askErr, setAskErr] = useState('')
   const add = (run: boolean) =>
     start(async () => {
-      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith), mergeInto: owner?.id, baseRef: base === shared ? '' : base })
+      const picked = crItems.filter((i) => crPicks.has(`${i.base}:${i.n}`)).map((i) => ({ base: i.base, n: i.n }))
+      const r = await addTaskAction({ featureId: f.id, repoId, key, title, note, branch, bug, extraKeys: splitKeys(extraKeys), waitFor: splitKeys(waitFor), pairWith: splitKeys(pairWith), mergeInto: owner?.id, baseRef: base === shared ? '' : base, crItems: picked })
       if (!r.ok || !r.id) return setAskErr(r.message)
       setAsk(null)
       onAdded(r.id, run)
@@ -3678,6 +3685,38 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
           </div>
         )}
       </div>
+      )}
+      {!investigating && crItems.length > 0 && (
+        <fieldset className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
+          <legend className="px-1 text-[12px] font-semibold text-warn">Thay đổi yêu cầu chờ gắn vào task ({crItems.length})</legend>
+          <span className="text-ink-2">Mục sửa code của task đã merge — không làm trên nhánh cũ. Tích mục thuộc task này (vd task bug của QC): nội dung mục vào phần dặn agent.</span>
+          {crItems.map((i) => {
+            const k = `${i.base}:${i.n}`
+            return (
+              <label key={k} className="flex items-start gap-2">
+                <input
+                  type="checkbox"
+                  className="mt-0.5"
+                  checked={crPicks.has(k)}
+                  onChange={(e) =>
+                    setCrPicks((cur) => {
+                      const next = new Set(cur)
+                      if (e.target.checked) next.add(k)
+                      else next.delete(k)
+                      return next
+                    })
+                  }
+                />
+                <span className="min-w-0">
+                  <span className="font-mono text-[11.5px] text-ink-3">{i.cr}</span> <b>{i.title}</b> <span className="text-ink-3">· trước thuộc {i.task}</span>
+                  <span className="line-clamp-2 block text-ink-2" title={i.note}>
+                    {i.note}
+                  </span>
+                </span>
+              </label>
+            )
+          })}
+        </fieldset>
       )}
       <label className="flex flex-col gap-1">
         <span className="text-[12px] text-ink-2">{investigating ? 'Hiện tượng, log, bước tái hiện, thiết bị / phiên bản' : 'Dặn agent thêm (không bắt buộc)'}</span>
@@ -3840,24 +3879,28 @@ function ChainAct({ item }: { item: ChainItem }) {
       await acknowledgeChainAction(item.taskId)
       router.refresh()
     })
-  // A merged UI mockup whose description changed, with no code task of the app to carry the change yet: what to press.
-  if (mc)
+  // A merged UI mockup whose description changed: an agent decides, screen by screen, whether it needs redoing —
+  // still the same → the warning ends by itself; some to redo → the app opens and starts a mockup task for them.
+  if (mc) {
+    const failed = item.check?.state === 'failed'
     return (
-      <div className="flex flex-col gap-1.5 rounded-md border border-crit/30 bg-surface/40 px-3 py-2 text-[13px]">
+      <div className={'flex flex-col gap-1.5 rounded-md border px-3 py-2 text-[13px] ' + (failed ? 'border-crit/30 bg-surface/40' : 'border-line bg-surface/40')}>
         <div>
-          <span aria-hidden className="mr-1.5 text-crit">⚠</span>
+          <span aria-hidden className={'mr-1.5 ' + (failed ? 'text-crit' : 'text-ink-3')}>{failed ? '⚠' : '⏳'}</span>
           <b>Mockup {mc.app}</b>{' '}
           <span className="text-ink-2">
-            — mô tả chức năng {mc.app} đổi sau khi mockup đã merge, nên mockup có thể không còn khớp. Xem các màn dưới: màn nào UI phải chỉnh thì mockup lại{mc.coder ? ` (task code ${mc.coder} code theo mô tả mới, mockup là hình để đối chiếu)` : ''}.
+            {failed
+              ? '— mô tả chức năng đổi sau khi mockup đã merge, nhưng agent chưa kiểm được mockup có cần làm lại không.'
+              : `— mô tả chức năng đổi sau khi mockup đã merge. Agent ${item.check?.state === 'running' ? 'đang kiểm' : 'sắp kiểm (trong vòng 1 phút)'} từng màn: vẫn đúng thì cảnh báo tự tắt; cần làm lại thì app tự mở task mockup và chạy agent, bạn chỉ chốt ảnh mới. Không cần bấm gì.`}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-x-2 gap-y-1 pl-5 text-[12.5px]">
           {mc.screens.length > 0 ? (
             <span>
-              <span className="text-ink-3">Màn có trong chỗ đổi (cần xem lại mockup):</span> <b>{mc.screens.join(' · ')}</b>
+              <span className="text-ink-3">Màn có trong chỗ đổi:</span> <b>{mc.screens.join(' · ')}</b>
             </span>
           ) : (
-            <span className="text-ink-3">Không thấy tên màn nào trong chỗ đổi — có thể chỉ đổi chữ / logic. Xem chỗ đổi để chắc.</span>
+            <span className="text-ink-3">Chỗ đổi không nêu tên màn nào — agent xét mọi màn đã có mockup.</span>
           )}
           {mc.diff && (
             <button type="button" className="text-[12px] text-accent-ink hover:underline" onClick={() => setShowDiff((x) => !x)}>
@@ -3866,31 +3909,22 @@ function ChainAct({ item }: { item: ChainItem }) {
           )}
         </div>
         {showDiff && <pre className="ml-5 max-h-[320px] overflow-auto rounded bg-surface p-2 font-mono text-[11.5px] whitespace-pre-wrap">{mc.diff}</pre>}
-        <div className="flex flex-col gap-1.5 pl-5 text-[12.5px]">
-          <div className="font-semibold">Bạn chọn một trong hai:</div>
-          <div className="flex flex-wrap items-center gap-2">
-            <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={ack}>
-              Mockup vẫn đúng — không cần làm lại
-            </button>
-            <span className="text-ink-3">Chọn khi chỗ đổi không làm khác UI (chỉ logic / chữ). Cảnh báo tắt, không tạo gì.</span>
+        {failed && (
+          <div className="flex flex-col gap-1.5 pl-5 text-[12.5px]">
+            {item.check?.error && <span className="text-crit">{item.check.error}</span>}
+            <div className="flex flex-wrap items-center gap-2">
+              <button type="button" className={BTN_PRI + ' !py-1 text-[12px]'} disabled={busy} onClick={() => start(async () => void (await recheckMockupAction(item.taskId), router.refresh()))}>
+                Cho agent kiểm lại
+              </button>
+              <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={ack}>
+                Bỏ qua — mockup vẫn đúng
+              </button>
+            </div>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            {mc.screens.length > 0 ? (
-              mc.screens.map((sc) => (
-                <Link key={sc} href={`/m/coding/${mc.featureId}/mockup?${new URLSearchParams({ repo: mc.repoId, screen: sc, why: 'changed' })}`} className={BTN + ' !py-1 text-[12px]'} title={sc}>
-                  Mockup lại «{sc.length > 40 ? sc.slice(0, 40) + '…' : sc}»
-                </Link>
-              ))
-            ) : (
-              <a href="#mockups" className={BTN + ' !py-1 text-[12px]'}>
-                Chọn màn để mockup lại
-              </a>
-            )}
-            <span className="text-ink-3">UI phải chỉnh: mở trang mockup của màn, gửi agent phác thảo / code mockup theo mô tả mới rồi chốt — ảnh mới thay vào tài liệu. Trong lúc đó cảnh báo chuyển thành «đang mockup lại».</span>
-          </div>
-        </div>
+        )}
       </div>
     )
+  }
   return (
     <div className="flex items-center gap-2 text-[13px]" title={item.what}>
       <span aria-hidden className="text-crit">⚠</span>

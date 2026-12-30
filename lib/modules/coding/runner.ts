@@ -244,9 +244,14 @@ async function takeMateAnswers() {
  * turn creates the branch and its worktree — only once the user confirmed
  * that (`branchConfirmed`).
  */
+/** Said when something asks a merged code task for another turn. */
+export const MERGED_VIEW_ONLY = 'Task đã merge vào nhánh cha — chỉ xem. Yêu cầu mới: bước Chia task Jira (gắn vào task bug hoặc chia thêm task, nhánh riêng).'
+
 export async function talkToAgent(taskId: number, text: string, branchConfirmed = false): Promise<Started> {
   const task = getTaskRow(taskId)
   if (!task) return { ok: false, message: 'Không thấy task.' }
+  // A code task merged into its parent is done: viewed only, never worked on again (changes go to Chia task Jira).
+  if (task.mode === 'code' && !task.uiMockup && task.state === 'merged') return { ok: false, message: MERGED_VIEW_ONLY }
   const blocked = await agentBlocked(task.id)
   if (blocked) return { ok: false, message: blocked }
   const owner = getFeature(task.featureId)
@@ -772,6 +777,7 @@ async function firstPrompt(
         ].join('\n')
       : '',
     mode === 'plan' && parseSteps(feature.steps).inProgress ? '- Việc đang làm dở: subtask "Rà soát & sửa code đã làm" (nếu bản phân tích có) giữ thành subtask riêng của repo đó; mọi subtask khác cùng repo đụng phần code đã làm ghi `after` subtask rà soát đó.' : '',
+    mode === 'plan' ? await jiraBoundItems(feature) : '',
     mode === 'plan' ? `- Quy tắc story point của team (subtask):\n${pointRulesText()}\n- Các repo của việc này: ${featureRepos(feature).map((r) => getRepo(r.repoId)?.name ?? r.repoId).join(', ')}` : '',
     mode === 'code' && !task.uiMockup ? relatedTaskLines(feature, task) : '',
     // Commits made outside the module (by hand, another machine) that the user took note of: the agent reads them first.
@@ -2367,6 +2373,21 @@ function sessionCostOf(basis: string): Record<string, number> {
   } catch {
     return {}
   }
+}
+
+/**
+ * Change-request items the step Chia task Jira has to place: code changes for tasks merged already (a bug ticket or a
+ * new task takes them, never the merged branch). The plan agent reads them with the analysis.
+ */
+async function jiraBoundItems(feature: NonNullable<ReturnType<typeof getFeature>>): Promise<string> {
+  const items = (await listChanges(feature.folder).catch(() => []))
+    .flatMap((cr) => cr.items.filter((i) => i.kind === 'update' && i.state === 'done' && i.why.includes('để bước Chia task Jira')).map((i) => ({ cr: cr.id, i })))
+    .slice(0, 20)
+  if (!items.length) return ''
+  return [
+    '- Thay đổi code cho task ĐÃ MERGE (không làm tiếp trên nhánh cũ): mỗi mục phải nằm trong một subtask của kế hoạch — gắn vào ticket bug đã có trên Jira nếu mục nói tới bug đó (vd «Sửa VT-…»), không thì một subtask mới. Ghi rõ mục nào vào subtask nào.',
+    ...items.map(({ cr, i }) => `  - [${cr}] ${i.title} (trước thuộc \`${i.task}\`): ${i.note.replace(/\s+/g, ' ').slice(0, 600)}`),
+  ].join('\n')
 }
 
 /** Which kind of turn this is, for its model / effort (stages.ts). */
