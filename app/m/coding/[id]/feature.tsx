@@ -3689,7 +3689,7 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
       {!investigating && crItems.length > 0 && (
         <fieldset className="flex flex-col gap-1.5 rounded-md border border-warn/40 bg-warn-soft px-3 py-2 text-[12.5px]">
           <legend className="px-1 text-[12px] font-semibold text-warn">Thay đổi yêu cầu chờ gắn vào task ({crItems.length})</legend>
-          <span className="text-ink-2">Mục sửa code của task đã merge — không làm trên nhánh cũ. Tích mục thuộc task này (vd task bug của QC): nội dung mục vào phần dặn agent.</span>
+          <span className="text-ink-2">Mục sửa code của task đã merge — không làm trên nhánh cũ. Tích mục thuộc task này (vd task bug của QC): nội dung mục vào phần dặn agent, repo của task tự chọn theo mục.</span>
           {crItems.map((i) => {
             const k = `${i.base}:${i.n}`
             return (
@@ -3698,17 +3698,20 @@ function AddTask({ feature: f, unmerged: unmergedAll, tasks, onAdded, onClose }:
                   type="checkbox"
                   className="mt-0.5"
                   checked={crPicks.has(k)}
-                  onChange={(e) =>
+                  onChange={(e) => {
+                    const on = e.target.checked
                     setCrPicks((cur) => {
                       const next = new Set(cur)
-                      if (e.target.checked) next.add(k)
+                      if (on) next.add(k)
                       else next.delete(k)
                       return next
                     })
-                  }
+                    // The change is code of that repo: the task goes in the same one.
+                    if (on && i.repoId && f.repos.some((r) => r.repoId === i.repoId)) setRepoId(i.repoId)
+                  }}
                 />
                 <span className="min-w-0">
-                  <span className="font-mono text-[11.5px] text-ink-3">{i.cr}</span> <b>{i.title}</b> <span className="text-ink-3">· trước thuộc {i.task}</span>
+                  <span className="font-mono text-[11.5px] text-ink-3">{i.cr}</span> <b>{i.title}</b> <span className="text-ink-3">· {f.repos.find((r) => r.repoId === i.repoId)?.name ?? ''} · trước thuộc {i.task}</span>
                   <span className="line-clamp-2 block text-ink-2" title={i.note}>
                     {i.note}
                   </span>

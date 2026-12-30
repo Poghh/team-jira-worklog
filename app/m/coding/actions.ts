@@ -4342,6 +4342,8 @@ export interface JiraBoundItem {
   note: string
   /** The merged task it was meant for. */
   task: string
+  /** That task's repo: the new task is in the same one. */
+  repoId: string
 }
 
 /** Change-request items of this work still to be placed in a task (a bug ticket or a new task) — this member's requests. */
@@ -4352,7 +4354,7 @@ export async function jiraBoundItemsAction(featureId: number): Promise<Result & 
   const me = memberSlug(getCodingConfig().member)
   const items = (await listChanges(f.folder).catch(() => []))
     .filter((cr) => cr.owner === me)
-    .flatMap((cr) => cr.items.filter((i) => i.kind === 'update' && i.state === 'done' && i.why.includes('để bước Chia task Jira')).map((i) => ({ cr: cr.id, base: cr.base, n: i.n, title: i.title, note: i.note, task: i.task })))
+    .flatMap((cr) => cr.items.filter((i) => i.kind === 'update' && i.state === 'done' && i.why.includes('để bước Chia task Jira')).map((i) => ({ cr: cr.id, base: cr.base, n: i.n, title: i.title, note: i.note, task: i.task, repoId: listTasks(f.id).find((t) => t.branch === i.task || t.title === i.task)?.repoId ?? '' })))
   return { ok: true, message: '', items }
 }
 
