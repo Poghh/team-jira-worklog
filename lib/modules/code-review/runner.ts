@@ -31,7 +31,9 @@ import {
   withRepoLock,
 } from './git'
 import { type RawFinding, buildFreshRows } from './findings'
-import { getDiscussion, getPull, listPullComments, viewerLogin } from './github'
+import { forgeOf } from '../forge'
+import { getDiscussion, getPull, listPullComments, viewerLogin } from '../forge/review'
+import type { RepoPreset } from './model'
 import { cleanupLinks, linkDirs, prepareLinks } from './links'
 import { type DocFile, type FindingStatus, confluencePages, type FindingView, type RoundLink, type TestSuggestion, anchorInDiff, findingChain, ghPrNumber, isFetched, postedHere, ticketPlan } from './model'
 import { ALLOWED_TOOLS, DISALLOWED_TOOLS, ISOLATION_FLAGS, reviewEnv } from './guard'
@@ -207,23 +209,23 @@ async function prepareAndSpawn(roundId: number) {
       let talk: ThreadTalk | undefined
       let comments: Awaited<ReturnType<typeof listPullComments>> = []
       let viewer = ''
-      if (item.prNumber && r.githubRepo) {
-        const pull = await getPull(r.githubRepo, item.prNumber)
+      if (item.prNumber && forgeOf(r)) {
+        const pull = await getPull(r, item.prNumber)
         prBody = pull.body
         // The PR may have been retargeted or renamed since it was queued.
         patchItem(item.id, { title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author, url: pull.url })
         Object.assign(item, { title: pull.title, baseRef: pull.baseRef, headRef: pull.headRef, author: pull.author })
-        comments = await listPullComments(r.githubRepo, item.prNumber)
-        viewer = await viewerLogin().catch(() => '')
-        talk = await threadTalk(r.githubRepo, item.prNumber, previous)
+        comments = await listPullComments(r, item.prNumber)
+        viewer = await viewerLogin(r).catch(() => '')
+        talk = await threadTalk(r, item.prNumber, previous)
       }
       // Self review: nothing is on GitHub; the conversation is the rebuttals
       // between the Claude fixing the code and the review session.
       if (item.selfReview) talk = debateTalk(item.id, previous)
 
       await withRepoLock(r.localPath, async () => {
-        if (item.prNumber && r.githubRepo) {
-          headSha = await fetchPull(r.localPath, item.prNumber, item.baseRef)
+        if (item.prNumber && forgeOf(r)) {
+          headSha = await fetchPull(r.localPath, item.prNumber, item.baseRef, forgeOf(r))
         } else {
           await fetchAll(r.localPath)
           headSha = await revParse(r.localPath, `origin/${item.headRef}`).catch(() => {
@@ -441,7 +443,7 @@ async function prepareAndSpawn(roundId: number) {
  * comment — read-only, best-effort: without it the follow-up is still written,
  * just without knowing the member's answer.
  */
-async function threadTalk(repo: string, number: number, previous: FindingView[]): Promise<ThreadTalk | undefined> {
+async function threadTalk(repo: RepoPreset, number: number, previous: FindingView[]): Promise<ThreadTalk | undefined> {
   const posted = previous.filter((f) => f.ghCommentId)
   if (!posted.length) return undefined
   // A review that moved PRs has threads on the old PR too — what the member

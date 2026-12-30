@@ -1,7 +1,7 @@
 import 'server-only'
 
 import { getRepo } from '../code-review/config'
-import { pullsForHead } from '../code-review/github'
+import { forgeOf, noForgeMessage, reviewsForHead } from '../forge'
 import { ticketParents } from '../code-review/jira'
 import { splitCommittable } from './commit-rules'
 import { changes, contains, refExists, unpushed } from './git'
@@ -32,9 +32,14 @@ export async function syncTaskPr(taskId: number): Promise<{ pr: TaskPr | null; e
   const f = t ? getFeature(t.featureId) : undefined
   const scope = t && f ? taskScope(t, f) : undefined
   const repo = scope?.repo
-  if (!t || !f || !scope || !repo?.githubRepo) return { pr: null, error: 'Repo chưa có GitHub repo trong Cấu hình Code review.' }
+  if (!t || !f || !scope || !repo) return { pr: null, error: 'Không thấy task.' }
+  // No forge set (GitHub / GitLab): what git alone can tell — a pushed branch already inside its parent is merged.
+  if (!forgeOf(repo)) {
+    if (t.state === 'pushed' && repo.localPath && t.branch && (await inParent(repo.localPath, t.branch, scope.target))) patchTask(t.id, { state: 'merged' })
+    return { pr: null, error: noForgeMessage(repo) }
+  }
   try {
-    const prs = await pullsForHead(repo.githubRepo, t.branch, scope.target)
+    const prs = await reviewsForHead(repo, t.branch, scope.target)
     const pr = prs.find((p) => p.merged) ?? prs.find((p) => p.state === 'open') ?? prs[0] ?? null
     if (pr?.merged && t.state !== 'merged') {
       patchTask(t.id, { state: 'merged' })

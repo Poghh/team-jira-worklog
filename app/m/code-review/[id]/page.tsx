@@ -5,7 +5,9 @@ import { ModuleGate } from '@/lib/modules/gate'
 import { checkClaude } from '@/lib/modules/code-review/claude'
 import { getRepo, getReviewConfig, getTemplates, resolveAddressee } from '@/lib/modules/code-review/config'
 import { type ConfluenceAccess, checkConfluenceAccess } from '@/lib/modules/code-review/confluence'
-import { type GithubAccess, checkAccess } from '@/lib/modules/code-review/github'
+import type { GithubAccess } from '@/lib/modules/code-review/github'
+import { forgeOf } from '@/lib/modules/forge'
+import { checkAccess, webRepo } from '@/lib/modules/forge/review'
 import { ensureTicker, tick } from '@/lib/modules/code-review/runner'
 import { findPrItem, getItem } from '@/lib/modules/code-review/store'
 import { isModuleEnabled } from '@/lib/modules/state'
@@ -34,8 +36,8 @@ export default async function ReviewItemPage({
   // Decides the UI: send / reply / resolve when the token may comment, Copy
   // only when it may not. Cached for ten minutes; "Kiểm tra lại" forces it.
   const access: GithubAccess =
-    item.kind === 'pr' && item.prNumber && repo?.githubRepo
-      ? await checkAccess(repo.githubRepo, item.prNumber)
+    item.kind === 'pr' && item.prNumber && repo && forgeOf(repo)
+      ? await checkAccess(repo, item.prNumber)
       : { read: false, write: false, reason: '' }
   // Same for Confluence pages of a doc review: send buttons only when the account may comment.
   const cfAccess: ConfluenceAccess =
@@ -47,14 +49,15 @@ export default async function ReviewItemPage({
       <ReviewDetail
         item={item}
         repoName={repo?.name ?? ''}
-        githubRepo={repo?.githubRepo ?? ''}
+        // GitHub: owner/name; GitLab: the project's web address (links read the same — model.webBase).
+        githubRepo={repo ? webRepo(repo) : ''}
         claude={await checkClaude()}
         initialTab={tab === 'discussion' || tab === 'code' || tab === 'commits' ? tab : 'review'}
         access={access}
         cfAccess={cfAccess}
         addressee={resolveAddressee(item)}
         templates={getTemplates()}
-        repos={getReviewConfig().repos}
+        repos={getReviewConfig().repos.map((r) => ({ ...r, web: webRepo(r) }))}
         linkedItems={Object.fromEntries(
           item.links
             .filter((l) => l.prNumber)

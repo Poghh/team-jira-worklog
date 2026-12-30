@@ -359,6 +359,21 @@ export async function aheadCount(repoPath: string, a: string, b: string): Promis
  * counts mislead when history was merged along another path (the same
  * changes, other commits).
  */
+/**
+ * Some commit of the branch's own (not on `fromRef`) is on the integration branch: its code reached it — by a PR of
+ * its own, or through a resolve branch cut from it (a PR whose head is not the branch). Local refs only.
+ */
+export async function reachedIntegration(repoPath: string, branchRef: string, fromRef: string, integrationRef: string): Promise<boolean> {
+  try {
+    const own = Number((await git(repoPath, ['rev-list', '--count', branchRef, `^${fromRef}`])).trim()) || 0
+    if (!own) return false
+    const outside = Number((await git(repoPath, ['rev-list', '--count', branchRef, `^${fromRef}`, `^${integrationRef}`])).trim()) || 0
+    return outside < own
+  } catch {
+    return false
+  }
+}
+
 export async function newOnMaster(repoPath: string, branchRef: string, masterRef: string): Promise<{ files: string[]; commits: number } | null> {
   try {
     const mb = (await git(repoPath, ['merge-base', branchRef, masterRef])).trim()
@@ -436,6 +451,11 @@ export async function commitsIn(repoPath: string, from: string, to: string, max 
 }
 
 /** Commits in from..to, oldest first, each with the files it touched (the newest `max`). */
+/** The whole change between two commits, as a patch (read only) — for an agent that cannot run git in that folder. */
+export async function rangePatch(repoPath: string, from: string, to: string): Promise<string> {
+  return git(repoPath, ['diff', '--stat', '--patch', from, to], { timeout: 120_000 })
+}
+
 export async function commitsWithFiles(repoPath: string, from: string, to: string, max = 60): Promise<Array<{ sha: string; date: string; subject: string; files: string[] }>> {
   const out = await git(repoPath, ['log', '--no-merges', `--max-count=${max}`, '--name-only', '--format=%x1e%h%x09%ad%x09%s', '--date=short', `${from}..${to}`]).catch(() => '')
   return out
@@ -664,4 +684,45 @@ export async function rangeDiff(dir: string, start: string, onto: string): Promi
     else merged.push(e)
   }
   return merged
+}
+
+/* ── moving servers (GitHub → GitLab and back) ───────────────────────────── */
+
+/** Where origin points ('' when there is none). */
+export async function originUrl(repoPath: string): Promise<string> {
+  return (await git(repoPath, ['remote', 'get-url', 'origin']).catch(() => '')).trim()
+}
+
+/** The branches a URL has, name → sha (network read; the user's git credentials). */
+export async function lsRemoteHeads(repoPath: string, url: string): Promise<Map<string, string>> {
+  const out = await git(repoPath, ['ls-remote', '--heads', url], { timeout: 120_000 })
+  const m = new Map<string, string>()
+  for (const l of out.split('\n')) {
+    const [sha, ref] = l.trim().split(/\s+/)
+    if (sha && ref?.startsWith('refs/heads/')) m.set(ref.slice('refs/heads/'.length), sha)
+  }
+  return m
+}
+
+/** origin pointed at `url` — the user's click, after every branch was checked there. */
+export async function setOriginUrl(repoPath: string, url: string): Promise<void> {
+  await git(repoPath, ['remote', 'set-url', 'origin', url], { approved: { remote: url } })
+}
+
+/** Local branches with commits origin does not have (no upstream copy, or ahead of it): what a move would lose. */
+export async function unpushedBranches(repoPath: string): Promise<Array<{ branch: string; ahead: number; noRemote: boolean }>> {
+  const out = await git(repoPath, ['for-each-ref', '--format=%(refname:short)', 'refs/heads'])
+  const rows: Array<{ branch: string; ahead: number; noRemote: boolean }> = []
+  for (const b of out.split('\n').map((x) => x.trim()).filter(Boolean)) {
+    const remote = `refs/remotes/origin/${b}`
+    if (await refExists(repoPath, remote)) {
+      const ahead = Number((await git(repoPath, ['rev-list', '--count', `${remote}..refs/heads/${b}`]).catch(() => '0')).trim()) || 0
+      if (ahead) rows.push({ branch: b, ahead, noRemote: false })
+    } else {
+      // Not on origin at all: only worth saying when it has commits of its own (not just a copy of a shared branch).
+      const own = Number((await git(repoPath, ['rev-list', '--count', `refs/heads/${b}`, '--not', '--remotes=origin']).catch(() => '0')).trim()) || 0
+      if (own) rows.push({ branch: b, ahead: own, noRemote: true })
+    }
+  }
+  return rows
 }

@@ -46,6 +46,9 @@ import {
   copilotCommentId,
   isCopilot,
   latestCopilotVerdicts,
+  isGitlabWeb,
+  repoWeb,
+  webBase,
 } from '@/lib/modules/code-review/model'
 
 import {
@@ -184,7 +187,8 @@ export function ReviewDetail({
   const tabs: { id: Tab; label: React.ReactNode; count?: React.ReactNode; hidden?: boolean }[] = [
     { id: 'review', label: item.kind === 'doc' ? 'Vấn đề trong tài liệu' : 'Vấn đề', count: current?.state === 'done' ? openNow : '' },
     { id: 'tests', label: 'Gợi ý test', count: current?.testPlan.length || '', hidden: item.kind !== 'pr' || !current?.testPlan.length },
-    { id: 'copilot', label: 'Copilot', hidden: !onGithub || !access.read },
+    // GitLab: no Copilot.
+    { id: 'copilot', label: 'Copilot', hidden: !onGithub || !access.read || isGitlabWeb(githubRepo) },
     { id: 'code', label: 'Thay đổi code', hidden: item.kind !== 'pr' },
     { id: 'commits', label: 'Commit', hidden: item.kind !== 'pr' || !githubRepo },
     { id: 'discussion', label: <DiscussionLabel />, hidden: !onGithub || !access.read },
@@ -222,7 +226,7 @@ export function ReviewDetail({
   const nextLabel = live ? 'Đang chạy…' : !latest ? 'Review' : latest.state === 'done' ? 'Review tiếp' : 'Chạy lại'
 
   return (
-    <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} initialAccess={access}>
+    <GhProvider itemId={item.id} prNumber={item.prNumber} self={item.selfReview} onGithub={onGithub} host={isGitlabWeb(githubRepo) ? 'GitLab' : 'GitHub'} initialAccess={access}>
     <LessonsProvider repoId={item.kind === 'pr' ? item.repoId : ''} itemId={item.id}>
     <CfProvider itemId={item.id} enabled={item.kind === 'doc' && item.sources.length > 0} initialAccess={cfAccess}>
       <header className="sticky top-0 z-20 mb-5 border-b border-line bg-ground pt-2">
@@ -259,7 +263,7 @@ export function ReviewDetail({
               {item.author && <span>@{item.author}</span>}
               {item.url && (
                 <a href={item.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
-                  {item.kind === 'doc' ? 'Confluence ↗' : 'GitHub ↗'}
+                  {item.kind === 'doc' ? 'Confluence ↗' : isGitlabWeb(githubRepo) ? 'GitLab ↗' : 'GitHub ↗'}
                 </a>
               )}
             </div>
@@ -290,7 +294,7 @@ export function ReviewDetail({
             )}
             {onGithub && !item.selfReview && access.write && latest?.state === 'done' && (
               <button type="button" className={BTN_LG} onClick={() => goTo('submit-review')}>
-                Gửi review lên GitHub
+                Gửi review lên {isGitlabWeb(githubRepo) ? 'GitLab' : 'GitHub'}
               </button>
             )}
             <button
@@ -939,7 +943,7 @@ function DiscussionLabel() {
   const waiting = d ? d.threads.filter((t) => !t.isResolved && t.comments.at(-1)?.author !== d.viewer).length : 0
   return (
     <>
-      Thảo luận GitHub
+      Thảo luận {gh.host}
       {waiting > 0 && <span className="ml-1.5 rounded-full bg-blue-soft px-1.5 text-[11px] text-blue-ink">{waiting}</span>}
     </>
   )
@@ -1176,7 +1180,7 @@ function CodeChecked({ item, round, repos }: { item: ItemView; round: RoundView;
     rows.push({
       key: 'main',
       name: repo.name,
-      github: repo.githubRepo,
+      github: repoWeb(repo),
       ref,
       sha: round.headSha,
       error: '',
@@ -1189,7 +1193,7 @@ function CodeChecked({ item, round, repos }: { item: ItemView; round: RoundView;
     rows.push({
       key: `l${i}`,
       name: l.repoName,
-      github: repos.find((r) => r.id === l.repoId)?.githubRepo ?? '',
+      github: (() => { const x = repos.find((r) => r.id === l.repoId); return x ? repoWeb(x) : '' })(),
       ref: l.headRef,
       sha: l.headSha,
       error: l.error,
@@ -1213,7 +1217,7 @@ function CodeChecked({ item, round, repos }: { item: ItemView; round: RoundView;
             {r.key === 'main' && rows.length > 1 && <span className="rounded bg-surface-2 px-1 text-[10.5px] text-ink-3">repo chính</span>}
             <span className="font-mono text-[12px]">
               {r.github && r.ref ? (
-                <a href={`https://github.com/${r.github}/tree/${encodeURI(r.ref)}`} target="_blank" rel="noreferrer" className="hover:text-accent-ink hover:underline" title="Mở nhánh trên GitHub để so commit đầu nhánh">
+                <a href={`${webBase(r.github)}/tree/${encodeURI(r.ref)}`} target="_blank" rel="noreferrer" className="hover:text-accent-ink hover:underline" title="Mở nhánh trên GitHub để so commit đầu nhánh">
                   origin/{r.ref}
                 </a>
               ) : (
@@ -1224,7 +1228,7 @@ function CodeChecked({ item, round, repos }: { item: ItemView; round: RoundView;
               <span className="font-mono text-[12px] text-ink-2">
                 @
                 {r.github ? (
-                  <a href={`https://github.com/${r.github}/commit/${r.sha}`} target="_blank" rel="noreferrer" className="hover:text-accent-ink hover:underline" title={r.sha}>
+                  <a href={`${webBase(r.github)}/commit/${r.sha}`} target="_blank" rel="noreferrer" className="hover:text-accent-ink hover:underline" title={r.sha}>
                     {shortSha(r.sha)}
                   </a>
                 ) : (

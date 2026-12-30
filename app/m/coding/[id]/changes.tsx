@@ -180,7 +180,7 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const addFiles = (list: FileList | null) => list && setFiles((cur) => [...cur, ...Array.from(list).filter((x) => !cur.some((c) => c.name === x.name && c.size === x.size))])
-  /** Files into docs/refs/, Confluence pages saved there too, other links kept as links. */
+  /** Files into docs/refs/, Confluence pages and Jira tickets saved there too, other links kept as links. */
   const attach = async (): Promise<ChangeAttachment[] | string> => {
     const out: ChangeAttachment[] = []
     if (files.length) {
@@ -205,7 +205,7 @@ function NewChangeForm({ featureId, onCancel, onCreated }: { featureId: number; 
       </h2>
       <input value={title} onChange={(e) => setTitle(e.target.value)} placeholder="Tên ngắn, vd: Bỏ giới hạn 2 option ở Exclude" className={INPUT} aria-label="Tên thay đổi" />
       <textarea value={text} onChange={(e) => setText(e.target.value)} rows={5} className={INPUT} placeholder="Đổi gì, vì sao, ai yêu cầu (PO / khách / QC)." aria-label="Mô tả thay đổi" />
-      <textarea value={links} onChange={(e) => setLinks(e.target.value)} rows={2} className={INPUT + ' font-mono text-[12px]'} placeholder="Link liên quan, mỗi dòng một link — trang Confluence được lưu về cho agent đọc; link khác (Figma, Slack…) giữ nguyên" aria-label="Link liên quan" />
+      <textarea value={links} onChange={(e) => setLinks(e.target.value)} rows={2} className={INPUT + ' font-mono text-[12px]'} placeholder="Link liên quan, mỗi dòng một link — trang Confluence và ticket Jira được lưu về cho agent đọc; link khác (Figma, Slack…) giữ nguyên" aria-label="Link liên quan" />
       <div
         className="flex flex-wrap items-center gap-2 rounded-md border border-dashed border-line-strong px-3 py-2 text-[12.5px]"
         onDragOver={(e) => e.preventDefault()}

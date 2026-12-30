@@ -86,6 +86,8 @@ function readRepos(raw: string | undefined): RepoPreset[] {
         name: String(r.name ?? ''),
         localPath: String(r.localPath ?? ''),
         githubRepo: String(r.githubRepo ?? ''),
+        ...(r.forge === 'gitlab' ? { forge: 'gitlab' as const } : {}),
+        ...(typeof r.gitlabProject === 'string' && r.gitlabProject.trim() ? { gitlabProject: r.gitlabProject.trim() } : {}),
         rules: String(r.rules ?? ''),
       }))
       .filter((r) => r.id)

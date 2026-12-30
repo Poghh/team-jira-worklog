@@ -1269,6 +1269,12 @@ function ConfigForm({ config, repos, templates, onSaved }: { config: CodingConfi
           <input value={c.localRoot ?? ''} onChange={(e) => set('localRoot', e.target.value)} className={INPUT + ' font-mono text-[12px]'} placeholder="~/Work/coding-private" />,
         )}
         {field('Tên member của bạn', 'Dùng trong tên file: status/<member>.md, journal/…-<member>.md. Chữ thường, không dấu — nên dùng tên GitHub.', <input value={c.member} onChange={(e) => set('member', e.target.value)} className={INPUT + ' w-60'} />)}
+        <div className="flex items-center gap-2 text-[12.5px]">
+          <Link href="/m/coding/move" className={BTN}>
+            Chuyển máy chủ git (GitHub → GitLab)…
+          </Link>
+          <Help text="Trước khi admin chuyển repo: xem máy này còn nhánh / worktree nào chưa push. Sau khi chuyển: kiểm nhánh trên máy chủ mới rồi đổi origin của từng repo." />
+        </div>
       </section>
 
       <section className={CARD + ' flex flex-col gap-3'}>

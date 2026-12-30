@@ -95,12 +95,13 @@ export async function fetchAll(repoPath: string) {
   await git(repoPath, ['fetch', 'origin', '+refs/heads/*:refs/remotes/origin/*'], 180_000)
 }
 
-/** Fetches a PR's head into a private ref; returns its sha. */
-export async function fetchPull(repoPath: string, number: number, baseRef: string): Promise<string> {
+/** Fetches a PR's head (GitLab: an MR's) into a private ref; returns its sha. */
+export async function fetchPull(repoPath: string, number: number, baseRef: string, forge: 'github' | 'gitlab' | null = 'github'): Promise<string> {
   const ref = `refs/review/pr-${number}`
+  const src = forge === 'gitlab' ? `refs/merge-requests/${number}/head` : `refs/pull/${number}/head`
   await git(
     repoPath,
-    ['fetch', 'origin', `+refs/pull/${number}/head:${ref}`, `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`],
+    ['fetch', 'origin', `+${src}:${ref}`, `+refs/heads/${baseRef}:refs/remotes/origin/${baseRef}`],
     180_000,
   )
   return (await git(repoPath, ['rev-parse', ref])).trim()

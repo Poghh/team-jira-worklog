@@ -10,19 +10,17 @@ import { findAccount } from '@/lib/modules/code-review/accounts'
 import { deleteLesson, listLessons, saveLesson, updateLesson } from '@/lib/modules/code-review/lessons'
 import { getRepo, getReviewConfig, getTemplate, rememberPerson, setClaudeAccount, setRepos, setRunnerConfig, setTemplates } from '@/lib/modules/code-review/config'
 import { changedPaths, commitExists, diffRanges, diffText, fileAt, isRepo, mergeBase, numstat, predictConflicts, listRemoteBranches, fetchAll, fetchPull, gitSays, withRepoLock } from '@/lib/modules/code-review/git'
+import { type Discussion, type GithubAccess, GithubError, type CommitRow, type PullSummary, type ReviewEvent } from '@/lib/modules/code-review/github'
+import { forgeOf, noForgeMessage } from '@/lib/modules/forge'
+import { reviewUrl } from '@/lib/modules/code-review/model'
+import { GitlabError } from '@/lib/modules/forge/gitlab'
 import {
-  type Discussion,
-  type GithubAccess,
-  GithubError,
   checkAccess,
-  type CommitRow,
   compareCommits,
-  getPull,
-  listPullCommits,
-  type PullSummary,
-  type ReviewEvent,
   getDiscussion,
+  getPull,
   listOpenPulls,
+  listPullCommits,
   postInlineComment,
   postIssueComment,
   repliesSince,
@@ -30,7 +28,8 @@ import {
   setThreadResolved,
   submitReview,
   viewerLogin,
-} from '@/lib/modules/code-review/github'
+  webRepo,
+} from '@/lib/modules/forge/review'
 import {
   type ConfluenceAccess,
   ConfluenceError,
@@ -131,9 +130,9 @@ export async function listPullsAction(repoId: string): Promise<Result & { pulls:
   if (!enabled()) return { ...OFF, pulls: [] }
   const repo = getRepo(repoId)
   if (!repo) return { ok: false, message: 'Không thấy repo.', pulls: [] }
-  if (!repo.githubRepo) return { ok: false, message: 'Repo này chưa điền owner/name GitHub.', pulls: [] }
+  if (!forgeOf(repo)) return { ok: false, message: noForgeMessage(repo), pulls: [] }
   try {
-    const pulls = await listOpenPulls(repo.githubRepo)
+    const pulls = await listOpenPulls(repo)
     return {
       ok: true,
       message: '',
@@ -194,7 +193,7 @@ export async function queuePullsAction(input: {
         author: p.author,
         url: p.url,
         note: input.note.trim(),
-        selfReview: await isMine(p.author),
+        selfReview: await isMine(getRepo(input.repoId), p.author),
         sources,
         jira,
       })
@@ -363,9 +362,9 @@ async function queueLinked(
     let other = findLinkedItem(l)
     if (!other) {
       let meta = { title: l.title, author: '', url: l.url, headRef: l.headRef, baseRef: l.baseRef }
-      if (l.prNumber && repo.githubRepo) {
+      if (l.prNumber && forgeOf(repo)) {
         try {
-          const p = await getPull(repo.githubRepo, l.prNumber)
+          const p = await getPull(repo, l.prNumber)
           meta = { title: p.title, author: p.author, url: p.url, headRef: p.headRef, baseRef: p.baseRef }
         } catch (err) {
           out.failed.push(`${linkLabel(l, repo.name)} — ${(err as Error).message}`)
@@ -381,7 +380,7 @@ async function queueLinked(
         note: ctx.note.trim(),
         sources: ctx.sources,
         jira: ctx.jira,
-        selfReview: await isMine(meta.author),
+        selfReview: await isMine(repo, meta.author),
       })
       other = getItem(id)!
     } else {
@@ -436,7 +435,7 @@ export async function movePrAction(itemId: number, prNumber: number, review: boo
   if (!Number.isInteger(prNumber) || prNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   if (prNumber === item.prNumber) return { ok: false, message: 'Hồ sơ đang theo đúng PR này rồi.' }
   const repo = getRepo(item.repoId)
-  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  if (!repo || !forgeOf(repo)) return { ok: false, message: noForgeMessage(repo) }
   if (hasLiveRound(itemId)) return { ok: false, message: 'Đang có vòng review chạy — đợi xong hoặc huỷ rồi chuyển.' }
   const taken = findPrItem(item.repoId, prNumber)
   if (taken) return { ok: false, message: `PR #${prNumber} đã có hồ sơ review riêng (mở ở /m/code-review/${taken.id}) — lưu trữ hoặc xoá hồ sơ đó trước rồi chuyển.` }
@@ -446,7 +445,7 @@ export async function movePrAction(itemId: number, prNumber: number, review: boo
   }
   let pull: Awaited<ReturnType<typeof getPull>>
   try {
-    pull = await getPull(repo.githubRepo, prNumber)
+    pull = await getPull(repo, prNumber)
   } catch (err) {
     return failure(err)
   }
@@ -488,10 +487,10 @@ export async function movePrAction(itemId: number, prNumber: number, review: boo
  * A PR opened by the GitHub account the module reads with — the reviewer's
  * own work. Best-effort: no token, or GitHub down, reads as "not mine".
  */
-async function isMine(author: string): Promise<boolean> {
-  if (!author) return false
+async function isMine(repo: RepoPreset | undefined, author: string): Promise<boolean> {
+  if (!author || !repo || !forgeOf(repo)) return false
   try {
-    return (await viewerLogin()).toLowerCase() === author.toLowerCase()
+    return (await viewerLogin(repo)).toLowerCase() === author.toLowerCase()
   } catch {
     return false
   }
@@ -589,16 +588,13 @@ export async function checkUpdatesAction(): Promise<Updates> {
   const items = listItems('open').filter((i) => i.kind === 'pr' && i.prNumber && i.latest)
   const byRepo = new Map<string, typeof items>()
   for (const i of items) byRepo.set(i.repoId, [...(byRepo.get(i.repoId) ?? []), i])
-  let viewer = ''
-  try {
-    viewer = await viewerLogin()
-  } catch {}
   await Promise.all(
     [...byRepo].map(async ([repoId, list]) => {
       const repo = getRepo(repoId)
-      if (!repo?.githubRepo) return
+      if (!repo || !forgeOf(repo)) return
+      const viewer = await viewerLogin(repo).catch(() => '')
       try {
-        const pulls = await listOpenPulls(repo.githubRepo)
+        const pulls = await listOpenPulls(repo)
         for (const i of list) {
           const p = pulls.find((x) => x.number === i.prNumber)
           if (p && i.latest!.headSha && p.headSha !== i.latest!.headSha) out.commits[i.id] = p.headSha
@@ -616,7 +612,7 @@ export async function checkUpdatesAction(): Promise<Updates> {
       const since = (i: (typeof list)[number]) => i.seenAt ?? i.latest!.createdAt
       const oldest = Math.min(...list.map(since))
       try {
-        const replies = await repliesSince(repo.githubRepo, new Date(oldest * 1000).toISOString(), viewer)
+        const replies = await repliesSince(repo, new Date(oldest * 1000).toISOString(), viewer)
         for (const i of list) {
           const after = new Date(since(i) * 1000).toISOString()
           const n = (replies.get(i.prNumber!) ?? []).filter((at) => at > after).length
@@ -634,20 +630,20 @@ export async function checkUpdatesAction(): Promise<Updates> {
 /* ── GitHub: posting and discussing ─────────────────────────────────────── */
 
 /** The PR an item is about, or why it cannot talk to GitHub. */
-function prContext(itemId: number): { repo: string; number: number; item: NonNullable<ReturnType<typeof getItem>> } | string {
+function prContext(itemId: number): { repo: RepoPreset; number: number; item: NonNullable<ReturnType<typeof getItem>> } | string {
   const item = getItem(itemId)
   if (!item) return 'Không thấy hồ sơ.'
-  if (item.kind !== 'pr' || !item.prNumber) return 'Hồ sơ này không gắn với một PR trên GitHub.'
+  if (item.kind !== 'pr' || !item.prNumber) return 'Hồ sơ này không gắn với một PR / MR.'
   const repo = getRepo(item.repoId)
-  if (!repo?.githubRepo) return 'Repo chưa điền owner/name GitHub trong Cấu hình.'
-  return { repo: repo.githubRepo, number: item.prNumber, item }
+  if (!repo || !forgeOf(repo)) return noForgeMessage(repo)
+  return { repo, number: item.prNumber, item }
 }
 
 /**
  * The server-side half of "no permission → Copy only": every write re-checks
  * the token, so a stale page that still shows a send button cannot send.
  */
-async function denyWrite(ctx: { repo: string; number: number }): Promise<Result | null> {
+async function denyWrite(ctx: { repo: RepoPreset; number: number }): Promise<Result | null> {
   const access = await checkAccess(ctx.repo, ctx.number)
   return access.write ? null : { ok: false, message: access.reason }
 }
@@ -661,7 +657,7 @@ export async function githubAccessAction(itemId: number, force = false): Promise
 
 const failure = (err: unknown): Result => ({
   ok: false,
-  message: err instanceof ForbiddenAction || err instanceof GithubError || err instanceof ConfluenceError ? err.message : `Lỗi: ${(err as Error).message}`,
+  message: err instanceof ForbiddenAction || err instanceof GithubError || err instanceof GitlabError || err instanceof ConfluenceError ? err.message : `Lỗi: ${(err as Error).message}`,
 })
 
 const locationLine = (f: FindingView) => `**\`${where(f)}\`**`
@@ -832,7 +828,7 @@ export async function resolveThreadAction(itemId: number, threadId: string, reso
   const denied = await denyWrite(ctx)
   if (denied) return denied
   try {
-    await setThreadResolved(threadId, resolved)
+    await setThreadResolved(ctx.repo, threadId, resolved)
     return { ok: true, message: resolved ? 'Đã resolve.' : 'Đã mở lại thread.' }
   } catch (err) {
     return failure(err)
@@ -915,12 +911,12 @@ export async function commitsAction(itemId: number): Promise<Result & { commits:
   const item = getItem(itemId)
   if (!item || item.kind !== 'pr') return none('Không thấy hồ sơ PR.')
   const repo = getRepo(item.repoId)
-  if (!repo?.githubRepo) return none('Repo này chưa gắn GitHub nên không lấy được danh sách commit.')
+  if (!repo || !forgeOf(repo)) return none(noForgeMessage(repo))
   let commits: CommitRow[]
   try {
     commits = item.prNumber
-      ? await listPullCommits(repo.githubRepo, item.prNumber)
-      : await compareCommits(repo.githubRepo, item.baseRef, item.headRef)
+      ? await listPullCommits(repo, item.prNumber)
+      : await compareCommits(repo, item.baseRef, item.headRef)
   } catch (err) {
     return none((err as Error).message)
   }
@@ -932,7 +928,7 @@ export async function commitsAction(itemId: number): Promise<Result & { commits:
     drift = { round: last.round, from: last.headSha, to: head, files: [], error: '' }
     try {
       await withRepoLock(repo.localPath, async () => {
-        if (item.prNumber) await fetchPull(repo.localPath, item.prNumber, item.baseRef)
+        if (item.prNumber) await fetchPull(repo.localPath, item.prNumber, item.baseRef, forgeOf(repo))
         else await fetchAll(repo.localPath)
       })
       if (!(await commitExists(repo.localPath, last.headSha))) drift.error = 'Clone không còn commit của vòng trước.'
@@ -1059,7 +1055,15 @@ export async function saveReposAction(repos: RepoPreset[]): Promise<Result> {
       .replace(/\/+$/, '')
     if (githubRepo && !/^[\w.-]+\/[\w.-]+$/.test(githubRepo))
       return { ok: false, message: `${name}: GitHub repo phải có dạng owner/name.` }
-    clean.push({ id: r.id || crypto.randomUUID(), name, localPath, githubRepo, rules: r.rules })
+    const gitlabProject = (r.gitlabProject ?? '')
+      .trim()
+      .replace(/^https?:\/\/[^/]+\//, '')
+      .replace(/\.git$/, '')
+      .replace(/\/-\/.*$/, '')
+      .replace(/\/+$/, '')
+    if (gitlabProject && !/^[\w.-]+(\/[\w.-]+)+$/.test(gitlabProject)) return { ok: false, message: `${name}: GitLab project phải có dạng group/name (có thể nhiều cấp group).` }
+    if (r.forge === 'gitlab' && !gitlabProject) return { ok: false, message: `${name}: chọn GitLab thì điền GitLab project (group/name).` }
+    clean.push({ id: r.id || crypto.randomUUID(), name, localPath, githubRepo, ...(r.forge === 'gitlab' ? { forge: 'gitlab' as const } : {}), ...(gitlabProject ? { gitlabProject } : {}), rules: r.rules })
   }
   setRepos(clean)
   revalidatePath('/m/code-review')
@@ -1551,9 +1555,9 @@ export type CarryResult = Result & { markdown?: string; count?: number; prevTitl
 export async function carryoverForAction(input: { repoId: string; prevNumber: number; base: string; lang?: 'vi' | 'en' }): Promise<CarryResult> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const repo = getRepo(input.repoId)
-  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  if (!repo || !forgeOf(repo)) return { ok: false, message: noForgeMessage(repo) }
   if (!input.base.trim()) return { ok: false, message: 'Điền nhánh đích (vd develop).' }
-  return buildCarryover(repo.githubRepo, repo.id, input.prevNumber, input.base.trim(), null, input.lang)
+  return buildCarryover(repo, repo.id, input.prevNumber, input.base.trim(), null, input.lang)
 }
 
 /** Tracked PRs of a repo, newest first — the earlier PR to carry from is usually among them. */
@@ -1568,7 +1572,7 @@ export async function carryoverRepoCandidatesAction(repoId: string): Promise<Car
     .map((i) => ({ number: i.prNumber!, title: i.title, baseRef: i.baseRef, why: '' }))
 }
 
-async function buildCarryover(githubRepo: string, repoId: string, prevNumber: number, base: string, current: ItemView | null, lang: 'vi' | 'en' = 'vi'): Promise<CarryResult> {
+async function buildCarryover(githubRepo: RepoPreset, repoId: string, prevNumber: number, base: string, current: ItemView | null, lang: 'vi' | 'en' = 'vi'): Promise<CarryResult> {
   if (!Number.isInteger(prevNumber) || prevNumber <= 0) return { ok: false, message: 'Số PR không hợp lệ.' }
   try {
     const [pull, d] = await Promise.all([getPull(githubRepo, prevNumber), getDiscussion(githubRepo, prevNumber)])
@@ -1646,14 +1650,14 @@ interface ComposeMore {
 async function composePr(input: { repoId: string; head: string; base: string; oldPr?: string; conflictFiles?: string[]; lang?: 'vi' | 'en' }): Promise<Result & { pr?: ComposedPr & { more: ComposeMore } }> {
   if (!enabled()) return { ok: false, message: 'Module đang tắt.' }
   const repo = getRepo(input.repoId)
-  if (!repo?.githubRepo) return { ok: false, message: 'Repo chưa điền owner/name GitHub trong Cấu hình.' }
+  if (!repo || !forgeOf(repo)) return { ok: false, message: noForgeMessage(repo) }
   const head = input.head.trim()
   const base = input.base.trim()
   if (!head || !base) return { ok: false, message: 'Điền nhánh nguồn và nhánh đích.' }
   if (head === base) return { ok: false, message: 'Nhánh nguồn và nhánh đích trùng nhau.' }
   const plan = planPr(head, base)
   try {
-    const commits = await compareCommits(repo.githubRepo, base, head)
+    const commits = await compareCommits(repo, base, head)
     if (!commits.length) return { ok: false, message: `"${head}" không có commit nào mới so với "${base}".` }
     const titles = commits.map((c) => c.title)
     const own = commits.filter((c) => !/^Merge (pull request|branch|remote-tracking)/.test(c.title))
@@ -1671,10 +1675,10 @@ async function composePr(input: { repoId: string; head: string; base: string; ol
     const carriedRows = await Promise.all(
       carried.slice(0, 15).map(async (n) => {
         try {
-          const p = await getPull(repo.githubRepo, n)
+          const p = await getPull(repo, n)
           return { number: n, title: p.title, url: p.url }
         } catch {
-          return { number: n, title: '', url: `https://github.com/${repo.githubRepo}/pull/${n}` }
+          return { number: n, title: '', url: reviewUrl(webRepo(repo), n) }
         }
       }),
     )
