@@ -36,6 +36,9 @@ function Node({ n }: { n: DepNode | undefined }) {
   )
 }
 
+/** The app pins a release that holds all of the SDK task's code: the local build adds nothing. */
+const released = (em: EmbedView) => !!em.release?.current && em.pinned === em.release.version
+
 /**
  * How the code tasks depend on each other: pairs (code in two repos built and
  * tested together before merging — SDK ⇄ app) and waits (merged first), with
@@ -112,7 +115,7 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
       {fold &&
         pairs.map((e) => {
           const em = embedOf(e.a, e.b)
-          const warn = em && (!em.release?.current || (em.release && em.pinned !== em.release.version) || (em.embedded && em.sdkStale))
+          const warn = em && (!em.release?.current || (em.release && em.pinned !== em.release.version && !em.pinnedNewer) || (em.embedded && em.sdkStale))
           return (
             <button key={`f${e.a}|${e.b}`} type="button" onClick={toggleFold} className="flex flex-wrap items-center gap-2 rounded-md border border-line px-3 py-1.5 text-left hover:border-line-strong">
               <span className="font-mono">{e.a}</span>
@@ -150,7 +153,7 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
                     {/* The local build of the SDK task, embedded in the app's worktree or not. */}
                     <span className="pt-0.5 text-ink-3">Bản build local</span>
                     <div className="flex flex-wrap items-center gap-1.5">
-                      {em.embedded ? <Pill tone="good">đang nhúng · bản build {em.sdkLabel}</Pill> : <Pill tone="warn">chưa nhúng</Pill>}
+                      {em.embedded ? <Pill tone="good">đang nhúng · bản build {em.sdkLabel}</Pill> : <Pill tone={released(em) ? 'muted' : 'warn'}>{released(em) ? 'không cần nhúng' : 'chưa nhúng'}</Pill>}
                       {!em.sdkBuilt && <Pill tone="warn">{em.sdkLabel} chưa có bản build</Pill>}
                       {em.sdkBuilt && em.sdkTarget === 'sim' && <Pill tone="muted">chỉ simulator</Pill>}
                       {em.sdkBuilt && em.sdkTarget === 'device' && <Pill tone="muted">chỉ máy thật</Pill>}
@@ -158,7 +161,7 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
                       <span className="ml-auto flex items-center gap-1.5">
                         {!em.embedded && (
                           <>
-                            <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy || !em.sdkBuilt} onClick={() => embed(em, 'embed')}>
+                            <button type="button" className={(released(em) ? BTN : BTN_PRI) + ' !py-0.5 text-[12px]'} disabled={busy || !em.sdkBuilt} onClick={() => embed(em, 'embed')}>
                               Nhúng vào {em.appLabel}
                             </button>
                             <Help align="left" text={`Sửa project.yml trong worktree ${em.appLabel}: gói SDK trỏ \`path:\` tới ${em.packageDir} (dòng cũ giữ lại dạng comment SDK-LOCAL), rồi chạy xcodegen. Mở / build lại trong Xcode là chạy app với code SDK của ${em.sdkLabel}. Khi đang nhúng, app không cho commit task app — bấm «Bỏ SDK local» trước.${em.sdkTarget === 'sim' ? ' Bản build hiện chỉ cho simulator: app chỉ chạy được trên máy ảo.' : em.sdkTarget === 'device' ? ' Bản build hiện chỉ cho máy thật: app không chạy được trên simulator.' : ''}`} />
@@ -201,10 +204,12 @@ export function DepsPanel({ featureId, focus, stamp }: { featureId: number; focu
                           <Version v={em.pinned || '?'} dim={em.pinned !== em.release.version} />
                           {em.pinned === em.release.version ? (
                             em.embedded ? <Pill tone="muted">đang dùng SDK local thay</Pill> : <Pill tone="good">✓ đúng bản mới nhất</Pill>
+                          ) : em.pinnedNewer ? (
+                            <Pill tone="muted">mới hơn bản của {em.sdkLabel}</Pill>
                           ) : (
                             <Pill tone="warn">cũ hơn bản mới nhất</Pill>
                           )}
-                          {(em.pinned !== em.release.version || em.embedded) && (
+                          {((em.pinned !== em.release.version && !em.pinnedNewer) || em.embedded) && (
                             <span className="ml-auto flex items-center gap-1.5">
                               <button type="button" className={BTN_PRI + ' !py-0.5 text-[12px]'} disabled={busy} onClick={() => pin(em, true)}>
                                 Ghim bản mới + nhờ agent build / test

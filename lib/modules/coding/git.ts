@@ -546,6 +546,37 @@ export async function worktreeEdits(dir: string): Promise<string[]> {
   return [...new Set([...edited, ...added].filter(Boolean))]
 }
 
+/**
+ * The merge that brought `env` into the branch checked out here: the one in progress, else the last merge commit on
+ * the branch whose second parent is in `env` (found again each time: the user may amend it). Null: none.
+ */
+export async function envMerge(dir: string, env: string): Promise<{ sha: string; ours: string; theirs: string } | null> {
+  if (await merging(dir)) return { sha: '', ours: await shaOf(dir, 'HEAD'), theirs: await shaOf(dir, 'MERGE_HEAD') }
+  const sha = (await git(dir, ['rev-list', '--merges', '--first-parent', '-1', 'HEAD']).catch(() => '')).trim()
+  if (!sha) return null
+  const [ours, theirs] = [await shaOf(dir, `${sha}^1`), await shaOf(dir, `${sha}^2`)]
+  return theirs && (await contains(dir, `refs/remotes/origin/${env}`, theirs)) ? { sha, ours, theirs } : null
+}
+
+/**
+ * What was written on top of the merge: the worktree against the tree git makes of the two sides by itself, but for
+ * the files that conflicted. Wherever it was put — the merge commit itself, a later commit, not committed yet.
+ */
+export async function beyondMerge(dir: string, ours: string, theirs: string, conflicted: string[]): Promise<Array<{ path: string; diff: string }>> {
+  const m = await mergeConflicts(dir, ours, theirs)
+  if (!m) return []
+  const skip = new Set([...m.files, ...conflicted])
+  const files = (await git(dir, ['diff', '--name-only', '--no-renames', m.tree]).catch(() => '')).split('\n').filter((f) => f && !skip.has(f))
+  const out: Array<{ path: string; diff: string }> = []
+  for (const f of files.slice(0, 60)) out.push({ path: f, diff: await git(dir, ['diff', '--no-color', '--no-ext-diff', '--no-renames', m.tree, '--', f]).catch(() => '') })
+  // New files not in git yet.
+  for (const f of (await git(dir, ['ls-files', '--others', '--exclude-standard']).catch(() => '')).split('\n').filter(Boolean).slice(0, 20)) {
+    const lines = (await fs.readFile(path.join(dir, f), 'utf8').catch(() => '')).split('\n')
+    out.push({ path: f, diff: `@@ -0,0 +1,${lines.length} @@\n${lines.map((l) => `+${l}`).join('\n')}` })
+  }
+  return out
+}
+
 /** A file as a merge commit settled it: the combined diff against both parents. */
 export async function mergeCommitDiff(dir: string, sha: string, file: string): Promise<string> {
   return git(dir, ['show', '--no-color', '--format=', '--cc', sha, '--', file]).catch(() => '')

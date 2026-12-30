@@ -23,7 +23,7 @@ const took = (j: SdkJobView) => {
  * the iOS XCFramework built locally for iOS Lite, and clearing the build
  * output. Renders nothing for a worktree that is not the Rust SDK.
  */
-export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number; agentRunning: boolean; onView?: (v: SdkLocalView) => void }) {
+export function SdkLocalPanel({ taskId, agentRunning, casesWait = 0, onView }: { taskId: number; agentRunning: boolean; /** Auto cases waiting on a test run here: the full run is then the main button. */ casesWait?: number; onView?: (v: SdkLocalView) => void }) {
   const [v, setV] = useState<SdkLocalView | null>(null)
   const [msg, setMsg] = useState('')
   /** A run held because another build is going: the user may still start it. */
@@ -147,19 +147,19 @@ export function SdkLocalPanel({ taskId, agentRunning, onView }: { taskId: number
       )}
 
       {/* 1 · tests */}
-      <div className="flex flex-col gap-2 rounded-md border border-line p-3">
+      <div id="step-sdk-test" className="scroll-mt-24 flex flex-col gap-2 rounded-md border border-line p-3">
         <div className="flex flex-wrap items-center gap-2">
           <span className="text-[13px] font-medium">1 · Unit test</span>
           <Help align="left" text="Chạy cargo test ngay trong worktree của task — app tự chạy, không tốn token agent. Có log đầy đủ, kết quả tách theo crate, và báo khi code đã sửa sau lần chạy." />
           <span className="min-w-0 flex-1 truncate text-[12px] text-ink-3" title={v.crates.map((c) => `${c.workspace}: ${c.name}`).join('\n')}>
             Crate nhánh này đổi: {v.crates.map((c) => c.name).join(', ') || '—'}
           </span>
-          <button type="button" className={BTN_PRI} disabled={busy || !!block || !v.crates.length} title={block || 'cargo test riêng các crate nhánh đã đổi (nhanh)'} onClick={() => run('test')}>
+          <button type="button" className={casesWait ? BTN : BTN_PRI} disabled={busy || !!block || !v.crates.length} title={block || 'cargo test riêng các crate nhánh đã đổi (nhanh)'} onClick={() => run('test')}>
             Test crate đã đổi
           </button>
           <Help align="right" text="Chỉ test các crate mà nhánh này sửa (so với nhánh feature). Nhanh — thường 1–3 phút. Dùng hằng ngày sau mỗi lượt agent code." />
-          <button type="button" className={BTN} disabled={busy || !!block} title={block || 'cargo test toàn workspace matrix-rust-sdk (như agent chạy) + các crate ruma đã đổi — lâu'} onClick={() => run('testAll')}>
-            Test toàn bộ
+          <button type="button" className={casesWait ? BTN_PRI : BTN} disabled={busy || !!block} title={block || 'cargo test toàn workspace matrix-rust-sdk (như agent chạy) + các crate ruma đã đổi — lâu'} onClick={() => run('testAll')}>
+            Test toàn bộ{casesWait > 0 && ` · ${casesWait} case đang chờ`}
           </button>
           <Help align="right" text="Test cả workspace matrix-rust-sdk (giống lệnh agent chạy) cộng các crate ruma đã đổi. Lâu hơn nhiều (10–30 phút) — dùng trước khi duyệt commit / tạo PR để chắc không làm hỏng chỗ khác." />
         </div>

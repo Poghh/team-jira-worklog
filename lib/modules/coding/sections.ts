@@ -155,6 +155,33 @@ export function applyEdits(md: string, edits: Array<{ part: string; find: string
   return { text, failed, touched, applied }
 }
 
+/**
+ * The part a name points at, as Claude writes it in a talk: the part's title, or a heading inside a part
+ * («2.4 Feature Scope» sits in «Requirement Specification») — then `sub` is that heading.
+ */
+export function partNamed<T extends { title: string; body: string }>(parts: T[], name: string): { part: T; sub: string } | null {
+  const raw = name.replace(/^#+\s*/, '').replace(/[`*_]/g, '').trim().toLowerCase()
+  const want = plain(raw)
+  if (!want) return null
+  const same = parts.find((p) => p.title.trim().toLowerCase() === raw) ?? parts.find((p) => plain(p.title).toLowerCase() === want)
+  if (same) return { part: same, sub: '' }
+  const heads = parts.flatMap((part) => {
+    let fence = false
+    return part.body.split('\n').flatMap((l) => {
+      if (/^```/.test(l)) fence = !fence
+      const m = fence ? null : /^#{3,6}\s+(.*?)\s*#*\s*$/.exec(l)
+      return m ? [{ part, sub: m[1].replace(/[`*_]/g, '').trim() }] : []
+    })
+  })
+  // With its number first: two parts can each have a heading of the same name.
+  const exact = heads.find((h) => h.sub.toLowerCase() === raw)
+  if (exact) return exact
+  const named = heads.filter((h) => plain(h.sub).toLowerCase() === want)
+  if (named.length === 1) return named[0]!
+  const near = parts.find((p) => p.title.toLowerCase().includes(want) || want.includes(p.title.trim().toLowerCase()))
+  return near ? { part: near, sub: '' } : null
+}
+
 /** The ### headings inside a part (outside code), compared without numbering / emphasis. */
 function subHeadings(md: string): string[] {
   let fence = false

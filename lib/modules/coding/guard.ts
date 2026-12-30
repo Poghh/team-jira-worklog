@@ -256,6 +256,9 @@ export const AGENT_ALLOWED_TOOLS = [
   "Bash(xcrun simctl create 'Agent:*)",
   'Bash(swiftformat:*)',
   'Bash(swiftlint:*)',
+  // Mocks generated from the SDK's API and the app's protocols (sdk-mocks.ts).
+  'Bash(sourcery --sources:*)',
+  'Bash(sourcery --config Tools/Sourcery/AutoMockableConfig.yml)',
   'Bash(swift build:*)',
   'Bash(swift test:*)',
   'Bash(swiftc:*)',

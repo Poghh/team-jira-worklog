@@ -261,7 +261,8 @@ export interface AgentResult {
   /** A change request scanned: items of other open requests this one now carries (change-overlap.ts). */
   replaces: Replaced[]
   /** Reading of each talk with another team, by thread id. */
-  threadNotes: Array<{ thread: string; note: string; agreed: boolean; outcome: string }>
+  /** `cr`: a talk of another change request (CR-09) that what this one read answers; '' = a talk of its own. */
+  threadNotes: Array<{ cr: string; thread: string; note: string; agreed: boolean; outcome: string }>
   /** Messages drafted for other teams (web, BE…). */
   drafts: Array<{ to: string; title: string; body: string; thread: string }>
   /** Screens to design / change (analysis, functional description): what the mockups are for. */
@@ -551,7 +552,7 @@ export function parseAgentResult(raw: unknown): AgentResult | null {
     docChange: String(r.doc_change ?? '').trim(),
     sharedRules: strs(r.shared_rules).slice(0, 8),
     threadNotes: Array.isArray(r.thread_notes)
-      ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
+      ? (r.thread_notes as Array<Record<string, unknown>>).map((x) => ({ cr: String(x?.cr ?? '').trim().toUpperCase(), thread: String(x?.thread ?? '').trim(), note: String(x?.note ?? '').trim(), agreed: x?.agreed === true, outcome: String(x?.outcome ?? '').trim() })).filter((x) => x.thread && x.note)
       : [],
     mockupOptions: Array.isArray(r.mockup_options)
       ? (r.mockup_options as Array<Record<string, unknown>>)
@@ -1049,10 +1050,11 @@ export const CHANGE_SCHEMA = {
     report: { type: 'string', description: 'Báo cáo ảnh hưởng (markdown tiếng Việt): Thay đổi là gì · Tài liệu nào / phần nào phải sửa · Task nào (đang làm / đã xong) phải sửa · Việc mới · Rủi ro, chỗ cần hỏi lại.' },
     thread_notes: {
       type: 'array',
-      description: 'Khi được nhờ đọc các cuộc trao đổi với team: nhận xét cho TỪNG cuộc (mã T1, T2…): phản hồi nghĩa là gì, đủ chốt chưa (đủ thì đề xuất câu kết luận), còn rủi ro / mâu thuẫn gì.',
+      description: 'Khi được nhờ đọc các cuộc trao đổi với team: nhận xét cho TỪNG cuộc (mã T1, T2…): phản hồi nghĩa là gì, đủ chốt chưa (đủ thì đề xuất câu kết luận), còn rủi ro / mâu thuẫn gì. Cũng dùng khi điều bạn vừa đọc đã trả lời một cuộc trao đổi CHƯA CHỐT của CR khác (có `cr`).',
       items: {
         type: 'object',
         properties: {
+          cr: { type: 'string', description: 'Mã CR khác giữ cuộc trao đổi này (vd "CR-09"); trống = cuộc trao đổi của chính CR bạn đang làm.' },
           thread: { type: 'string' },
           note: { type: 'string' },
           agreed: { type: 'boolean', description: 'true CHỈ khi phản hồi đã trả lời đủ, không mâu thuẫn, không còn gì phải hỏi — cuộc này chốt được ngay.' },

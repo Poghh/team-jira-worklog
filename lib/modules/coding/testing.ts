@@ -18,7 +18,7 @@ import { logVerdict } from './log-excerpt'
 import { needsServer } from './test-tool-model'
 import { type CaseLog, caseLogs } from './test-logs'
 import { codeChangedAt, isRustSdk, sdkLocalView } from './sdk-local'
-import { lastTestedAt } from './ran-tests'
+import { commandRanAt, lastTestedAt } from './ran-tests'
 import { fullSuitePassed, rerunNote } from './test-rerun'
 import { type TaskView, getFeature, getTaskRow, listMessages, listTasks, patchTask, toTask } from './store'
 
@@ -394,7 +394,8 @@ export async function featureTesting(featureId: number, live = true): Promise<Ta
     const rerunning = new Set(ask && agentBusy && !msgs.some((m) => m.role === 'agent' && m.state !== 'running' && m.createdAt >= ask.at) ? ask.ids : [])
     // When the agent last ran tests: its passes are as old as the end of that turn. A later turn that ran none (a
     // question answered, replies written) repeats the same results and does not make them newer.
-    const testedAt = t.state !== 'merged' ? await lastTestedAt(msgs.filter((m) => m.role === 'agent' && m.state === 'done')) : 0
+    const turns = t.state !== 'merged' ? msgs.filter((m) => m.role === 'agent' && m.state === 'done') : []
+    const lastTests = await lastTestedAt(turns)
     // Whatever the task's state: while the agent runs (or was stopped / failed) an old pass on newer code is still old.
     const codeAt = t.state !== 'merged' ? await taskCodeAt(t.id) : 0
     const cases: CaseView[] = []
@@ -405,6 +406,8 @@ export async function featureTesting(featureId: number, live = true): Promise<Ta
     const sdkView = coded && t.state !== 'merged' && t.worktree && isRustSdk(t.worktree) ? await sdkLocalView(t.id, t.worktree, taskScope(t, f).base) : null
     const rerunOk = fullSuitePassed(sdkView)
     for (const c of agentCases) {
+      // Asked to run again and its command is no test (cargo clippy…): the turn that ran it counts for this case.
+      const testedAt = c.kind === 'auto' && codeAt > lastTests + 60 ? (await commandRanAt(turns, c.command, lastTests)) || lastTests : lastTests
       cases.push({
         ...base,
         talk: talkOf(c.title, msgs),
@@ -435,7 +438,7 @@ export async function featureTesting(featureId: number, live = true): Promise<Ta
         title: 'Unit test (agent chạy)',
         command: r.command,
         needs: [],
-        state: r.failed > 0 ? (rerunOk ? 'pass' : 'fail') : r.passed > 0 ? (codeAt > testedAt + 60 ? 'stale' : 'pass') : 'todo',
+        state: r.failed > 0 ? (rerunOk ? 'pass' : 'fail') : r.passed > 0 ? (codeAt > lastTests + 60 ? 'stale' : 'pass') : 'todo',
         detail: r.failed > 0 && rerunOk ? [rerunNote(sdkView, r.failed) + '.'] : [`${r.passed} pass · ${r.failed} fail${r.note ? ` — ${r.note}` : ''}`],
       })
     }

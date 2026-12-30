@@ -5,7 +5,7 @@
  * Run: npx tsx tests/coding-sections.mts
  */
 import { mergeReviews, openTeamTasks, parseTeamFile } from '@/lib/modules/coding/team-model'
-import { parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, withheldNote, withheldParts } from '@/lib/modules/coding/sections'
+import { parseSectionMessage, partNamed, replaceParts, sectionMessage, sectionState, splitSections, withheldNote, withheldParts } from '@/lib/modules/coding/sections'
 
 let n = 0
 let bad = 0
@@ -104,6 +104,16 @@ eq(parseTeamFile(JSON.stringify({ member: 'an', left: { at: 'x', note: 'n' }, ma
 eq(withheldParts(`${withheldNote(['A', 'B (x ↔ y)'])}Đã sửa «C».`), ['A', 'B (x ↔ y)'], 'held back parts')
 eq(withheldParts('Xong.\n\nGiữ nguyên phần của bạn: «A», «B» — agent đề xuất đổi, xem lại nếu cần.'), ['A', 'B'], 'an older answer')
 eq(withheldParts('Đã sửa «A».'), [], 'nothing held back')
+
+// A part named in a talk: by its title, by a heading inside it, or not at all.
+const spec = splitSections('# FRD\n\n## 2. Requirement Specification\n\n### 2.1 Introduction\n\na\n\n### 2.4 Feature Scope\n\nb\n\n## 3. Functional Requirement\n\n### 3.1 Notes\n\nc\n\n## 4. Rules\n\n### 4.1 Notes\n\nd\n')
+const named = (s: string) => { const h = partNamed(spec, s); return h && [h.part.title, h.sub] }
+eq(named('2.4 Feature Scope'), ['Requirement Specification', '2.4 Feature Scope'], 'a sub-heading finds the part around it')
+eq(named('Feature scope'), ['Requirement Specification', '2.4 Feature Scope'], 'a sub-heading without its number')
+eq(named('## 3. Functional Requirement'), ['Functional Requirement', ''], 'a numbered part title')
+eq(named('4.1 Notes'), ['Rules', '4.1 Notes'], 'the number tells two same names apart')
+eq(named('Notes'), null, 'two same names, no number: not guessed')
+eq(named(''), null, 'no name')
 
 console.log(bad ? `coding sections: ${bad}/${n} FAIL` : `coding sections: ${n} ok`)
 if (bad) process.exit(1)

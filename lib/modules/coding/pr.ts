@@ -2,9 +2,11 @@ import 'server-only'
 
 import { getRepo } from '../code-review/config'
 import { forgeOf, noForgeMessage, reviewsForHead } from '../forge'
+import { checkRuns } from '../code-review/github'
 import { ticketParents } from '../code-review/jira'
+import { type CiState, ciStateOf } from './ci-log'
 import { splitCommittable } from './commit-rules'
-import { changes, contains, refExists, unpushed } from './git'
+import { changes, contains, refExists, shaOf, unpushed } from './git'
 import { UNMERGED, parseSteps } from './model'
 import { planRows } from './plan-rows'
 import { taskScope } from './scope'
@@ -75,6 +77,27 @@ export function syncTaskPrSoft(taskId: number): Promise<{ pr: TaskPr | null; err
   if (hit && Date.now() - hit.at < 60_000) return hit.r
   const r = syncTaskPr(taskId)
   prSeen.set(taskId, { at: Date.now(), r })
+  return r
+}
+
+const ciSeen = ((globalThis as { __ciSeen?: Map<string, { at: number; r: Promise<CiState | null> }> }).__ciSeen ??= new Map())
+
+/**
+ * CI of what a branch has on origin (as this clone last saw it), read at most once a minute per commit; a finished
+ * green run is not read again for ten. Null: no CI, not on GitHub, or GitHub did not answer.
+ */
+export async function branchCi(repoId: string, branch: string): Promise<CiState | null> {
+  const repo = getRepo(repoId)
+  if (!repo?.localPath || !branch || forgeOf(repo) !== 'github') return null
+  const sha = await shaOf(repo.localPath, `refs/remotes/origin/${branch}`)
+  if (!sha) return null
+  const hit = ciSeen.get(sha)
+  if (hit) {
+    const age = Date.now() - hit.at
+    if (age < 60_000 || (age < 600_000 && (await hit.r)?.state === 'ok')) return hit.r
+  }
+  const r = checkRuns(repo.githubRepo, sha).then((x) => ciStateOf(sha, x)).catch(() => null)
+  ciSeen.set(sha, { at: Date.now(), r })
   return r
 }
 

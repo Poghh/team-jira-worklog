@@ -37,7 +37,7 @@ import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
 import type { SdkLocalView } from '@/lib/modules/coding/sdk-local'
 import { shotLabel } from '../../shot-label'
 import { Help } from '../../help'
-import { PrQuick, TaskCases, caseCounts } from '../../testing-view'
+import { PrQuick, TaskCases, bySdkRun, caseCounts, waitRun } from '../../testing-view'
 import { DepsPanel, RequestsPanel } from '../../deps-view'
 import type { TaskTesting } from '@/lib/modules/coding/testing'
 
@@ -464,7 +464,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                     {testing ? <TaskCases t={testing} featureId={feature.id} showHeader={false} onChanged={() => void Promise.all([load(), loadTesting()])} compact /> : <LoadingPanel bare lines={4} note="Đang đọc case test…" />}
                   </section>
                   {/* The SDK's own test / build (app runs it in the worktree): under the cases it settles. */}
-                  {t.worktree && t.state !== 'merged' && <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />}
+                  {t.worktree && t.state !== 'merged' && <SdkLocalPanel taskId={t.id} agentRunning={running} casesWait={testing ? bySdkRun(waitRun(testing)).length : 0} onView={setSdk} />}
                 </div>
               )}
               <div className={tab === 'self' ? 'flex flex-col gap-4' : 'hidden'}>

@@ -2,8 +2,8 @@
 
 import { useCallback, useEffect, useMemo, useState, useTransition } from 'react'
 
-import { BTN_PRI, CARD, INPUT } from '../../../code-review/ui'
-import { type ResolveView, commitResolveAction, dropResolveAction, pushResolveAction, resolveFileAction, resolveViewAction } from '../../actions'
+import { BTN, BTN_PRI, CARD, INPUT } from '../../../code-review/ui'
+import { type ResolveView, commitResolveAction, dropResolveAction, fixCiAction, pushResolveAction, resolveFileAction, resolveViewAction, testResolveAction } from '../../actions'
 import { ConfirmDialog } from '../../confirm'
 import { Help } from '../../help'
 import { type MergeLineKind, parseMergeDiff } from '@/lib/modules/coding/combined-diff'
@@ -17,6 +17,7 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
   const [message, setMessage] = useState('')
   /** The file shown in the tree's detail (picked there, or from the conclusion's list). */
   const [pick, setPick] = useState('')
+  const [fixMessage, setFixMessage] = useState('')
   const [msg, setMsg] = useState('')
   const [busy, start] = useTransition()
   const [asking, setAsking] = useState(false)
@@ -25,6 +26,7 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
     if (r.ok && r.data) {
       setV(r.data)
       setMessage((m) => m || r.data!.message)
+      setFixMessage((m) => (r.data!.fix.length ? m || r.data!.fixMessage : ''))
     } else setMsg(r.message)
   }, [taskId])
   useEffect(() => {
@@ -43,6 +45,7 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
   const finished = Boolean(v.prMerged || v.dropped)
   const started = v.merging || v.merged || finished
   const settled = v.files.length - open.length
+  const tested = Boolean(v.tests && v.tests.passed > 0 && !v.tests.failed)
   // Where the task stands: 0 settle the files · 1 commit the merge · 2 push · 3 the PR · 4 delete the branch (PR merged) · 5 all done.
   const at = v.dropped ? 5 : v.prMerged ? 4 : !started ? 0 : v.merging ? (open.length ? 0 : 1) : v.unpushed > 0 || !v.pushedOnce ? 2 : 3
   const steps = ['Sửa conflict', 'Commit merge', 'Push nhánh', 'Tạo PR', 'Xoá nhánh']
@@ -108,7 +111,57 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
         <p className="rounded-md bg-surface-2 px-3 py-2 text-[12.5px] text-ink-2">Chưa merge {v.env} vào nhánh. Bấm «Cho agent làm»: app tách nhánh, merge {v.env} vào, rồi agent sửa conflict.</p>
       ) : (
         <>
-          <ImpactCard view={v} onPick={(f) => (setPick(f), document.getElementById('rs-files')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))} />
+          {v.ci && v.ci.state !== 'ok' && (
+            <div className={'flex flex-wrap items-center gap-2 rounded-md border px-3 py-2 text-[12.5px] ' + (v.ci.state === 'fail' ? 'border-crit/40 bg-crit-soft/50' : 'border-line text-ink-2')} role="status">
+              {v.ci.state === 'run' ? (
+                <span>CI của PR đang chạy.</span>
+              ) : (
+                <>
+                  <span className="min-w-0 flex-1">
+                    <span className="font-medium text-crit">CI của PR fail:</span>{' '}
+                    {v.ci.failed.map((j, i) => (
+                      <span key={j.id}>
+                        {i > 0 && ', '}
+                        <a href={j.url} target="_blank" rel="noreferrer" className="text-accent-ink hover:underline">
+                          {j.name}
+                        </a>
+                      </span>
+                    ))}
+                    {(v.fix.length > 0 || v.unpushed > 0) && <span className="block text-ink-2">Đã có phần sửa ở máy: {v.fix.length > 0 ? 'commit rồi push' : 'push'} để CI chạy lại.</span>}
+                  </span>
+                  {!v.fix.length && !v.unpushed && (
+                    <button type="button" className={BTN_PRI} disabled={busy || running} onClick={() => act(() => fixCiAction(taskId))}>
+                      Nhờ agent sửa
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          )}
+          {v.fix.length > 0 && (
+            <div className="flex flex-col gap-1.5 rounded-md border border-line p-2.5">
+              <span className="text-[12.5px] font-medium">Sửa thêm sau merge, chưa commit · {v.fix.length} file</span>
+              <ul className="font-mono text-[12px] text-ink-2">
+                {v.fix.map((f) => (
+                  <li key={f} className="truncate" title={f}>
+                    {f}
+                  </li>
+                ))}
+              </ul>
+              <label className="text-[12px] font-medium text-ink-2" htmlFor="rs-fix-msg">
+                Message commit
+              </label>
+              <textarea id="rs-fix-msg" className={INPUT + ' min-h-[40px] font-mono text-[12px]'} value={fixMessage} onChange={(e) => setFixMessage(e.target.value)} />
+              <div className="flex items-center gap-1.5">
+                <button type="button" className={BTN_PRI} disabled={busy || running || !fixMessage.trim()} onClick={() => act(() => commitResolveAction(taskId, fixMessage))}>
+                  Commit phần sửa thêm
+                </button>
+                <Help text="Tạo một commit riêng sau merge commit, bằng tài khoản git của bạn. Xem diff ở tab Code thay đổi. Chưa push." />
+              </div>
+            </div>
+          )}
+          <ImpactCard view={v} onTest={finished || open.length || at === 2 ? undefined : () => act(() => testResolveAction(taskId))} busy={busy || running} onPick={(f) => (setPick(f), document.getElementById('rs-files')?.scrollIntoView({ behavior: 'smooth', block: 'start' }))} />
+          {v.adapts.length > 0 && <AdaptCard view={v} />}
           {v.files.length + v.extra.length > 0 && (
             <div id="rs-files" className="flex scroll-mt-4 flex-col gap-2">
               <div className="flex items-center gap-2 text-[12.5px]">
@@ -140,11 +193,17 @@ export function ResolvePanel({ taskId, running, stamp, onChanged }: { taskId: nu
             </div>
           )}
           {at === 2 && (
-            <div className="flex items-center gap-1.5">
-              <button type="button" className={BTN_PRI} disabled={busy || running} onClick={() => act(() => pushResolveAction(taskId))}>
-                Push nhánh resolve
+            <div className="flex flex-wrap items-center gap-1.5">
+              {/* Tests first: what CI would refuse is found here, before the PR shows it red. */}
+              {!tested && (
+                <button type="button" className={BTN_PRI} disabled={busy || running} onClick={() => act(() => testResolveAction(taskId))}>
+                  Chạy test trước khi push
+                </button>
+              )}
+              <button type="button" className={tested ? BTN_PRI : BTN} disabled={busy || running} onClick={() => act(() => pushResolveAction(taskId))}>
+                {tested ? 'Push nhánh resolve' : 'Push luôn, không chờ test'}
               </button>
-              <Help text={`Push ${v.branch} lên origin (không force). Chưa tạo PR.`} />
+              <Help text={`${tested ? 'Test sau merge đã pass. ' : 'Chưa có lần test nào pass sau merge: agent chạy các test ở phần hai phía cùng đổi, lỗi lộ ra trước khi lên CI. '}Push ${v.branch} lên origin (không force). Chưa tạo PR.`} />
             </div>
           )}
           {at === 3 && (
@@ -356,7 +415,7 @@ function swapSides(d: ReturnType<typeof parseMergeDiff>): ReturnType<typeof pars
  */
 function MergeDiffView({ text, cut, env, swap = false }: { text: string; cut: boolean; env: string; swap?: boolean }) {
   const d = useMemo(() => (swap ? swapSides(parseMergeDiff(text)) : parseMergeDiff(text)), [text, swap])
-  const label = (k: MergeLineKind) => (k === 'env' ? env : k === 'dropEnv' ? `bỏ (${env})` : KIND[k].label)
+  const label = (k: MergeLineKind) => (!d.combined ? (k === 'new' ? 'thêm' : 'bỏ') : k === 'env' ? env : k === 'dropEnv' ? `bỏ (${env})` : KIND[k].label)
   if (d.binary) return <span className="text-[12px] text-ink-3">File nhị phân — không hiện được nội dung.</span>
   const dropped = d.counts.dropWork + d.counts.dropEnv + d.counts.dropBoth
   const chips: Array<{ k: MergeLineKind; n: number; text: string }> = d.combined
@@ -415,11 +474,60 @@ function MergeDiffView({ text, cut, env, swap = false }: { text: string; cut: bo
   )
 }
 
+const ADAPT_KIND = {
+  logic: { text: 'Logic', cls: 'bg-warn-soft text-warn' },
+  test: { text: 'Test', cls: 'bg-blue-soft text-blue' },
+  config: { text: 'Cấu hình', cls: 'bg-surface-2 text-ink-2' },
+}
+
+/** Code changed so the work fits the environment, in files that did not conflict: what, why, and its diff. */
+function AdaptCard({ view: v }: { view: ResolveView }) {
+  // A few files: the first one is open already.
+  const [open, setOpen] = useState<string | null>(null)
+  const at = open ?? v.adapts[0]?.path
+  return (
+    <section aria-labelledby="rs-adapt" className="flex flex-col gap-2 rounded-[10px] border border-line p-3">
+      <div className="flex flex-wrap items-center gap-2">
+        <h3 id="rs-adapt" className="text-[13.5px] font-semibold">
+          Sửa cho {v.env} · {v.adapts.length} file
+        </h3>
+        <Help text={`Code sửa thêm ngoài file conflict để hai phía chạy đúng với nhau: so với bản git tự gộp nhánh việc và ${v.env}. Chỉ nằm ở nhánh resolve, nhánh của việc không đổi.`} />
+      </div>
+      <ul className="flex flex-col gap-1.5">
+        {v.adapts.map((f) => {
+          const on = at === f.path
+          const why = v.decisions[f.path]
+          return (
+            <li key={f.path} className="overflow-hidden rounded-md border border-line">
+              <button type="button" aria-expanded={on} onClick={() => setOpen(on ? '' : f.path)} title={f.path} className="flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left text-[12.5px] hover:bg-surface-2">
+                <span aria-hidden className="w-3 shrink-0 text-[10px] text-ink-3">{on ? '▾' : '▸'}</span>
+                <span className={'shrink-0 rounded-full px-2 py-[1px] text-[11.5px] font-medium ' + ADAPT_KIND[f.kind].cls}>{ADAPT_KIND[f.kind].text}</span>
+                <span className="min-w-0 flex-1 truncate font-mono">{f.path}</span>
+                {v.fix.includes(f.path) && <span className="shrink-0 rounded-full bg-warn-soft px-2 text-[11px] text-warn">chưa commit</span>}
+                <span className="shrink-0 text-good">+{f.added}</span>
+                <span className="shrink-0 text-crit">−{f.removed}</span>
+              </button>
+              {on && (
+                <div className="flex flex-col gap-2 border-t border-line p-2.5">
+                  {why?.decision && <p className="whitespace-pre-wrap text-[12.5px] leading-relaxed">{why.decision}</p>}
+                  {why?.review && <p className="text-[12.5px] text-warn">Nên xem kỹ: {why.review}</p>}
+                  <MergeDiffView text={f.diff} cut={f.cut} env={v.env} />
+                </div>
+              )}
+            </li>
+          )
+        })}
+      </ul>
+    </section>
+  )
+}
+
 /**
  * After resolving: did it change how either side behaves? The app's own reading of the diffs (files merged word for
  * word, lines written or dropped while resolving, files changed beside the merge) and the agent's conclusion.
  */
-export function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (file: string) => void }) {
+export function ImpactCard({ view: v, onPick, onTest, busy }: { view: ResolveView; onPick: (file: string) => void; onTest?: () => void; busy?: boolean }) {
+  const ran = v.tests && v.tests.passed + v.tests.failed > 0 ? v.tests : null
   const open = v.files.filter((f) => f.open).length
   const risky = v.impact.filter((f) => f.written || f.dropped || f.extra)
   const pure = v.impact.filter((f) => !f.extra && !f.written && !f.dropped)
@@ -427,9 +535,12 @@ export function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (fi
   const dropped = v.impact.reduce((n, f) => n + f.dropped, 0)
   const moved = v.impact.reduce((n, f) => n + f.moved, 0)
   const followed = v.impact.reduce((n, f) => n + f.followed, 0)
-  const extra = v.impact.filter((f) => f.extra).length
+  const extra = v.impact.filter((f) => f.extra).length + v.adapts.length
+  const logic = v.adapts.some((f) => f.kind === 'logic')
   const verdict = open
     ? { tone: 'bg-surface-2 text-ink-2', text: `Chưa xong — còn ${open} file conflict`, icon: '…' }
+    : !risky.length && v.adapts.length
+      ? { tone: 'bg-warn-soft text-warn', text: `Có sửa ${logic ? 'logic' : v.adapts.some((f) => f.kind === 'test') ? 'test' : 'cấu hình'} cho ${v.env} — cần xem`, icon: '!' }
     : risky.length
       ? { tone: 'bg-warn-soft text-warn', text: 'Có chỗ đổi code khi resolve — cần xem', icon: '!' }
       : { tone: 'bg-good-soft text-good', text: 'Gộp thuần — chỉ ghép nguyên văn code hai phía', icon: '✓' }
@@ -472,7 +583,7 @@ export function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (fi
               ))}
             </ul>
           ) : (
-            <p className="text-[12px] text-ink-3">{v.impact.length ? 'Mọi dòng trong kết quả đều lấy nguyên từ một trong hai phía — không có dòng nào do agent tự viết hay bỏ đi.' : 'Chưa có file nào resolve xong.'}</p>
+            <p className="text-[12px] text-ink-3">{v.impact.length ? `Mọi dòng trong ${v.adapts.length ? 'file conflict' : 'kết quả'} đều lấy nguyên từ một trong hai phía — không có dòng nào do agent tự viết hay bỏ đi.${v.adapts.length ? ` Phần sửa thêm ở khối «Sửa cho ${v.env}».` : ''}` : 'Chưa có file nào resolve xong.'}</p>
           )}
         </div>
 
@@ -488,7 +599,23 @@ export function ImpactCard({ view: v, onPick }: { view: ResolveView; onPick: (fi
           )}
         </div>
       </div>
-      <p className="text-[11.5px] text-ink-3">Ghép nguyên văn vẫn có thể ảnh hưởng nhau khi hai phía cùng đụng một luồng (vd một bên đổi tên hàm, bên kia gọi tên cũ) — build và test sau khi merge để chắc.</p>
+      {ran ? (
+        <p className={'text-[12.5px] ' + (ran.failed ? 'text-crit' : 'text-good')} title={ran.command}>
+          {ran.failed ? `✕ Test sau merge: ${ran.failed} fail, ${ran.passed} pass` : `✓ Test sau merge: ${ran.passed} pass`}
+        </p>
+      ) : (
+        !open &&
+        v.tests && (
+          <div className="flex flex-wrap items-center gap-2 rounded-md bg-warn-soft px-2.5 py-1.5 text-[12.5px] text-warn">
+            <span className="min-w-0 flex-1">Chưa chạy test sau merge. Hai phía có thể trái nhau ở file không conflict, chỉ test mới thấy.</span>
+            {onTest && (
+              <button type="button" className={BTN + ' !py-1 text-[12px]'} disabled={busy} onClick={onTest}>
+                Cho agent chạy test
+              </button>
+            )}
+          </div>
+        )
+      )}
     </section>
   )
 }

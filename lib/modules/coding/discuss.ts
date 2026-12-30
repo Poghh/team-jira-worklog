@@ -246,7 +246,7 @@ const RULES = `Bạn đang TRAO ĐỔI với người làm về một task trong
 - Trả lời tiếng Việt, gọn, đúng câu hỏi; dẫn file:dòng khi nói về code. Không chắc thì nói không chắc và đọc thêm.
 - Hành động (\`actions\`): chỉ đề xuất khi cuộc trao đổi đã rõ việc cần làm; người dùng bấm mới chạy. Các loại:
   · assign {text}: giao agent của task làm. text là yêu cầu ĐẦY ĐỦ, tự đứng được (agent không thấy cuộc trao đổi): làm gì, ở đâu, tiêu chí xong.
-  · doc_part {part, text}: (task tài liệu / phân tích) sửa một phần — part đúng tiêu đề phần trong tài liệu.
+  · doc_part {part, text}: (task tài liệu / phân tích) sửa một phần — part đúng tiêu đề mục trong tài liệu (mục ## hoặc mục con ###).
   · pick_mockup: (task code) lấy code UI mockup đã chốt vào nhánh task.
   · sdk_test {all}: (task SDK) chạy test — all=true chạy toàn bộ.
   · self_review: (task code) cho chạy tự review thay đổi.

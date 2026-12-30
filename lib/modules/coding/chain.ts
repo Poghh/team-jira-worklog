@@ -5,7 +5,7 @@ import path from 'node:path'
 
 import { getRepo } from '../code-review/config'
 import { getCodingConfig, syncOf } from './config'
-import { mockupOnce } from './mockup-once'
+import { mockupOnce, remockSettled } from './mockup-once'
 import { docHash, stripFrontMatter } from './doc-storage'
 import { docFingerprint } from './drive'
 import { contains, fetchOrigin, mergeBase, newOnMaster } from './git'
@@ -46,6 +46,8 @@ interface Basis {
   scanNow?: boolean
   /** Batches of held changes (change request ids) already taken as followed by this UI-mockup task. */
   absorbed?: string[]
+  /** A redone mockup: when the user settled it (settleRemock). */
+  remockSettled?: string
   /** The agent's answer to the last follow-up: no impact / updated — shown until looked at */
   lastCheck?: { at: number; what: string[]; verdict: CheckVerdict; summary: string }
 }
@@ -393,7 +395,14 @@ export async function scanChain(f: FeatureRow, act: boolean): Promise<ChainItem[
           // Being mocked up again in a newer mockup task: that one is made from the new description.
           const again = tasks.find((x) => x.uiMockup && x.repoId === t.repoId && x.id !== t.id && x.state !== 'merged' && x.state !== 'stopped')!
           const done = ['ready', 'committed', 'pushed', 'pr'].includes(again.state)
-          out.push({
+          const next = parseBasis(getTaskRow(again.id)?.basis ?? '')
+          // Settled by the user, nothing asked of it since: nothing to settle again. A description changed after that is the newer
+          // task's to follow (it is sent there); once it has, the merged ones it replaced take it too.
+          if (done && remockSettled(next.remockSettled, listMessages(again.id))) {
+            if (docKeys.every((k) => next.src[k] === inputs.get(k)!.hash)) take(docKeys)
+          }
+          // Several merged mockups before it: one line, they all wait on the same task.
+          else if (!out.some((x) => x.taskId === again.id && x.what.startsWith(MOCKUP_AGAIN))) out.push({
             taskId: again.id,
             title: t.title,
             step: stepOf(t),

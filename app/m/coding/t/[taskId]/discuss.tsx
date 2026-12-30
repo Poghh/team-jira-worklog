@@ -50,6 +50,8 @@ export function Discuss({
   const [deep, setDeep] = useState(false)
   const [drag, setDrag] = useState(false)
   const [msg, setMsg] = useState('')
+  /** Why a proposed action did not run, said under its own button. */
+  const [failed, setFailed] = useState<{ key: string; text: string } | null>(null)
   const [sending, setSending] = useState(false)
   const [busy, start] = useTransition()
   const box = useRef<HTMLTextAreaElement>(null)
@@ -109,10 +111,13 @@ export function Discuss({
       onTab(a.tab ?? 'result')
       return
     }
+    setFailed(null)
+    setMsg('')
     start(async () => {
       const r = await discussRunAction(m.id, i)
       if (r.needsBranch) onNeedsBranch(r.text ?? '')
-      setMsg(r.message)
+      if (r.ok) setMsg(r.message)
+      else if (!r.needsBranch) setFailed({ key: `${m.id}:${i}`, text: r.message })
       await load()
       await onRan()
     })
@@ -246,6 +251,7 @@ export function Discuss({
                             </details>
                           )}
                           {done && <span className="text-[11.5px] text-good">✓ {done}</span>}
+                          {failed?.key === `${m.id}:${i}` && <span className="text-[12px] text-crit">Chưa chạy được: {failed.text}</span>}
                         </div>
                       )
                     })}

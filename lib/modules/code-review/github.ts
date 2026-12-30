@@ -127,7 +127,7 @@ async function gh<T>(pathname: string, init?: { method: 'POST'; body: unknown })
   return ghFetch<T>(pathname, init)
 }
 
-async function ghFetch<T>(pathname: string, init?: { method: 'POST'; body: unknown }): Promise<T> {
+async function ghFetch<T>(pathname: string, init?: { method: 'POST'; body: unknown }, text = false): Promise<T> {
   noteCall(`${init?.method ?? 'GET'} ${pathname.replace(/^\/repos\/[^/]+\/[^/]+/, '/repos/:repo')}`)
   // Before anything leaves the machine: only the comment / review endpoints
   // may be written to, whatever the token itself is allowed to do.
@@ -172,7 +172,7 @@ async function ghFetch<T>(pathname: string, init?: { method: 'POST'; body: unkno
             : `GitHub trả ${res.status}.${detail ? ` (${detail})` : ''}`
     throw new GithubError(hint)
   }
-  return (await res.json()) as T
+  return (text ? await res.text() : await res.json()) as T
 }
 
 interface RawPull {
@@ -712,6 +712,16 @@ export async function viewerLogin(): Promise<string> {
 export async function pullState(repo: string, number: number): Promise<{ open: boolean; mergedAt: string | null }> {
   const p = await gh<{ state: 'open' | 'closed'; merged_at: string | null }>(`/repos/${repo}/pulls/${number}`)
   return { open: p.state === 'open', mergedAt: p.merged_at }
+}
+
+/** The CI jobs on a commit (the latest run of each) — one GET, cached like every read. */
+export async function checkRuns(repo: string, sha: string): Promise<Array<{ id: number; name: string; status: string; conclusion: string | null; html_url: string }>> {
+  return (await gh<{ check_runs: Array<{ id: number; name: string; status: string; conclusion: string | null; html_url: string }> }>(`/repos/${repo}/commits/${sha}/check-runs?per_page=100`)).check_runs
+}
+
+/** A GitHub Actions job's log as text: only on the user's click (it can be a few MB). The token needs «Actions: Read». */
+export async function jobLog(repo: string, jobId: number): Promise<string> {
+  return ghFetch<string>(`/repos/${repo}/actions/jobs/${jobId}/logs`, undefined, true)
 }
 
 /** PRs from one branch into another (any state) — GET only; used by the Coding module to know a task was merged. */

@@ -11,7 +11,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { hasMarkers } from '@/lib/modules/coding/conflict-text'
-import { commitFiles, diffFiles, mergeConflicts, mergeEnv, mergeMessage, merging, unmergedFiles, worktreeEdits } from '@/lib/modules/coding/git'
+import { beyondMerge, commitFiles, envMerge, diffFiles, mergeConflicts, mergeEnv, mergeMessage, merging, unmergedFiles, worktreeEdits } from '@/lib/modules/coding/git'
 
 const root = mkdtempSync(path.join(os.tmpdir(), 'resolve-git-'))
 const origin = path.join(root, 'origin.git')
@@ -69,6 +69,19 @@ try {
   assert.equal(await merging(dir), false, 'merge committed')
   assert.equal(git(dir, 'rev-list', '--parents', '-n', '1', 'HEAD').trim().split(' ').length, 3, 'a merge commit (two parents)')
   assert.equal(git(dir, 'status', '--porcelain'), '', 'nothing left')
+
+  // Changed for the environment outside the conflicts: found in the merge commit itself, amended in, or not committed.
+  const m1 = await envMerge(dir, 'develop')
+  assert.equal(m1?.sha, git(dir, 'rev-parse', 'HEAD').trim())
+  const beyond = async () => (await beyondMerge(dir, m1!.ours, m1!.theirs, ['a.txt'])).map((x) => x.path).sort()
+  assert.deepEqual(await beyond(), ['d.txt'], 'the conflicted file is not one of them')
+  writeFileSync(path.join(dir, 'b.txt'), 'b2\n')
+  writeFileSync(path.join(dir, 'e.txt'), 'e\n')
+  assert.deepEqual(await beyond(), ['b.txt', 'd.txt', 'e.txt'], 'not committed yet')
+  git(dir, 'add', '.')
+  git(dir, 'commit', '-q', '--amend', '--no-edit')
+  assert.deepEqual(await beyond(), ['b.txt', 'd.txt', 'e.txt'], 'amended into the merge')
+  assert.notEqual((await envMerge(dir, 'develop'))?.sha, m1?.sha, 'the merge found again after an amend')
   console.log('coding resolve git: ok')
 } finally {
   rmSync(root, { recursive: true, force: true })

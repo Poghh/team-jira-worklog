@@ -11,6 +11,7 @@ import { db } from '@/lib/db'
 import { sdkReleaseRun } from '@/lib/db/schema'
 
 import { pairedTasks } from './deps'
+import { taskScope } from './scope'
 import { EMBED_MARK } from './sdk-embed'
 import { getTaskRow, insertMessage, listFeatures, listTasks, patchTask } from './store'
 
@@ -28,7 +29,9 @@ export interface SdkRelease {
   at: number
   /** Where it was released: the Release SDK module, or the GitHub workflow. */
   source: 'module' | 'github'
-  /** The release holds the SDK task's code as it is now (same commit, nothing uncommitted on top). */
+  /** Built from the task's branch, or from its parent branch once the task was merged there. */
+  branch: string
+  /** The release holds the SDK task's code as it is now (its commit is in it, nothing uncommitted on top). */
   current: boolean
   /** The released commit's title, and what came on the branch after it (not in the release). */
   title: string
@@ -112,30 +115,76 @@ async function isBranchRelease(sdkWorktree: string, branch: string, head: string
   return mine
 }
 
+/** Squash merged: the task's commits are not in `commitSha`, but one commit on the way there has the task's files as the task left them. */
+async function squashedInto(dir: string, head: string, commitSha: string): Promise<boolean> {
+  const out = (args: string[]) =>
+    run('git', ['-C', dir, ...args], { timeout: 15_000, maxBuffer: 16 << 20 })
+      .then((x) => x.stdout)
+      .catch(() => '')
+  const base = (await out(['merge-base', head, commitSha])).trim()
+  const files = base ? (await out(['diff', '--name-only', '-z', '--no-renames', base, head])).split('\0').filter(Boolean) : []
+  if (!files.length) return false
+  for (const c of (await out(['rev-list', '--first-parent', '--max-count=100', `${base}..${commitSha}`])).split('\n').filter(Boolean)) {
+    const same = await run('git', ['-C', dir, 'diff', '--quiet', head, c, '--', ...files], { timeout: 15_000 }).then(() => true, () => false)
+    if (same) return true
+  }
+  return false
+}
+
+/** A release of the parent branch that holds all of the task's code: the task was merged there before it was built. */
+export async function holdsMergedTask(sdkWorktree: string, parent: string, head: string, commitSha: string): Promise<boolean> {
+  if (!parent || !head || !commitSha || SHARED_BRANCHES.includes(parent)) return false
+  const key = `${sdkWorktree}|${parent}|${head}|merged|${commitSha}`
+  const memo = mineMemo.get(key)
+  if (memo !== undefined) return memo
+  const has = (a: string, b: string) =>
+    run('git', ['-C', sdkWorktree, 'merge-base', '--is-ancestor', a, b], { timeout: 15_000 })
+      .then(() => true)
+      .catch(() => false)
+  let ok = (await has(commitSha, `refs/remotes/origin/${parent}`)) && ((await has(head, commitSha)) || (await squashedInto(sdkWorktree, head, commitSha)))
+  for (const b of SHARED_BRANCHES) if (ok && (await has(commitSha, `refs/remotes/origin/${b}`))) ok = false
+  // Only a yes is kept: a no may only mean that the commit is not fetched yet.
+  if (ok) mineMemo.set(key, ok)
+  return ok
+}
+
+/** When a version of the package repo was released (seconds), 0 = not known. */
+export async function releasedAt(componentsRepo: string, version: string): Promise<number> {
+  if (!componentsRepo || !version) return 0
+  return (await githubReleases(componentsRepo)).find((r) => r.version === version)?.at ?? 0
+}
+
 /**
- * The latest release of an SDK task's branch, from the Release SDK module or GitHub. `componentsRepo` (the package
- * repo, `owner/name`) turns GitHub on; without it only the module's runs count.
+ * The latest release of an SDK task's branch, from the Release SDK module or GitHub — or of its `parent` branch, once
+ * the task was merged there. `componentsRepo` (the package repo, `owner/name`) turns GitHub on; without it only the
+ * module's runs count.
  */
-export async function sdkReleaseOf(sdkWorktree: string, branch: string, componentsRepo = ''): Promise<SdkRelease | null> {
+export async function sdkReleaseOf(sdkWorktree: string, branch: string, componentsRepo = '', parent = ''): Promise<SdkRelease | null> {
   if (!branch) return null
-  const r = db
-    .select()
-    .from(sdkReleaseRun)
-    .where(and(eq(sdkReleaseRun.branch, branch), eq(sdkReleaseRun.state, 'ok'), eq(sdkReleaseRun.localOnly, false)))
-    .orderBy(desc(sdkReleaseRun.startedAt))
-    .limit(1)
-    .get()
+  const lastRun = (b: string) =>
+    db
+      .select()
+      .from(sdkReleaseRun)
+      .where(and(eq(sdkReleaseRun.branch, b), eq(sdkReleaseRun.state, 'ok'), eq(sdkReleaseRun.localOnly, false)))
+      .orderBy(desc(sdkReleaseRun.startedAt))
+      .limit(1)
+      .get()
+  const r = lastRun(branch)
   const out = (args: string[]) =>
     run('git', ['-C', sdkWorktree, ...args])
       .then((x) => x.stdout.trim())
       .catch(() => '')
   const head = await out(['rev-parse', 'HEAD'])
-  let best: { version: string; commitSha: string; at: number; source: SdkRelease['source'] } | null = r ? { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, source: 'module' } : null
+  let best: Pick<SdkRelease, 'version' | 'commitSha' | 'at' | 'source' | 'branch'> | null = r ? { version: r.version, commitSha: r.commitSha, at: r.endedAt ?? r.startedAt, source: 'module', branch } : null
+  const up = parent && parent !== branch ? lastRun(parent) : undefined
+  if (up && (!best || (up.endedAt ?? up.startedAt) > best.at) && (await holdsMergedTask(sdkWorktree, parent, head, up.commitSha)))
+    best = { version: up.version, commitSha: up.commitSha, at: up.endedAt ?? up.startedAt, source: 'module', branch: parent }
   if (componentsRepo)
     for (const g of await githubReleases(componentsRepo)) {
       if (best && g.at <= best.at) continue
       if (best?.version === g.version) continue
-      if (await isBranchRelease(sdkWorktree, branch, head, g)) best = { ...g, source: 'github' }
+      if (await isBranchRelease(sdkWorktree, branch, head, g)) best = { ...g, source: 'github', branch }
+      else if (parent !== branch && (await holdsMergedTask(sdkWorktree, parent, head, g.commitSha))) best = { ...g, source: 'github', branch: parent }
     }
   if (!best) return null
   const dirty = await run('git', ['-C', sdkWorktree, 'status', '--porcelain', '--untracked-files=no'])
@@ -146,7 +195,9 @@ export async function sdkReleaseOf(sdkWorktree: string, branch: string, componen
     .split('\n')
     .filter(Boolean)
     .map((l) => ({ sha: l.split('\t')[0], title: l.split('\t').slice(1).join('\t') }))
-  return { ...best, current: !!head && best.commitSha === head && !dirty, title, after, dirty }
+  // Merged by squash: its commits are in that release under another sha.
+  if (best.branch !== branch) after.length = 0
+  return { ...best, current: !!head && !dirty && (best.commitSha === head || best.branch !== branch), title, after, dirty }
 }
 
 /** The SDK package entry in project.yml: its lines (start..end exclusive). */
@@ -220,7 +271,7 @@ export async function tickSdkReleases(): Promise<void> {
       if (!isRustSdk(sdk.worktree)) continue
       const apps = pairedTasks(f.id, sdk.id).filter((p) => p.worktree && !isRustSdk(p.worktree))
       if (!apps.length) continue
-      const rel = await sdkReleaseOf(sdk.worktree, sdk.branch, await componentsRepoOf(apps[0].worktree))
+      const rel = await sdkReleaseOf(sdk.worktree, sdk.branch, await componentsRepoOf(apps[0].worktree), taskScope(sdk, f).base)
       if (!rel) continue
       for (const app of apps) {
         const row = getTaskRow(app.id)
@@ -236,7 +287,7 @@ export async function tickSdkReleases(): Promise<void> {
         insertMessage({
           taskId: app.id,
           role: 'app',
-          body: `📦 SDK ${label} đã phát hành bản **${rel.version}** (${rel.source === 'github' ? 'GitHub Actions' : 'Release SDK'}, nhánh ${sdk.branch}).${rel.current ? '' : ' ⚠ Bản này chưa có code SDK mới nhất (code đã đổi sau commit được phát hành).'} App đang ghim ${pinned || '?'}. Bấm «Ghim ${rel.version}» ở dòng SDK đầu trang để bỏ SDK local, ghim bản này và nhờ agent build / test / commit.`,
+          body: `📦 SDK ${label} đã phát hành bản **${rel.version}** (${rel.source === 'github' ? 'GitHub Actions' : 'Release SDK'}, nhánh ${rel.branch}).${rel.current ? '' : ' ⚠ Bản này chưa có code SDK mới nhất (code đã đổi sau commit được phát hành).'} App đang ghim ${pinned || '?'}. Bấm «Ghim ${rel.version}» ở dòng SDK đầu trang để bỏ SDK local, ghim bản này và nhờ agent build / test / commit.`,
           state: 'done',
         })
       }

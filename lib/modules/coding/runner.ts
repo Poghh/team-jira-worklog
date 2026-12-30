@@ -20,6 +20,7 @@ import { blankItem } from '@/lib/batch/model'
 import { type LogLine, allResults, bootTime, lastResult, parseLog, pidAlive, readLog, strayLines } from '../code-review/proc'
 import { getCodingConfig, memberSlug, syncOf, taskPrefixesOf, xcodeEnv } from './config'
 import { lintCommands } from './lint'
+import { sdkMockRule } from './sdk-mocks'
 import { PAUSED_MSG, isPaused } from '@/lib/pause'
 import { docFingerprint, folderExists, writeStatus } from './drive'
 import { heldByMate, noSpecRepos, readTeam, reviewsFor, sharedDocKey, writeTeamFile, yieldReclaimed } from './team'
@@ -31,12 +32,13 @@ import { branchWhere, commitsWithFiles, ensureDetachedWorktree, ensureWorktree, 
 import { AGENT_ALLOWED_TOOLS, AGENT_DISALLOWED_TOOLS, AGENT_FLAGS, INVESTIGATE_ALLOWED_TOOLS, INVESTIGATE_DISALLOWED_TOOLS, agentEnv } from './guard'
 import { type Stage, stagePick } from './stages'
 import { noteModelSeen } from './model-seen'
+import { testCommand } from './resolve-tests'
 import { applyEdits, parseSectionMessage, replaceParts, sectionMessage, sectionState, splitSections, withheldNote, withheldParts } from './sections'
 import { PEER_ASK, PEER_REPLY, peerRefusal, peerRounds } from './peer-asks'
 import { CASES_ONLY_TAG, TOOL_ASK_HEAD, scopeLines, isLibraryRepo, AGENT_SCHEMA, RESOLVE_SCHEMA, DOC_CHANGE_HINT, ANALYZE_SCHEMA, type AgentResult, CHANGE_SCHEMA, DOC_SCHEMA, IMPACT_SCHEMA, SECTION_SCHEMA, TASK_STATE_LABEL, PLAN_SCHEMA, cleanSvg, parseSteps, slugify, specFileFor, LESSONS_SCHEMA, INVESTIGATE_SCHEMA, REQUEST_SCHEMA, isRequestKey, REVIEW_SCHEMA, docFileFor, parsePublish, type ReviewResult, mustFix, parseReviewResult, type TaskMode, type TaskState, featureRefRepos, featureRepos, isItemKind, isTaskMode, parseAgentResult } from './model'
 import { mergeCases } from './merge-cases'
 import { shareTestingSoon, takeMateRequests } from './mate-testing'
-import { othersBlock, othersOpen, replaceItems } from './change-overlap'
+import { othersBlock, othersOpen, replaceItems, settleTalks } from './change-overlap'
 import { taskScope } from './scope'
 import { fullSuitePassed } from './test-rerun'
 import { SHARED_RULES_HINT, addMockupRules, rulesBlock, rulesOf } from './mockup-rules'
@@ -395,13 +397,13 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         if (!sb) throw new Error('Task đồng bộ thiếu thông tin nhánh.')
         const { ensureSyncWorktree } = await import('./git')
         workdir = await ensureSyncWorktree(repo.localPath, cfg.worktreeRoot, `sync_${sb.target.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, sb.startSha)
-        resolveText = await prepareSync({ ...task, worktree: workdir }, workdir)
+        resolveText = await prepareSync({ ...task, worktree: workdir }, workdir, testCommand(cfg, workdir, repo.id))
       } else if (mode === 'resolve') {
         // Cut from the work's branch, the environment merged in and left uncommitted: the agent settles the conflicts.
         // The repos share resolve branch names (same work, same environment): the folder names the repo too.
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, `${task.branch.replace(/[^A-Za-z0-9._-]+/g, '_')}_${repo.id.slice(0, 8)}`, task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         const { prepareResolve } = await import('./resolve')
-        resolveText = await prepareResolve(task, workdir, scope.base, scope.target, taskPrefixesOf(cfg, repo.id))
+        resolveText = await prepareResolve(task, workdir, scope.base, scope.target, taskPrefixesOf(cfg, repo.id), testCommand(cfg, workdir, repo.id))
       } else if (mode === 'code') {
         workdir = await ensureWorktree(repo.localPath, cfg.worktreeRoot, task.branch.replace(/[^A-Za-z0-9._-]+/g, '_'), task.branch, scope.base, taskPrefixesOf(cfg, repo.id))
         await prepareWorktree(taskId, workdir, cfg.repoTests[repo.id]?.setup ?? '', xcodeEnv(cfg, repo.id))
@@ -530,7 +532,7 @@ async function startTurnClaimed(taskId: number, extra: string): Promise<Started>
         : sectionTurn
         ? await sectionPrompt(task, feature, mode, queued)
         : resume && !(mode === 'sync' && resolveText)
-          ? `${followUpPrompt(queued, extra, readOnly)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt).' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
+          ? `${followUpPrompt(queued, extra, readOnly)}${mode === 'doc' ? `\n${DOC_OUTPUT_RULE}` : ''}${feature.kind === 'request' ? `\n${replyLangLine(feature)}` : ''}${mode === 'resolve' || mode === 'sync' ? '\n`resolutions`: một mục cho mỗi file bạn xử lý ở lượt này (file conflict, hoặc file sửa thêm với state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận resolve có đổi hành vi so với từng phía không (viết lại đầy đủ mỗi lượt). `tests`: lệnh test đã chạy ở lượt này và kết quả. Merge đã commit rồi mà lượt này sửa thêm file: `commits` một mục, message theo kiểu commit của repo.' : ''}${mode === 'code' && testCommand(cfg, workdir, task.repoId).includes('-destination') ? `\n${SIM_RULE} Lệnh test: \`${testCommand(cfg, workdir, task.repoId)}\`` : ''}${rules ? `\n${rules}` : ''}${compareNote ? `\n${compareNote}` : ''}`
           : resolveText
           ? `${resolveText}${extra ? `\n\n${extra}` : ''}${queued.some((q) => q.body.trim()) ? `\n\nNgười dùng nhắn:\n"""\n${queued.map((q) => q.body.trim()).filter(Boolean).join('\n\n')}\n"""` : ''}`
           : `${await firstPrompt(task, feature, cfg, workdir, queued, mode, repo.name, scope.base, others)}${peerText ? `\n\n${peerText}` : ''}${compareNote ? `\n\n${compareNote}` : ''}${rules ? `\n${rules}` : ''}${handover ? `\n\n${handover}` : ''}${extra ? `\n\n${extra}` : ''}`
@@ -693,16 +695,6 @@ function lintRule(repoId: string, workdir: string): string {
   return `- Kiểm format / lint giống CI — BẮT BUỘC sạch trước khi kết thúc lượt (app chạy lại trước khi push, lỗi là không push được): ${cmds.map((c) => `\`${c}\``).join(', ')} — đứng ở \`${workdir}\`, chạy từng lệnh riêng đúng nguyên văn, không nối thêm && / |. Lỗi format: sửa bằng chính công cụ đó trên file bạn đã sửa (vd \`swiftformat <file>\`; Rust: đúng lệnh trên, bỏ \`-- --check\` — KHÔNG dùng \`cargo fmt\` thường: bản stable bỏ qua luật xuống dòng comment nên báo sạch mà CI vẫn đỏ), không format cả repo bằng tay, không sửa file ngoài thay đổi của task. Cảnh báo / lỗi lint trong file bạn sửa: sửa code cho hết (không tắt rule, không thêm \`// swiftlint:disable\`). Lỗi có sẵn ở file task không đụng (từ nhánh gốc): không sửa, chỉ nêu trong câu trả lời — app tách riêng phần đó. Kết quả lint KHÔNG ghi vào \`tests\` (\`tests\` chỉ là unit / UI test).`
 }
 
-function testCommand(cfg: ReturnType<typeof getCodingConfig>, workdir: string, repoId: string): string {
-  const own = cfg.repoTests[repoId]
-  if (own?.command) return own.command
-  const scheme = own?.scheme || cfg.scheme
-  if (!scheme) return ''
-  const extra = own?.testArgs || cfg.testArgs
-  const derived = path.join(path.dirname(workdir), `.derived-${path.basename(workdir)}`)
-  return `xcodebuild test -scheme '${scheme}' -destination '${own?.destination || cfg.destination}' -derivedDataPath '${derived}'${extra ? ` ${extra}` : ''}`
-}
-
 async function firstPrompt(
   task: NonNullable<ReturnType<typeof getTaskRow>>,
   feature: NonNullable<ReturnType<typeof getFeature>>,
@@ -782,6 +774,7 @@ async function firstPrompt(
     mode === 'code' ? `- Lệnh chạy test: ${test ? `\`${test}\`` : '(chưa cấu hình scheme cho repo này — hỏi người dùng nếu cần chạy test)'}` : '',
     mode === 'code' && test.includes('-destination') ? `- ${SIM_RULE}` : '',
     mode === 'code' ? lintRule(task.repoId, workdir) : '',
+    mode === 'code' && !task.uiMockup ? sdkMockRule(workdir) : '',
     mode === 'code' && cfg.repoTests[task.repoId]?.xcode ? `- Repo này build bằng ${path.basename(cfg.repoTests[task.repoId]!.xcode!, '.app')} (DEVELOPER_DIR đã đặt sẵn — xcodebuild / xcrun tự dùng bản này). Không đổi xcode-select, không gọi Xcode khác.` : '',
     task.uiMockup ? `- Các màn trong mô tả chức năng của app này (\`mockup_options.screen\` ghi ĐÚNG một tên trong đây, kể cả màn bạn vẽ thêm ngoài màn được yêu cầu): ${(listTasks(feature.id).find((t) => t.mode === 'doc' && t.docKind === 'spec' && t.repoId === task.repoId)?.result?.screens ?? []).map((x) => `«${x.name}»`).join(', ') || '(chưa có)'}` : '',
     `- Quy tắc team và hướng dẫn công đoạn: thư mục ${KIT} — ĐỌC \`stages/${isSpec(task) && mode === 'doc' ? 'spec.md' : task.uiMockup ? 'ui-mockup.md' : stageFile(mode, feature.kind, task.bug)}\` và mọi file trong \`team/\` trước khi làm.`,
@@ -1466,7 +1459,7 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     let agreedNow = 0
     for (const id of about) {
       const t = threads.find((x) => x.id === id)
-      const n = out?.threadNotes.find((x) => x.thread === id)
+      const n = out?.threadNotes.find((x) => !x.cr && x.thread === id)
       // Just this thread (the user asked about it): the full reply goes in; several at once: each thread's own note.
       const note = about.length === 1 ? said || n?.note || '' : n?.note || ''
       if (t && note) t.messages.push({ from: 'agent', text: note, at })
@@ -1490,7 +1483,7 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     await saveChange(feature.folder, next)
     return
   }
-  const applyNext = Boolean(cr.applyNext && out && out.status !== 'blocked')
+  const applyNext = Boolean(cr.applyNext && out?.status === 'done')
   const checkedWith = out && out.status !== 'blocked' ? checkedWithOf(getTaskRow(taskId)?.basis ?? '') : undefined
   const saved: ChangeRequest = {
     ...cr,
@@ -1517,6 +1510,21 @@ async function saveChangeScan(feature: NonNullable<ReturnType<typeof getFeature>
     for (const c of merged) await saveChange(feature.folder, c)
     if (merged.length)
       insertMessage({ taskId, role: 'app', body: `Đã bỏ phần trùng với CR khác: ${merged.map((c) => `${c.id} mục ${c.items.filter((i) => i.mergedInto === saved.id && i.at === at).map((i) => i.n).join(', ')}`).join('; ')}. Cần giữ riêng thì bấm «Mở lại» ở mục đó.`, state: 'done' })
+  }
+  // Questions other requests still wait on a team for, answered by what this one read: closed there. When none is left
+  // open, that request folds the answers into its items (its turn also compares them with this one's).
+  if (out && out.status !== 'blocked' && out.threadNotes.some((n) => n.cr)) {
+    for (const c of settleTalks(await listChanges(feature.folder), saved, out.threadNotes, at)) {
+      const closed = c.threads!.filter((t) => t.status === 'agreed' && t.messages.at(-1)?.at === at)
+      const fold = Boolean(c.taskId && getTaskRow(c.taskId)) && c.threads!.every((t) => t.status === 'agreed')
+      // Not applied by itself while this request still asks the user something: the answer may touch the same parts.
+      await saveChange(feature.folder, fold ? { ...c, status: 'scanning', applyNext: out.status === 'done' } : c)
+      if (fold) {
+        await writeAgreedDecision(feature.folder, c, feature.jiraKey).catch(() => {})
+        insertMessage({ taskId: c.taskId, role: 'user', body: updateItemsMessage(c), state: 'queued' })
+      }
+      insertMessage({ taskId, role: 'app', body: `${c.id}: đã chốt ${closed.map((t) => `${t.id} (hỏi ${t.to})`).join(', ')} vì ${cr.id} đã có câu trả lời.${fold ? ` Agent của ${c.id} cập nhật danh sách mục ngay sau đây.` : ''} Chưa đúng thì bấm «Mở lại» ở cuộc trao đổi đó.`, state: 'done' })
+    }
   }
   // Hands-off: the items now carry what was agreed — apply the document ones (undo stays possible).
   if (applyNext) {

@@ -4,9 +4,10 @@ import fs from 'node:fs/promises'
 import path from 'node:path'
 
 import { lintCommands } from './lint'
+import { meetingTestsRule } from './resolve-tests'
 import { parseMergeDiff, resolveCounts } from './combined-diff'
 import { hasMarkers, hunksOf, type ConflictHunk } from './conflict-text'
-import { changes, contains, currentBranch, mergeConflicts, blobText, mergeEnv, merging, unmergedFiles, worktreeEdits, diffFiles, mergeCommitDiff, mergeBaseText, mergeSidesText, rebasing } from './git'
+import { beyondMerge, envMerge, changes, contains, currentBranch, mergeConflicts, blobText, mergeEnv, merging, unmergedFiles, worktreeEdits, diffFiles, mergeCommitDiff, mergeBaseText, mergeSidesText, rebasing } from './git'
 import { resolveEnvOf } from './guard'
 import { type TaskRow, getTaskRow, patchTask } from './store'
 
@@ -118,7 +119,7 @@ export async function conflictPreview(repoPath: string, head: string, env: strin
  * Before the agent's first turn: the environment merged into the resolve branch (once — a merge in progress or
  * already committed is left as it is), its conflicted files noted. Returns the agent's prompt.
  */
-export async function prepareResolve(task: TaskRow, workdir: string, base: string, env: string, prefixes: string[]): Promise<string> {
+export async function prepareResolve(task: TaskRow, workdir: string, base: string, env: string, prefixes: string[], testCmd = ''): Promise<string> {
   if (resolveEnvOf(task.branch, prefixes) !== env) throw new Error(`Nhánh "${task.branch}" không phải nhánh resolve cho ${env}.`)
   if ((await currentBranch(workdir)) !== task.branch) throw new Error(`Worktree không ở nhánh "${task.branch}".`)
   const had = resolveBasisOf(task.basis)
@@ -135,6 +136,7 @@ export async function prepareResolve(task: TaskRow, workdir: string, base: strin
   }
   saveBasis(task.id, { ...(had ?? {}), env, files })
   const lint = lintCommands(task.repoId, workdir)
+  const testRule = await meetingTestsRule(workdir, `refs/remotes/origin/${base}`, `refs/remotes/origin/${env}`, testCmd)
   return [
     `# Resolve conflict ${task.jiraKey} · ${base} → ${env}`,
     '',
@@ -148,7 +150,7 @@ export async function prepareResolve(task: TaskRow, workdir: string, base: strin
     '3. File sinh ra / cấu hình (project.pbxproj, Package.resolved, *.lock, project.yml, file strings): gộp đủ mục của cả hai phía (không trùng id, không mất file / target / package). Package.resolved và lock: đúng phiên bản mà cấu hình gói sau khi gộp yêu cầu. Repo dùng XcodeGen: sửa project.yml cho hết conflict rồi chạy `xcodegen generate` (không nối lệnh khác bằng && / |) để sinh lại project.pbxproj; Package.resolved: `xcodebuild -resolvePackageDependencies`. Chỉ báo bị chặn quyền khi đã chạy thử và bị từ chối thật.',
     '4. Xoá hết dấu `<<<<<<<` `=======` `>>>>>>>`. Chỉ sửa những gì cần để hết conflict và build được; sửa thêm chỗ khác (vd code của việc gọi API môi trường vừa đổi) thì nói rõ trong summary.',
     '5. Không chạy lệnh git ghi (add, commit, merge, checkout, restore, reset, stash, rebase) — app tự stage và tạo merge commit khi người dùng duyệt.',
-    `6. Kiểm: build / compile được thì chạy (không cần chạy cả bộ test). ${buildDirRule(workdir)}${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong các file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} \`tests\`: lệnh đã chạy, hoặc command rỗng, passed 0, failed 0 và note vì sao không chạy.`,
+    `6. Kiểm: build / compile được thì chạy. ${buildDirRule(workdir)}${lint.length ? ` Lệnh format / lint của CI (chạy riêng từng lệnh, chỉ sửa trong các file conflict): ${lint.map((l) => `\`${l}\``).join(' · ')}.` : ''} \n   ${testRule}\n   \`tests\`: lệnh test đã chạy và số pass / fail; không chạy được thì command rỗng, passed 0, failed 0 và note vì sao.`,
     '7. Kết quả theo schema: status `done` khi mọi file hết conflict; `question` khi hai phía đổi cùng một hành vi theo hai cách và không đoán được nên giữ cách nào (nêu rõ 2 phương án). `resolutions`: một mục cho MỖI file conflict (và mỗi file sửa thêm, state `extra`) — conflict gì, gộp ra sao, chỗ người duyệt nên xem kỹ. `impact`: kết luận cho người duyệt — `none` khi chỉ ghép nguyên văn code hai phía (hành vi mỗi bên như cũ), `behavior` khi phải viết / sửa / bỏ code làm hành vi khác đi so với một phía (đổi ở đâu, hành vi gì, nên test gì). `summary` tiếng Việt, ngắn: tổng thể và điều còn chờ. `commits`, `cases` để rỗng.',
   ]
     .filter((x) => x !== '')
@@ -170,7 +172,7 @@ export interface ResolveFile {
 }
 
 /** Where a resolve task's merge stands in its worktree. */
-export async function resolveState(t: TaskRow): Promise<{ merging: boolean; merged: boolean; files: ResolveFile[]; extra: string[] }> {
+export async function resolveState(t: TaskRow): Promise<{ merging: boolean; merged: boolean; files: ResolveFile[]; extra: string[]; fix: string[] }> {
   const r = resolveBasisOf(t.basis)
   const dir = t.worktree
   // A sync task's rebase stopped at a conflict reads like a merge in progress (unmerged index, stages 1–3).
@@ -184,7 +186,47 @@ export async function resolveState(t: TaskRow): Promise<{ merging: boolean; merg
   // Other files the agent changed on top of the merge (not staged by it).
   const conflicted = new Set(r?.files ?? [])
   const extra = inMerge ? (await worktreeEdits(dir)).filter((f) => !conflicted.has(f)) : []
-  return { merging: inMerge, merged, files, extra }
+  // The merge is committed and something was fixed after it (a test, what CI found): its own commit.
+  const fix = merged ? await worktreeEdits(dir) : []
+  return { merging: inMerge, merged, files, extra, fix }
+}
+
+/** A file changed for the environment, outside the conflicts: a test, the app's logic, or a config / generated file. */
+export interface AdaptFile {
+  path: string
+  kind: 'test' | 'logic' | 'config'
+  added: number
+  removed: number
+  diff: string
+  cut: boolean
+}
+
+export function adaptKind(file: string): AdaptFile['kind'] {
+  if (/(^|\/)(tests?|[^/]*Tests|__tests__)\/|(^|\/)tests?\.rs$|(_test|_tests|Tests?|\.test|\.spec)\.[a-z]+$/.test(file)) return 'test'
+  return /\.(pbxproj|resolved|lock|toml|ya?ml|json|plist|xcconfig|entitlements|strings|stringsdict|xcstrings|md)$/.test(file) ? 'config' : 'logic'
+}
+
+const ADAPT_SHOWN = 60_000
+
+export async function resolveAdapts(t: TaskRow): Promise<AdaptFile[]> {
+  const r = resolveBasisOf(t.basis)
+  const m = r ? await envMerge(t.worktree, r.env) : null
+  if (!r || !m?.ours || !m.theirs) return []
+  const rank = { logic: 0, test: 1, config: 2 }
+  return (await beyondMerge(t.worktree, m.ours, m.theirs, r.files))
+    .map(({ path: p, diff }) => {
+      const lines = diff.slice(diff.search(/^@@/m)).split('\n')
+      const n = (c: string) => lines.filter((l) => l.startsWith(c)).length
+      return { path: p, kind: adaptKind(p), added: n('+'), removed: n('-'), diff: diff.slice(0, ADAPT_SHOWN), cut: diff.length > ADAPT_SHOWN }
+    })
+    .sort((a, b) => rank[a.kind] - rank[b.kind] || a.path.localeCompare(b.path))
+}
+
+/** The merge commit as it is on the branch now (it may have been amended since the app made it). */
+export async function mergeShaOf(t: TaskRow): Promise<string | undefined> {
+  const r = resolveBasisOf(t.basis)
+  if (!r || t.mode !== 'resolve') return r?.mergeSha
+  return (await envMerge(t.worktree, r.env).catch(() => null))?.sha || r.mergeSha
 }
 
 export interface ImpactFile {
@@ -209,14 +251,14 @@ export interface ImpactFile {
  * beside the merge) are where behaviour may differ from a side.
  */
 export async function resolveImpact(t: TaskRow, settled: string[], extra: string[], inMerge: boolean): Promise<ImpactFile[]> {
-  const r = resolveBasisOf(t.basis)
+  const sha = inMerge ? undefined : await mergeShaOf(t)
   const out: ImpactFile[] = []
   for (const [list, isExtra] of [[settled, false], [extra, true]] as const)
     for (const f of list) {
-      const text = inMerge ? await diffFiles(t.worktree, [f]) : r?.mergeSha ? await mergeCommitDiff(t.worktree, r.mergeSha, f) : ''
+      const text = inMerge ? await diffFiles(t.worktree, [f]) : sha ? await mergeCommitDiff(t.worktree, sha, f) : ''
       // A file changed beside the merge: its diff is against the merged index, nothing of a base to follow.
-      const base = isExtra ? '' : await mergeBaseText(t.worktree, f, inMerge ? undefined : r?.mergeSha)
-      const sides = isExtra ? '' : await mergeSidesText(t.worktree, f, inMerge ? undefined : r?.mergeSha)
+      const base = isExtra ? '' : await mergeBaseText(t.worktree, f, sha)
+      const sides = isExtra ? '' : await mergeSidesText(t.worktree, f, sha)
       out.push({ path: f, extra: isExtra, ...resolveCounts(parseMergeDiff(text), base, sides) })
     }
   return out

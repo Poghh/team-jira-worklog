@@ -34,8 +34,10 @@ export function isTestCommand(command: string): boolean {
     })
 }
 
-/** The log of a turn holds a command that ran tests. */
-export function logRanTests(log: string): boolean {
+/** What a turn ran, from its log: its shell commands, and whether one of them (or a test tool) ran tests. */
+export function logRuns(log: string): { tests: boolean; commands: string[] } {
+  const commands: string[] = []
+  let tests = false
   for (const line of log.split('\n')) {
     if (!line.includes('"tool_use"') || !line.startsWith('{')) continue
     try {
@@ -43,32 +45,66 @@ export function logRanTests(log: string): boolean {
       if (e.type !== 'assistant' || !Array.isArray(e.message?.content)) continue
       for (const c of e.message.content) {
         if (c.type !== 'tool_use') continue
-        if (c.name === 'Bash' && typeof c.input?.command === 'string' && isTestCommand(c.input.command)) return true
-        if (c.name?.startsWith('mcp__') && /(?:^|_)(?:run_)?tests?(?:_|$)/i.test(c.name.split('__').at(-1) ?? '')) return true
+        if (c.name === 'Bash' && typeof c.input?.command === 'string') {
+          commands.push(c.input.command)
+          if (isTestCommand(c.input.command)) tests = true
+        }
+        if (c.name?.startsWith('mcp__') && /(?:^|_)(?:run_)?tests?(?:_|$)/i.test(c.name.split('__').at(-1) ?? '')) tests = true
       }
     } catch {}
   }
-  return false
+  return { tests, commands }
 }
 
+/** The log of a turn holds a command that ran tests. */
+export const logRanTests = (log: string): boolean => logRuns(log).tests
+
+const steps = (command: string) => command.replace(/\\\n/g, ' ').split(/&&|\n/).map((x) => x.replace(/\s+/g, ' ').trim()).filter(Boolean)
+
+/** A case's own command is among those run, whole: `-p matrix-sdk` is not `-p matrix-sdk-ffi`. */
+export function ranCommand(commands: string[], command: string): boolean {
+  const wanted = steps(command)
+  const ran = commands.flatMap(steps)
+  const holds = (r: string, w: string) => {
+    const i = r.indexOf(w)
+    return i >= 0 && /^(?:$|\s*(?:[;|&)]|\d?>))/.test(r.slice(i + w.length))
+  }
+  return wanted.length > 0 && wanted.every((w) => ran.some((r) => holds(r, w)))
+}
+
+type Turn = { id: number; logPath: string; result: string; createdAt: number; endedAt: number | null }
+
 // A finished turn's log does not change: read once.
-const seen = new Map<number, boolean>()
+const seen = new Map<number, { tests: boolean; commands: string[] }>()
+
+async function runsOf(m: Turn): Promise<{ tests: boolean; commands: string[] }> {
+  const hit = seen.get(m.id)
+  if (hit) return hit
+  let runs = { tests: false, commands: [] as string[] }
+  if (m.logPath && existsSync(m.logPath)) runs = logRuns(await readLog(m.logPath))
+  else
+    try {
+      runs.tests = Boolean((JSON.parse(m.result || '{}') as { tests?: unknown }).tests)
+    } catch {}
+  seen.set(m.id, runs)
+  return runs
+}
 
 /** When the last turn that ran tests ended (seconds), 0 = none. A turn whose log is gone counts when it reported tests. */
-export async function lastTestedAt(turns: Array<{ id: number; logPath: string; result: string; createdAt: number; endedAt: number | null }>): Promise<number> {
+export async function lastTestedAt(turns: Turn[]): Promise<number> {
+  for (const m of [...turns].sort((a, b) => b.id - a.id)) if ((await runsOf(m)).tests) return m.endedAt ?? m.createdAt
+  return 0
+}
+
+/**
+ * When a case's own command last ran, after `since`; 0 = not again. For a check that is no test (cargo clippy, a lint):
+ * the turn that ran it makes this case's result newer, not the other cases'.
+ */
+export async function commandRanAt(turns: Turn[], command: string, since: number): Promise<number> {
+  if (!command.trim()) return 0
   for (const m of [...turns].sort((a, b) => b.id - a.id)) {
-    let ran = seen.get(m.id)
-    if (ran === undefined) {
-      if (m.logPath && existsSync(m.logPath)) ran = logRanTests(await readLog(m.logPath))
-      else
-        try {
-          ran = Boolean((JSON.parse(m.result || '{}') as { tests?: unknown }).tests)
-        } catch {
-          ran = false
-        }
-      seen.set(m.id, ran)
-    }
-    if (ran) return m.endedAt ?? m.createdAt
+    const at = m.endedAt ?? m.createdAt
+    if (at > since && ranCommand((await runsOf(m)).commands, command)) return at
   }
   return 0
 }

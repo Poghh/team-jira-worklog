@@ -25,3 +25,12 @@ export function mockupOnce<T extends Item>(items: T[]): T[] {
     return k ? [k.also.length ? { ...x, also: k.also } : x] : []
   })
 }
+
+/**
+ * A redone mockup the user settled («Chốt mockup làm lại» / an option chosen), nothing asked of its agent since —
+ * apart from the final shots of the option chosen («[Chốt mockup]»), which that choice itself starts.
+ */
+export function remockSettled(at: string | undefined, msgs: Array<{ role: string; body: string; createdAt: number }>): boolean {
+  const t = at ? Math.floor(Date.parse(at) / 1000) : NaN
+  return Number.isFinite(t) && !msgs.some((m) => m.role === 'user' && m.createdAt >= t && !m.body.startsWith('[Chốt mockup]'))
+}

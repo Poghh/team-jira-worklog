@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { dedupeTarget, mayReplace, othersBlock, overlapOf, replaceItems } from '../lib/modules/coding/change-overlap'
+import { dedupeTarget, mayReplace, othersBlock, overlapOf, replaceItems, settleTalks } from '../lib/modules/coding/change-overlap'
 import type { ChangeItem, ChangeRequest } from '../lib/modules/coding/changes'
 
 const it = (n: number, part: string, o: Partial<ChangeItem> = {}): ChangeItem => ({ kind: 'doc', doc: 'spec', repo: 'App', part, task: '', title: `T${n}`, note: `note ${n}`, fromHeld: false, n, state: 'todo', why: '', at: '', ...o })
@@ -38,4 +38,14 @@ for (const o of [{ owner: 'b' }, { threads: [{ id: 'T1', to: 'BE', topic: '', st
   assert.ok(othersBlock([now, x], now).includes('— chỉ đọc'))
   assert.deepEqual(replaceItems([now, x], now, [{ cr: 'CR-1', n: 1, by: 'Merged', why: 'x' }], 'now'), [])
 }
+
+// A question one request asks a team, answered by the document another one read: shown to its scan, closed only when fully answered.
+const talk = (o: Partial<ChangeRequest> = {}) => cr('CR-1', [it(1, 'Rules')], { threads: [{ id: 'T1', to: 'BE', topic: 'ath', status: 'draft', outcome: '', messages: [{ from: 'me', text: 'xác nhận ath', at: '' }] }], ...o })
+const note = { cr: 'CR-1', thread: 'T1', note: 'Overview v9 mục 3', agreed: true, outcome: 'có ath' }
+assert.ok(othersBlock([now, talk()], now).includes('xác nhận ath'))
+assert.ok(othersBlock([now, talk({ items: [] })], now).includes('CR-1 · T1'), 'no item left, the question still shows')
+const [closed] = settleTalks([now, talk()], now, [note], 'now')
+assert.deepEqual([closed.threads![0].status, closed.threads![0].outcome, closed.threads![0].byAgent, closed.threads![0].messages.length], ['agreed', 'có ath', true, 2])
+assert.equal(mayReplace(now, closed), true)
+for (const [c, n] of [[talk(), { ...note, agreed: false }], [talk(), { ...note, outcome: '' }], [talk(), { ...note, thread: 'T2' }], [talk(), { ...note, cr: '' }], [talk({ auto: false }), note], [talk({ owner: 'b' }), note], [talk({ status: 'scanning' }), note]] as const) assert.deepEqual(settleTalks([now, c], now, [n], 'now'), [])
 console.log('coding change-overlap: ok')

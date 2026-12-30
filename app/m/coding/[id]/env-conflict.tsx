@@ -25,6 +25,12 @@ const RESOLVE_STATE: Record<string, string> = {
 }
 
 type Env = EnvRow['envs'][number]
+
+/** CI of the resolve branch's open PR, after its state. */
+function ciWord(ci: NonNullable<Env['resolve']>['ci']) {
+  if (!ci) return null
+  return ci.state === 'fail' ? <span className="font-medium text-crit"> · CI fail</span> : <span className={ci.state === 'ok' ? 'text-good' : 'text-ink-3'}> · {ci.state === 'ok' ? 'CI pass' : 'CI đang chạy'}</span>
+}
 type Detail = { files: Array<{ path: string; hunks: ConflictHunk[]; total: number }>; branch: string; note: string; taskId: number | null }
 
 /** Where the work's branch stands in one environment: its tone, icon and words. */
@@ -76,7 +82,7 @@ export function EnvPipeline({ featureId, row, labels }: { featureId: number; row
                   {s.text}
                 </span>
                 {e.resolve?.taskId ? (
-                  <span className="truncate text-[11.5px] text-accent-ink">Task resolve · {RESOLVE_STATE[e.resolve.state] ?? e.resolve.state}</span>
+                  <span className="truncate text-[11.5px] text-accent-ink">Task resolve · {RESOLVE_STATE[e.resolve.state] ?? e.resolve.state}{ciWord(e.resolve.ci)}</span>
                 ) : clickable ? (
                   <span className="text-[11.5px] text-ink-3">{active ? 'Đang xem ↓' : 'Bấm để xem'}</span>
                 ) : null}
@@ -152,7 +158,7 @@ function ConflictDetail({ featureId, repoId, base, env, label }: { featureId: nu
           <span className="text-ink-3">Nhánh resolve</span>
           <span className="font-mono text-ink">{branch}</span>
           <CopyButton text={branch} />
-          {env.resolve?.taskId && <span className="ml-auto text-ink-3">{RESOLVE_STATE[env.resolve.state] ?? env.resolve.state}</span>}
+          {env.resolve?.taskId && <span className="ml-auto text-ink-3">{RESOLVE_STATE[env.resolve.state] ?? env.resolve.state}{ciWord(env.resolve.ci)}</span>}
         </div>
       )}
 

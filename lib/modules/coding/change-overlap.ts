@@ -1,4 +1,4 @@
-import type { ChangeItem, ChangeRequest } from './changes'
+import type { ChangeItem, ChangeRequest, TeamThread } from './changes'
 
 /*
  * Several change requests open on one work often ask for the same thing (two scans of the same new code, a batch
@@ -56,8 +56,42 @@ export function dedupeTarget(all: ChangeRequest[], owner: string): ChangeRequest
     .sort((a, b) => b.n - a.n || b.c.created.localeCompare(a.c.created))[0]?.c
 }
 
+/** Talks another request still has open that `cr`'s scan may close: what one asks a team, a newer document often answers. */
+const openTalks = (cr: ChangeRequest, c: ChangeRequest): TeamThread[] => (c.base !== cr.base && c.owner === cr.owner && c.status === 'ready' ? (c.threads ?? []).filter((t) => t.status !== 'agreed') : [])
+
+/** For the scan's prompt: the open talks of the other requests, to be closed when what it read answers them. */
+function talksBlock(all: ChangeRequest[], cr: ChangeRequest): string {
+  const asks = all.flatMap((c) => openTalks(cr, c).map((t) => `\n### ${c.id} · ${t.id} · hỏi ${t.to} — ${t.topic}\n${t.messages.filter((m) => m.from !== 'agent').slice(-3).map((m) => `- ${m.from === 'me' ? 'Mình' : m.from === 'team' ? t.to : 'Ghi chú'}: ${m.text.slice(0, 2500).replace(/\n/g, '\n  ')}`).join('\n')}`))
+  if (!asks.length) return ''
+  return [
+    '## Câu hỏi các CR khác đang chờ team trả lời',
+    'Tài liệu bạn vừa đọc có thể đã trả lời các câu này (đội kia sửa tài liệu thay vì nhắn lại). Với từng cuộc:',
+    '- **Mọi ý trong cuộc đó đều đã có câu trả lời ghi rõ trong tài liệu mới**: khai trong `thread_notes` với `cr`, `thread`, `agreed: true`, `note` nêu tài liệu + mục + câu trả lời từng ý, `outcome` là kết luận. App tự chốt cuộc đó.',
+    '- **Mới trả lời một phần, suy đoán, hoặc trái nhau**: không khai `agreed`; nói trong `report` còn thiếu ý nào.',
+    ...asks,
+  ].join('\n')
+}
+
+/** The other requests with the talks `cr`'s scan found answered closed; only those that changed. Hands-off switched off there = left to the user. */
+export function settleTalks(all: ChangeRequest[], cr: ChangeRequest, notes: Array<{ cr: string; thread: string; note: string; agreed: boolean; outcome: string }>, at: string): ChangeRequest[] {
+  return all.flatMap((c) => {
+    if (c.auto === false) return []
+    const open = openTalks(cr, c)
+    const hits = notes.filter((n) => n.cr === c.id && n.agreed && n.outcome && open.some((t) => t.id === n.thread))
+    if (!hits.length) return []
+    const threads = c.threads!.map((t) => {
+      const n = hits.find((x) => x.thread === t.id)
+      return n ? { ...t, status: 'agreed' as const, outcome: n.outcome, byAgent: true, messages: [...t.messages, { from: 'agent' as const, text: `Theo ${cr.id}: ${n.note}`, at }] } : t
+    })
+    return [{ ...c, threads }]
+  })
+}
+
+/** For the scan's prompt: the other requests' items to compare with, and their open talks. */
+export const othersBlock = (all: ChangeRequest[], cr: ChangeRequest): string => [itemsBlock(all, cr), talksBlock(all, cr)].filter(Boolean).join('\n\n')
+
 /** For the scan's prompt: what the other requests still have to do, and what to do about it. */
-export function othersBlock(all: ChangeRequest[], cr: ChangeRequest): string {
+function itemsBlock(all: ChangeRequest[], cr: ChangeRequest): string {
   const others = othersOpen(all, cr)
   if (!others.length) return ''
   return [
