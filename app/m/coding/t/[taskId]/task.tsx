@@ -30,7 +30,7 @@ import { SdkLocalPanel } from './sdk-local'
 import { NO_OPENERS, type Openers, OpenButtons } from '../../open-buttons'
 import { Discuss } from './discuss'
 import { HandBackBanner } from './hand-back'
-import { CodeChanges, TaskProgress, type WorkTab } from './work-view'
+import { CodeChanges, TaskProgress, type WorkTab, WorkTabs } from './work-view'
 import { ResolvePanel } from './resolve-view'
 import { SyncPanel } from './sync-view'
 import { fullSuitePassed, rerunNote } from '@/lib/modules/coding/test-rerun'
@@ -50,7 +50,7 @@ type Data = { task: TaskView | null; turns: TurnView[]; pendingFix?: number; blo
  */
 function firstTab(t: TaskView | null, asked = ''): WorkTab {
   if (asked === 'testing' || asked === 'test') return 'testing'
-  if (asked === 'diff' || asked === 'approve' || asked === 'review' || asked === 'self' || asked === 'result') return asked
+  if (asked === 'diff' || asked === 'approve' || asked === 'review' || asked === 'result') return asked
   if (t?.state === 'ready') return 'approve'
   const reviewable = t?.mode === 'code' && !t.uiMockup && !!t.branch
   return reviewable && (t.state === 'pr' || t.state === 'pushed' || t.state === 'committed') ? 'review' : 'result'
@@ -135,6 +135,7 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
     if (r.ok) setTesting(r.data ?? null)
   }, [codeTask, initial.task?.id])
   const reviewTab = !!initial.task && initial.task.mode === 'code' && !initial.task.uiMockup && !investigating && !!data.task?.branch
+  const testLeft = testing && testing.coded ? [...testing.cases, ...testing.foreign].filter((c) => c.kind === 'auto' ? c.state !== 'pass' && c.state !== 'skip' : c.state === 'fail').length : 0
   /** «Test & build SDK» lives in the Test tab now: old links and the progress cards land there. */
   const goTab = (x: WorkTab) => setTab(x === 'test' ? 'testing' : x)
   // A turn that starts or ends may answer a case (its log read, its rewrite).
@@ -374,20 +375,22 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
         <div className="flex min-w-0 flex-[999_1_620px] flex-col gap-4">
           {working ? (
             <>
+              <TaskProgress task={t} running={running} review={lastReview} sdk={sdk} testing={testing} sdkRepo={sdkRepo} onGo={goTab} />
               {!t.uiMockup && <DepsPanel featureId={feature.id} focus={t.id} stamp={`${t.state}-${running}-${t.updatedAt}`} />}
               {!investigating && t.branch && <TaskSyncBanner featureId={feature.id} taskId={t.id} />}
               {!investigating && t.mode === 'code' && t.worktree && t.state !== 'merged' && <OutsideBanner taskId={t.id} stamp={t.updatedAt} running={running} onChanged={load} />}
               {!investigating && !t.uiMockup && t.mode === 'code' && t.state !== 'merged' && <MockupCodeBanner featureId={feature.id} task={t} onChanged={load} />}
-              <TaskProgress
-                task={t}
-                running={running}
-                review={lastReview}
-                sdk={sdk}
-                testing={testing}
-                sdkRepo={sdkRepo}
+              <WorkTabs
                 tab={tab}
-                lead={[{ id: 'diff', icon: '⇄', label: 'Thay đổi code' }, ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : [])]}
-                onGo={goTab}
+                onTab={goTab}
+                tabs={[
+                  // Most used first: the PR's review, the code, the commit; tests folded; the agent's log last.
+                  ...(reviewTab ? [{ id: 'review' as const, icon: '💬', label: 'Review PR' }] : []),
+                  { id: 'diff', icon: '⇄', label: 'Thay đổi code' },
+                  { id: 'approve', icon: '✓', label: 'Duyệt & commit', badge: t.state === 'ready' ? 'chờ bạn' : undefined, tone: 'warn' },
+                  ...(!t.uiMockup ? [{ id: 'testing' as const, icon: '🧪', label: 'Test', badge: testing?.rerun ? `đang chạy ${testing.rerun.count} case` : testLeft ? `${testLeft} cần xử lý` : testing?.coded && !testing.pushBlocked ? 'auto pass' : undefined, tone: testing?.rerun || testLeft ? ('warn' as const) : ('good' as const) }] : []),
+                  { id: 'result', icon: running ? '●' : '≡', label: running ? 'Agent đang làm' : 'Nhật ký agent', quiet: !running },
+                ]}
               />
               <div className={tab === 'result' ? 'flex flex-col gap-4' : 'hidden'}>
               {documenting && running && lastAgent && <Activity turn={lastAgent} />}
@@ -484,14 +487,11 @@ export function TaskScreen({ feature, initial, autoStart, back, shownTitle = '',
                   {t.worktree && t.state !== 'merged' && <SdkLocalPanel taskId={t.id} agentRunning={running} onView={setSdk} />}
                 </div>
               )}
-              <div className={tab === 'self' ? 'flex flex-col gap-4' : 'hidden'}>
-                <SelfReview task={t} review={lastReview} turns={data.turns} onDone={async () => (await load(), await loadTesting())} card />
-              </div>
               <div className={tab === 'approve' ? 'flex flex-col gap-4' : 'hidden'}>
                 {!investigating && t.uiMockup && t.state === 'pushed' && <MockupShared task={t} />}
                 {!investigating && (t.state === 'pr' || t.state === 'merged' || (t.state === 'pushed' && !t.uiMockup)) && <PrPanel taskId={t.id} state={t.state} base={t.baseRef} uiMockup={t.uiMockup} held={t.uiMockup ? null : (testing?.pushBlocked ?? null)} readyHeld={t.uiMockup ? null : (testing?.prBlocked ?? null)} onChanged={load} />}
               {!investigating && !running && t.worktree && (t.state === 'ready' || t.state === 'committed' || t.state === 'stopped' || t.state === 'failed' || t.state === 'pushed' || t.state === 'pr') && (
-                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} reviewTab />
+                <Approve task={t} review={lastReview} testing={testing} sdk={sdk} onDone={async () => (await load(), await loadTesting())} onAskFix={() => toggleChat(true)} onGoTesting={() => setTab('testing')} />
               )}
               </div>
             </>
@@ -3192,28 +3192,15 @@ function BranchConfirm({ taskId, text, onClose, onStarted }: { taskId: number; t
 
 /* ── approve commit & push ──────────────────────────────────────────────── */
 
-/** What the reviewer looks at, by kind of task: shown before the first review so the button is not a leap. */
-const REVIEW_CHECKS = {
-  mock: ['Đủ màn và đủ trạng thái FRD nêu (lỗi, trống, hộp thoại…)', 'Bố cục, chữ, nút khớp FRD và ảnh mockup trong FRD', 'Thứ code có mà FRD không có — hỏi có ghi vào FRD không', 'Dùng component có sẵn, code đủ sạch để task code dùng lại'],
-  code: ['Sai logic, crash, mất dữ liệu, lỗ bảo mật', 'Đúng yêu cầu và tài liệu, đủ case quan trọng', 'Có test cho hành vi mới', 'Quy tắc team và quy tắc review của repo'],
-}
-const SEV_ORDER = ['blocker', 'major', 'minor', 'nit'] as const
-const SEV_CHIP = { blocker: 'bg-crit-soft text-crit', major: 'bg-warn-soft text-orange', minor: 'bg-surface-2 text-blue-ink', nit: 'bg-surface-2 text-ink-3' } as const
-
 /**
- * The self-review of the branch: what it covers, the last result and the button to run it. Its own step on the
- * task bar (a UI mockup is reviewed only when asked), so it is not mixed with the PR and the commit.
+ * The self-review of the branch, above the commit: the last result and the button to run it again (a UI mockup is
+ * reviewed only when asked).
  */
-function SelfReview({ task: t, review, turns = [], onDone, card }: { task: TaskView; review: ReviewResult | null; turns?: TurnView[]; onDone: () => Promise<void>; card?: boolean }) {
-  const viewOnly = useContext(ViewOnly)
+function SelfReview({ task: t, review, onDone }: { task: TaskView; review: ReviewResult | null; onDone: () => Promise<void> }) {
   const [busy, start] = useTransition()
   const [msg, setMsg] = useState('')
   const mock = Boolean(t.uiMockup)
   const must = review ? mustFix(review).length : 0
-  const rounds = turns.filter((x) => x.role === 'review')
-  const done = rounds.filter((x) => x.state === 'done')
-  const live = rounds.some((x) => x.state === 'running') || t.state === 'reviewing'
-  const last = done[done.length - 1]
   const run = () =>
     start(async () => {
       const r = await reviewAction(t.id)
@@ -3224,114 +3211,26 @@ function SelfReview({ task: t, review, turns = [], onDone, card }: { task: TaskV
     ? 'Chạy agent review code mockup của nhánh (một lượt, tốn token). Mockup không tự review sau mỗi lượt vẽ — chỉ khi bạn bấm.'
     : 'Chạy agent tự review thay đổi của nhánh (một lượt, tốn token); còn điểm phải sửa thì agent tự sửa theo, có giới hạn số vòng.'
 
-  if (!card)
-    return (
-      <section aria-label="Tự review" className="flex flex-col gap-3">
-        {review && review.findings.length > 0 && (
-          <details className={CARD + ' text-[12.5px]'} open={must > 0}>
-            <summary className="cursor-pointer font-medium">Kết quả tự review gần nhất · {review.findings.length} điểm</summary>
-            <ReviewList review={review} />
-          </details>
-        )}
-        <div className="flex items-center justify-end gap-2">
-          {msg && <span className="mr-auto text-[12.5px] text-ink-2">{msg}</span>}
-          <button type="button" className={BTN} disabled={busy} onClick={run}>
-            {review ? 'Tự review lại' : 'Tự review'}
-          </button>
-          <Help text={help} />
-        </div>
-      </section>
-    )
-
-  const tone = live ? 'bg-accent-soft text-accent-ink' : !review ? 'bg-surface-2 text-ink-3' : must ? 'bg-crit-soft text-crit' : 'bg-good-soft text-good'
-  const status = live ? 'đang review…' : !review ? 'chưa review' : must ? `còn ${must} điểm phải sửa` : review.findings.length ? `ổn · ${review.findings.length} góp ý nhỏ` : 'ổn — không thấy vấn đề'
-  const sorted = review ? [...review.findings].sort((a, b) => SEV_ORDER.indexOf(a.severity) - SEV_ORDER.indexOf(b.severity)) : []
   return (
-    <section aria-labelledby="sr-h" className={CARD + ' flex flex-col gap-4'}>
-      <header className="flex flex-wrap items-center gap-2">
-        <h2 id="sr-h" className="text-[15px] font-semibold">
-          Tự review
-        </h2>
-        <span className={'rounded-full px-2 py-0.5 text-[12px] font-medium ' + tone}>{status}</span>
-        <div className="ml-auto flex items-center gap-2">
-          {!viewOnly && (
-            <button type="button" className={review ? BTN : BTN_PRI} disabled={busy || live} onClick={run}>
-              {live ? 'Đang review…' : review ? 'Review lại' : 'Chạy tự review'}
-            </button>
-          )}
-          <Help text={help} />
-        </div>
-      </header>
-      {msg && <div className="-mt-2 text-[12.5px] text-ink-2">{msg}</div>}
-
-      <dl className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-        <div className="min-w-0 rounded-md border border-line px-3 py-2">
-          <dt className="text-[11.5px] text-ink-3">Phạm vi</dt>
-          <dd className="truncate text-[12.5px]" title={`${t.branch ?? ''} ← ${t.baseRef ?? ''}`}>
-            {mock ? 'cả nhánh: đã commit + chưa commit' : 'thay đổi chưa commit của nhánh'}
-          </dd>
-        </div>
-        <div className="rounded-md border border-line px-3 py-2">
-          <dt className="text-[11.5px] text-ink-3">Lần gần nhất</dt>
-          <dd className="text-[12.5px]">
-            {last ? (
-              <>
-                <Ago epoch={last.createdAt} /> · vòng {done.length}
-                {last.costUsd ? ` · $${last.costUsd.toFixed(2)}` : ''}
-              </>
-            ) : (
-              'chưa có'
-            )}
-          </dd>
-        </div>
-        <div className="rounded-md border border-line px-3 py-2">
-          <dt className="text-[11.5px] text-ink-3">Phải sửa trước khi commit</dt>
-          <dd className="text-[12.5px]">điểm Blocker và Major</dd>
-        </div>
-      </dl>
-
-      {!review ? (
-        <div className="flex flex-col gap-2 rounded-md border border-dashed border-line-strong px-4 py-3">
-          <div className="text-[13px] font-medium">Reviewer sẽ soát</div>
-          <ul className="grid gap-x-6 gap-y-1 text-[12.5px] text-ink-2 sm:grid-cols-2">
-            {REVIEW_CHECKS[mock ? 'mock' : 'code'].map((x) => (
-              <li key={x} className="flex gap-1.5">
-                <span className="text-ink-3">•</span>
-                {x}
-              </li>
-            ))}
-          </ul>
-          <p className="text-[12px] text-ink-3">
-            {mock ? 'Chuẩn để so là mô tả chức năng (FRD) của app và ảnh mockup trong đó, cùng phương án đã chốt. Mockup không tự review sau mỗi lượt vẽ — bấm «Chạy tự review» khi đã chốt phương án.' : 'Một lượt agent, chỉ đọc. Còn điểm phải sửa thì agent tự sửa theo.'}
-          </p>
-        </div>
-      ) : (
-        <>
-          {review.summary && <p className="text-[13px] leading-relaxed text-ink-2">{review.summary}</p>}
-          {sorted.length > 0 && (
-            <>
-              <div className="flex flex-wrap gap-1.5">
-                {SEV_ORDER.map((k) => {
-                  const n = sorted.filter((f) => f.severity === k).length
-                  return n ? (
-                    <span key={k} className={'rounded-full px-2 py-0.5 text-[12px] ' + SEV_CHIP[k]}>
-                      {REVIEW_SEVERITY_LABEL[k]} · {n}
-                    </span>
-                  ) : null
-                })}
-              </div>
-              <div className="rounded-md border border-line px-3 pb-2 text-[12.5px]">
-                <ReviewList review={{ ...review, findings: sorted }} act={(f) => <FindingAsk task={t} finding={f} busy={live || t.state === 'running'} onSent={onDone} />} />
-              </div>
-            </>
-          )}
-        </>
+    <section aria-label="Tự review" className="flex flex-col gap-3">
+      {review && review.findings.length > 0 && (
+        <details className={CARD + ' text-[12.5px]'} open={must > 0}>
+          <summary className="cursor-pointer font-medium">Kết quả tự review gần nhất · {review.findings.length} điểm</summary>
+          <ReviewList review={review} />
+        </details>
       )}
+      <div className="flex items-center justify-end gap-2">
+        {msg && <span className="mr-auto text-[12.5px] text-ink-2">{msg}</span>}
+        <button type="button" className={BTN} disabled={busy} onClick={run}>
+          {review ? 'Tự review lại' : 'Tự review'}
+        </button>
+        <Help text={help} />
+      </div>
     </section>
   )
 }
 
-function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting, reviewTab }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; sdk: SdkLocalView | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void; reviewTab?: boolean }) {
+function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting }: { task: TaskView; review: ReviewResult | null; testing: TaskTesting | null; sdk: SdkLocalView | null; onDone: () => Promise<void>; onAskFix: () => void; onGoTesting: () => void }) {
   const [c, setC] = useState<ChangesView | null>(null)
   const [err, setErr] = useState('')
   const [groups, setGroups] = useState<Array<{ message: string; files: string[] }>>([])
@@ -3466,7 +3365,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
           </ul>
         </details>
       )}
-      {!reviewTab && <SelfReview task={t} review={review} onDone={onDone} />}
+      <SelfReview task={t} review={review} onDone={onDone} />
 
       {c.secrets.length > 0 && (
         <div className="flex flex-col gap-1 rounded-md border border-crit/40 bg-crit-soft px-3 py-2 text-[12.5px]">
@@ -3660,7 +3559,7 @@ function Approve({ task: t, review, testing, sdk, onDone, onAskFix, onGoTesting,
 
 const SEV_TONE = { blocker: 'text-crit', major: 'text-orange', minor: 'text-blue-ink', nit: 'text-ink-3' } as const
 
-function ReviewList({ review, act }: { review: ReviewResult; act?: (f: ReviewResult['findings'][number]) => React.ReactNode }) {
+function ReviewList({ review }: { review: ReviewResult }) {
   return (
     <ol className="mt-2 flex flex-col gap-2">
       {review.findings.map((f, i) => (
@@ -3670,62 +3569,9 @@ function ReviewList({ review, act }: { review: ReviewResult; act?: (f: ReviewRes
             {f.file && <span className="font-mono text-[11.5px] text-ink-3"> · {f.file}{f.line ? `:${f.line}` : ''}</span>} — <span className="font-medium">{f.title}</span>
           </span>
           <span className="whitespace-pre-wrap text-ink-2">{f.comment}</span>
-          {act?.(f)}
         </li>
       ))}
     </ol>
-  )
-}
-
-/**
- * One self-review point, to the task's agent: do what it suggests, or talk it over first (the agent answers in its log,
- * and changes code only when the user's words ask for it). Waits while the agent or the reviewer is at work.
- */
-function FindingAsk({ task: t, finding: f, busy: agentBusy, onSent }: { task: TaskView; finding: ReviewResult['findings'][number]; busy: boolean; onSent: () => Promise<void> }) {
-  const viewOnly = useContext(ViewOnly)
-  const [open, setOpen] = useState(false)
-  const [text, setText] = useState('')
-  const [sent, setSent] = useState('')
-  const [busy, start] = useTransition()
-  const head = `[Tự review · ${REVIEW_SEVERITY_LABEL[f.severity]}${f.file ? ` · ${f.file}${f.line ? `:${f.line}` : ''}` : ''}] ${f.title}\n${f.comment}`
-  const send = (body: string, what: string) =>
-    start(async () => {
-      const r = await talkAction(t.id, `${head}\n\n${body}`)
-      if (!r.ok) return setSent(r.needsBranch ? 'Cần xác nhận nhánh — gửi qua khung chat của task.' : r.message)
-      setSent(what)
-      setOpen(false)
-      setText('')
-      await onSent()
-    })
-  const off = busy || agentBusy
-  // A merged task: the reviewer's points are only read.
-  if (viewOnly) return null
-  return (
-    <div className="mt-1 flex flex-col gap-1.5">
-      <div className="flex flex-wrap items-center gap-2">
-        <button type="button" className={BTN + ' h-[26px] px-2.5 text-[12px]'} disabled={off} onClick={() => send('Làm theo đề xuất này của reviewer. Xong thì nói ngắn đã đổi gì.', 'Đã nhờ agent làm theo đề xuất — xem ở bước «Agent».')}>
-          Làm theo đề xuất
-        </button>
-        <button type="button" className={BTN_GHOST + ' h-[26px] px-2.5 text-[12px]'} disabled={off} onClick={() => setOpen((v) => !v)}>
-          Trao đổi…
-        </button>
-        {agentBusy && !sent && <span className="text-[11.5px] text-ink-3">Agent đang làm — chờ xong lượt.</span>}
-        {sent && <span className="text-[11.5px] text-accent-ink">{sent}</span>}
-      </div>
-      {open && (
-        <div className="flex flex-col gap-1.5">
-          <textarea value={text} onChange={(e) => setText(e.target.value)} rows={3} placeholder="Hỏi agent về điểm này, hoặc nói cách bạn muốn xử lý…" className={INPUT + ' text-[12.5px]'} aria-label="Trao đổi về điểm review" />
-          <div className="flex gap-2">
-            <button type="button" className={BTN_PRI + ' h-[26px] px-2.5 text-[12px]'} disabled={off || !text.trim()} onClick={() => send(`${text.trim()}\n\n(Trao đổi về điểm review trên: trả lời trước; chỉ sửa code khi tôi bảo sửa.)`, 'Đã gửi — agent trả lời ở bước «Agent».')}>
-              Gửi
-            </button>
-            <button type="button" className={BTN_GHOST + ' h-[26px] px-2.5 text-[12px]'} onClick={() => setOpen(false)}>
-              Thôi
-            </button>
-          </div>
-        </div>
-      )}
-    </div>
   )
 }
 
